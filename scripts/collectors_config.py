@@ -98,6 +98,13 @@ class Collector:
     takes one: for the export a container collector has its service stopped, a scheduled
     one its task removed and any run in flight waited out, its `needs` left up for the
     dump (`collectors.stop_service`).
+
+    `publish` is the argv of the project's own command that puts what a container
+    collector wrote to this machine's disk where the other machines can read it, run on
+    the host from its checkout by the scheduled pass of the machine assigned to run it,
+    at most every `publish_minutes` (`publishMinutes`, required with it). A container
+    whose bind-mounted tree holds the data never reaches the shared store by itself, and
+    the pass is what follows the collector through a `move` (`collectors.publish_due`).
     """
 
     project: str
@@ -109,6 +116,8 @@ class Collector:
     settle: int = DEFAULT_SETTLE
     builds_from: tuple[str, ...] = ()
     handoff: tuple[str, ...] = ()
+    publish: tuple[str, ...] = ()
+    publish_minutes: int = 0
 
     @property
     def scheduled(self) -> bool:
@@ -152,6 +161,10 @@ def _scheduled_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     handoff = _argv(raw.get("handoff", []))
     if handoff is None:
         return None, f"{project}: `handoff` must be a list of strings (argv, not a shell line)"
+    if "publish" in raw:
+        # It runs on the host already, so publishing is a step of its own command, and
+        # ignoring the key would read as data reaching the store that never does.
+        return None, f"{project}: `publish` is for a `service`; put it in the `command`"
     if project.startswith(DEVKIT_PREFIX):
         # The task is named after the collector, and `devkit-` is devkit's own jobs'
         # namespace: `schedule_health` and the fix pass would report it as a devkit job.
@@ -189,8 +202,24 @@ def _container_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     handoff = _argv(raw.get("handoff", []))
     if handoff is None:
         return None, f"{project}: `handoff` must be a list of strings (argv, not a shell line)"
+    publish = _argv(raw.get("publish", []))
+    if publish is None:
+        return None, f"{project}: `publish` must be a list of strings (argv, not a shell line)"
+    publish_minutes = raw.get("publishMinutes", 0)
+    # `bool` is an `int`, as for `settle`.
+    if isinstance(publish_minutes, bool) or not isinstance(publish_minutes, int):
+        return None, f"{project}: `publishMinutes` must be a whole number of minutes"
+    if bool(publish) != (publish_minutes > 0):
+        return None, f"{project}: `publish` and a positive `publishMinutes` go together"
     return Collector(
-        project, service, tuple(health), settle=settle, builds_from=builds_from, handoff=handoff
+        project,
+        service,
+        tuple(health),
+        settle=settle,
+        builds_from=builds_from,
+        handoff=handoff,
+        publish=publish,
+        publish_minutes=publish_minutes,
     ), ""
 
 

@@ -4226,3 +4226,93 @@ def test_scheduled_row_is_green_for_a_stopped_collector_and_one_a_move_holds(tmp
         collectors.OK,
         "`collectors.py move` is acting on it (its scheduled task is removed for the export)",
     )
+
+
+# --- publishing -------------------------------------------------------------------------
+
+
+def publisher(tmp_path, mode=RUN, minutes=360):
+    collector = config.Collector(
+        "sports_betting", "collector", publish=("uv", "publish"), publish_minutes=minutes
+    )
+    return collectors.Target(collector, mode, tmp_path / "sports_betting")
+
+
+def recording(answer=(0, "handoff: published 3 new")):
+    calls = []
+
+    def run(argv, timeout, cwd):
+        calls.append((tuple(argv), timeout, cwd))
+        return answer
+
+    return calls, run
+
+
+def test_a_collector_never_published_publishes_from_its_checkout(tmp_path):
+    calls, run = recording()
+    stamps, report = {}, collectors.Report()
+    chosen = publisher(tmp_path)
+
+    collectors.publish_due([chosen], stamps, report, 1000.0, run)
+
+    assert calls == [(("uv", "publish"), collectors.PUBLISH_TIMEOUT, chosen.checkout)]
+    assert stamps == {"sports_betting": 1000.0}
+    assert "published -- handoff: published 3 new" in report.lines[0]
+
+
+def test_publish_waits_until_it_is_due(tmp_path):
+    calls, run = recording()
+    stamps = {"sports_betting": 1000.0}
+    chosen = [publisher(tmp_path, minutes=10)]
+
+    collectors.publish_due(chosen, stamps, collectors.Report(), 1000.0 + 599, run)
+    assert calls == []
+    collectors.publish_due(chosen, stamps, collectors.Report(), 1000.0 + 600, run)
+    assert len(calls) == 1 and stamps["sports_betting"] == 1600.0
+
+
+def test_only_the_machine_assigned_to_run_it_publishes(tmp_path):
+    calls, run = recording()
+    plain = target(tmp_path)
+    chosen = [publisher(tmp_path, mode=collectors.config.STOP), plain]
+
+    collectors.publish_due(chosen, {}, collectors.Report(), 1000.0, run)
+
+    assert calls == []
+
+
+def test_a_failed_publish_inside_the_grace_retries_without_failing_the_pass(tmp_path):
+    _, run = recording((1, "InternalError: no writable volumes"))
+    last = 1000.0
+    stamps, report = {"sports_betting": last}, collectors.Report()
+    clock = last + 360 * 60
+
+    collectors.publish_due([publisher(tmp_path)], stamps, report, clock, run)
+
+    assert report.failures == 0 and "retrying next pass" in report.lines[0]
+    assert stamps["sports_betting"] == last  # the next pass is still due
+
+
+def test_a_store_a_day_behind_fails_the_pass(tmp_path):
+    _, run = recording((1, "InternalError: no writable volumes\ndetail"))
+    stamps, report = {"sports_betting": 0.0}, collectors.Report()
+
+    collectors.publish_due(
+        [publisher(tmp_path)], stamps, report, float(collectors.PUBLISH_STALE), run
+    )
+
+    assert report.failures == 1
+    assert "publish failed -- InternalError" in report.cause
+
+
+def test_a_collector_that_has_never_published_fails_at_once(tmp_path):
+    _, run = recording((2, ""))
+    stamps, report = {}, collectors.Report()
+
+    collectors.publish_due([publisher(tmp_path)], stamps, report, 1000.0, run)
+
+    assert report.failures == 1 and "exit 2" in report.cause and stamps == {}
+
+
+def test_a_lock_is_held_long_enough_for_a_publish():
+    assert collectors.TARGET_BOUND > collectors.PUBLISH_TIMEOUT + collectors.UP_TIMEOUT

@@ -1066,6 +1066,15 @@ overdue. A machine is named as the ledger names it (`$DEVKIT_HOST`, else its hos
 any case). `python scripts/collectors.py` shows a handoff waiting in either direction.
 `collector_handoff.py` holds the contract the project's command answers to.
 
+**Where a container's data reaches the other machines** is `publish`, declared beside its
+`handoff`, with `publishMinutes`. A collector writing its bind-mounted disk leaves that disk
+out of the other PC's reach, however healthy it reports. `devkit-collectors` runs the
+command on the host, from the checkout, on the machine assigned `run`, once it is due, so it
+follows a `move` by itself. A failure retries on the next pass, and fails the pass only once
+the last success is a day old or there has been none: one PC being off stops pool writes,
+and that is not a collector fault. The last success per project is in
+`logs/collectors.published.json`.
+
 A collector without a `handoff` moves by hand, and its data stays where it was: `stop-here`
 on the old machine, then `run-here` on the new one. `move` is not a row of the picker:
 devkit keeps no list of the workspace's machines, and the picker cannot ask for a typed name.

@@ -294,3 +294,37 @@ def test_the_assignment_lives_under_ignored_logs():
     assert config.ASSIGNMENT.parts[0] == "logs"
     ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert any(line.strip().rstrip("/") in {"logs", "/logs"} for line in ignored)
+
+
+def publish_entry(**extra):
+    return {"service": "collector", **extra}
+
+
+def test_publish_is_parsed_beside_its_cadence():
+    found, note = config._entry(
+        "sports_betting", publish_entry(publish=["uv", "publish"], publishMinutes=360)
+    )
+    assert note == ""
+    assert found.publish == ("uv", "publish") and found.publish_minutes == 360
+
+
+@pytest.mark.parametrize(
+    "extra, says",
+    [
+        ({"publish": ["uv"]}, "go together"),
+        ({"publishMinutes": 5}, "go together"),
+        ({"publish": ["uv"], "publishMinutes": 0}, "go together"),
+        ({"publish": "uv publish", "publishMinutes": 5}, "argv"),
+        ({"publish": ["uv"], "publishMinutes": True}, "whole number"),
+    ],
+)
+def test_a_malformed_publish_is_refused_rather_than_dropped(extra, says):
+    found, note = config._entry("sports_betting", publish_entry(**extra))
+    assert found is None and says in note
+
+
+def test_a_scheduled_collector_publishes_in_its_own_command():
+    found, note = config._entry(
+        "social-scraper", {"command": ["uv", "run"], "minutes": 30, "publish": ["uv"]}
+    )
+    assert found is None and "put it in the `command`" in note

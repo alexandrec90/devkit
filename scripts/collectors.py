@@ -103,6 +103,15 @@ ARTIFACT = Path("logs/collectors.log")
 HEALTH = Path("logs/collectors.health.json")
 CODE_AT, HELD, STARTED_AT = "code_at", "held", "started_at"
 
+# When each collector's `publish` last succeeded on this machine, epoch seconds by project.
+# Only a success is written, so a failed run is retried by the next pass. It fails the pass
+# only once the store has been behind for `PUBLISH_STALE`: with two storage PCs a write
+# needs both up (data-lake's CLAUDE.md), so one PC off overnight is expected, while a store
+# quietly a fortnight behind is what this exists to prevent.
+PUBLISHED = Path("logs/collectors.published.json")
+PUBLISH_TIMEOUT = 1800
+PUBLISH_STALE = 24 * 60 * 60
+
 # Present while a `maintain` pass is acting on containers, `{started_at, until}`, and
 # removed when it ends. A start or redeploy builds for minutes and then leaves the
 # container `Created` -- or the one it replaces `Exited` -- for the seconds before compose
@@ -155,9 +164,14 @@ EXPORT_TIMEOUT = 120
 # The longest one container target can hold a pass: every spawn `keep_running` makes, at
 # its timeout -- three inspects; three git calls for the checkout and three for a sibling
 # it `builds_from` (resolve the pin, read it, check it is merged); an export of each; the
-# build and the health check.
+# build, the health check and the publish.
 TARGET_BOUND = (
-    3 * INSPECT_TIMEOUT + 6 * GIT_TIMEOUT + 2 * EXPORT_TIMEOUT + UP_TIMEOUT + HEALTH_TIMEOUT
+    3 * INSPECT_TIMEOUT
+    + 6 * GIT_TIMEOUT
+    + 2 * EXPORT_TIMEOUT
+    + UP_TIMEOUT
+    + HEALTH_TIMEOUT
+    + PUBLISH_TIMEOUT
 )
 # The longest one handoff pickup can hold a pass (`take_over`): asking, stopping the
 # collector, the restore. A pass's `PASS_LOCK` allows each it may make this long
@@ -983,6 +997,36 @@ def settling(started: float, clock: float, settle: int) -> bool:
     A `started` in the future is a clock that moved, not a container still settling.
     """
     return 0 <= clock - started < settle * 60
+
+
+def publish_due(
+    chosen: Sequence[Target],
+    stamps: dict,
+    report: Report,
+    clock: float,
+    run: Callable[[Sequence[str], int, Path], tuple[int, str]] = spawn,
+) -> None:
+    """Run the `publish` of each collector assigned here that is due, recording successes
+    into `stamps`. Only the machine assigned to run a collector publishes it: its disk is
+    the one the collector writes, and `stop` on the other machine is what a `move` flips,
+    so this follows the collector with nothing on either machine to change."""
+    for target in chosen:
+        collector = target.collector
+        if target.mode != config.RUN or not collector.publish:
+            continue
+        name, last = collector.project, stamps.get(collector.project)
+        if last is not None and clock - last < collector.publish_minutes * 60:
+            continue
+        code, out = run(collector.publish, PUBLISH_TIMEOUT, target.checkout)
+        said = first_line(out) or f"exit {code}"
+        if code == 0:
+            stamps[name] = clock
+            report.say(f"{name}: published -- {said}")
+        elif last is None or clock - last >= PUBLISH_STALE:
+            report.fail(f"{name}: publish failed -- {said}")
+            report.lines.extend(f"    {line}" for line in out.splitlines()[-20:])
+        else:
+            report.say(f"{name}: publish failed, retrying next pass -- {said}")
 
 
 def keep_stopped(
@@ -2374,6 +2418,10 @@ def run_pass(
         if not chosen:
             here.report.say("no collector is assigned to this machine -- nothing to do")
         act(chosen, here.base, here.docker, here.report, run)
+        if args.mode == "maintain":
+            stamps = load_health(here.base / PUBLISHED)
+            publish_due(chosen, stamps, here.report, _clock())
+            write_file(here.base / PUBLISHED, json.dumps(stamps, indent=2, sort_keys=True) + "\n")
 
 
 def act(
