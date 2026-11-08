@@ -834,7 +834,9 @@ def test_uninstall_is_not_jammed_by_a_read_only_file(planted):
     assert not planted.exists()
 
 
-def test_uninstall_stops_at_a_task_it_could_not_delete(planted):
+def test_uninstall_stops_at_a_task_it_could_not_delete(planted, windows):
+    """`windows`: off it, `uninstall` answers "Windows-only" with 0 before any task, which
+    is what the Linux gate saw (#752 merged with this red)."""
     planted.mkdir()
     assert installer.uninstall(Fake(fail="/Delete", held="x")) == 1
     assert planted.exists()
