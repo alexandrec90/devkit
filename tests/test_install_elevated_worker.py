@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from support import ELEVATED_EXEMPTION, REPO_ROOT, load_script
@@ -925,6 +926,312 @@ def test_it_says_windows_only_elsewhere(monkeypatch, capsys):
     monkeypatch.setattr(installer, "WINDOWS", False)
     assert installer.main(["--yes"]) == 0
     assert "Windows-only" in capsys.readouterr().out
+
+
+def test_the_parser_takes_one_mode_and_yes_beside_it(capsys):
+    parser = installer.build_parser()
+    args = parser.parse_args(["--uninstall", "--yes"])
+    assert (args.uninstall, args.apply, args.check, args.status) == (True, True, False, False)
+    bare = parser.parse_args([])
+    assert not (bare.uninstall or bare.apply or bare.check or bare.status), "bare is a dry run"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--check", "--uninstall"])
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_refusal_asks_for_elevation_first_then_the_static_checkout():
+    unelevated = installer.refusal(False, True)
+    assert "needs an elevated terminal" in unelevated
+    assert installer.elevated_request.install_command(installer.REPO_ROOT) in unelevated
+    assert installer.refusal(False, False) == unelevated, "elevation is the first question"
+    assert "is a temporary checkout" in installer.refusal(True, False)
+    assert installer.refusal(True, True) == ""
+
+
+def test_refused_names_at_most_five_problems_and_says_nothing_ran(capsys):
+    assert installer.refused([f"problem {index}" for index in range(8)]) == 1
+    err = capsys.readouterr().err
+    assert "problem 4" in err
+    assert "problem 5" not in err
+    assert f"Nothing was run from {installer.ROOT}. Check it, delete it, then re-run." in err
+
+
+# --- --check ---------------------------------------------------------------------
+
+
+def test_check_is_current_only_when_the_task_and_the_copy_both_are(monkeypatch, capsys):
+    seen = []
+
+    def state(root, run):
+        seen.append(root)
+        return "current", "installed and current"
+
+    monkeypatch.setattr(installer.elevated_request, "state", state)
+    assert installer.check(Fake(held=schtasks.secured(document(), SID))) == schtasks.CHECK_CURRENT
+    assert seen == [installer.REPO_ROOT]
+    assert "is registered as this checkout would register it" in capsys.readouterr().out
+
+
+def test_check_of_no_task_stops_at_the_task(monkeypatch, capsys):
+    monkeypatch.setattr(installer.elevated_request, "state", lambda *_a: pytest.fail("asked"))
+    assert installer.check(Fake()) == schtasks.CHECK_STALE
+    assert installer.TASK_NAME in capsys.readouterr().err
+
+
+def test_check_of_an_outdated_copy_is_stale_and_says_why(monkeypatch, capsys):
+    monkeypatch.setattr(
+        installer.elevated_request, "state", lambda *_a: ("outdated", "its copy differs")
+    )
+    assert installer.check(Fake(held=schtasks.secured(document(), SID))) == schtasks.CHECK_STALE
+    assert f"{installer.TASK_NAME} is outdated: its copy differs." in capsys.readouterr().err
+
+
+# --- the pieces of the task ------------------------------------------------------
+
+
+def test_the_arguments_are_the_guards_then_the_installed_copy():
+    assert installer.worker_arguments() == (
+        r'-I -S -B "C:\ProgramData\devkit\elevated\elevated_worker.py"'
+    )
+
+
+def test_elevate_adds_the_descriptor_the_principal_and_the_context_once():
+    plain = (
+        "<Task>\n  <RegistrationInfo>\n  </RegistrationInfo>\n  <Settings>\n  </Settings>\n"
+        "  <Actions>\n  </Actions>\n</Task>"
+    )
+    text = installer.elevate(plain)
+    assert text.count(f"<SecurityDescriptor>{installer.SECURITY}</SecurityDescriptor>") == 1
+    assert text.index("<SecurityDescriptor>") < text.index("</RegistrationInfo>")
+    assert text.count(installer.PRINCIPALS) == 1
+    assert text.index(installer.PRINCIPALS) < text.index("  <Settings>\n")
+    assert text.count('<Actions Context="Author">') == 1
+    assert request.task_problems(text) == []
+
+
+def test_elevate_of_a_document_without_its_anchors_changes_nothing_and_reads_back_wrong():
+    """No descriptor is no better than an open one, so the read-back refuses it."""
+    assert installer.elevate("<Task/>") == "<Task/>"
+    assert request.task_problems(installer.elevate("<Task/>"))
+
+
+# --- the interpreter it runs under -----------------------------------------------
+
+
+def test_the_base_python_is_the_install_a_venv_stub_points_at(tmp_path, monkeypatch):
+    (tmp_path / "python.exe").touch()
+    monkeypatch.setattr(installer.sys, "base_prefix", str(tmp_path))
+    assert installer.base_python() == os.path.join(str(tmp_path), "python.exe")
+
+
+def test_with_no_python_exe_at_the_base_it_is_this_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer.sys, "base_prefix", str(tmp_path))
+    assert installer.base_python() == sys.executable
+
+
+@pytest.mark.parametrize(("isolated", "no_site"), [(0, 0), (1, 0), (0, 1)])
+def test_anything_short_of_both_flags_is_run_again_isolated(monkeypatch, isolated, no_site):
+    """`-I` without `-S` has already run `site`; `-S` without `-I` read `PYTHON*`."""
+    flags = SimpleNamespace(isolated=isolated, no_site=no_site)
+    monkeypatch.setattr(installer.sys, "flags", flags)
+    monkeypatch.setattr(installer, "base_python", lambda: r"C:\py\python.exe")
+    assert installer.isolated_argv("x.py", ["--yes"]) == [
+        r"C:\py\python.exe",
+        "-I",
+        "-S",
+        "-B",
+        "x.py",
+        "--yes",
+    ]
+
+
+def test_a_run_with_both_flags_needs_no_second(monkeypatch):
+    monkeypatch.setattr(installer.sys, "flags", SimpleNamespace(isolated=1, no_site=1))
+    assert installer.isolated_argv("x.py", ["--yes"]) == []
+
+
+# --- links, walks and the read-back ----------------------------------------------
+
+
+def test_a_plain_folder_a_file_and_nothing_are_not_links(tmp_path):
+    (tmp_path / "f").touch()
+    assert not installer.is_link(str(tmp_path))
+    assert not installer.is_link(str(tmp_path / "f"))
+    assert not installer.is_link(str(tmp_path / "absent"))
+
+
+@pytest.mark.parametrize(
+    ("mode", "attributes"),
+    [(stat.S_IFDIR, stat.FILE_ATTRIBUTE_REPARSE_POINT), (stat.S_IFLNK, 0)],
+    ids=["junction", "symlink"],
+)
+def test_a_junction_or_a_symlink_is_a_link(monkeypatch, mode, attributes):
+    info = SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+    monkeypatch.setattr(installer.os, "lstat", lambda _path: info)
+    assert installer.is_link("x")
+
+
+def test_walk_yields_everything_below_the_top_and_not_the_top(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "f").touch()
+    (tmp_path / "g").touch()
+    found = sorted(
+        Path(path).relative_to(tmp_path).as_posix() for path in installer.walk(str(tmp_path))
+    )
+    assert found == ["a", "a/b", "a/b/f", "g"]
+
+
+def test_walk_names_a_link_and_does_not_go_through_it(tmp_path, monkeypatch):
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked" / "beyond").touch()
+    monkeypatch.setattr(installer, "is_link", lambda path: Path(path).name == "linked")
+    assert [Path(path).name for path in installer.walk(str(tmp_path))] == ["linked"]
+
+
+def test_walk_of_nothing_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        list(installer.walk(str(tmp_path / "absent")))
+
+
+def test_judged_reads_the_descriptor_back_and_names_the_path(monkeypatch):
+    held = {"a": LOCKED, "b": f"{LOCKED}(A;;FA;;;{SID})", "c": SPOOL_ACL, "d": ""}
+    monkeypatch.setattr(installer.elevated_request, "descriptor", held.__getitem__)
+    monkeypatch.setattr(installer, "is_link", lambda _path: False)
+    assert installer.judged("a") == []
+    assert installer.judged("b") == [f"b: {SID} holds FA"]
+    assert installer.judged("c") == [f"c: {SID} holds DC"], "adding a file is the spool's alone"
+    assert installer.judged("c", installer.elevated_request.SPOOL_RIGHTS) == []
+    assert installer.judged("d") == ["d: its descriptor could not be read: ''"]
+
+
+def test_a_link_is_judged_without_reading_through_it(monkeypatch):
+    monkeypatch.setattr(installer, "is_link", lambda _path: True)
+    monkeypatch.setattr(installer.elevated_request, "descriptor", lambda _p: pytest.fail("read"))
+    assert installer.judged("x") == ["x is a link"]
+
+
+def test_a_spool_as_installed_with_a_request_in_it_has_no_problems(planted):
+    assert installer.install(Fake()) == 0
+    (planted / "requests" / "restart-wsl-service.request").touch()
+    assert installer.spool_problems() == []
+
+
+def test_a_spool_the_user_may_do_more_in_is_a_problem(planted, monkeypatch):
+    assert installer.install(Fake()) == 0
+    bad = {"requests": f"{LOCKED}(A;;FA;;;{SID})"}
+    monkeypatch.setattr(installer.elevated_request, "descriptor", descriptors(planted, bad))
+    assert installer.spool_problems() == [f"{planted / 'requests'}: {SID} holds FA"]
+
+
+def test_a_sentinel_the_user_may_write_is_a_problem(planted, monkeypatch):
+    """The one file in the spool that is not the user's: it keeps the spool from becoming
+    a mount point."""
+    assert installer.install(Fake()) == 0
+    bad = {installer.SENTINEL: f"{LOCKED}(A;;FA;;;{SID})"}
+    monkeypatch.setattr(installer.elevated_request, "descriptor", descriptors(planted, bad))
+    sentinel = planted / "requests" / installer.SENTINEL
+    assert installer.spool_problems() == [f"{sentinel}: {SID} holds FA"]
+
+
+def test_anything_but_a_plain_file_in_the_spool_does_not_belong(planted, monkeypatch):
+    assert installer.install(Fake()) == 0
+    spool = planted / "requests"
+    folder = spool / "planted"
+    folder.mkdir()
+    linked = spool / "linked"
+    linked.touch()
+    monkeypatch.setattr(installer, "is_link", lambda path: Path(path) == linked)
+    assert sorted(installer.spool_problems()) == [
+        f"{linked} does not belong in the spool",
+        f"{folder} does not belong in the spool",
+    ]
+
+
+# --- laying out the files, and registering ----------------------------------------
+
+
+def test_install_files_lays_out_the_tree_then_sets_the_owner_and_the_spool_grant(planted, tmp_path):
+    planted.mkdir()
+    run = Fake()
+    assert installer.install_files(tmp_path / "base", SID, run) == ""
+    home = planted / "elevated"
+    assert (home / "elevated_worker.py").read_bytes() == (
+        REPO_ROOT / "scripts" / "elevated_worker.py"
+    ).read_bytes()
+    assert (home / "tmp").is_dir()
+    assert (home / "python" / "pythonw.exe").is_file()
+    assert (planted / "requests" / installer.SENTINEL).is_file()
+    assert run.calls == [
+        installer.own_argv(str(planted)),
+        installer.spool_argv(str(planted / "requests"), SID),
+    ]
+
+
+def test_install_files_stops_at_the_first_command_that_fails(planted, tmp_path):
+    planted.mkdir()
+    run = Fake(fail="/setowner")
+    assert installer.install_files(tmp_path / "base", SID, run) == "/setowner refused"
+    assert not run.said("/grant")
+
+
+def test_install_files_replaces_an_interpreter_with_a_read_only_file_in_it(planted, tmp_path):
+    planted.mkdir()
+    assert installer.install_files(tmp_path / "base", SID, Fake()) == ""
+    stale = planted / "elevated" / "python" / "stale.dll"
+    stale.touch()
+    stale.chmod(stat.S_IREAD)
+    assert installer.install_files(tmp_path / "base", SID, Fake()) == ""
+    assert not stale.exists()
+    assert (planted / "elevated" / "python" / "pythonw.exe").is_file()
+
+
+def test_register_task_registers_from_the_locked_folder_and_reads_it_back(planted):
+    home = planted / "elevated"
+    home.mkdir(parents=True)
+    run = Fake()
+    assert installer.register_task(run) == ""
+    [(path, existed)] = run.created_from
+    assert path.parent == home
+    assert existed
+    assert not path.exists()
+    assert run.held == document()
+    assert not run.said("/Delete"), "nothing was registered to delete"
+    last_query = max(i for i, argv in enumerate(run.calls) if "/Query" in argv)
+    assert last_query > run.order("/Create")[0]
+
+
+def test_register_task_deletes_an_existing_task_first(planted):
+    (planted / "elevated").mkdir(parents=True)
+    run = Fake(held=document().replace(installer.SECURITY, OPENED))
+    assert installer.register_task(run) == ""
+    deleted, created = run.order("/Delete", "/Create")
+    assert deleted < created
+
+
+def test_register_task_will_not_create_over_a_task_it_could_not_delete(planted):
+    (planted / "elevated").mkdir(parents=True)
+    run = Fake(held=document(), fail="/Delete")
+    assert installer.register_task(run) == (
+        f"the existing {installer.TASK_NAME} could not be deleted: /Delete refused"
+    )
+    assert not registered(run)
+
+
+def test_register_task_reports_a_failed_create_and_leaves_no_document(planted):
+    home = planted / "elevated"
+    home.mkdir(parents=True)
+    run = Fake(fail="/Create")
+    assert installer.register_task(run) == "/Create refused"
+    assert list(home.iterdir()) == []
+
+
+def test_register_task_takes_back_a_task_that_reads_back_open(planted):
+    (planted / "elevated").mkdir(parents=True)
+    run = Fake(reads_back=document().replace(installer.SECURITY, OPENED))
+    assert installer.register_task(run) == (
+        f"{installer.TASK_NAME} read back wrong ({SID} holds FA), so it was deleted again."
+    )
+    assert run.held is None
 
 
 def test_an_elevated_run_writes_no_bytecode_into_the_checkout():

@@ -88,3 +88,53 @@ def test_history_reads_skip_junk_and_a_missing_file_is_empty(tmp_path):
     path.write_text(json.dumps(line(1, HELD)) + "\nnot json\n[1]\n", encoding="utf-8")
     assert len(fix_stall.read_history(path)) == 1
     assert fix_stall.streaks([{"when": "x"}], "waiting") == {}, "an older line with no names"
+
+
+def passes(count: int, held: int, hours: float = 30) -> list[dict]:
+    """`count` passes spread over `hours`, the newest `held` of them holding for memory."""
+    rows = []
+    for index in range(count):
+        row = line(hours * (count - 1 - index) / (count - 1))
+        if index >= count - held:
+            row["capped"] = [f"devkit #{index} -- {fix_stall.HELD_FOR_MEMORY}: 1900 MB free"]
+        rows.append(row)
+    return rows
+
+
+def test_a_day_of_memory_holds_is_one_finding_about_the_machine():
+    """2026-11-08: #750 was held for memory ~60 passes, but each send reset its own
+    streak, so nothing was filed while the machine starved every session."""
+    [found] = fix_stall.memory_starved(passes(60, 55), NOW)
+    assert (found.kind, found.project) == ("memory-starved", "devkit")
+    assert "MEMORY_FLOOR_MB" in found.detail and "rather than lowering the floor" in found.detail
+    assert found in fix_stall.stalled(passes(60, 55), NOW)
+
+
+def test_its_detail_is_the_same_on_every_pass_so_it_stays_one_group():
+    first = fix_stall.memory_starved(passes(60, 55), NOW)
+    later = fix_stall.memory_starved(passes(61, 61), NOW + _dt.timedelta(hours=5))
+    assert [f.detail for f in first] == [f.detail for f in later]
+    assert not any(ch.isdigit() for ch in first[0].detail)
+
+
+def test_occasional_memory_holds_are_not_starvation():
+    assert fix_stall.memory_starved(passes(60, 20), NOW) == []
+
+
+def test_history_younger_than_a_day_says_nothing_yet():
+    assert fix_stall.memory_starved(passes(20, 20, hours=10), NOW) == []
+    assert fix_stall.memory_starved([], NOW) == []
+
+
+def test_an_unreadable_pass_or_capped_field_is_not_counted():
+    rows = passes(60, 55)
+    rows[-1]["capped"] = "not a list"
+    rows.insert(-1, {"when": "garbage", "capped": [fix_stall.HELD_FOR_MEMORY]})
+    assert fix_stall.memory_starved(rows, NOW) != []
+    assert not fix_stall._within("garbage", NOW, fix_stall.STALL_AFTER)
+
+
+def test_the_hold_text_is_the_one_fix_send_writes():
+    import fix_send
+
+    assert fix_stall.HELD_FOR_MEMORY == fix_send.HELD_FOR_MEMORY

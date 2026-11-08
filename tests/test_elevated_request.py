@@ -227,6 +227,22 @@ def test_an_unreadable_descriptor_is_a_problem():
     assert request.acl_problems("") != []
 
 
+def test_the_aces_alone_are_judged_and_only_grants_by_non_admins_count():
+    """`ace_problems` reads no owner: that is `acl_problems`'s half, and a task document's
+    descriptor (`task_problems`) carries none."""
+    sddl = f"O:{USER}D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;AU)(D;;FA;;;WD)(A;;GW;;;{USER})"
+    assert request.ace_problems(sddl) == [f"{USER} holds GW"]
+    assert request.ace_problems(f"O:{USER}D:(A;;FA;;;BA)") == [], "an owner is not an ACE"
+    assert request.ace_problems("") == []
+
+
+def test_what_counts_as_an_admin_and_as_read_is_the_callers_to_widen():
+    held = f"D:(A;;DC;;;{USER})(A;;FA;;;{USER})"
+    assert request.ace_problems(held) == [f"{USER} holds DC", f"{USER} holds FA"]
+    assert request.ace_problems(held, rights=request.SPOOL_RIGHTS) == [f"{USER} holds FA"]
+    assert request.ace_problems(held, admins=frozenset({USER})) == []
+
+
 @windows_only
 def test_a_real_folder_a_user_made_reads_as_not_admin_only(tmp_path):
     """The real descriptor through the real API, for a folder this user owns."""
@@ -358,6 +374,24 @@ def test_a_scheduler_that_did_not_answer_is_unknown(on_disk):
 
 def test_a_descriptor_that_could_not_be_read_is_unknown(on_disk):
     assert state_of(*on_disk, held="")[0] == request.UNKNOWN
+
+
+def test_a_copy_differs_by_its_bytes_alone(tmp_path):
+    ours, theirs = tmp_path / "ours.py", tmp_path / "theirs.py"
+    ours.write_bytes(b"worker v2\n")
+    theirs.write_bytes(b"worker v2\n")
+    assert request.copy_differs(ours, theirs) is False
+    theirs.write_bytes(b"worker v2\r\n")
+    assert request.copy_differs(ours, theirs) is True, "a line ending is a different file"
+
+
+def test_a_copy_that_cannot_be_read_raises_and_state_calls_it_unknown(on_disk):
+    """Not "outdated": a copy nobody could read says nothing about its age."""
+    checkout, copy = on_disk
+    with pytest.raises(OSError):
+        request.copy_differs(checkout / "scripts" / "absent.py", copy)
+    (checkout / "scripts" / request.WORKER_NAME).unlink()
+    assert state_of(checkout, copy) == (request.UNKNOWN, "a copy could not be read")
 
 
 def test_a_failed_spawn_cannot_read_as_not_registered(monkeypatch):

@@ -39,6 +39,14 @@ TRACKED = (
     "held until the devkit session",
     fix_budget.DAILY_CAPPED,
 )
+# `fix_send.HELD_FOR_MEMORY`, spelled here because `fix_send` is the heavy end of the
+# loop; `tests/test_fix_stall.py` holds the two equal.
+HELD_FOR_MEMORY = "held for memory"
+# The share of a day's passes that held a session for memory at which the machine, not
+# any one decision, is what is stuck. A per-item streak never sees it: the hold moves
+# from item to item and a rare send resets each, so #750 sat held ~60 passes over a day
+# and a half and nothing was filed (2026-11-08).
+STARVED_SHARE = 0.75
 
 
 def read_history(path: Path) -> list[dict]:
@@ -93,7 +101,45 @@ def stalled(
             project = name.split(" ", 1)[0]
             detail = f"{field} since {since[:16]}: {name} -- {why}"
             found.append(fix_findings.Finding("stalled", project, detail))
-    return found
+    return found + memory_starved(history, now, after)
+
+
+def memory_starved(
+    history: list[dict], now: _dt.datetime, after: _dt.timedelta = STALL_AFTER
+) -> list[fix_findings.Finding]:
+    """One finding when at least `STARVED_SHARE` of the passes over the last `after`
+    held a session for memory, and the history spans that long.
+
+    The detail carries no count and no date, so a day that stays starved is the one open
+    group rather than a new one per pass."""
+    window = [row for row in history if _within(row.get("when"), now, after)]
+    if len(window) == len(history) or not window:
+        return []  # history shorter than the window: a day of it has not been seen yet
+    held = sum(1 for row in window if _held_for_memory(row))
+    if held < STARVED_SHARE * len(window):
+        return []
+    detail = (
+        "most fix passes over the last day held a session for memory: the machine stays "
+        "under what one more session needs above fix_send.MEMORY_FLOOR_MB. Find what holds "
+        "it (vmmem against .wslconfig, finished sessions still alive, docker stats) rather "
+        "than lowering the floor"
+    )
+    return [fix_findings.Finding("memory-starved", "devkit", detail)]
+
+
+def _held_for_memory(row: dict) -> bool:
+    capped = row.get("capped")
+    entries = capped if isinstance(capped, list) else []
+    return any(HELD_FOR_MEMORY in str(entry) for entry in entries)
+
+
+def _within(when: object, now: _dt.datetime, after: _dt.timedelta) -> bool:
+    """Whether a pass stamped `when` ran inside the last `after`; never an unreadable one."""
+    try:
+        _dt.datetime.fromisoformat(str(when))
+    except ValueError:
+        return False
+    return not _older(str(when), now, after)
 
 
 def tracked(why: object) -> bool:

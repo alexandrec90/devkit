@@ -9,6 +9,7 @@ machine that could be running the real thing.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import os
 import re
@@ -871,6 +872,242 @@ def test_a_result_the_pass_can_read_is_what_is_written(rig):
     read = request.results(str(rig.home / worker.RESULTS_NAME))
     assert read[RESTART] == (worker.RECOVERED, "answers again")
     assert read[worker.WORKER][0] == worker.HEALTHY
+
+
+# --- one request, served -----------------------------------------------------------
+
+
+def entry_for(path: Path):
+    return worker.Entry(path.name, str(path), regular=True, directory=False)
+
+
+def test_serve_leaves_a_healthy_service_alone_and_spends_no_window(tmp_path):
+    rig = Rig(tmp_path, stuck=False)
+    path = rig.ask()
+    limits: dict[str, float] = {}
+    report = worker.serve(entry_for(path), RESTART, limits, rig.layout, rig.machine)
+    assert report.results == {RESTART: (worker.HEALTHY, "left alone")}
+    assert report.lines == [f"{RESTART}: healthy; left alone"]
+    assert not report.failed
+    assert limits == {}
+    assert not path.exists(), "answered, not held"
+    assert worker.WSL_KILL not in rig.ran
+
+
+def test_serve_saves_the_window_then_recovers(rig):
+    path = rig.ask()
+    limits: dict[str, float] = {}
+    report = worker.serve(entry_for(path), RESTART, limits, rig.layout, rig.machine)
+    assert limits == {RESTART: NOW}
+    assert json.loads(Path(rig.layout.limits).read_text(encoding="utf-8")) == {RESTART: NOW}
+    assert rig.ran == RECOVERY
+    assert report.results == {RESTART: (worker.RECOVERED, "answers again")}
+    assert report.lines[0] == f"{RESTART}: WSLService is stuck in STOP_PENDING"
+    assert all(line.startswith(f"{RESTART}: ") for line in report.lines)
+    assert not report.failed
+
+
+def test_serve_inside_the_window_drops_the_request_and_moves_nothing(rig):
+    path = rig.ask()
+    limits = {RESTART: NOW - 60}
+    report = worker.serve(entry_for(path), RESTART, limits, rig.layout, rig.machine)
+    assert report.results[RESTART][0] == worker.REFUSED
+    assert limits == {RESTART: NOW - 60}, "a refusal does not restart the window"
+    assert not Path(rig.layout.limits).exists()
+    assert not path.exists()
+    assert worker.WSL_KILL not in rig.ran
+    assert not report.failed, "a dropped request is not the job failing"
+
+
+def test_a_verb_is_its_check_its_recovery_and_its_own_window(rig, monkeypatch):
+    """`serve` takes all three off the `Verb`, nothing off the one verb there is today."""
+    seen = []
+
+    def recover(machine):
+        seen.append(machine)
+        return False, ["tried"]
+
+    verb = worker.Verb(lambda _machine: "broken", recover, 60)
+    monkeypatch.setitem(worker.VERBS, RESTART, verb)
+    path = rig.ask()
+    report = worker.serve(entry_for(path), RESTART, {RESTART: NOW - 61}, rig.layout, rig.machine)
+    assert len(seen) == 1, "61 seconds is past a 60-second window"
+    assert report.failed
+    assert report.results[RESTART] == (worker.FAILED, "broken, and a restart did not bring it back")
+    assert report.lines == [f"{RESTART}: broken", f"{RESTART}: tried"]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        verb.every = 0
+
+
+def test_the_one_verb_is_the_wsl_check_and_recovery():
+    held = worker.VERBS[RESTART]
+    assert isinstance(held, worker.Verb)
+    assert (held.unhealthy, held.recover) == (worker.wsl_unhealthy, worker.wsl_recover)
+
+
+# --- the report --------------------------------------------------------------------
+
+
+def test_a_report_keeps_a_failure_and_the_latest_result_per_subject():
+    report = worker.Report()
+    assert (report.lines, report.failed, report.results) == ([], False, {})
+    report.say("one", failed=True)
+    report.say("two")
+    assert report.lines == ["one", "two"]
+    assert report.failed, "a later good line does not clear a failure"
+    report.result(RESTART, worker.FAILED, "x")
+    report.result(RESTART, worker.RECOVERED, "y")
+    assert report.results == {RESTART: (worker.RECOVERED, "y")}
+
+
+def test_a_report_absorbs_another_whole():
+    outer = worker.Report()
+    outer.say("first")
+    outer.result(worker.WORKER, worker.HEALTHY, "")
+    inner = worker.Report()
+    inner.say("second", failed=True)
+    inner.result(RESTART, worker.FAILED, "z")
+    outer.absorb(inner)
+    assert outer.lines == ["first", "second"]
+    assert outer.failed
+    assert outer.results == {
+        worker.WORKER: (worker.HEALTHY, ""),
+        RESTART: (worker.FAILED, "z"),
+    }
+
+
+# --- the service's state -------------------------------------------------------------
+
+
+def test_wsl_state_is_one_bounded_query_read_for_its_state():
+    asked = []
+
+    def query(argv, timeout):
+        asked.append((tuple(argv), timeout))
+        return listing("STOP_PENDING")
+
+    machine = worker.Machine(lambda *_a: pytest.fail("ran"), query, lambda: NOW, lambda _s: None)
+    assert worker.wsl_state(machine) == "STOP_PENDING"
+    assert asked == [(worker.WSL_QUERY, worker.QUERY_TIMEOUT)]
+
+
+@pytest.mark.parametrize("answer", ["", "[SC] OpenService FAILED 1060:\r\n\r\nno such service"])
+def test_wsl_state_of_no_answer_is_empty(answer):
+    machine = worker.Machine(lambda *_a: 0, lambda *_a: answer, lambda: NOW, lambda _s: None)
+    assert worker.wsl_state(machine) == ""
+
+
+# --- paths -------------------------------------------------------------------------
+
+
+def test_verbatim_turns_win32_name_rewriting_off_once(monkeypatch):
+    monkeypatch.setattr(worker.os, "name", "nt")
+    assert worker.verbatim("C:\\x\\a.request.") == "\\\\?\\C:\\x\\a.request."
+    assert worker.verbatim("\\\\?\\C:\\x") == "\\\\?\\C:\\x", "never prefixed twice"
+
+
+def test_verbatim_changes_nothing_off_windows(monkeypatch):
+    monkeypatch.setattr(worker.os, "name", "posix")
+    assert worker.verbatim("/srv/spool") == "/srv/spool"
+
+
+# --- what is kept across runs, written and read ------------------------------------
+
+
+def test_write_json_replaces_the_file_whole_and_leaves_no_temporary(tmp_path):
+    path = tmp_path / "x.json"
+    path.write_text("old", encoding="utf-8")
+    worker.write_json(str(path), {"a": 1})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_write_json_that_cannot_serialise_leaves_the_old_file(tmp_path):
+    path = tmp_path / "x.json"
+    path.write_text('{"a": 1}', encoding="utf-8")
+    with pytest.raises(TypeError):
+        worker.write_json(str(path), {"a": object()})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_limits_written_are_the_limits_read(tmp_path):
+    path = str(tmp_path / worker.LIMITS_NAME)
+    worker.write_limits(path, {RESTART: NOW})
+    assert worker.read_limits(path, NOW + 5) == {RESTART: NOW}
+
+
+def test_no_limits_file_is_no_limits_and_writes_none(tmp_path):
+    path = tmp_path / worker.LIMITS_NAME
+    assert worker.read_limits(str(path), NOW) == {}
+    assert not path.exists()
+
+
+def test_a_whole_number_limit_reads_as_a_float(tmp_path):
+    path = tmp_path / worker.LIMITS_NAME
+    path.write_text(json.dumps({RESTART: 5}), encoding="utf-8")
+    held = worker.read_limits(str(path), NOW)
+    assert held == {RESTART: 5.0}
+    assert isinstance(held[RESTART], float)
+
+
+@pytest.mark.parametrize("broken", ["not json", "[1]", '{"restart-wsl-service": "soon"}'])
+def test_a_broken_limits_file_reads_as_every_verb_just_run_and_is_rewritten(tmp_path, broken):
+    path = tmp_path / worker.LIMITS_NAME
+    path.write_text(broken, encoding="utf-8")
+    assert worker.read_limits(str(path), NOW) == {RESTART: NOW}
+    assert json.loads(path.read_text(encoding="utf-8")) == {RESTART: NOW}
+
+
+def test_a_broken_limits_file_that_will_not_rewrite_raises(tmp_path, monkeypatch):
+    def refused(*_a, **_k):
+        raise PermissionError("no")
+
+    path = tmp_path / worker.LIMITS_NAME
+    path.write_text("not json", encoding="utf-8")
+    monkeypatch.setattr(worker, "write_limits", refused)
+    with pytest.raises(PermissionError):
+        worker.read_limits(str(path), NOW)
+
+
+def test_results_are_merged_by_subject_and_stamped(tmp_path):
+    path = tmp_path / worker.RESULTS_NAME
+    worker.write_results(str(path), {RESTART: (worker.FAILED, "x")}, NOW)
+    worker.write_results(str(path), {worker.WORKER: (worker.HEALTHY, "")}, NOW + 1)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        RESTART: {"result": worker.FAILED, "detail": "x", "at": NOW},
+        worker.WORKER: {"result": worker.HEALTHY, "detail": "", "at": NOW + 1},
+    }
+
+
+def test_an_unchanged_result_is_not_written_again(tmp_path, monkeypatch):
+    path = tmp_path / worker.RESULTS_NAME
+    worker.write_results(str(path), {RESTART: (worker.FAILED, "x")}, NOW)
+    monkeypatch.setattr(worker, "write_json", lambda *_a: pytest.fail("rewrote"))
+    worker.write_results(str(path), {RESTART: (worker.FAILED, "x")}, NOW + 300)
+    worker.write_results(str(path), {}, NOW + 600)
+
+
+def test_a_changed_detail_is_a_change_and_restamps_only_that_subject(tmp_path):
+    path = tmp_path / worker.RESULTS_NAME
+    worker.write_results(
+        str(path), {RESTART: (worker.FAILED, "x"), worker.WORKER: (worker.HEALTHY, "")}, NOW
+    )
+    worker.write_results(
+        str(path), {RESTART: (worker.FAILED, "y"), worker.WORKER: (worker.HEALTHY, "")}, NOW + 1
+    )
+    held = json.loads(path.read_text(encoding="utf-8"))
+    assert held[RESTART] == {"result": worker.FAILED, "detail": "y", "at": NOW + 1}
+    assert held[worker.WORKER]["at"] == NOW
+
+
+@pytest.mark.parametrize("broken", ["not json", "[1]", '{"restart-wsl-service": "x"}'])
+def test_a_results_file_that_will_not_read_is_written_over(tmp_path, broken):
+    path = tmp_path / worker.RESULTS_NAME
+    path.write_text(broken, encoding="utf-8")
+    worker.write_results(str(path), {RESTART: (worker.FAILED, "x")}, NOW)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        RESTART: {"result": worker.FAILED, "detail": "x", "at": NOW}
+    }
 
 
 # --- the run -----------------------------------------------------------------------

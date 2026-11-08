@@ -239,3 +239,72 @@ def test_a_task_the_user_can_reach_is_filed_and_is_no_persons_step(tmp_path):
     assert triage.person_step(row) == ""
     run_pass(ctx, CURRENT)
     assert open_rows(ctx) == []
+
+
+# --- the pieces: the sentences, what is owed, what retires --------------------------
+
+CHECKOUT = Path("C:/devkit")
+
+
+def test_the_step_names_the_machine_and_the_exact_command():
+    said = fix_elevated.step("pc-one", CHECKOUT)
+    assert said.startswith("on pc-one, from an elevated terminal, run `")
+    assert f"`{elevated_request.install_command(CHECKOUT)}`" in said
+    assert said.endswith("one administrator action per PC, which no job can take for you")
+    assert fix_elevated.step("pc-two", CHECKOUT) != said
+
+
+def test_the_waiting_detail_is_stable_and_carries_the_step_after_the_marker():
+    """Stable across passes, or every pass would file a fresh row for one need."""
+    detail = fix_elevated.waiting_detail("pc-one", CHECKOUT, VERB)
+    assert detail == fix_elevated.waiting_detail("pc-one", CHECKOUT, VERB)
+    head, step = detail.split(f" -- {triage.PERSON_STEP} ")
+    assert head == f"{VERB} was requested on pc-one, which has no elevated worker"
+    assert step == fix_elevated.step("pc-one", CHECKOUT)
+    assert fix_elevated.waiting_detail("pc-two", CHECKOUT, VERB) != detail
+
+
+def test_nothing_true_is_nothing_owed():
+    assert fix_elevated.owed("pc-one", CHECKOUT, CURRENT, [], {}) == []
+    good = {VERB: ("healthy", "left alone"), "worker": ("healthy", "")}
+    assert fix_elevated.owed("pc-one", CHECKOUT, OUTDATED, [], good) == []
+    assert fix_elevated.owed("pc-one", CHECKOUT, MISSING, [], {}) == [], "no request, no step"
+
+
+def test_everything_true_is_owed_waiting_then_exposure_then_runs_by_subject():
+    outcomes = {
+        "worker": (elevated_request.REFUSED, "its spool is a reparse point"),
+        VERB: (elevated_request.FAILED, "stuck"),
+        "other": ("recovered", "answers again"),
+    }
+    assert fix_elevated.owed("pc-one", CHECKOUT, EXPOSED, [VERB], outcomes) == [
+        fix_elevated.waiting_detail("pc-one", CHECKOUT, VERB),
+        f"the elevated worker on pc-one is exposed: {EXPOSED[1]}",
+        f"{VERB} on pc-one failed: stuck",
+        "worker on pc-one refused: its spool is a reparse point",
+    ]
+
+
+def test_retire_resolves_this_machines_rows_except_those_still_true(tmp_path):
+    ctx = _ctx(tmp_path)
+    run_pass(ctx, EXPOSED, FAILED)
+    rows = open_rows(ctx)
+    assert len(rows) == 2
+    [exposed] = [row for row in rows if "exposed" in row.fields["detail"]]
+    [failed] = [row for row in rows if row is not exposed]
+    assert fix_elevated.retire(ctx, "pc-one", {exposed.fields["detail"]}) == [
+        f"retired [{failed.id}] -- no longer true of this PC, as of this pass"
+    ]
+    assert [row.id for row in open_rows(ctx)] == [exposed.id]
+
+
+def test_retire_leaves_another_machines_rows_and_a_rehearsal_resolves_nothing(tmp_path):
+    ctx = _ctx(tmp_path)
+    run_pass(ctx, EXPOSED)
+    [row] = open_rows(ctx)
+    assert fix_elevated.retire(ctx, "pc-two", set()) == []
+    rehearsal = _ctx(tmp_path, fix_cycle.PLAN)
+    assert fix_elevated.retire(rehearsal, "pc-one", set()) == [
+        f"would retire [{row.id}] -- no longer true of this PC, as of this pass"
+    ]
+    assert [item.id for item in open_rows(ctx)] == [row.id]
