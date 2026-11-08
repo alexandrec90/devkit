@@ -314,6 +314,15 @@ def test_an_unusable_descriptor_makes_nothing(tmp_path):
     assert not (tmp_path / "x").exists()
 
 
+def test_off_windows_nothing_is_made_and_nothing_reads_as_success(tmp_path, monkeypatch):
+    """The platform guard is also what lets Linux mypy see `WinDLL` (#752 merged red
+    without it)."""
+    monkeypatch.setattr(installer.sys, "platform", "linux")
+    monkeypatch.delattr(installer.ctypes, "WinDLL", raising=False)
+    assert installer.make_protected(str(tmp_path / "x"), installer.ROOT_DESCRIPTOR) != 0
+    assert not (tmp_path / "x").exists()
+
+
 def test_a_fresh_install_makes_root_with_the_protected_descriptor(planted, monkeypatch):
     made = []
     real = installer.make_protected

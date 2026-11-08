@@ -239,6 +239,14 @@ def test_a_path_nothing_can_read_is_no_descriptor():
     assert request.descriptor(r"C:\no\such\folder\anywhere") == ""
 
 
+def test_off_windows_there_is_no_descriptor_and_no_win32_call(tmp_path, monkeypatch):
+    """The platform guard is also what lets Linux mypy see `windll` (#752 merged red
+    without it)."""
+    monkeypatch.setattr(request.sys, "platform", "linux")
+    monkeypatch.delattr(request.ctypes, "windll", raising=False)
+    assert request.descriptor(str(tmp_path)) == ""
+
+
 # --- the task's own descriptor -------------------------------------------------------
 
 READ_ONLY = "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;AU)"

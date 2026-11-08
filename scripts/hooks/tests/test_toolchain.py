@@ -13,7 +13,7 @@ import os
 import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
 import pytest
 from conftest import REPO_ROOT, load_module
@@ -206,12 +206,19 @@ def test_a_path_dependency_missing_from_a_worktree_is_named_with_where_the_check
     assert tc.missing_path_sources(main) == ()
 
 
+# A uv trampoline exists only on Windows, so `EMBEDDED_INTERPRETER` reads only a
+# drive-letter path. A deleted interpreter is spelled as one here rather than under
+# `tmp_path`, which on the Linux gate is `/tmp/...` and so never read as dead (#752 went
+# red on exactly that).
+GONE = PureWindowsPath(r"C:\devkit-test-gone\worktrees\wobbly\.venv\Scripts\python.exe")
+
+
 # The bytes of a uv trampoline that matter: its script's `#!` line and the path it starts.
-def _launcher(interpreter: Path) -> bytes:
+def _launcher(interpreter: PurePath) -> bytes:
     return b"MZ\x00\x00PK\x03\x04__main__.py#!" + str(interpreter).encode() + b"\n# -*- coding"
 
 
-def _scripted(tmp_path: Path, launchers: dict[str, Path | bytes]) -> tuple[Path, Path]:
+def _scripted(tmp_path: Path, launchers: dict[str, PurePath | bytes]) -> tuple[Path, Path]:
     """A checkout with `launchers` in `.venv/Scripts`, and its live interpreter."""
     root = _checkout(tmp_path, {"uv.lock": "", ".venv/pyvenv.cfg": ""})
     scripts = root / ".venv" / "Scripts"
@@ -229,8 +236,7 @@ def test_a_launcher_naming_a_deleted_tree_is_dead_and_one_naming_a_live_venv_is_
     """513c55e5: a `uv run` in a tree linking `.venv` wrote the tree's path into the
     checkout's launchers, and each died with `uv trampoline failed to canonicalize script
     path` once that tree was deleted, while `python -m` went on working, so no gate saw it."""
-    gone = tmp_path / "worktrees" / "wobbly" / ".venv" / "Scripts" / "python.exe"
-    root, python = _scripted(tmp_path, {"mypy": gone, "ruff": b"MZ a native binary, no path"})
+    root, python = _scripted(tmp_path, {"mypy": GONE, "ruff": b"MZ a native binary, no path"})
     (root / ".venv/Scripts/pytest.exe").write_bytes(_launcher(python))
     assert [path.stem for path in tc.dead_launchers(root)] == ["mypy"]
 
@@ -241,15 +247,14 @@ def test_no_venv_or_a_venv_of_shell_scripts_has_no_dead_launcher(tmp_path):
 
 
 def test_a_binary_too_large_to_be_a_launcher_is_not_read(tmp_path, monkeypatch):
-    gone = tmp_path / "gone" / "python.exe"
-    root, _ = _scripted(tmp_path, {"ruff": gone})
+    root, _ = _scripted(tmp_path, {"ruff": GONE})
     monkeypatch.setattr(tc, "LAUNCHER_MAX_BYTES", 8)
     assert tc.dead_launchers(root) == ()
 
 
 def test_a_dead_launcher_is_a_gap_naming_the_reinstall_that_rewrites_it(tmp_path):
     """`uv sync` alone leaves an installed package's launcher as it found it."""
-    root, _ = _scripted(tmp_path, {"mypy": tmp_path / "gone" / "python.exe"})
+    root, _ = _scripted(tmp_path, {"mypy": GONE})
     (gap,) = tc.missing_toolchain(root)
     assert "1 console script" in gap.what and "`mypy`" in gap.what and "python -m" in gap.what
     assert gap.fix == "uv sync --all-extras --all-groups --reinstall"
@@ -266,7 +271,7 @@ def test_a_linked_venv_is_repaired_from_the_checkout_it_belongs_to(tmp_path):
 
 def test_a_venv_uv_did_not_lock_is_rebuilt_rather_than_reinstalled(tmp_path):
     root = _checkout(tmp_path, {".venv/Scripts/x.txt": ""})
-    (root / ".venv/Scripts/mypy.exe").write_bytes(_launcher(tmp_path / "gone" / "python.exe"))
+    (root / ".venv/Scripts/mypy.exe").write_bytes(_launcher(GONE))
     assert tc.launcher_gap(root).fix == "delete .venv and provision it again"
 
 

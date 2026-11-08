@@ -924,6 +924,14 @@ def test_a_reparse_flag_is_read_off_the_attributes():
     assert worker.is_reparse(Info())
 
 
+def test_clearing_read_only_is_nothing_off_windows(tmp_path, monkeypatch):
+    """The platform guard is also what lets Linux mypy see `windll` (#752 merged red
+    without it)."""
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.delattr(worker.ctypes, "windll", raising=False)
+    assert worker.clear_readonly(str(tmp_path)) is None
+
+
 def test_it_says_windows_only_and_exits_clean_elsewhere(monkeypatch, capsys):
     monkeypatch.setattr(worker.os, "name", "posix")
     assert worker.main() == 0

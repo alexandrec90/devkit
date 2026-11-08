@@ -270,6 +270,8 @@ def make_protected(path: str, sddl: str) -> int:
 
     There is no moment at which the folder exists with any other access, which is the
     whole of the point, and an existing folder is an error rather than something reused."""
+    if sys.platform != "win32":  # also what tells mypy `WinDLL` exists below
+        return 1
 
     class SecurityAttributes(ctypes.Structure):
         _fields_ = [
