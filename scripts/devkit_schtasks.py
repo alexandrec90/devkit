@@ -48,7 +48,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from xml.sax.saxutils import escape, unescape
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
@@ -486,6 +486,24 @@ def _same_path(left: str, right: str) -> bool:
     return left.strip().strip('"').lower() == right.strip().strip('"').lower()
 
 
+def _both_live_windowless(registered: str, expected: str) -> bool:
+    """Both name a `pythonw.exe`, and the registered one is still there to run.
+
+    The expected interpreter is `windowless(sys.executable)`, so it is whichever Python
+    ran the installer: `--check` from a checkout's `.venv` (a 3.12 base) called a task
+    registered on the machine's 3.14 stale (3559b8a1), and only `installers.py` gave the
+    scheduler's answer. A registered interpreter that still exists runs the job as well
+    as any other; one deleted -- a merged box's, an uninstalled Python -- a virtualenv's
+    stub, or a console `python.exe`, which flashes a window, is still drift.
+    """
+    paths = [p.strip().strip('"') for p in (registered, expected)]
+    # A task's `<Command>` is a Windows path whatever OS reads it: a POSIX `Path` takes
+    # all of `C:\py\pythonw.exe` as its name, so the gate's Linux runner saw no match.
+    if not all(PureWindowsPath(p).name.lower() == "pythonw.exe" for p in paths):
+        return False
+    return Path(paths[0]).is_file() and venv_home(paths[0]) is None
+
+
 def drift(registered: Registration | None, expected: Registration) -> list[str]:
     """Why the registered task is not the one the installer would register now; [] when
     it is.
@@ -500,7 +518,9 @@ def drift(registered: Registration | None, expected: Registration) -> list[str]:
     if registered is None:
         return ["nothing is scheduled"]
     reasons: list[str] = []
-    if not _same_path(registered.command, expected.command):
+    if not _same_path(registered.command, expected.command) and not _both_live_windowless(
+        registered.command, expected.command
+    ):
         reasons.append(f"runs `{registered.command}`, not `{expected.command}`")
     if " ".join(registered.arguments.split()) != " ".join(expected.arguments.split()):
         reasons.append(f"runs with `{registered.arguments}`, not `{expected.arguments}`")
