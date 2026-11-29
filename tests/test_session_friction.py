@@ -887,6 +887,23 @@ def test_an_error_quoted_inside_a_string_on_its_line_is_not_friction():
     assert what == "ModuleNotFoundError: No module named 'y'"
 
 
+def test_cmd_s_spelling_of_a_missing_host_probe_is_not_a_toolchain_gap():
+    """fc17e901: a session surveying the laptop over ssh met a Windows 11 without `wmic`,
+    in cmd.exe's words, which the host-probe exemption did not read for the name."""
+    command = (
+        'ssh -o BatchMode=yes laptop "schtasks /Query /TN x /FO LIST | findstr Status & '
+        'wmic process get ProcessId,CommandLine /format:list"'
+    )
+    said = (
+        "Exit code 255\nStatus:        Disabled\r\n"
+        "'wmic' is not recognized as an internal or external command,\r\n"
+        "operable program or batch file."
+    )
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    gap = "'uv' is not recognized as an internal or external command,"
+    assert classes([call("uv sync", "1"), result(gap, "1")]) == ["environment"]
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,
