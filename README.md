@@ -1435,11 +1435,6 @@ lowercased. A project `hosts` leaves unassigned is served nowhere, and each mach
 `logs/rc-servers.log` says which host it is waiting on. There is no failover: while the
 named machine is off, its projects have no server.
 
-**Turning it off** is removing the setting: the next fire on each machine stops every
-server its state file holds and runs no CLI update, since nothing is cycled. Stand the job
-down too (`harness-switch.py --off --job devkit-rc-servers` on each PC), so the installer
-keeps it registered disabled. The setting is unset today.
-
 `permissionMode` reaches the server as `--permission-mode`, and **it does not raise the
 mode of a session the phone spawns.** A spawned session is handed the server's mode as the
 CLI's `--inherit-permission-mode`, "used only when nothing else configures one" — and the
