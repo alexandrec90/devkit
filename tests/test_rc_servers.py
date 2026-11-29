@@ -395,6 +395,35 @@ def test_a_machine_hosts_assigns_nothing_still_gets_a_plan_to_retire_with(tmp_pa
     assert plan is not None and plan.names == []
 
 
+def test_a_removed_setting_still_gets_a_plan_while_servers_are_held(tmp_path):
+    """Removing `devkit.remoteControl` outright returned `None` before `retire`, and the
+    serving PC kept all fifteen of its servers up with nothing left to stop them."""
+    (tmp_path / rc.STATE).parent.mkdir(parents=True, exist_ok=True)
+    rc_machine.State(servers={"devkit": 42}).save(tmp_path / rc.STATE)
+    report = rc.Pass()
+    plan = rc.build_plan(opted(tmp_path), tmp_path, report)
+    assert plan is not None and plan.names == []
+    assert plan.state.servers == {"devkit": 42}
+    assert report.failures == 0 and "nothing to serve" in report.lines[0]
+
+
+def test_a_removed_setting_retires_its_servers_and_owes_no_update(monkeypatch, tmp_path):
+    stopped = []
+    monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: True)
+    monkeypatch.setattr(rc_machine, "stop_server", lambda pid: stopped.append(pid) or "")
+
+    def no_update(**_kwargs):
+        raise AssertionError("nothing is served, so no cycle and no CLI update is owed")
+
+    monkeypatch.setattr(rc.agent_clis, "run_pass", no_update)
+    plan = plan_for(tmp_path, names=(), servers={"devkit": 7}, config=rc_config.Config(()))
+    report = rc.Pass()
+    rc.run_mode("maintain", plan, report, _dt.datetime.now())
+    assert stopped == [7]
+    assert plan.state.servers == {}
+    assert report.failures == 0
+
+
 def test_parse_args_defaults_to_the_read_only_mode():
     """`status` is the safe default, which is exactly why the installer must name
     `maintain` explicitly -- see `tests/test_scheduled_jobs.py`."""
