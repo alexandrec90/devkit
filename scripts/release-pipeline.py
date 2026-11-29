@@ -679,6 +679,24 @@ def prepare_outcome(number: int, failure: str) -> int:
     return 2
 
 
+def reuse_green_pr(devkit: Path, number: int, branch: str, base: str) -> tuple[int, str]:
+    """`prepare_pr` for an open PR cut from `green`: `(number, "")`, or `(0, why)`.
+
+    Cut from a commit whose gate passed, and judged as that commit plus the bump:
+    bringing main in would hand it main's red, which is what `green` is there to keep out
+    of a release. But the green it was cut from may since have moved past a red it
+    carried, so it is brought up to today's green (`release.bring_up_to`), never left on
+    the old one.
+    """
+    _say(f"reusing the open prepare PR #{number} for {branch}, cut from green")
+    ok, detail = release.bring_up_to(devkit, branch, base, _run)
+    if not ok:
+        return 0, f"could not bring #{number} up to {base}: {detail}"
+    if detail:
+        _say(detail)
+    return number, ""
+
+
 def prepare_pr(devkit: Path, version: str, base: str = release.MAIN) -> tuple[int, str]:
     """The prepare PR's number, pushing and opening it as needed; `(0, why)` on failure.
 
@@ -691,11 +709,7 @@ def prepare_pr(devkit: Path, version: str, base: str = release.MAIN) -> tuple[in
     branch = release.branch_for(version)
     number, state = release_pr(devkit, branch)
     if state == "OPEN" and base == release.GREEN:
-        # Cut from a commit whose gate passed, and judged as that commit plus the bump:
-        # bringing main in would hand it main's red, which is what `green` is there to
-        # keep out of a release.
-        _say(f"reusing the open prepare PR #{number} for {branch}, cut from green")
-        return number, ""
+        return reuse_green_pr(devkit, number, branch, base)
     if state == "OPEN":
         _say(f"reusing the open prepare PR #{number} for {branch}")
         # A PR left open by an earlier run carries the main it was cut from. Its gate

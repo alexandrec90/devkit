@@ -1383,9 +1383,42 @@ def test_an_open_pr_cut_from_green_is_reused_without_taking_main_in(monkeypatch)
     """Its tree is a commit whose gate passed plus the bump; main's tip may be red, and
     bringing it in is what would hand the release that red."""
     steps = _pr_stage(monkeypatch, "OPEN", "")
+    monkeypatch.setattr(
+        rp.release, "bring_up_to", lambda *a: steps.append(f"up to {a[2]}") or (True, "")
+    )
 
     assert rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN) == (7, "")
-    assert steps == []
+    assert steps == [f"up to {rp.release.GREEN}"], "green, never main's update-branch"
+
+
+def test_an_open_pr_cut_from_an_older_green_is_brought_up_to_today_s(monkeypatch):
+    """#857, 2026-11-26..29: cut from a green whose pre-commit gate was red. The fix
+    merged and green moved on, but every run reused #857 as it was, re-read its old red
+    and stopped -- so no release carried `[delivery] e2e` and every consumer that set it
+    failed `test_manifest_has_no_unknown_keys`."""
+    asked: list[tuple] = []
+    _pr_stage(monkeypatch, "OPEN", "")
+    monkeypatch.setattr(
+        rp.release,
+        "bring_up_to",
+        lambda *a: asked.append(a[1:3]) or (True, f"brought {a[1]} up to {a[2]}"),
+    )
+
+    assert rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN) == (7, "")
+    assert asked == [("release/v0.0.2", rp.release.GREEN)]
+
+
+def test_a_reused_green_pr_that_cannot_take_green_stops_the_release(monkeypatch):
+    _pr_stage(monkeypatch, "OPEN", "")
+    monkeypatch.setattr(rp.release, "bring_up_to", lambda *_a: (False, "merge conflict"))
+
+    number, why = rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN)
+    assert number == 0
+    assert "#7" in why and "merge conflict" in why
+    assert rp.reuse_green_pr(Path("devkit"), 7, "release/v0.0.2", rp.release.GREEN) == (
+        0,
+        f"could not bring #7 up to {rp.release.GREEN}: merge conflict",
+    )
 
 
 def test_a_new_release_branch_is_cut_from_the_base_it_is_given(monkeypatch):
