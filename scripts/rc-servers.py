@@ -255,17 +255,12 @@ def build_plan(checkouts: Path, root: Path, report: Pass, host: str | None = Non
     checkouts under the projects root `checkouts`, or `None` with the reason reported.
 
     A machine `hosts` assigns nothing still gets a `Plan`, with no names in it: that is
-    what lets `retire` stop the servers it was running before the assignment moved. So
-    does a machine still holding servers after the setting was removed outright --
-    returning `None` there left every one of them running with nothing to stop it.
+    what lets `retire` stop the servers it was running before the assignment moved.
     """
     config = rc_config.read_config(root)
     if not config.projects:
         report.say(f"nothing to serve -- no `{rc_config.RC_SETTING}` in projects.toml")
-        state = rc_machine.State.load(root / STATE)
-        if not state.servers:
-            return None
-        return Plan([], checkouts, state, "", config, root / ARTIFACT.parent, Path())
+        return None
     names, notes = rc_config.selected(config, rc_config.every_project())
     for note in notes:
         report.fail(note)
@@ -322,10 +317,6 @@ def run_mode(mode: str, plan: Plan, report: Pass, now: _dt.datetime) -> None:
         down(plan, report)
         return
     retire(plan, report)
-    if not plan.config.projects:
-        # The setting is gone: retiring was the whole job. No update is owed, because the
-        # cycle exists only to update between a server's stop and its restart.
-        return
     if mode == "cycle" or (
         mode == "maintain"
         and rc_config.due_for_update(plan.state.last_update, now, plan.config.update_at)
