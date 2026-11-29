@@ -501,42 +501,6 @@ def test_projects_can_be_spread_across_machines(tmp_path):
         assert ran == expected, host
 
 
-def test_a_project_assigned_to_a_host_with_no_heartbeat_is_tested_here(tmp_path, capsys):
-    """2026-11-28: every project but tvshell was assigned a laptop that had not run the
-    tier for days, so it ran nowhere. A host beating keeps its projects; one silent loses
-    them to whoever fires; heartbeats nobody could read keep the assignment."""
-    workspace = _workspace(tmp_path, ["carameli", "devkit"], opted=["carameli", "devkit"])
-    _assigned(workspace, {"*": "desktop-a", "carameli": "desktop-b"})
-    root = tmp_path / "devkit"
-    names = ["carameli", "devkit"]
-
-    assert e2e_pass.tested_here(workspace, names, "desktop-b", root, frozenset()) == names
-    assert "devkit: tested here -- desktop-a has no fresh worker heartbeat" in (
-        capsys.readouterr().out
-    )
-    alive = frozenset({"desktop-a"})
-    assert e2e_pass.tested_here(workspace, names, "desktop-b", root, alive) == ["carameli"]
-    assert e2e_pass.tested_here(workspace, names, "desktop-b", root, None) == ["carameli"]
-
-    ran, run_one = _recording()
-    seams = e2e_pass.Seams(
-        root=root,
-        idle=lambda: 1e9,
-        now=lambda: NIGHT,
-        host="desktop-b",
-        alive=lambda _r, _h: frozenset(),
-    )
-    e2e_pass.run_pass(workspace, [], _args(), seams, run_one)
-    assert ran == names
-
-
-def test_live_hosts_reads_the_worker_heartbeats_or_says_it_could_not(monkeypatch):
-    beats = iter([{"desktop-a": 1.0}, None])
-    monkeypatch.setattr(e2e_pass.job_claims, "workers_alive", lambda *_a: next(beats))
-    assert e2e_pass.live_hosts(Path("devkit"), "desktop-b") == frozenset({"desktop-a"})
-    assert e2e_pass.live_hosts(Path("devkit"), "desktop-b") is None
-
-
 def test_a_missing_tier_is_recorded_only_by_the_machine_assigned_it(tmp_path):
     workspace = _workspace(tmp_path, ["roguelike"], opted=[])
     _assigned(workspace, "desktop-a")

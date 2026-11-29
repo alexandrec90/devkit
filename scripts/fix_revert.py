@@ -62,7 +62,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fix_cycle
 import fix_findings
 import fix_ledger
 import fix_loop
@@ -258,13 +257,6 @@ def revertible(failure: fix_plan.Failure) -> bool:
     if fix_plan.names_nothing(sig) or fix_plan.is_runner_side(sig):
         return False
     if fix_plan.is_billing_refused(sig) or fix_plan.is_release_red(sig):
-        return False
-    # A red the harness explains is held behind devkit's session (`fix_cycle.
-    # harness_explains`), so its range grows with every merge until a release lands, and
-    # no project commit in it is the cause: agent-terminal's 26-commit range, red on the
-    # vendored `test_manifest_has_no_unknown_keys`, was filed `revert-range-long` four
-    # times over (4de3ca5f) while the release that greened it was stuck.
-    if any(fix_cycle.is_harness_entry(entry) for entry in sig):
         return False
     return failure.tidy_lapsed or not fix_plan.is_tidy_owned(sig, failure.hooks)
 

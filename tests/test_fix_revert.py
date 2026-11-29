@@ -236,15 +236,6 @@ def test_a_test_failure_says_something_about_a_commit():
     assert not fix_revert.revertible(red(tip_running=True)), "the fix may be what is running"
 
 
-def test_a_red_the_harness_explains_reverts_none_of_the_project_s_commits():
-    """4de3ca5f: agent-terminal, red on the vendored manifest test a release had not
-    delivered, was held behind the harness for days, and its growing range was filed
-    `revert-range-long` again on every pass."""
-    vendored = "scripts/hooks/tests/test_repo_contract.py::test_manifest_has_no_unknown_keys"
-    assert not fix_revert.revertible(red(signature=(vendored, "tests/test_x.py::test_y")))
-    assert fix_revert.revertible(red(signature=("tests/test_x.py::test_y",)))
-
-
 def test_a_tidy_red_past_its_grace_is_eligible_like_any_other():
     """D5: tidy cannot land `.github/workflows`, so someone else has to."""
     formatting = red(signature=("Lint + hook-script tests / Format",), tidy_lapsed=True)
