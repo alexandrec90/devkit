@@ -481,48 +481,6 @@ def prepare(
     return True, branch
 
 
-def bring_up_to(devkit: Path, branch: str, base: str, run: GitRunner) -> tuple[bool, str]:
-    """Merge `base` into origin's `branch` and push it: `(ok, what happened)`.
-
-    A release PR cut from `green` is reused while it stays open, and its gate judges the
-    `green` it was cut from. #857 was cut on 2026-11-26 from a green whose pre-commit gate
-    was red; the fix merged and `green` moved past it, but every later run reused #857,
-    re-read its three-day-old red, and stopped the release -- so v0.11.102 stayed the
-    newest tag, and consumers pinning it failed on `[delivery] e2e` it could not deliver.
-    `gh pr update-branch` would bring in `main`, whose red `green` exists to keep out, so
-    this merges `base` itself. A fast-forward push, never a force: the bump stays.
-    `(True, "")` when the branch already carries `base`.
-    """
-    remote = f"refs/remotes/origin/{branch}"
-    fetched = run(["git", "-C", str(devkit), "fetch", "--quiet", "origin"])
-    if fetched.returncode != 0:
-        return False, f"could not fetch origin: {(fetched.stderr or fetched.stdout).strip()}"
-    current = run(["git", "-C", str(devkit), "merge-base", "--is-ancestor", base, remote])
-    if current.returncode == 0:
-        return True, ""
-    with tempfile.TemporaryDirectory(prefix="devkit-release-", ignore_cleanup_errors=True) as tmp:
-        path = Path(tmp) / branch.replace("/", "-")
-        add = run(
-            ["git", "-C", str(devkit), "worktree", "add", "-B", branch, str(path), remote],
-            env=unprovisioned_env(),
-        )
-        if add.returncode != 0:
-            return False, (add.stderr or add.stdout).strip()
-        try:
-            for step in (
-                ("merge", "--no-edit", "-m", f"Bring {branch} up to {base}", base),
-                ("push", "origin", f"HEAD:refs/heads/{branch}"),
-            ):
-                command = ["git", "-C", str(path), *step]
-                result = run(command, env=push_env()) if step[0] == "push" else run(command)
-                if result.returncode != 0:
-                    said = "\n".join(s.strip() for s in (result.stdout, result.stderr) if s)
-                    return False, f"`git {step[0]}` of {base} into {branch}: {said.strip()}"
-        finally:
-            run(["git", "-C", str(devkit), "worktree", "remove", "--force", str(path)])
-    return True, f"brought {branch} up to {base}"
-
-
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(REPO_ROOT), *args],

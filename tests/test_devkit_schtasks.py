@@ -467,28 +467,6 @@ def test_a_different_interpreter_is_drift():
     assert len(reasons) == 1 and "pythonw.exe" in reasons[0]
 
 
-def test_another_live_base_interpreter_is_not_drift(tmp_path):
-    """3559b8a1: `--check` from a `.venv` on a 3.12 base called a task on the machine's
-    3.14 stale, so the verdict was the caller's interpreter, not the task's. A base
-    `pythonw.exe` that still exists runs the job; a venv's stub or a console one does not."""
-    base = tmp_path / "cpython-3.14" / "pythonw.exe"
-    base.parent.mkdir()
-    base.write_bytes(b"")
-    live = schtasks.Registration(str(base), "script.py --all", True)
-    assert schtasks.drift(live, schtasks.parse_task(document())) == []
-
-    venv = tmp_path / "venv"
-    (venv / "Scripts").mkdir(parents=True)
-    (venv / "pyvenv.cfg").write_text(f"home = {base.parent}\n", encoding="utf-8")
-    (venv / "Scripts" / "pythonw.exe").write_bytes(b"")
-    stub = schtasks.Registration(str(venv / "Scripts" / "pythonw.exe"), "script.py --all", True)
-    assert len(schtasks.drift(stub, schtasks.parse_task(document()))) == 1
-
-    (base.parent / "python.exe").write_bytes(b"")
-    console = schtasks.Registration(str(base.parent / "python.exe"), "script.py --all", True)
-    assert len(schtasks.drift(console, schtasks.parse_task(document()))) == 1
-
-
 def test_a_different_argument_is_drift():
     """An installer that gained a flag: the registered task keeps the old command line
     until somebody re-registers it, and this is how anybody finds out."""

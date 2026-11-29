@@ -937,8 +937,7 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
             ):
                 continue
             missing = _missing_command(text, found)
-            named = missing or _cmd_missing(text, found)
-            if named in SHELL_OWN or named in HOST_PROBES or looked_up(named, command):
+            if missing in SHELL_OWN or missing in HOST_PROBES or looked_up(missing, command):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"
@@ -951,22 +950,6 @@ def _missing_command(text: str, found: re.Match[str]) -> str:
     if found.group().lower() != "command not found":
         return ""
     named = SHELL_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.end() + 1])
-    return named.group(1) if named else ""
-
-
-# cmd.exe's spelling of a missing command: `'wmic' is not recognized as an internal ...`.
-CMD_MISSING = re.compile(r"'([\w.+-]+)' $")
-
-
-def _cmd_missing(text: str, found: re.Match[str]) -> str:
-    """The command cmd.exe's "is not recognized" at `found` names, or "" for none.
-
-    Only for telling a host probe from a toolchain gap: `wmic` gone from a Windows 11
-    laptop, asked over `ssh` by a session surveying it, was filed as an environment
-    defect (fc17e901) because only the Bash spelling was read for its name."""
-    if not found.group().lower().startswith("is not recognized"):
-        return ""
-    named = CMD_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.start()])
     return named.group(1) if named else ""
 
 

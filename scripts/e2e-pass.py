@@ -246,8 +246,6 @@ class Seams:
     host: str = field(default_factory=rc_config.harness_events.host_name)
     # Free disk on the checkouts' drive (`job_claims.disk_refusal`).
     disk: Callable[[], int | None] = job_claims.disk_here
-    # The other hosts with a fresh worker heartbeat (`live_hosts`), for `tested_here`.
-    alive: Callable[[Path, str], frozenset[str] | None] = lambda root, host: live_hosts(root, host)
 
 
 def run_project(
@@ -329,39 +327,12 @@ def assignment(workspace: Path, root: Path) -> rc_config.Config:
     return rc_config.read_hosts(SETTING, root)
 
 
-def live_hosts(root: Path, host: str) -> frozenset[str] | None:
-    """The other hosts whose worker heartbeat is fresh (`job_claims.workers_alive`); None
-    when origin's heartbeats could not be read."""
-    workers = job_claims.workers_alive(root, time.time(), host)
-    return None if workers is None else frozenset(workers)
-
-
-def tested_here(
-    workspace: Path,
-    names: list[str],
-    host: str,
-    root: Path = REPO_ROOT,
-    alive: frozenset[str] | None = None,
-) -> list[str]:
-    """The names `SETTING` assigns this machine, saying where each other one is tested.
-
-    `alive` is `live_hosts`'s answer. A project assigned to a host not in it is tested
-    here too: the 2026-11-28 report found every project but tvshell assigned to a laptop
-    that had not run anything for days, so the tier ran nowhere and nobody saw. The e2e
-    claim keeps a taken-over run to one PC, and a host beating again gets its projects
-    back on the next fire. None -- the heartbeats unreadable -- keeps the assignment.
-    """
+def tested_here(workspace: Path, names: list[str], host: str, root: Path = REPO_ROOT) -> list[str]:
+    """The names `SETTING` assigns this machine, saying where each other one is tested."""
     config = assignment(workspace, root)
     here, elsewhere = rc_config.assigned_here(config, names, host, verb="tested")
     for line in elsewhere:
         print(line, flush=True)
-    if alive is None:
-        return here
-    for name in names:
-        owner = rc_config.host_for(config, name)
-        if name not in here and owner and owner not in alive:
-            print(f"{name}: tested here -- {owner} has no fresh worker heartbeat", flush=True)
-            here.append(name)
     return here
 
 
@@ -405,10 +376,7 @@ def run_pass(
         print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
         return 2
     having, lacking = opted_in(
-        workspace,
-        tested_here(
-            workspace, only or known, seams.host, seams.root, seams.alive(seams.root, seams.host)
-        ),
+        workspace, tested_here(workspace, only or known, seams.host, seams.root)
     )
     having += to_run_after_all(workspace, lacking, seams)
     deadline = deadline_at(args.until, seams.now())
@@ -489,13 +457,7 @@ def run_due(
     tests nothing.
     """
     seams = seams or Seams()
-    names = tested_here(
-        workspace,
-        registered(workspace),
-        seams.host,
-        seams.root,
-        seams.alive(seams.root, seams.host),
-    )
+    names = tested_here(workspace, registered(workspace), seams.host, seams.root)
     deploy(workspace, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
