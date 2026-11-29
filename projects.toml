@@ -33,33 +33,12 @@ projects = [
 # devkit.machineRole -- are never here.
 #
 # `devkit.reapStale` is unset: `reap-stale.py`'s defaults are the setting.
+#
+# `devkit.remoteControl` is unset: nobody reaches a session from the phone (2026-11-29),
+# and each standing server held 100-300 MB on a PC short of memory. `devkit-rc-servers` is
+# stood down by name on each PC (`harness-switch.py --off --job`); a pass that still fires
+# stops whatever its state file holds -- see README, "Remote Control servers".
 [settings]
-
-# Projects that get a standing `claude remote-control` server, so a session is reachable
-# from the phone. `devkit-rc-servers` restarts any that exits and, once a day, updates the
-# Claude CLI in the gap between stopping them and starting them again -- see README,
-# "Remote Control servers".
-#
-# `"all"` rather than a list: every project checked out on the serving PC gets a server,
-# read on each fire, so a project plugged in later is served without editing this -- on
-# hold or not: the phone always matches that machine's checkouts.
-#
-# `bypassPermissions` because a phone has no way to escalate: a session spawned from the
-# mobile app opens in `auto` and the UI offers no switch. It is a standing grant on an
-# unattended machine, which is exactly why it is written down rather than defaulted.
-#
-# `worktree` so a session started from the phone lands somewhere it can be abandoned:
-# Claude Code cuts these under `<repo>/.claude/worktrees/<name>` and reaps its own. What
-# they lack is the stack half -- no port lease, no COMPOSE_PROJECT_NAME -- so use
-# `worktree.py new` for a session that runs compose.
-#
-# `hosts`: the phone needs one server per project, not one per project per machine -- so
-# only desktop-900mt6f, the laptop kept on for background work, serves.
-[settings."devkit.remoteControl"]
-projects = "all"
-spawn = "worktree"
-permissionMode = "bypassPermissions"
-hosts = "desktop-900mt6f"
 
 # Which machine runs each project's nightly local end-to-end tests (`devkit-local-e2e`,
 # `scripts/e2e-pass.py`). Every PC registers the job; at fire time each tests only what

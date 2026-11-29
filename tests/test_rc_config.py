@@ -297,11 +297,12 @@ def test_hosts_of_reads_only_a_stored_values_hosts():
     assert rc_config.hosts_of(None) == rc_config.Config()
 
 
-def test_the_committed_registry_serves_every_project_from_one_machine():
-    """The phone needs one server per project, not one per PC."""
+def test_the_committed_registry_serves_nothing():
+    """Remote Control is off (projects.toml says why): no project gets a standing server,
+    on any machine, however many are registered."""
     REGISTERED[:] = ["devkit", "radio"]
     config = rc_config.read_config(REPO_ROOT)
-    assert config.projects == ("devkit", "radio") and config.hosts
+    assert config.projects == () and not config.hosts
 
 
 def test_a_project_named_in_hosts_overrides_the_default_machine():
