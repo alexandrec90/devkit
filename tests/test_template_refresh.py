@@ -300,6 +300,52 @@ def test_a_retired_module_the_project_still_imports_is_kept(tmp_path):
     assert any("still imported by scripts/album.py" in line for line in lines)
 
 
+def scripts_dir(tmp_path: Path, files: dict[str, str]) -> Path:
+    root = tmp_path / "project"
+    for name, text in files.items():
+        path = root / "scripts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_importers_names_each_script_importing_the_module_sorted(tmp_path):
+    root = scripts_dir(
+        tmp_path,
+        {
+            "zeta.py": "from notify import notify\n",
+            "alpha.py": "import sys\nimport notify\n",
+            "aliased.py": "import notify as n\n",
+            "nested.py": "def f():\n    import notify\n",
+            "plain.py": "import sys\n",
+        },
+    )
+    assert refresh.importers(root, "notify") == [
+        "scripts/aliased.py",
+        "scripts/alpha.py",
+        "scripts/nested.py",
+        "scripts/zeta.py",
+    ]
+
+
+def test_importers_skips_the_module_itself_lookalikes_comments_and_subdirectories(tmp_path):
+    root = scripts_dir(
+        tmp_path,
+        {
+            "notify.py": "import notify\n",
+            "longer.py": "import notifyx\nfrom notify_extra import y\n",
+            "commented.py": "# import notify\nx = 'import notify'\n",
+            "sub/deep.py": "import notify\n",
+            "notes.txt": "import notify\n",
+        },
+    )
+    assert refresh.importers(root, "notify") == []
+
+
+def test_importers_of_a_project_with_no_scripts_is_empty(tmp_path):
+    assert refresh.importers(tmp_path, "notify") == []
+
+
 def test_a_project_holding_no_retired_copy_hears_nothing_about_them(tmp_path):
     source = retired_devkit(tmp_path)
     root = consumer(tmp_path, {})
