@@ -392,15 +392,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     shown = sub.add_parser("list", help="print the worktrees and stop")
     for one in (new, gone, shown):
-        # `--workspace` is accepted and read only as the root's alias: scheduled jobs and
-        # old command lines still pass it.
         sweep.projects_root.add_flags(one)
     return parser
 
 
 def main(argv: list[str] | None = None, runner=subprocess.run) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    root = sweep.projects_root.from_flags(args.root, args.workspace).resolve()
+    root = sweep.projects_root.from_flags(args.root).resolve()
 
     try:
         if args.verb == "list":

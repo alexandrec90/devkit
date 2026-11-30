@@ -196,16 +196,12 @@ def prune(workspace_root: Path, keep: int = 200) -> int:
     return dropped
 
 
-def workspace_arg(args: list[str]) -> Path:
-    """The workspace path the hook was pointed at, resolved: `--root` (a path in it), else
-    the deprecated `--workspace`, else a path in this checkout's projects root
-    (`worktree.workspace_from`). Off the raw argv: a
-    hook takes no parser. Only its directory is read."""
-
-    def flag(name: str) -> Path | None:
-        return Path(args[args.index(name) + 1]) if name in args[:-1] else None
-
-    return worktree.workspace_from(flag("--root"), flag("--workspace"))
+def root_arg(args: list[str]) -> Path:
+    """The projects root the hook was pointed at, resolved: `--root`, else this
+    checkout's projects root (`worktree.root_from`). Off the raw argv: a hook takes no
+    parser."""
+    given = Path(args[args.index("--root") + 1]) if "--root" in args[:-1] else None
+    return worktree.root_from(given)
 
 
 def serves_checkouts(root: Path) -> bool:
@@ -228,11 +224,10 @@ def main(argv: list[str] | None = None) -> int:
     if harness_config.hooks_off("branch-tier"):
         return 0
 
-    workspace = workspace_arg(sys.argv[1:] if argv is None else argv)
+    root = root_arg(sys.argv[1:] if argv is None else argv)
     # No registered checkout beside this one means no box tier to name anything for: a
     # CI runner, a fresh clone, anyone else's machine. Silence is correct, not an error.
-    # Only the workspace path's directory is read.
-    if not serves_checkouts(workspace.parent):
+    if not serves_checkouts(root):
         return 0
 
     # UTF-8, never the platform codec: the payload this reads is a *prompt*, which is
@@ -259,8 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     if _INTERNAL_PROMPT_RE.match(prompt):
         return 0
     slug = tb.slug_from_prompt(prompt)
-    if record(workspace.parent, session, slug):
-        prune(workspace.parent)
+    if record(root, session, slug):
+        prune(root)
     return 0
 
 

@@ -302,9 +302,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
-    parser.add_argument(
         "--devkit",
         type=Path,
         default=REPO_ROOT,
@@ -351,7 +348,7 @@ def run_mode(mode: str, plan: Plan, report: Pass, now: _dt.datetime) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = args.devkit.expanduser().resolve()
-    checkouts = sweep.projects_root.from_flags(args.root, args.workspace, root)
+    checkouts = sweep.projects_root.from_flags(args.root, root)
     now = _dt.datetime.now()
     report = Pass()
 

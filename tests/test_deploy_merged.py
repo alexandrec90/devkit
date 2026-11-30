@@ -207,13 +207,11 @@ def test_the_seams_deploy_all_reads_are_e2e_pass_seams_fields():
 
 
 def test_deploy_all_runs_each_checkout_there_is_and_says_what_ran(tmp_path, capsys):
-    # The workspace file sits in the projects root, beside every checkout.
-    workspace = tmp_path / "devkit.code-workspace"
     (tmp_path / "tvshell").mkdir()
     runner = Runner()
     seams = SimpleNamespace(
         root=tmp_path / "devkit", git_for=lambda _p: fake_git(), runner=runner, now=lambda: NOON
     )
-    ran = dm.deploy_all(workspace, ["tvshell", "absent"], seams)
+    ran = dm.deploy_all(tmp_path, ["tvshell", "absent"], seams)
     assert [r.project for r in ran] == ["tvshell"]
     assert f"tvshell: deploy passed at {TIP[:12]}" in capsys.readouterr().out

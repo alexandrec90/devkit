@@ -914,7 +914,7 @@ def port_is_open(port: int, host: str = LOOPBACK, timeout: float = PROBE_TIMEOUT
         return False
 
 
-def donor_warning(project: str, workspace: Path, listening=port_is_open) -> str:
+def donor_warning(project: str, root: Path, listening=port_is_open) -> str:
     """The line to print when a UI-only preview's borrowed backend is not running.
 
     A UI-only box starts the frontend and nothing else, so its API calls go to the
@@ -927,12 +927,12 @@ def donor_warning(project: str, workspace: Path, listening=port_is_open) -> str:
 
     Empty when the backend answers, when the project publishes no `app` port, or when
     the registry cannot be read: a warning that fires on its own uncertainty is one
-    people learn to scroll past. `load_registry` returns **None** for a workspace that
-    keeps no `ports.toml` at all, and a malformed one raises -- both are the same
+    people learn to scroll past. `load_registry` returns **None** for a projects root
+    that keeps no `ports.toml` at all, and a malformed one raises -- both are the same
     "cannot tell" as an unpinned checkout, so all three land on the empty string.
     """
     try:
-        registry = worktree.load_registry(workspace.parent)
+        registry = worktree.load_registry(root)
         if registry is None:
             return ""
         slot = registry.slots.get(project, -1)
@@ -1141,7 +1141,7 @@ def local_branch_dates(project_dir: Path) -> dict[str, str]:
     return dates
 
 
-def stack_projects(workspace: Path) -> list[str]:
+def stack_projects(root: Path) -> list[str]:
     """The checkouts a preview can be served from: registered, present, and with a stack.
 
     Checkouts with no compose stack are left out entirely rather than contributing rows
@@ -1149,10 +1149,9 @@ def stack_projects(workspace: Path) -> list[str]:
     so every one of its boxes would otherwise appear here as a row that comes up on no
     port and answers no question anyone opened this task to ask.
     """
-    root = workspace.parent
     return [
         project
-        for project in worktree.known_projects(workspace)
+        for project in worktree.known_projects()
         if (root / project).is_dir() and worktree.has_stack(root / project)
     ]
 
@@ -1186,7 +1185,7 @@ def frontend_dir_for(project_dir: Path) -> str:
     return frontend_rel(manifest)
 
 
-def ui_projects(workspace: Path) -> list[str]:
+def ui_projects(root: Path) -> list[str]:
     """The checkouts `preview-ui-host.py` can serve: registered, present, with a frontend.
 
     A narrower list than `stack_projects`, and deliberately a *different* one rather than
@@ -1200,10 +1199,9 @@ def ui_projects(workspace: Path) -> list[str]:
         declares none is a dead end: the pick resolves, the run starts, and it is refused
         with "declares no [frontend] in .devkit.toml".
     """
-    root = workspace.parent
     return [
         project
-        for project in worktree.known_projects(workspace)
+        for project in worktree.known_projects()
         if (root / project).is_dir() and frontend_dir_for(root / project)
     ]
 
@@ -1225,7 +1223,7 @@ def network_reads(
 
 
 def collect(
-    workspace: Path,
+    root: Path,
     fetch: bool = True,
     now: _dt.datetime | None = None,
     projects: list[str] | None = None,
@@ -1249,9 +1247,8 @@ def collect(
     answers empty rather than raising, so the pool cannot fail in a way the loop it
     replaced would not have.
     """
-    root = workspace.parent
     boxes = worktree.live_boxes(root)
-    names = stack_projects(workspace) if projects is None else projects
+    names = stack_projects(root) if projects is None else projects
     if not names:
         return []
 
@@ -1322,7 +1319,7 @@ class Started:
 
 def start(
     candidate: Candidate,
-    workspace: Path,
+    root: Path,
     down: bool = False,
     fetch: bool = True,
     ui: bool = False,
@@ -1341,13 +1338,13 @@ def start(
     if not down:
         echo("  (a box being cut for the first time builds its images -- this can take a while)")
     if ui and not down:
-        warning = donor_warning(candidate.project, workspace)
+        warning = donor_warning(candidate.project, root)
         if warning:
             echo(f"  {warning}")
     started = time.monotonic()
     try:
         plan = worktree.plan_preview(
-            workspace=workspace,
+            root=root,
             fetch=fetch,
             up=not down,
             down=down,
@@ -1358,7 +1355,7 @@ def start(
         devkit_project.ProjectError,
         devkit_ports.RegistryError,
     ) as exc:
-        # ProjectError is a stale or hand-typed pick naming a checkout the workspace
+        # ProjectError is a stale or hand-typed pick naming a checkout the registry
         # does not list -- a wrong answer, not a wrong program, so no traceback.
         #
         # RegistryError is the machine being full rather than the request being wrong:
@@ -1369,7 +1366,7 @@ def start(
         # remedy was already written and the reader had to find it under a stack trace.
         echo(f"  failed: {exc}")
         return Started(candidate, ok=False)
-    ok, notes = worktree.apply_preview(plan, workspace)
+    ok, notes = worktree.apply_preview(plan, root)
     for note in notes:
         echo(f"  {note}")
     if not ok:
@@ -1436,7 +1433,7 @@ def finish(
 
 def serve_all(
     chosen: list[Candidate],
-    workspace: Path,
+    root: Path,
     down: bool = False,
     fetch: bool = True,
     open_it: bool = True,
@@ -1457,7 +1454,7 @@ def serve_all(
     Each row is still reported and opened only once **its own** URL has answered, so the
     fast box is not held behind the slow one and no tab opens on a refused connection.
     """
-    started = [start(row, workspace, down=down, fetch=fetch, ui=ui) for row in chosen]
+    started = [start(row, root, down=down, fetch=fetch, ui=ui) for row in chosen]
     pending = [row.primary for row in started if row.primary] if wait else []
     if len(pending) == 1:
         echo(f"  waiting for {pending[0]} -- a cold box installs its dependencies first ...")
@@ -1476,7 +1473,7 @@ def serve_all(
 
 def serve(
     candidate: Candidate,
-    workspace: Path,
+    root: Path,
     down: bool = False,
     fetch: bool = True,
     open_it: bool = True,
@@ -1490,7 +1487,7 @@ def serve(
     against -- there is nothing here for a second box to change.
     """
     return (
-        serve_all([candidate], workspace, down=down, fetch=fetch, open_it=open_it, ui=ui, wait=wait)
+        serve_all([candidate], root, down=down, fetch=fetch, open_it=open_it, ui=ui, wait=wait)
         == 0
     )
 
@@ -1504,9 +1501,6 @@ def build_parser() -> argparse.ArgumentParser:
         description="Pick a branch, PR or box to look at, and bring its stack up.",
     )
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
-    parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
     parser.add_argument("--list", action="store_true", help="print the menu and exit")
     parser.add_argument("--json", action="store_true", help="with --list, emit JSON")
     parser.add_argument("--pick", type=int, default=0, help="take row N without asking")
@@ -1552,8 +1546,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    # Only its directory is read; no workspace file need exist.
-    workspace = sweep.projects_root.legacy_workspace(args.root, args.workspace, REPO_ROOT)
+    root = sweep.projects_root.from_flags(args.root, REPO_ROOT)
 
     if args.ui and args.all:
         # `--all` re-serves boxes as whatever their leases say they are; `--ui` names
@@ -1564,7 +1557,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.fetch and not args.list:
         echo("Reading boxes, open PRs and recent branches ...")
-    everything = collect(workspace, fetch=args.fetch)
+    everything = collect(root, fetch=args.fetch)
 
     # Trimmed ONCE, here, so every consumer numbers the same rows. Trimming the menu and
     # not `--list` would give `--pick 12` two meanings depending on which one the caller
@@ -1622,7 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
 
     failures = serve_all(
         chosen,
-        workspace,
+        root,
         down=args.down,
         fetch=args.fetch,
         open_it=args.open,

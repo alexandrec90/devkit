@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from support import REPO_ROOT, load_script, sweep
 
 installer = load_script("scripts/install-fix-pass-task.py")
@@ -37,12 +38,15 @@ def test_the_root_is_named_not_inferred_and_no_workspace_file_is():
     assert "--workspace" not in command and "code-workspace" not in command
 
 
-def test_a_deprecated_workspace_flag_still_names_the_root(tmp_path, monkeypatch, capsys):
+def test_the_root_flag_names_the_root_and_the_retired_one_is_refused(
+    tmp_path, monkeypatch, capsys
+):
     monkeypatch.setattr(installer, "WINDOWS", True)
-    assert installer.main(["--workspace", str(tmp_path / "x.code-workspace")]) == 0
-    assert f'--root "{tmp_path.resolve()}"' in capsys.readouterr().out
     assert installer.main(["--root", str(tmp_path / "r")]) == 0
     assert f'--root "{(tmp_path / "r").resolve()}"' in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stopped:
+        installer.main(["--workspace", str(tmp_path / "w")])
+    assert stopped.value.code == 2
 
 
 def test_paths_are_quoted_for_a_profile_name_with_spaces():
@@ -110,11 +114,32 @@ def test_status_and_uninstall_are_answered_before_any_document_is_built(monkeypa
     )
 
 
-def _the_document_main_would_register() -> str:
+def _the_document_main_would_register(retired_flag: bool = False) -> str:
+    """The task `--yes` registers; with `retired_flag`, the same task as one registered
+    before `--root`, naming the projects root with the retired `--workspace` flag."""
     python = installer.windowless(sys.executable)
-    root = sweep.default_workspace(REPO_ROOT).parent.resolve()
+    root = sweep.projects_root.projects_root(REPO_ROOT).resolve()
     arguments = installer.pass_arguments(installer.pass_script(), root)
+    if retired_flag:
+        arguments = arguments.replace(f'--root "{root}"', f'--workspace "{root}"')
     return installer.task_document(python, arguments, installer.DEFAULT_INTERVAL_MINUTES)
+
+
+def test_check_is_red_for_a_task_registered_with_the_retired_workspace_flag(
+    monkeypatch, capsys
+):
+    """A PC whose task still names `--workspace` is stale, and `installers.py` re-runs
+    `--yes` over it: the check reads it as drift, never as current and never as a crash."""
+    monkeypatch.setattr(installer, "WINDOWS", True)
+    old = _the_document_main_would_register(retired_flag=True)
+    assert "--workspace" in old
+    monkeypatch.setattr(
+        installer,
+        "_run_argv",
+        lambda argv: subprocess.CompletedProcess(list(argv), 0, old, ""),
+    )
+    assert installer.main(["--check"]) == 1
+    assert "Re-run with --yes" in capsys.readouterr().err
 
 
 def test_check_is_green_when_the_scheduler_holds_the_document_yes_would_register(

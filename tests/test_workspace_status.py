@@ -143,11 +143,10 @@ def test_an_empty_registry_is_silent_and_successful(tmp_path, monkeypatch, capsy
     assert capsys.readouterr().out == ""
 
 
-def test_a_root_with_no_workspace_file_still_reports(tmp_path, monkeypatch, capsys):
+def test_a_bare_root_still_reports(tmp_path, monkeypatch, capsys):
     """The pass used to stop at a missing live file; it reads the root and the registry."""
     _workspace_reporting(monkeypatch, tmp_path, "[workspace] something to say")
     monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
-    assert not (tmp_path / ws.sweep.WORKSPACE_FILE_NAME).exists()
     assert ws.main([]) == 0
     assert "something to say" in capsys.readouterr().out
 
@@ -253,23 +252,6 @@ def test_a_toast_that_cannot_be_shown_costs_nothing(monkeypatch, tmp_path, capsy
     _workspace_reporting(monkeypatch, tmp_path, "[workspace] something is wrong")
     assert ws.main(["--notify"]) == 0
     assert "something is wrong" in capsys.readouterr().out
-
-
-def test_the_daily_pass_moves_this_pcs_settings_into_the_machine_file(
-    monkeypatch, tmp_path, capsys
-):
-    _workspace_reporting(monkeypatch, tmp_path, "")
-    workspace = tmp_path / ws.sweep.WORKSPACE_FILE_NAME
-    workspace.write_text(
-        '{"folders": [{"path": "proj"}], "settings": {"devkit.fixPass": "plan"}}',
-        encoding="utf-8",
-    )
-    assert ws.main([]) == 0
-    machine = tmp_path / ws.machine_role.project_registry.MACHINE_FILE_NAME
-    assert json.loads(machine.read_text(encoding="utf-8")) == {"devkit.fixPass": "plan"}
-    assert "moved devkit.fixPass into" in capsys.readouterr().out
-    assert ws.main([]) == 0
-    assert "moved" not in capsys.readouterr().out, "one-shot: a second day copies nothing"
 
 
 def test_the_toast_body_leads_with_the_first_finding_and_counts_the_rest():
@@ -533,7 +515,7 @@ def test_a_box_survey_that_blows_up_costs_the_line_not_the_session(tmp_path, mon
     """The survey spawns git per box; one box in a state git dislikes must not take the
     status line -- let alone the session start -- down with it."""
     monkeypatch.setattr(ws.worktree, "survey", _raise)
-    assert ws.box_survey(tmp_path / "nope.code-workspace") == []
+    assert ws.box_survey(tmp_path / "nope") == []
 
 
 def _raise(*args, **kwargs):

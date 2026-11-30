@@ -124,12 +124,12 @@ def tend_one(project: str, checkout: Path, mode: str, runner: Runner = sweep.run
 
 
 def tend(
-    workspace: Path, projects: list[str], mode: str, runner: Runner = sweep.run_windowless
+    root: Path, projects: list[str], mode: str, runner: Runner = sweep.run_windowless
 ) -> list[str]:
     """Every registered database checkout on this machine, a line each that has one."""
     lines = []
     for project in projects:
-        checkout = workspace.parent / project
+        checkout = root / project
         if project not in devkit_project.DB_PROJECTS or not (checkout / ".git").exists():
             continue
         if line := tend_one(project, checkout, mode, runner):

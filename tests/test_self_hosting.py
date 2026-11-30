@@ -251,15 +251,14 @@ def test_pytest_is_never_quiet_by_default_here_or_in_a_generated_project():
 
 
 def test_no_test_reads_the_retired_live_workspace_file():
-    """The registry is `projects.toml` now, and the live `.code-workspace` beside the
-    checkouts is frozen: its folders went stale the day nothing rendered it any more.
+    """The registry is `projects.toml`, and the VS Code workspace file that once sat
+    beside the checkouts is retired: nothing reads, writes or names it.
 
     Five tests once landed asserting against that file by path, and the PR gate went red
     with a FileNotFoundError naming a directory no runner could have had. A test that
-    needs this machine's checkouts is `@local` and reads them through
-    `support.live_checkouts`; a fixture that needs the file's name spells it
-    `sweep.WORKSPACE_FILE_NAME`. So the literal, or the old `LIVE_WORKSPACE` handle, in
-    a test is a read of a file nothing keeps current.
+    needs this machine's checkouts is `@local` and reads them off the projects root. So
+    the literal, or the old `LIVE_WORKSPACE` handle, in a test is a read of a file that
+    no longer exists anywhere.
     """
     registry = "alex-projects.code-workspace"
     offenders = []

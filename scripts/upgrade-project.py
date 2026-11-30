@@ -263,7 +263,7 @@ def pending_adoption(
     project: Path,
     name: str,
     tag: str,
-    workspace: Path | None = None,
+    root: Path | None = None,
     online: Callable[[], bool] | None = None,
 ) -> str:
     """Why `name` gets no box for `tag` this run, "" when it does: its adoption PR is
@@ -285,7 +285,7 @@ def pending_adoption(
         return f"GitHub cannot be looked up from this machine, so no box is cut for devkit {tag}"
     for closed in close_superseded(project, tag):
         print(f"upgrade: {name} -- closed {closed}, superseded by devkit {tag}")
-    for box in discard_superseded_boxes(name, tag, workspace) if workspace else []:
+    for box in discard_superseded_boxes(name, tag, root) if root else []:
         print(f"upgrade: {name} -- discarded {box}, superseded by devkit {tag}")
     pending = open_adoption_pr(project, tag)
     return f"devkit {tag} is already up for adoption in {pending}" if pending else ""
@@ -295,7 +295,7 @@ def pending_adoption(
 ADOPTION_PREFIX = f"{tb.AUTOMATION_PREFIX}{tb.slugify(UPGRADE_SLUG)}-"
 
 
-def discard_superseded_boxes(name: str, tag: str, workspace: Path) -> list[str]:
+def discard_superseded_boxes(name: str, tag: str, root: Path) -> list[str]:
     """Reap `name`'s adoption boxes for releases before `tag`; the names reaped.
 
     `close_superseded` closes an older adoption's PR and leaves its box to reconcile.
@@ -307,14 +307,14 @@ def discard_superseded_boxes(name: str, tag: str, workspace: Path) -> list[str]:
     """
     current = upgrade_branch_stem(tag)
     gone: list[str] = []
-    for box in worktree.read_leases(workspace.parent).values():
+    for box in worktree.read_leases(root).values():
         if box.project != name or not box.branch.startswith(ADOPTION_PREFIX):
             continue
         if box.branch.startswith(current):
             continue
         try:
-            plan = worktree.plan_reap(box.name, workspace, force=True)
-            if not plan.refusal and worktree.apply_reap(plan, workspace)[0]:
+            plan = worktree.plan_reap(box.name, root, force=True)
+            if not plan.refusal and worktree.apply_reap(plan, root)[0]:
                 gone.append(box.name)
         except worktree.WorktreeError:
             continue  # fails open: the adoption does not wait on an old box
@@ -875,7 +875,7 @@ def upgrade_one(
     project: Path,
     tag: str,
     source: Path | None = None,
-    workspace: Path | None = None,
+    root: Path | None = None,
     tags: list[str] | None = None,
 ) -> Outcome:
     """Adopt `tag` for one project, in a box: 0 done or nothing to do, 1 refused, 2 failed.
@@ -911,20 +911,20 @@ def upgrade_one(
     previous = version_on(git, default_branch)
 
     print("\n".join(plan_lines(name, previous, tag, default_branch)))
-    if source is None or workspace is None:
+    if source is None or root is None:
         return Outcome(name, 0)
 
     try:
         spawn = worktree.plan_new(
             name,
-            workspace,
+            root,
             slug=upgrade_slug(tag),
             fetch=True,
             branch_prefix=tb.AUTOMATION_PREFIX,
         )
     except (worktree.WorktreeError, ValueError) as exc:
         return failed(2, f"upgrade: {name} -- could not plan a box: {exc}")
-    ok, notes = worktree.apply_new(spawn, workspace)
+    ok, notes = worktree.apply_new(spawn, root)
     for note in notes:
         print(f"  box: {note}")
     if not ok:
@@ -1226,8 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
         outcomes = [*preflight, Outcome(RUN_SCOPED, code, message)]
         return _finish(tag, args.dry_run, outcomes, args.every)
 
-    # The internals thread a workspace path and read only its directory.
-    args.workspace = sweep.projects_root.legacy_workspace(args.root, args.workspace)
+    root = sweep.projects_root.from_flags(args.root)
     names = sweep.managed(project_registry.all_projects())
     unknown = [name for name in requested if name not in names]
     if unknown:
@@ -1237,7 +1236,6 @@ def main(argv: list[str] | None = None) -> int:
             f"Known checkouts: {', '.join(names)}",
         )
 
-    root = args.workspace.parent
     tag, tags, refusal = devkit_releases(args.devkit, fetch=unattended_apply(args))
     if refusal:
         return stopped(*refusal)
@@ -1265,7 +1263,7 @@ def main(argv: list[str] | None = None) -> int:
         preflight.append(Outcome(RELEASE_SCOPED, 1, warning))
 
     scope = names if args.every else requested
-    paused = worktree.on_hold_projects(args.workspace) - set(requested)
+    paused = worktree.on_hold_projects(root) - set(requested)
     selected = select_all(candidates_for(root, scope, args.devkit, on_hold=paused))
     todo: list[str] = []
     for name, skip in selected:
@@ -1285,7 +1283,7 @@ def main(argv: list[str] | None = None) -> int:
         # the answer can differ from the stamp's: the adoption exists, it is just not
         # merged yet. Skipping is right whatever is holding it up -- a red gate, a
         # review, a human -- because a second identical PR fixes none of them.
-        elif pending := pending_adoption(root / name, name, tag, args.workspace):
+        elif pending := pending_adoption(root / name, name, tag, root):
             print(f"upgrade: {name} -- {pending}.")
         else:
             todo.append(name)
@@ -1305,7 +1303,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with source_at_tag(args.devkit, tag) as source:
             outcomes = [
-                upgrade_one(name, root / name, tag, source, args.workspace, tags) for name in todo
+                upgrade_one(name, root / name, tag, source, root, tags) for name in todo
             ]
     except RuntimeError as exc:
         return stopped(2, f"upgrade: could not check devkit out at {tag}: {exc}", tag)

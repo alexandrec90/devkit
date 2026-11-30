@@ -45,7 +45,7 @@ on the default branch, so its checkout is still brought to the tip and the run i
 recorded as a skip naming that (`runs_in_ci`), never run and never red here. The script is
 still owed: CI runs it.
 
-**One machine tests each project** (`SETTING`'s `hosts`). The workspace file is the same
+**One machine tests each project** (`SETTING`'s `hosts`). `projects.toml` is the same
 on every PC and every PC registers the job, so with several of them each would test
 every project, write its own result and send its own fixer at the same red. `hosts`
 names the machine, in `devkit.remoteControl`'s shape (`rc_config.parse_hosts`): one
@@ -110,7 +110,7 @@ DEVKIT_TOML = ".devkit.toml"
 CI_TIER = ("e2e", "ci")
 IN_CI = "runs in CI: [delivery] e2e = 'ci', so the PR Gate's E2E job is this tier"
 
-# The workspace setting that assigns each project's nightly run to one machine.
+# The shared setting that assigns each project's nightly run to one machine.
 SETTING = rc_config.LOCAL_E2E_SETTING
 
 DEFAULT_IDLE_MINUTES = 10
@@ -314,18 +314,14 @@ def record_missing(
 # --- the pass -----------------------------------------------------------------------------
 
 
-def registered(workspace: Path) -> list[str]:
-    """The project registry. `workspace` is deprecated and not read: it only names where
-    the checkouts sit."""
-    del workspace
+def registered() -> list[str]:
+    """The project registry."""
     return devkit_project.known_projects()
 
 
-def assignment(workspace: Path, root: Path) -> rc_config.Config:
+def assignment(root: Path) -> rc_config.Config:
     """`SETTING`'s `hosts` off the `projects.toml` of the devkit checkout at `root`; no
-    hosts for anything absent or broken, which reads as "every machine tests its own".
-    `workspace` is deprecated and not read."""
-    del workspace
+    hosts for anything absent or broken, which reads as "every machine tests its own"."""
     return rc_config.read_hosts(SETTING, root)
 
 
@@ -337,7 +333,6 @@ def live_hosts(root: Path, host: str) -> frozenset[str] | None:
 
 
 def tested_here(
-    workspace: Path,
     names: list[str],
     host: str,
     root: Path = REPO_ROOT,
@@ -351,7 +346,7 @@ def tested_here(
     claim keeps a taken-over run to one PC, and a host beating again gets its projects
     back on the next fire. None -- the heartbeats unreadable -- keeps the assignment.
     """
-    config = assignment(workspace, root)
+    config = assignment(root)
     here, elsewhere = rc_config.assigned_here(config, names, host, verb="tested")
     for line in elsewhere:
         print(line, flush=True)
@@ -365,22 +360,22 @@ def tested_here(
     return here
 
 
-def opted_in(workspace: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
-    """`(with an e2e tier, without)` among `names`, in order."""
+def opted_in(checkouts: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """`(with an e2e tier, without)` among `names`, whose checkouts sit in `checkouts`."""
     having: list[str] = []
     lacking: list[str] = []
     for name in names:
-        contract = workspace.parent / name / e2e_results.CONTRACT
+        contract = checkouts / name / e2e_results.CONTRACT
         (having if contract.is_file() else lacking).append(name)
     return having, lacking
 
 
-def to_run_after_all(workspace: Path, lacking: Iterable[str], seams: Seams) -> list[str]:
+def to_run_after_all(checkouts: Path, lacking: Iterable[str], seams: Seams) -> list[str]:
     """Record each checkout lacking the script whose origin lacks it too; return the
     others, whose fast-forward will bring the script in, to be run with the rest."""
     late: list[str] = []
     for name in lacking:
-        missing = record_missing(name, workspace.parent / name, seams)
+        missing = record_missing(name, checkouts / name, seams)
         if missing is None:
             late.append(name)
         else:
@@ -392,25 +387,23 @@ line_for = e2e_results.line_for
 
 
 def run_pass(
-    workspace: Path,
+    checkouts: Path,
     only: list[str],
     args: argparse.Namespace,
     seams: Seams | None = None,
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
 ) -> int:
     seams = seams or Seams()
-    known = registered(workspace)
+    known = registered()
     unknown = [name for name in only if name not in known]
     if unknown:
         print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
         return 2
     having, lacking = opted_in(
-        workspace,
-        tested_here(
-            workspace, only or known, seams.host, seams.root, seams.alive(seams.root, seams.host)
-        ),
+        checkouts,
+        tested_here(only or known, seams.host, seams.root, seams.alive(seams.root, seams.host)),
     )
-    having += to_run_after_all(workspace, lacking, seams)
+    having += to_run_after_all(checkouts, lacking, seams)
     deadline = deadline_at(args.until, seams.now())
     need = args.idle_minutes * 60.0
     for name in having:
@@ -422,7 +415,7 @@ def run_pass(
             print(f"e2e-pass: never idle before {args.until}; not run tonight: {left}")
             return 0
         print(f"{name}: running {e2e_results.CONTRACT}", flush=True)
-        result = run_one(name, workspace.parent / name, args.timeout_minutes * 60.0, seams)
+        result = run_one(name, checkouts / name, args.timeout_minutes * 60.0, seams)
         print(line_for(result), flush=True)
     return 0
 
@@ -475,7 +468,7 @@ def tip_of(project_dir: Path, seams: Seams) -> str:
 
 
 def run_due(
-    workspace: Path,
+    checkouts: Path,
     args: argparse.Namespace,
     seams: Seams | None = None,
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
@@ -492,26 +485,22 @@ def run_due(
     """
     seams = seams or Seams()
     names = tested_here(
-        workspace,
-        registered(workspace),
-        seams.host,
-        seams.root,
-        seams.alive(seams.root, seams.host),
+        registered(), seams.host, seams.root, seams.alive(seams.root, seams.host)
     )
-    deploy(workspace, names, seams)
+    deploy(checkouts, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
         return 0
-    role = shared(workspace, seams)
+    role = shared(checkouts, seams)
     due = []
     tips: dict[str, str] = {}
     for name in names:
         last = e2e_results.read(name, seams.root)
-        tips[name] = tip_of(workspace.parent / name, seams)
+        tips[name] = tip_of(checkouts / name, seams)
         if is_due(name, last, tips[name], seams.now()):
             due.append(name)
-    having, lacking = opted_in(workspace, due)
-    having += to_run_after_all(workspace, lacking, seams)
+    having, lacking = opted_in(checkouts, due)
+    having += to_run_after_all(checkouts, lacking, seams)
     for name in having:
         if seams.idle() < idle_minutes_for(name, args.idle_minutes) * 60.0:
             print(f"{name}: not idle long enough; the next fire looks again", flush=True)
@@ -520,14 +509,14 @@ def run_due(
             print(f"{name}: {why}; the next fire looks again", flush=True)
             continue
         job = job_id(name, tips.get(name, ""))
-        if role and (why := not_ours(name, workspace.parent / name, job, role, seams)):
+        if role and (why := not_ours(name, checkouts / name, job, role, seams)):
             print(f"{name}: {why}", flush=True)
             continue
         print(f"{name}: running {e2e_results.CONTRACT}", flush=True)
-        result = run_one(name, workspace.parent / name, args.timeout_minutes * 60.0, seams)
+        result = run_one(name, checkouts / name, args.timeout_minutes * 60.0, seams)
         print(line_for(result), flush=True)
         if role:
-            finished(workspace.parent / name, job, seams.git_for, seams.host)
+            finished(checkouts / name, job, seams.git_for, seams.host)
     return 0
 
 
@@ -541,13 +530,14 @@ def job_id(project: str, tip: str) -> str:
     return f"e2e-{project}-{tip[:12]}"
 
 
-def shared(workspace: Path, seams: Seams) -> str:
+def shared(checkouts: Path, seams: Seams) -> str:
     """This machine's role when it claims each run, else "": it has one
-    (`machine_role.py`) and `SETTING` names no `hosts`. Named hosts are a person's
-    assignment and stand; no role is today's behaviour, every machine testing its own."""
-    if assignment(workspace, seams.root).hosts:
+    (`machine_role.py`, in the machine file in `checkouts`) and `SETTING` names no
+    `hosts`. Named hosts are a person's assignment and stand; no role is today's
+    behaviour, every machine testing its own."""
+    if assignment(seams.root).hosts:
         return ""
-    return machine_role.role_here(workspace.parent)
+    return machine_role.role_here(checkouts)
 
 
 def not_ours(name: str, project_dir: Path, job: str, role: str, seams: Seams) -> str:
@@ -573,8 +563,8 @@ def finished(project_dir: Path, job: str, git_for=sweep.git_for, host: str = "")
         print(f"{job}: could not mark the claim finished", flush=True)
 
 
-def status(workspace: Path) -> int:
-    for name in registered(workspace):
+def status() -> int:
+    for name in registered():
         result = e2e_results.read(name)
         if result is None:
             continue
@@ -600,14 +590,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    # Only its directory -- the projects root -- is read; no file need be there.
-    workspace = sweep.default_workspace(REPO_ROOT)
     if args.verb == "status":
-        return status(workspace)
+        return status()
+    checkouts = sweep.projects_root.projects_root(REPO_ROOT)
     low_priority.lower()
     if args.due:
-        return run_due(workspace, args)
-    return run_pass(workspace, list(args.projects), args)
+        return run_due(checkouts, args)
+    return run_pass(checkouts, list(args.projects), args)
 
 
 if __name__ == "__main__":

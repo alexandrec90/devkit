@@ -544,12 +544,13 @@ def test_the_adoption_pass_is_handed_the_root_never_a_workspace_file(monkeypatch
     assert (command[-2:] == ["--root", str(root)]) if root else "--root" not in command
 
 
-def test_the_adoption_root_is_root_else_a_deprecated_workspace_s_directory(tmp_path):
+def test_the_root_is_parsed_as_given_and_the_retired_workspace_flag_is_refused(tmp_path):
     parse = rp.build_parser().parse_args
-    assert rp.adoption_root(parse(["--root", str(tmp_path)])) == tmp_path
-    workspace = tmp_path / "w.code-workspace"
-    assert rp.adoption_root(parse(["--workspace", str(workspace)])) == tmp_path
-    assert rp.adoption_root(parse([])) is None
+    assert parse(["--root", str(tmp_path)]).root == tmp_path
+    assert parse([]).root is None
+    with pytest.raises(SystemExit) as refused:
+        parse(["--workspace", str(tmp_path / "w")])
+    assert refused.value.code == 2
 
 
 def test_push_tag_goes_on_only_once_the_tag_landed(monkeypatch):

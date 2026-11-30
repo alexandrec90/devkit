@@ -406,7 +406,7 @@ def main(argv: list[str] | None = None, run_factory: Callable[[Path], Runner] = 
     args = parser.parse_args(argv)
 
     try:
-        root = sweep.projects_root.from_flags(args.root, args.workspace, REPO_ROOT)
+        root = sweep.projects_root.from_flags(args.root, REPO_ROOT)
         repo = target_repo(args.checkout, root)
     except (MergeError, devkit_project.ProjectError) as exc:
         print(f"git-merge-default: {exc}", file=sys.stderr)

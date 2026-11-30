@@ -140,7 +140,7 @@ def leases(monkeypatch):
         )
         monkeypatch.setattr(box.worktree, "box_path", lambda _root, name: Path(f"C:/boxes/{name}"))
         monkeypatch.setattr(box.devkit_project, "resolve_project", lambda *_a, **_k: Path("C:/p"))
-        monkeypatch.setattr(box.worktree, "known_projects", lambda _w: ["p"])
+        monkeypatch.setattr(box.worktree, "known_projects", lambda: ["p"])
 
     return _boxes
 
@@ -148,14 +148,14 @@ def leases(monkeypatch):
 def test_only_this_projects_boxes_are_offered(leases, monkeypatch):
     leases("a", "b")
     monkeypatch.setattr(box.worktree, "live_boxes", lambda _root: {})
-    assert box.boxes_for("p", Path("C:/ws.code-workspace")) == []
+    assert box.boxes_for("p", Path("C:/ws")) == []
 
 
 def test_a_merged_branch_is_never_offered(leases, monkeypatch):
     leases("done", "live")
     states = {"agent/done": ("7", True), "agent/live": ("", False)}
     monkeypatch.setattr(box, "pr_state_for", lambda _s, branch, _r=None: states[branch])
-    offered = box.boxes_for("p", Path("C:/ws.code-workspace"), unmerged_only=True)
+    offered = box.boxes_for("p", Path("C:/ws"), unmerged_only=True)
     assert [c.branch for c in offered] == ["agent/live"]
 
 
@@ -164,7 +164,7 @@ def test_an_open_pr_stays_on_the_list_and_is_labelled(leases, monkeypatch):
     it would send the operator looking for a verb that does not exist."""
     leases("open")
     monkeypatch.setattr(box, "pr_state_for", lambda *_a: ("11", False))
-    offered = box.boxes_for("p", Path("C:/ws.code-workspace"), unmerged_only=True)
+    offered = box.boxes_for("p", Path("C:/ws"), unmerged_only=True)
     assert [c.pr for c in offered] == ["11"]
     assert "[PR 11]" in offered[0].label()
 
@@ -174,7 +174,7 @@ def test_the_unfiltered_list_asks_github_nothing(leases, monkeypatch):
     in `pr` is skipped rather than made and discarded."""
     leases("a")
     monkeypatch.setattr(box, "pr_state_for", _never)
-    assert [c.branch for c in box.boxes_for("p", Path("C:/ws.code-workspace"))] == ["agent/a"]
+    assert [c.branch for c in box.boxes_for("p", Path("C:/ws"))] == ["agent/a"]
 
 
 def test_the_pr_lookup_reads_the_first_row():
@@ -353,16 +353,21 @@ def test_attach_opens_nothing_when_no_box_was_chosen(monkeypatch):
     assert box.attach("p", Path("C:/ws"), "", "claude", runner=_never) == box.EXIT_FAILED
 
 
-def test_no_workspace_file_is_needed_and_a_deprecated_one_names_the_root(tmp_path, monkeypatch):
+def test_the_verbs_are_handed_the_root_itself(tmp_path, monkeypatch):
     seen = []
-    monkeypatch.setattr(box, "ship", lambda project, ws, branch: seen.append(ws) or box.EXIT_OK)
-    absent = tmp_path / "absent.code-workspace"
-    assert box.main(["ship", "--project", "p", "--workspace", str(absent)]) == box.EXIT_OK
+    monkeypatch.setattr(box, "ship", lambda project, root, branch: seen.append(root) or box.EXIT_OK)
     assert box.main(["ship", "--project", "p", "--root", str(tmp_path / "r")]) == box.EXIT_OK
-    assert [ws.parent for ws in seen] == [tmp_path.resolve(), (tmp_path / "r").resolve()]
+    assert seen == [(tmp_path / "r").resolve()]
 
 
-def test_the_box_is_cut_and_reaped_under_the_root_never_a_workspace_file():
+def test_workspace_is_no_longer_a_flag(tmp_path):
+    """The retired workspace file's `--workspace` is a usage error, not a silent alias."""
+    with pytest.raises(SystemExit) as exc:
+        box.main(["ship", "--project", "p", "--workspace", str(tmp_path / "x.code-workspace")])
+    assert exc.value.code == 2
+
+
+def test_the_box_is_cut_and_reaped_under_the_root():
     calls = []
 
     def runner(argv, **_kwargs):
@@ -370,5 +375,5 @@ def test_the_box_is_cut_and_reaped_under_the_root_never_a_workspace_file():
         return subprocess.CompletedProcess(argv, 1, "", "")
 
     launch = box.agent_models.Launch.parse("claude", None, None)
-    assert box.spawn("p", Path("ws") / "w.code-workspace", "s", "", launch, runner) != 0
+    assert box.spawn("p", Path("ws"), "s", "", launch, runner) != 0
     assert calls[0][-2:] == ["--root", "ws"] and "--workspace" not in calls[0]

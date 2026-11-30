@@ -860,16 +860,14 @@ def test_clean_reports_a_copy_git_refuses_to_remove(tmp_path, capsys):
 def test_build_parser_defaults():
     args = host.build_parser().parse_args([])
     assert args.picks == "" and args.fetch and args.open
-    assert not args.clean and args.workspace is None and args.root is None
-    assert not hasattr(args, "rows")
+    assert not args.clean and args.root is None
+    assert not hasattr(args, "rows") and not hasattr(args, "workspace")
     assert not args.stop
 
 
 @pytest.fixture
-def workspace(tmp_path):
-    ws = tmp_path / "vs_code.code-workspace"
-    ws.write_text("{}", encoding="utf-8")
-    return ws
+def root(tmp_path):
+    return tmp_path
 
 
 @pytest.fixture(autouse=True)
@@ -902,27 +900,31 @@ def quiet_scan(monkeypatch):
     return everything
 
 
-def test_main_needs_no_workspace_file_and_takes_its_root(tmp_path, monkeypatch, capsys):
-    """Only the deprecated `--workspace`'s directory is read, as `--root` names it."""
+def test_main_takes_its_root(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(host, "clean", lambda root: seen.append(root) or 5)
-    assert host.main(["--workspace", str(tmp_path / "gone.code-workspace"), "--clean"]) == 5
     assert host.main(["--root", str(tmp_path / "r"), "--clean"]) == 5
-    assert seen == [tmp_path, tmp_path / "r"]
-    assert "no workspace registry" not in capsys.readouterr().out
+    assert seen == [tmp_path / "r"]
 
 
-def test_main_dispatches_clean(workspace, monkeypatch):
+def test_workspace_is_no_longer_a_flag(tmp_path):
+    """The retired workspace file's `--workspace` is a usage error, not a silent alias."""
+    with pytest.raises(SystemExit) as exc:
+        host.main(["--workspace", str(tmp_path / "gone.code-workspace"), "--clean"])
+    assert exc.value.code == 2
+
+
+def test_main_dispatches_clean(root, monkeypatch):
     monkeypatch.setattr(host, "clean", lambda root: 5)
-    assert host.main(["--workspace", str(workspace), "--clean"]) == 5
+    assert host.main(["--root", str(root), "--clean"]) == 5
 
 
-def test_a_picker_literal_is_no_longer_read_as_a_cancel(workspace, quiet_scan, monkeypatch, capsys):
+def test_a_picker_literal_is_no_longer_read_as_a_cancel(root,quiet_scan, monkeypatch, capsys):
     """With the task layer gone, `${input:...}` is a pick like any other, so the run goes
     on to its ordinary checks -- here the first of them -- instead of exiting 0."""
     monkeypatch.setattr(host.shutil, "which", lambda name: None)
     code = host.main(
-        ["--workspace", str(workspace), "--no-fetch", "--picks", "${input:previewRow}"]
+        ["--root", str(root), "--no-fetch", "--picks", "${input:previewRow}"]
     )
     assert code == 2
     out = capsys.readouterr().out
@@ -936,14 +938,14 @@ def test_the_dropdown_flags_are_gone():
         assert exc.value.code == 2
 
 
-def test_main_refuses_to_serve_without_npm(workspace, quiet_scan, monkeypatch, capsys):
+def test_main_refuses_to_serve_without_npm(root,quiet_scan, monkeypatch, capsys):
     monkeypatch.setattr(host.shutil, "which", lambda name: None)
-    code = host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "demo:agent/x"])
+    code = host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     assert code == 2
     assert "npm is not on PATH" in capsys.readouterr().out
 
 
-def test_main_scans_only_the_checkouts_it_can_serve(workspace, quiet_scan, monkeypatch):
+def test_main_scans_only_the_checkouts_it_can_serve(root,quiet_scan, monkeypatch):
     """The narrowing is on the scan rather than on its rows: a backend-only checkout costs
     a `git fetch` and a `gh pr list`, and this runs while somebody waits."""
     seen: dict[str, list[str]] = {}
@@ -955,51 +957,51 @@ def test_main_scans_only_the_checkouts_it_can_serve(workspace, quiet_scan, monke
     monkeypatch.setattr(host.preview_task, "ui_projects", lambda ws: ["carameli"])
     monkeypatch.setattr(host.preview_task, "collect", fake_collect)
     monkeypatch.setattr(host.shutil, "which", lambda name: "npm")
-    assert host.main(["--workspace", str(workspace), "--no-fetch"]) == 0
+    assert host.main(["--root", str(root), "--no-fetch"]) == 0
     assert seen == {"scanned": ["carameli"]}
 
 
-def test_main_with_no_picks_serves_nothing(workspace, quiet_scan, capsys):
-    assert host.main(["--workspace", str(workspace), "--no-fetch"]) == 0
+def test_main_with_no_picks_serves_nothing(root,quiet_scan, capsys):
+    assert host.main(["--root", str(root), "--no-fetch"]) == 0
     assert "Nothing picked" in capsys.readouterr().out
 
 
-def test_main_fails_loudly_on_an_unservable_token(workspace, quiet_scan, capsys):
-    assert host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "bareref"]) == 2
+def test_main_fails_loudly_on_an_unservable_token(root,quiet_scan, capsys):
+    assert host.main(["--root", str(root), "--no-fetch", "--picks", "bareref"]) == 2
     assert "matches no row" in capsys.readouterr().out
 
 
-def test_main_stops_every_recorded_server_and_names_them(workspace, monkeypatch, capsys):
+def test_main_stops_every_recorded_server_and_names_them(root,monkeypatch, capsys):
     """`--stop` is the fourth net, and the only one a person can reach on purpose."""
     entry = {"pid": 4242, "owner": 1, "port": 5300, "project": "demo", "ref": "agent/x"}
     monkeypatch.setattr(host, "stop_recorded", lambda: [entry])
-    assert host.main(["--workspace", str(workspace), "--stop"]) == 0
+    assert host.main(["--root", str(root), "--stop"]) == 0
     out = capsys.readouterr().out
     assert "demo agent/x on port 5300" in out
     assert "1 host preview server(s) stopped" in out
 
 
-def test_main_stop_runs_before_the_scan(workspace, monkeypatch):
+def test_main_stop_runs_before_the_scan(root,monkeypatch):
     """No fetch, no menu, no npm check: stopping must work on a machine mid-anything.
 
     `quiet_scan` is deliberately absent here -- if `--stop` ever grew a dependency on the
     scan, this test would hit the real `collect` and hang or fail rather than pass.
     """
     monkeypatch.setattr(host, "stop_recorded", lambda: [])
-    assert host.main(["--workspace", str(workspace), "--stop"]) == 0
+    assert host.main(["--root", str(root), "--stop"]) == 0
 
 
-def test_main_counts_a_refused_plan_as_a_failure(workspace, quiet_scan, monkeypatch, capsys):
+def test_main_counts_a_refused_plan_as_a_failure(root,quiet_scan, monkeypatch, capsys):
     quiet_scan.append(candidate())
     monkeypatch.setattr(host, "donor_target", lambda *a: host.DEAD_PROXY)
     refusal = host.HostPlan(project="demo", ref="agent/x", refusal="no dice")
     monkeypatch.setattr(host, "plan_host", lambda *a: refusal)
-    code = host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "demo:agent/x"])
+    code = host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     assert code == 1
     assert "no dice" in capsys.readouterr().out
 
 
-def test_main_gives_the_started_stub_to_every_proxy_decision(workspace, quiet_scan, monkeypatch):
+def test_main_gives_the_started_stub_to_every_proxy_decision(root,quiet_scan, monkeypatch):
     """The wiring that IS the noise fix: what the stub bound is what a stackless project
     proxies to, so its API calls are answered 502 rather than refused."""
     quiet_scan.append(candidate())
@@ -1013,11 +1015,11 @@ def test_main_gives_the_started_stub_to_every_proxy_decision(workspace, quiet_sc
     monkeypatch.setattr(
         host, "plan_host", lambda *a: host.HostPlan(project="demo", ref="agent/x", refusal="stop")
     )
-    host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "demo:agent/x"])
+    host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     assert seen == ["http://127.0.0.1:57231"]
 
 
-def test_main_serves_opens_and_watches(workspace, quiet_scan, monkeypatch, capsys):
+def test_main_serves_opens_and_watches(root,quiet_scan, monkeypatch, capsys):
     quiet_scan.append(candidate())
     monkeypatch.setattr(host, "donor_target", lambda *a: "http://b:1")
     plan = host.HostPlan(project="demo", ref="agent/x", serve_dir="d", frontend="f", port=5300)
@@ -1029,14 +1031,14 @@ def test_main_serves_opens_and_watches(workspace, quiet_scan, monkeypatch, capsy
     monkeypatch.setattr(host.webbrowser, "open", lambda url: opened.append(url))
     watched = []
     monkeypatch.setattr(host, "watch", lambda servers, **kwargs: watched.append(servers))
-    code = host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "demo:agent/x"])
+    code = host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     assert code == 0
     assert opened == ["http://127.0.0.1:5300/"]
     assert watched == [[(plan, server)]]
     assert "http://127.0.0.1:5300/" in capsys.readouterr().out
 
 
-def test_main_counts_a_server_that_died_before_answering(workspace, quiet_scan, monkeypatch):
+def test_main_counts_a_server_that_died_before_answering(root,quiet_scan, monkeypatch):
     quiet_scan.append(candidate())
     monkeypatch.setattr(host, "donor_target", lambda *a: host.DEAD_PROXY)
     plan = host.HostPlan(project="demo", ref="agent/x", serve_dir="d", frontend="f", port=5300)
@@ -1044,7 +1046,7 @@ def test_main_counts_a_server_that_died_before_answering(workspace, quiet_scan, 
     monkeypatch.setattr(host, "apply_host", lambda p, npm: FakeServer(polls=(1,), returncode=1))
     monkeypatch.setattr(host, "wait_for_server", lambda url, srv: ("died", 2.0))
     monkeypatch.setattr(host, "watch", lambda servers, **kwargs: None)
-    code = host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "demo:agent/x"])
+    code = host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     assert code == 1
 
 
@@ -1112,7 +1114,7 @@ def test_summary_lines_of_nothing_is_nothing():
 
 
 def test_main_names_the_pr_and_title_in_the_closing_block(
-    workspace, quiet_scan, monkeypatch, capsys
+    root, quiet_scan, monkeypatch, capsys
 ):
     """The whole path, end to end: a picked row's PR number and title reach the block a
     reviewer clicks out of, and the rule is drawn wide enough to frame them."""
@@ -1132,7 +1134,7 @@ def test_main_names_the_pr_and_title_in_the_closing_block(
     monkeypatch.setattr(host, "wait_for_server", lambda url, srv: ("ready", 1.0))
     monkeypatch.setattr(host.webbrowser, "open", lambda url: None)
     monkeypatch.setattr(host, "watch", lambda servers, **kwargs: None)
-    host.main(["--workspace", str(workspace), "--no-fetch", "--picks", "demo:agent/x"])
+    host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     row = '  http://127.0.0.1:5300/  demo  agent/x  PR #99  "Editor ship button"'
     rule = "=" * len(row)
     assert f"{rule}\n{row}\n{rule}" in capsys.readouterr().out

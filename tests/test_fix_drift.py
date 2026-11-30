@@ -191,7 +191,7 @@ def test_a_relock_against_the_sibling_is_carried_to_its_own_branch_and_main_rest
     assert plan.startswith("ibkr_trader main -- would carry uv.lock relocked against ../data-lake")
     assert fd.dirty_default(checkout)[1] == [" M uv.lock"], "a plan touches nothing"
 
-    line = fd.tend(checkout.parent / "w.code-workspace", ["ibkr_trader"], fix_cycle.DISPATCH)[0]
+    line = fd.tend(checkout.parent, ["ibkr_trader"], fix_cycle.DISPATCH)[0]
     assert "carried to agent/auto/relock-data-lake-" in line and line.endswith(
         "main's uv.lock restored"
     )
@@ -209,10 +209,9 @@ def test_a_relock_against_the_sibling_is_carried_to_its_own_branch_and_main_rest
 def test_the_same_relock_again_is_restored_not_carried_twice(world):
     checkout, _ = world
     relock(checkout, lock(praw=False))
-    workspace = checkout.parent / "w.code-workspace"
-    fd.tend(workspace, ["ibkr_trader"], fix_cycle.DISPATCH)
+    fd.tend(checkout.parent, ["ibkr_trader"], fix_cycle.DISPATCH)
     relock(checkout, lock(praw=False))
-    line = fd.tend(workspace, ["ibkr_trader"], fix_cycle.DISPATCH)[0]
+    line = fd.tend(checkout.parent, ["ibkr_trader"], fix_cycle.DISPATCH)[0]
     assert "already carried on agent/auto/relock-data-lake-" in line
     assert len(list((checkout / ".claude" / "worktrees").iterdir())) == 1
     assert fd.dirty_default(checkout) == ("", [])

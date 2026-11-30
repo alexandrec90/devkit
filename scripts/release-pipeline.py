@@ -1152,9 +1152,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--root", type=Path, default=None, help="the projects root for the adoption pass"
     )
     parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
-    parser.add_argument(
         "--projects",
         default="",
         help=(
@@ -1235,15 +1232,8 @@ def main(argv: list[str] | None = None) -> int:
     healed = precommit_store.say_healed(precommit_store.heal())
     if healed:
         print(f"release-pipeline: {healed}")
-    return run_pipeline(args.devkit, version, args.adopt, adoption_root(args), projects)
-
-
-def adoption_root(args: argparse.Namespace) -> Path | None:
-    """The projects root the adoption pass is handed: `--root`, else the directory of the
-    deprecated `--workspace`, else None, which leaves the pass to resolve its own."""
-    if args.root is not None:
-        return args.root
-    return args.workspace.parent if args.workspace is not None else None
+    # `--root` is handed to the adoption pass as given; None leaves it to resolve its own.
+    return run_pipeline(args.devkit, version, args.adopt, args.root, projects)
 
 
 if __name__ == "__main__":

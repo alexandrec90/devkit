@@ -9,7 +9,6 @@ a scheduled task's traceback goes nowhere at all.
 from __future__ import annotations
 
 import datetime as _dt
-import json
 
 import project_registry
 import pytest
@@ -240,35 +239,32 @@ def test_parse_hosts_is_the_one_reading_every_hosts_knob_shares():
 # --- read off projects.toml, and nothing else -------------------------------------
 
 
-def _checkout(tmp_path, registry: str | None, setting: object = None):
-    """A devkit checkout at `tmp_path / "devkit"`, with a live file beside it that the
-    readers must never consult."""
+def _checkout(tmp_path, registry: str | None):
+    """A devkit checkout at `tmp_path / "devkit"`, holding `registry` as its
+    `projects.toml` when it is given."""
     root = tmp_path / "devkit"
     root.mkdir()
     if registry is not None:
         (root / "projects.toml").write_text(registry, encoding="utf-8")
-    live = tmp_path / "alex-projects.code-workspace"
-    payload = {"settings": {rc_config.RC_SETTING: setting}} if setting is not None else {}
-    live.write_text(json.dumps(payload), encoding="utf-8")
     return root
 
 
 def test_read_config_reads_projects_toml_and_expands_all_from_the_registry(tmp_path):
     registry = '[settings."devkit.remoteControl"]\nprojects = "all"\nspawn = "worktree"\n'
-    root = _checkout(tmp_path, registry, ["devkit"])
+    root = _checkout(tmp_path, registry)
     REGISTERED[:] = ["devkit", "radio", "freshly-plugged"]
     config = rc_config.read_config(root)
     assert config.projects == ("devkit", "radio", "freshly-plugged")
     assert config.spawn == "worktree"
 
 
-def test_read_config_never_falls_back_to_the_workspace_file(tmp_path):
-    root = _checkout(tmp_path, "[settings]\n", {"projects": ["radio"], "capacity": 3})
+def test_read_config_without_the_setting_serves_nothing(tmp_path):
+    root = _checkout(tmp_path, "[settings]\n")
     assert rc_config.read_config(root) == rc_config.Config()
 
 
 def test_read_config_serves_nothing_for_a_malformed_or_missing_registry(tmp_path):
-    root = _checkout(tmp_path, "[settings\n", ["devkit"])
+    root = _checkout(tmp_path, "[settings\n")
     assert rc_config.read_config(root) == rc_config.Config()
     assert rc_config.read_config(tmp_path / "absent") == rc_config.Config()
 

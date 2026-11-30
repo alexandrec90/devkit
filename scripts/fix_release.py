@@ -295,12 +295,12 @@ def last_started(devkit: Path, stamp_file: Path = STARTED) -> _dt.datetime | Non
     return _dt.datetime.fromtimestamp(stamp, _dt.UTC)
 
 
-def release_argv(devkit: Path, workspace: Path, python: str) -> list[str]:
+def release_argv(devkit: Path, root: Path, python: str) -> list[str]:
     """The nightly job's command, under this pass's label: log-wrap around the pipeline.
 
     `python` is a console interpreter for both hops (`sweep.console_python`), for the
     reason `windowless-jobs.md` gives: `CREATE_NO_WINDOW` is ignored for `pythonw.exe`.
-    Only `workspace`'s directory, the projects root, is passed on, as `--root`.
+    The projects root `root` is passed on as `--root`.
     """
     return [
         python,
@@ -312,13 +312,13 @@ def release_argv(devkit: Path, workspace: Path, python: str) -> list[str]:
         str(devkit / "scripts" / "release-pipeline.py"),
         *release_schedule.PIPELINE_ARGS,
         "--root",
-        str(workspace.parent),
+        str(root),
     ]
 
 
-def start_release(devkit: Path, workspace: Path) -> str:
+def start_release(devkit: Path, root: Path) -> str:
     """Spawn the pipeline detached and stamp the start; "" on success, else why not."""
-    return spawn(devkit, release_argv(devkit, workspace, sweep.console_python()), STARTED)
+    return spawn(devkit, release_argv(devkit, root, sweep.console_python()), STARTED)
 
 
 def spawn(devkit: Path, argv: list[str], stamp_file: Path) -> str:
@@ -361,13 +361,13 @@ def tagged_at(devkit: Path, tag: str) -> _dt.datetime | None:
     return _dt.datetime.fromtimestamp(int(stamp), _dt.UTC) if stamp.isdigit() else None
 
 
-def retry_adoptions(workspace: Path, tag: str, dispatching: bool, now: _dt.datetime) -> str:
+def retry_adoptions(root: Path, tag: str, dispatching: bool, now: _dt.datetime) -> str:
     """Open the adoptions a release's own pass did not: a line for the record, or "".
 
     On 2026-11-25 GitHub answered 500 to six of them, and the next thing to try was the
     03:00 job (8a1e0b41).
     """
-    devkit = workspace.parent / fix_cycle.DEVKIT
+    devkit = root / fix_cycle.DEVKIT
     made = tagged_at(devkit, tag)
     if made is None or now - made < ADOPT_AFTER:
         return ""
@@ -375,11 +375,10 @@ def retry_adoptions(workspace: Path, tag: str, dispatching: bool, now: _dt.datet
     if last and now - last < ADOPT_COOLDOWN:
         return ""
     try:
-        # Off the project registry; `workspace` only names where the checkouts sit.
         projects = devkit_project.known_projects()
     except project_registry.RegistryError:
         return ""
-    behind = unadopted(workspace.parent, projects, tag)
+    behind = unadopted(root, projects, tag)
     if not behind:
         return ""
     what = f"{tag} has no adoption PR in {', '.join(behind)}"
@@ -398,14 +397,14 @@ def adopt_argv(devkit: Path, python: str) -> list[str]:
 
 
 def cut_release(
-    workspace: Path,
+    root: Path,
     tag: str,
     devkit_green: bool | str | None,
     dispatching: bool,
     now: _dt.datetime,
 ) -> str:
     """The pass's release step: one line for the record, or "" when nothing is owed."""
-    devkit = workspace.parent / fix_cycle.DEVKIT
+    devkit = root / fix_cycle.DEVKIT
     if not devkit.is_dir():
         return ""
     sweep.git_for(devkit)("fetch", "--quiet", "--tags", "origin")
@@ -416,12 +415,12 @@ def cut_release(
     if why := release_refusal(owed, tag, verdict, in_flight, last_started(devkit), now):
         return f"not started -- {why}"
     if not owed:
-        return retry_adoptions(workspace, tag, dispatching, now)
+        return retry_adoptions(root, tag, dispatching, now)
     what = f"{len(owed)} change(s) {tag} cannot deliver from {base}: {', '.join(owed)}"
     if not dispatching:
         return f"would start -- {what}"
     if run_id := tag_in_flight(devkit):
         return f"not started -- {what}; run {run_id} is cutting a tag"
-    if failed := start_release(devkit, workspace):
+    if failed := start_release(devkit, root):
         return f"FAILED to start -- {failed}"
     return f"started -- {what}; record at {RECORD.as_posix()}"

@@ -82,7 +82,7 @@ GROUPS = ("hooks", "instructions", "jobs")
 # The USER settings file, not each project's. `harness_config.hooks_off` reads the
 # environment, and this is the one file whose `env` block reaches every Claude session on
 # the machine -- including one started in an ephemeral box, whose project settings came
-# from a checkout and whose cwd is in neither the workspace nor a registered project.
+# from a checkout and whose cwd is in neither the projects root nor a registered project.
 CLAUDE_USER_SETTINGS = Path.home() / ".claude" / "settings.json"
 HOOKS_OFF_ENV = "DEVKIT_HOOKS_OFF"
 HOOKS_OFF_VALUE = "1"
@@ -166,16 +166,15 @@ def hooks_are_off(path: Path = CLAUDE_USER_SETTINGS) -> bool:
     return str(value).strip().lower() not in _READS_AS_ON
 
 
-def default_roots(workspace: Path) -> list[Path]:
+def default_roots(projects_root: Path) -> list[Path]:
     """The tiers a session loads, outermost first.
 
-    The user tier and the workspace root come first because they are the two that reach a
+    The user tier and the projects root come first because they are the two that reach a
     session running in an ephemeral box, where the checkout tier is the box's own copy.
-    The projects are the registry's; `workspace` is a deprecated alias for the projects
-    root, and only its directory is read.
+    The projects are the registry's, found under `projects_root`.
     """
-    roots = [Path.home() / ".claude", workspace.parent]
-    roots += [workspace.parent / name for name in devkit_project.known_projects()]
+    roots = [Path.home() / ".claude", projects_root]
+    roots += [projects_root / name for name in devkit_project.known_projects()]
     return [root for root in roots if root.is_dir()]
 
 
@@ -217,13 +216,13 @@ def switch_jobs(off: bool, names: Sequence[str] = BRANCH_DELIVERY_JOBS, runner=s
 
 
 def switch_instructions(
-    off: bool, ledger: Ledger, workspace: Path, runner=subprocess.run
+    off: bool, ledger: Ledger, projects_root: Path, runner=subprocess.run
 ) -> list[str]:
     """Move the instruction tier aside, or put it back. See `harness_state`."""
     if not off:
         return harness_state.restore_root(ledger, None, runner)
     lines: list[str] = []
-    for root in default_roots(workspace):
+    for root in default_roots(projects_root):
         lines += harness_state.switch_root(root, ledger, runner)
     lines.append(
         "  note: `sync-devkit.py --check` will report the vendored rules as drift while "
@@ -232,7 +231,7 @@ def switch_instructions(
     return lines
 
 
-def status_lines(ledger: Ledger, workspace: Path) -> list[str]:
+def status_lines(ledger: Ledger, projects_root: Path) -> list[str]:
     """What is off right now, group by group.
 
     `hooks` and `instructions` are read from the world -- the settings file and the files
@@ -250,7 +249,7 @@ def status_lines(ledger: Ledger, workspace: Path) -> list[str]:
     roots = sorted({Path(f.root).name for f in ledger.instructions})
     instructions = f"  ({held} files held from: {', '.join(roots)})" if held else ""
     jobs = f"  (stood down: {', '.join(ledger.jobs)})" if ledger.jobs else ""
-    live = sum(len(harness_state.instruction_files(root)) for root in default_roots(workspace))
+    live = sum(len(harness_state.instruction_files(root)) for root in default_roots(projects_root))
     return [
         f"hooks:        {'OFF' if hooks_are_off() else 'on'}  ({CLAUDE_USER_SETTINGS})",
         f"instructions: {'OFF' if held else 'on'}{instructions}",
@@ -285,7 +284,7 @@ def switch_named_jobs(
 def apply(
     groups: Iterable[str],
     off: bool,
-    workspace: Path,
+    projects_root: Path,
     runner=subprocess.run,
     jobs: Sequence[str] = (),
 ) -> list[str]:
@@ -299,7 +298,7 @@ def apply(
             lines += switch_hooks(off, runner=runner)
             ledger.hooks = off
         elif group == "instructions":
-            lines += switch_instructions(off, ledger, workspace, runner)
+            lines += switch_instructions(off, ledger, projects_root, runner)
         else:
             lines += switch_named_jobs(off, BRANCH_DELIVERY_JOBS, ledger, runner)
     if jobs:
@@ -342,12 +341,12 @@ def main(argv: list[str] | None = None) -> int:
             "Recorded in the ledger so its installer registers it disabled"
         ),
     )
-    parser.add_argument("--workspace", type=Path, default=None)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
     import worktree
 
-    workspace = worktree.workspace_from(None, args.workspace)
+    root = worktree.root_from(args.root)
 
     # `--job` alone means that job alone; a `--group` beside it means both.
     groups = [] if args.group is None and args.job else selected_groups(args.group or "all")
@@ -364,8 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
 
     if args.off or args.on:
-        print("\n".join(apply(groups, args.off, workspace, jobs=tuple(args.job))) + "\n")
-    print("\n".join(status_lines(Ledger.load(), workspace)))
+        print("\n".join(apply(groups, args.off, root, jobs=tuple(args.job))) + "\n")
+    print("\n".join(status_lines(Ledger.load(), root)))
     return EXIT_OK
 
 

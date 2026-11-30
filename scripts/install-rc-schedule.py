@@ -4,7 +4,7 @@
 `rc-servers.py` explains what the job does and why it has to be a job at all. This
 registers it: a Task Scheduler entry on Windows, a crontab line elsewhere, invoking
 
-    <python> scripts/rc-servers.py maintain --workspace <workspace>
+    <python> scripts/rc-servers.py maintain --root <projects-root>
 
 every `--every` minutes. Each fire restarts any Remote Control server that has died and,
 once a day, updates the Claude CLI in the gap between stopping the servers and starting

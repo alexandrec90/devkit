@@ -352,7 +352,7 @@ def _ship_and_merge(
 
 
 def _collect(
-    workspace: Path,
+    root: Path,
     ctx: fix_loop.Context,
     refused: list[fix_plan.Failure],
     journal: Journal,
@@ -362,10 +362,10 @@ def _collect(
     can change)`. A Dependabot read that raised costs its own failures, not the gate's.
     A red only tidy owes is marked once its grace is up, for the plan and the revert step."""
     failures, green, unread = journal.step(
-        "collect", fix_red.collect_red, workspace, ctx.projects, refused, default=([], None, [])
+        "collect", fix_red.collect_red, root, ctx.projects, refused, default=([], None, [])
     )
     found, notes = journal.step(
-        "dependabot", fix_dependabot.collect, workspace, ctx.projects, ctx.now, default=([], [])
+        "dependabot", fix_dependabot.collect, root, ctx.projects, ctx.now, default=([], [])
     )
     marked = journal.step(
         "tidy-grace", fix_revert.mark_tidy_lapsed, ctx, failures, default=failures
@@ -381,7 +381,7 @@ def _file_failures(lines: list[str], kind: str, journal: Journal) -> None:
 
 
 def tend(
-    workspace: Path, ctx: fix_loop.Context, journal: Journal, failures: list[fix_plan.Failure]
+    root: Path, ctx: fix_loop.Context, journal: Journal, failures: list[fix_plan.Failure]
 ) -> tuple[list[str], list[str], list[str], list[str]]:
     """The checkouts' own upkeep, after the send: `(drift, issue, migrate, revert lines)`.
 
@@ -391,13 +391,11 @@ def tend(
     (`fix_revert.tend`). Each step isolated, and a line any of them says `FAILED` on is
     filed against its checkout, as a failed merge is.
     """
-    drift = journal.step("drift", fix_drift.tend, workspace, ctx.projects, ctx.mode, default=[])
+    drift = journal.step("drift", fix_drift.tend, root, ctx.projects, ctx.mode, default=[])
     issues = journal.step(
-        "issues", fix_issues.sweep_green, workspace, ctx.projects, ctx.mode, default=[]
+        "issues", fix_issues.sweep_green, root, ctx.projects, ctx.mode, default=[]
     )
-    migrated = journal.step(
-        "migrate", fix_migrate.tend, workspace, ctx.projects, ctx.mode, default=[]
-    )
+    migrated = journal.step("migrate", fix_migrate.tend, root, ctx.projects, ctx.mode, default=[])
     reverted = journal.step("revert", fix_revert.tend, ctx, failures, journal, default=[])
     _file_failures(drift, "drift-failed", journal)
     _file_failures(issues, "issue-close-failed", journal)
@@ -430,13 +428,11 @@ def decide(
 # --- the pass -----------------------------------------------------------------------------
 
 
-def context(workspace: Path, mode: str, now: _dt.datetime) -> fix_loop.Context:
+def context(root: Path, mode: str, now: _dt.datetime) -> fix_loop.Context:
     """What every step of a pass reads: the checkouts, the two ledgers, the clock, and
     when the machine last started, which tells a fixer a restart killed from a dead one."""
-    root = workspace.parent
     # Every registered checkout, `devkit.onHold` or not: a PR that exists is work in
     # flight whatever the setting says, and the pass is the last thing that would move it.
-    # Off the project registry; `workspace` only names where the checkouts sit.
     projects = devkit_project.known_projects()
     ledger_path = worktree.boxes_root(root) / fix_ledger.LEDGER_NAME
     devkit_dir = root / fix_cycle.DEVKIT
@@ -465,7 +461,7 @@ def pass_journal(devkit_dir: Path, deadline: float) -> Journal:
 
 
 def release_and_plan(
-    workspace: Path,
+    root: Path,
     ctx: fix_loop.Context,
     journal: Journal,
     failures: list[fix_plan.Failure],
@@ -480,7 +476,7 @@ def release_and_plan(
     release = step(
         "release",
         fix_release.cut_release,
-        workspace,
+        root,
         newest,
         fix_release.release_verdict(green, failures),
         dispatching,
@@ -525,7 +521,7 @@ def owners_steps(ctx: fix_loop.Context, journal: Journal) -> list[str]:
 
 
 def run(
-    workspace: Path,
+    root: Path,
     mode: str,
     launch: agent_models.Launch,
     now: _dt.datetime | None = None,
@@ -538,14 +534,14 @@ def run(
     deadline = send_deadline(time.monotonic()) if deadline is None else deadline
     if mode == fix_cycle.OFF:
         return _switched_off()
-    ctx = context(workspace, mode, now)
-    root, projects, devkit_dir = ctx.root, ctx.projects, ctx.devkit_dir
+    ctx = context(root, mode, now)
+    projects, devkit_dir = ctx.projects, ctx.devkit_dir
     journal = pass_journal(devkit_dir, deadline)
     step = journal.step
 
     shipped, refused, ship_failed, merged = _ship_and_merge(root, projects, mode, journal)
     closed = step("read-back", fix_loop.close, ctx, journal, default=fix_loop.Closed())
-    failures, green, unread, unsent = _collect(workspace, ctx, refused, journal)
+    failures, green, unread, unsent = _collect(root, ctx, refused, journal)
     regated, rerun = step("regate", fix_red.regate_unread, root, unread, mode, default=([], set()))
     _file_failures(regated, "regate-failed", journal)
     _file_failures(merged, "merge-failed", journal)
@@ -554,10 +550,10 @@ def run(
     # above -- the collect step included -- reaches the devkit session this same pass.
     filed = fix_loop.record(ctx, journal)
     closed.verified += step("pending", fix_loop.recheck_open, ctx, default=[])
-    backlog = step("backlog", fix_red.backlog_failure, workspace, closed.in_flight, default=None)
+    backlog = step("backlog", fix_red.backlog_failure, root, closed.in_flight, default=None)
     failures += [backlog] if backlog else []
     release, (harness, go, held, skipped) = release_and_plan(
-        workspace, ctx, journal, failures, green, backlog
+        root, ctx, journal, failures, green, backlog
     )
     closed.verified += step("billing", fix_red.billing, ctx, journal, skipped, default=[])
     closed.verified += owners_steps(ctx, journal)
@@ -573,7 +569,7 @@ def run(
     )
     if mode == fix_cycle.DISPATCH:
         step("installers", refresh_installers, journal, default=2)
-    drift, issues, migrated, reverted = tend(workspace, ctx, journal, failures)
+    drift, issues, migrated, reverted = tend(root, ctx, journal, failures)
     filed += fix_loop.record(ctx, journal)
     account = fix_cycle.Account(
         mode,
@@ -650,12 +646,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--root", type=Path, default=None, help="the projects root (default: this checkout's)"
     )
-    parser.add_argument(
-        "--workspace",
-        type=Path,
-        default=None,
-        help="deprecated: its directory is the projects root; the file is never read",
-    )
     # Carried, never interpreted: the pair reaches `fix-prs.open_session` unchanged. A
     # scheduled pass passes neither and so opens at whatever the CLI is configured with,
     # except where `fix_budget.budget` climbs the ladder.
@@ -704,7 +694,7 @@ def hand_to_scheduled_task() -> int:
 
 
 def run_alone(
-    workspace: Path,
+    root: Path,
     mode: str,
     launch: agent_models.Launch,
     wait: float = RUN_LOCK_WAIT,
@@ -722,8 +712,7 @@ def run_alone(
     wait for the lock counts against it.
     """
     if mode != fix_cycle.DISPATCH:
-        return run(workspace, mode, launch, deadline=deadline)
-    root = workspace.parent
+        return run(root, mode, launch, deadline=deadline)
     with worktree.named_lock(root, RUN_LOCK_NAME, wait, stale) as held:
         lock = worktree.boxes_root(root) / RUN_LOCK_NAME
         if not held and lock.is_dir():
@@ -734,7 +723,7 @@ def run_alone(
             print(f"fix-pass: {why}")
             write_artifact(f"fix-pass: yielded -- {why}")
             return EXIT_OK
-        return run(workspace, mode, launch, deadline=deadline)
+        return run(root, mode, launch, deadline=deadline)
 
 
 def undo_elevated_leftovers(root: Path, write: bool) -> None:
@@ -754,12 +743,11 @@ def main(argv: list[str] | None = None) -> int:
     deadline = send_deadline(time.monotonic())
     fix_send.pin_loaded(REPO_ROOT)  # before anything can fast-forward the checkout
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    # The internals still thread a `workspace` and read only its directory.
-    workspace = projects_root.legacy_workspace(args.root, args.workspace, REPO_ROOT).resolve()
-    mode = args.mode or fix_cycle.mode_here(workspace.parent)
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
+    mode = args.mode or fix_cycle.mode_here(root)
     agent = SCHEDULED_AGENT if args.scheduled else args.agent
     if args.scheduled:
-        mode = fix_cycle.mode_here(workspace.parent)
+        mode = fix_cycle.mode_here(root)
     mode = fix_send.dispatch_mode(mode, REPO_ROOT)
     if mode == fix_cycle.DISPATCH and not args.scheduled and agent_tabs.is_elevated():
         return hand_to_scheduled_task()
@@ -767,9 +755,9 @@ def main(argv: list[str] | None = None) -> int:
     if mode != fix_cycle.OFF and (code := cannot_start()) is not None:
         return code
     if mode != fix_cycle.OFF:
-        undo_elevated_leftovers(workspace.parent, write=mode == fix_cycle.DISPATCH)
+        undo_elevated_leftovers(root, write=mode == fix_cycle.DISPATCH)
     try:
-        return run_alone(workspace, mode, launch, deadline=deadline)
+        return run_alone(root, mode, launch, deadline=deadline)
     except (menu.FixError, worktree.WorktreeError, devkit_project.ProjectError) as exc:
         print(f"fix-pass: {exc}", file=sys.stderr)
         write_artifact(f"fix-pass: FAILED -- {exc}")

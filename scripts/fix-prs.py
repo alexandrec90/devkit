@@ -159,7 +159,7 @@ def open_session(
 
 
 def run_one(
-    pick: menu.Pick, workspace: Path, launch: agent_models.Launch, runner=sweep.run_windowless
+    pick: menu.Pick, root: Path, launch: agent_models.Launch, runner=sweep.run_windowless
 ) -> int:
     """One hand-picked PR: read it live, gather its evidence, send it the planned way.
 
@@ -168,7 +168,6 @@ def run_one(
     stale, the work is done or abandoned, and reporting that as a failure would put a
     red icon on good news.
     """
-    root = workspace.parent
     project_dir = root / pick.project
     if not project_dir.is_dir():
         raise menu.FixError(f"unknown checkout {pick.project!r} in {root}")
@@ -197,14 +196,14 @@ def run_one(
     failure = gate_evidence.read_pr(
         project_dir,
         gate_evidence.pr_failure(pick.project, pr),
-        gate_evidence.evidence_root(workspace),
+        gate_evidence.evidence_root(root),
     )
     return dispatch_pr(failure, root, launch, runner)
 
 
 def run(
     picks: list[menu.Pick],
-    workspace: Path,
+    root: Path,
     launch: agent_models.Launch,
     runner=sweep.run_windowless,
 ) -> int:
@@ -217,7 +216,7 @@ def run(
     """
     worst = EXIT_OK
     for pick in picks:
-        worst = max(worst, run_one(pick, workspace, launch, runner))
+        worst = max(worst, run_one(pick, root, launch, runner))
     return worst
 
 
@@ -410,7 +409,7 @@ def rerun_lost_jobs(gh, failure: fix_plan.Failure) -> int:
 
 
 def run_plan(
-    workspace: Path,
+    root: Path,
     launch: agent_models.Launch,
     dry_run: bool,
     redo: bool,
@@ -421,9 +420,8 @@ def run_plan(
     The ledger is written only for a dispatch that opened: a session that failed to
     start is not one a second click should be told already happened.
     """
-    root = workspace.parent
-    found = menu.scan(workspace)
-    failures = gate_evidence.collect(workspace, found)
+    found = menu.scan(root)
+    failures = gate_evidence.collect(root, found)
     newest = gate_evidence.newest_release(root / DEVKIT)
     direct = delivery.direct_projects(root, found)
     decisions = fix_plan.plan(failures, newest, adoption_prs.adoption_prefixes(), direct)
@@ -491,26 +489,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--list", action="store_true", help="print the broken PRs and stop")
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
-    parser.add_argument("--workspace", type=Path, default=None, help=worktree.WORKSPACE_HELP)
     agent_models.add_arguments(parser)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    # Only its directory is read; no workspace file need exist.
-    workspace = worktree.workspace_from(args.root, args.workspace)
+    root = worktree.root_from(args.root)
 
     try:
         if args.list:
-            print(render_scan(menu.scan(workspace)))
+            print(render_scan(menu.scan(root)))
             return EXIT_OK
         launch = agent_models.Launch.parse(args.agent, args.model, args.effort)
         tokens = menu.split_picks(args.picks)
         if not tokens:
-            return run_plan(workspace, launch, args.dry_run, args.redo)
+            return run_plan(root, launch, args.dry_run, args.redo)
         picks = [menu.parse_pick(token) for token in tokens]
-        return run(picks, workspace, launch)
+        return run(picks, root, launch)
     except (menu.FixError, worktree.WorktreeError, devkit_project.ProjectError) as exc:
         print(f"fix-prs: {exc}", file=sys.stderr)
         return EXIT_USAGE

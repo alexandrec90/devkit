@@ -104,9 +104,7 @@ CLI_WORKTREE_TIERS = worktree_tiers.TIERS
 # `project_registry` -- which this module reads the registry through -- need not import
 # this one. Callers keep spelling them `sweep.source_checkout` and the rest.
 cli_worktree_checkout = projects_root.cli_worktree_checkout
-default_workspace = projects_root.default_workspace
 source_checkout = projects_root.source_checkout
-WORKSPACE_FILE_NAME = projects_root.WORKSPACE_FILE_NAME
 NAME_SEP = projects_root.NAME_SEP
 
 # Checkouts this sweep does not manage. Empty since 2026-09-02, kept as a mechanism.
@@ -2237,7 +2235,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run and not (args.branch or args.ship or args.sync):
         parser.error("--yes has no effect without --branch, --ship or --sync")
 
-    root = projects_root.from_flags(args.root, args.workspace)
+    root = projects_root.from_flags(args.root)
     exclude = frozenset(args.exclude) if args.exclude is not None else DEFAULT_EXCLUDE
     try:
         names = managed(project_registry.all_projects(), exclude)

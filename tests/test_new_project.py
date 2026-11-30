@@ -1111,21 +1111,15 @@ def test_registration_is_a_warning_not_a_failure(tmp_path, capsys, registry_copy
     assert "WARNING could not register in projects.toml" in capsys.readouterr().out
 
 
-def test_registration_lands_in_projects_toml_and_never_a_workspace_file(
-    tmp_path, capsys, registry_copy
-):
-    """Registering only in the live file left the committed registry without it
-    (8a1c0927). The live `.code-workspace` and `workspace.jsonc` are retired: the
-    committed `projects.toml` is the whole registration."""
+def test_registration_lands_in_projects_toml_alone(tmp_path, capsys, registry_copy):
+    """Registering only in an editor's workspace file once left the committed registry
+    without it (8a1c0927). The committed `projects.toml` is the whole registration."""
     the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text('{"folders": []}', encoding="utf-8", newline="\n")
     assert the_plan.name not in _registered_in(registry_copy)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
     assert _registered_in(registry_copy)[-1] == the_plan.name
-    assert live.read_text(encoding="utf-8") == '{"folders": []}', "the live file is not edited"
     assert not (registry_copy.parent / "workspace.jsonc").exists()
     out = capsys.readouterr().out
     assert "WARNING" not in out

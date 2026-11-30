@@ -489,7 +489,7 @@ def resolve_project(name: str, projects: list[str], root: Path, noun: str = "pro
 
     `projects` is the registry as the caller read it -- `known_projects()`, or
     `project_registry.all_projects()` for the raw one -- and `root` is
-    `project_registry.projects_root()`, or the directory of a deprecated `--workspace`.
+    `project_registry.projects_root()` or the `--root` the dispatcher was handed.
     """
     if not name:
         raise ProjectError(f"no {noun} given; expected one of: {', '.join(projects)}")
@@ -865,15 +865,6 @@ def _registry_projects() -> list[str]:
         raise ProjectError(f"cannot read the project registry: {exc}") from exc
 
 
-def dispatch_root(workspace: Path | None) -> Path:
-    """The projects root the checkouts are resolved under.
-
-    `--workspace` is a deprecated alias kept because scheduled-task XML on a PC may still
-    pass it: only its directory is read. Absent, the root is the registry's own.
-    """
-    return workspace.parent if workspace is not None else project_registry.projects_root()
-
-
 def main(argv: list[str] | None = None) -> int:
     # Action labels carry en-dashes; a Windows console is cp1252 and would raise
     # UnicodeEncodeError mid-report rather than printing what it found.
@@ -897,10 +888,10 @@ def main(argv: list[str] | None = None) -> int:
         help="one checkout name, or a comma-delimited list, as the registry lists them",
     )
     parser.add_argument(
-        "--workspace",
+        "--root",
         type=Path,
-        default=None,
-        help="deprecated: only its directory is read, as the projects root",
+        default=project_registry.projects_root(),
+        help="the directory the checkouts sit in (default: the registry's own)",
     )
     parser.add_argument(
         "--no-ship-fixes",
@@ -927,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
     except ProjectError as exc:
         return refuse_dispatch(exc, args.action, raw_argv)
 
-    root = dispatch_root(args.workspace)
+    root = args.root
 
     if args.list:
         print("\n".join(projects))

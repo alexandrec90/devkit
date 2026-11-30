@@ -803,8 +803,7 @@ def register_in_workspace(plan: Plan, dry_run: bool) -> None:
     it on a task branch with a ship intent and restores devkit's static checkout, which
     the fix pass runs from and will not update while it is dirty (851308ef). The
     registry is read from the checkout that holds the edit, so the project is
-    registered here from the moment it exists. The retired live `.code-workspace` is
-    read by nothing and never written.
+    registered here from the moment it exists.
     """
     if not plan.register:
         print("  skip    registration (--no-register)")

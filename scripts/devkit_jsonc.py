@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Loader for VS Code's JSON-with-comments dialect (`.code-workspace`, `tasks.json`).
+"""Loader for the JSON-with-comments dialect VS Code and Windows Terminal both write.
 
-VS Code accepts `//` and `/* */` comments and trailing commas; `json.loads` does not.
+They accept `//` and `/* */` comments and trailing commas; `json.loads` does not.
 Those files are hand-edited and commented, so reading them with the stdlib parser fails
-on contact. VS Code is retired and the registry is `projects.toml` now; what still reads
-this dialect is `project_registry.migrate_machine_settings`'s one-shot read of a
-machine's retired workspace file, and `wt_profile.py`, whose Windows Terminal
-`settings.json` is the same dialect.
+on contact. VS Code is retired; what still reads this dialect is `wt_profile.py`, whose
+Windows Terminal `settings.json` is the same dialect.
 
 The strippers are **offset-preserving** — comments and trailing commas are blanked to
 spaces, never deleted — so line/column numbers in a `JSONDecodeError` still point at

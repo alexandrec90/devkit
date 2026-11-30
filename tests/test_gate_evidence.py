@@ -479,10 +479,10 @@ def pr(**fields) -> dict:
     return base
 
 
-def test_the_evidence_root_sits_beside_the_workspace_file(tmp_path):
+def test_the_evidence_root_sits_in_the_projects_root(tmp_path):
     """Outside every checkout, so no project's tree gains an untracked directory, and
-    beside the registry so one machine has one place to clear."""
-    assert ev.evidence_root(tmp_path / "alex.code-workspace") == tmp_path / ".evidence"
+    beside the checkouts so one machine has one place to clear."""
+    assert ev.evidence_root(tmp_path) == tmp_path / ".evidence"
 
 
 def test_a_pr_becomes_a_failure_with_its_branch_sha_and_reason():
@@ -851,17 +851,17 @@ def test_a_runs_head_is_its_commit_or_nothing():
 
 
 def test_collect_drops_a_nightly_green_at_the_tip(monkeypatch, tmp_path):
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir()
+    root = tmp_path / "w"
+    root.mkdir()
     monkeypatch.setattr(ev, "read_issue", lambda *a: None)
     issues = [{"number": 9, "title": "Nightly workflow is failing", "body": "", "url": ""}]
     monkeypatch.setattr(ev.sweep, "gh_for", lambda _d: table({("issue", "list"): issues}))
-    assert ev.collect(workspace, {"carameli": []}) == []
+    assert ev.collect(root, {"carameli": []}) == []
 
 
 def test_a_registered_checkout_missing_from_disk_costs_its_issues_not_the_pass():
-    """79505f2b: productivity-tracker was registered with no checkout beside the
-    workspace, `gh` refused its cwd with `NotADirectoryError: [WinError 267]`, and the
+    """79505f2b: productivity-tracker was registered with no checkout in the projects
+    root, `gh` refused its cwd with `NotADirectoryError: [WinError 267]`, and the
     whole collect step raised -- no project's red PRs reached the pass that night.
     `broken_prs` already answers empty on the same failure."""
 
@@ -872,8 +872,8 @@ def test_a_registered_checkout_missing_from_disk_costs_its_issues_not_the_pass()
 
 
 def test_collect_reads_every_red_pr_and_every_tracker_issue(monkeypatch, tmp_path):
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir()
+    root = tmp_path / "w"
+    root.mkdir()
     seen: list[str] = []
     monkeypatch.setattr(
         ev, "read_pr", lambda _d, f, _r: seen.append(f"pr {f.project}#{f.number}") or f
@@ -893,7 +893,7 @@ def test_collect_reads_every_red_pr_and_every_tracker_issue(monkeypatch, tmp_pat
         ev.sweep, "gh_for", lambda d: table({("issue", "list"): issues.get(d.name, [])})
     )
     found = {"carameli": [pr(number=1), pr(number=2)], "devkit": []}
-    failures = ev.collect(workspace, found)
+    failures = ev.collect(root, found)
     assert seen == ["pr carameli#1", "pr carameli#2", "issue carameli#9"]
     assert len(failures) == 3
 
@@ -1128,10 +1128,9 @@ def test_a_pr_github_calls_mergeable_is_never_merged_locally(monkeypatch, tmp_pa
 
 
 def test_every_checkout_on_disk_has_its_default_branch_read(monkeypatch, tmp_path):
-    workspace = tmp_path / "alex.code-workspace"
     (tmp_path / "devkit").mkdir()
     monkeypatch.setattr(ev, "read_default_branch", lambda name, _d, _r: (name == "devkit", None))
-    assert ev.collect_default_branches(workspace, ["devkit", "missing"]) == {"devkit": (True, None)}
+    assert ev.collect_default_branches(tmp_path, ["devkit", "missing"]) == {"devkit": (True, None)}
 
 
 # --- the verdicts that are not verdicts -------------------------------------------------

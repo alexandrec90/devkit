@@ -9,7 +9,7 @@ live here now, as two files with different owners:
   the settings every PC shares. Shared, so it is versioned with the code that reads it
   and changes on a task branch like `ports.toml` does. TOML rather than JSON because a
   person edits it and it carries comments -- the settings' reasons are paragraphs, and
-  the workspace file needed `devkit_jsonc` for exactly that -- and because the repo
+  the workspace file needed a JSONC parser for exactly that -- and because the repo
   already reads its committed registries (`ports.toml`, `.devkit.toml`) with `tomllib`.
   The stdlib has no TOML writer; a writer edits the `projects` array a line at a time,
   as `new-project.py` already edits `ports.toml`'s `[slots]`, which also keeps its
@@ -20,9 +20,7 @@ live here now, as two files with different owners:
   flat `{"devkit.fixPass": "off"}` keeps `fix_switch.py`'s parser-free pattern valid
   against the new file unchanged.
 
-**The live workspace file is read by nothing here but `migrate_machine_settings`**, the
-one-shot that copies a PC's machine keys out of it if it is still there. A missing or
-malformed `projects.toml` raises `RegistryError` naming the file: it is committed in
+**Nothing reads the retired workspace file any more.** A missing or malformed `projects.toml` raises `RegistryError` naming the file: it is committed in
 every checkout, box and agent tree, so its absence is a broken checkout, and a silent
 empty registry is the failure that reads as "nothing to do". A missing machine file is
 a PC that never set anything, so its keys read as their defaults.
@@ -33,8 +31,8 @@ than a copy of its box arithmetic.
 
 Unit-tested in `tests/test_project_registry.py`.
 
-Imports nothing of devkit's but `devkit_jsonc` and `projects_root`, so `sweep` and the
-rest can read the registry without an import cycle.
+Imports nothing of devkit's but `projects_root`, so `sweep` and the rest can read the
+registry without an import cycle.
 """
 
 from __future__ import annotations
@@ -48,7 +46,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import devkit_jsonc
 import projects_root as _roots
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -76,15 +73,9 @@ def projects_root(repo_root: Path = REPO_ROOT) -> Path:
     return _roots.projects_root(repo_root)
 
 
-def live_workspace(repo_root: Path = REPO_ROOT) -> Path:
-    """The retired live `.code-workspace` file, read only by `migrate_machine_settings`."""
-    return _roots.default_workspace(repo_root)
-
-
-def _machine_dir(repo_root: Path, root: Path | None, workspace: Path | None) -> Path:
-    """Where the machine file is: `root`, a deprecated `workspace`'s directory, else
-    `projects_root(repo_root)`."""
-    return _roots.from_flags(root, workspace, repo_root)
+def _machine_dir(repo_root: Path, root: Path | None) -> Path:
+    """Where the machine file is: `root`, else `projects_root(repo_root)`."""
+    return _roots.from_flags(root, repo_root)
 
 
 def registry_path(repo_root: Path = REPO_ROOT) -> Path:
@@ -140,20 +131,6 @@ def parse_machine(text: str) -> dict[str, object]:
     return data
 
 
-def workspace_settings(text: str) -> dict[str, object]:
-    """The live workspace file's `settings`; empty for text that is not one.
-
-    Silent on malformed text: its one reader is `migrate_machine_settings`, for which a
-    frozen file it cannot read simply has nothing left to copy.
-    """
-    try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    settings = payload.get("settings") if isinstance(payload, dict) else None
-    return settings if isinstance(settings, dict) else {}
-
-
 def _read(path: Path) -> str | None:
     """`path`'s text, or None when there is no file to read."""
     try:
@@ -204,7 +181,6 @@ def setting(
     *,
     repo_root: Path = REPO_ROOT,
     root: Path | None = None,
-    workspace: Path | None = None,
 ) -> object:
     """A devkit setting's value, or `default` where its file does not set it.
 
@@ -215,11 +191,9 @@ def setting(
 
     `root` is the projects root a caller was pointed at (`--root`, a test's), when it is
     not the one `repo_root` resolves to: the machine file is looked for there.
-    `workspace` is the deprecated spelling of the same thing, whose directory is used;
-    the file itself is never read.
     """
     if key in MACHINE_KEYS:
-        text = _read(_machine_dir(repo_root, root, workspace) / MACHINE_FILE_NAME)
+        text = _read(_machine_dir(repo_root, root) / MACHINE_FILE_NAME)
         return parse_machine(text).get(key, default) if text is not None else default
     return parse_shared_settings(_registry_text(repo_root)).get(key, default)
 
@@ -244,57 +218,22 @@ def set_machine_setting(
     *,
     repo_root: Path = REPO_ROOT,
     root: Path | None = None,
-    workspace: Path | None = None,
 ) -> Path:
     """Set one `MACHINE_KEYS` setting in the machine file, keeping the others; the path.
 
     Raises `ValueError` for a key that is not this PC's alone -- a shared one written
     here would be read by nothing -- and `RegistryError` for a machine file that is
-    there and malformed, which is left as found rather than overwritten. `root` and the
-    deprecated `workspace` say where, as for `setting`.
+    there and malformed, which is left as found rather than overwritten. `root` says
+    where, as for `setting`.
     """
     if key not in MACHINE_KEYS:
         raise ValueError(f"{key} is not a machine setting ({', '.join(sorted(MACHINE_KEYS))})")
-    path = _machine_dir(repo_root, root, workspace) / MACHINE_FILE_NAME
+    path = _machine_dir(repo_root, root) / MACHINE_FILE_NAME
     text = _read(path)
     values = parse_machine(text) if text is not None else {}
     values[key] = value
     write_machine(path, values)
     return path
-
-
-def migrate_machine_settings(
-    *, repo_root: Path = REPO_ROOT, root: Path | None = None, workspace: Path | None = None
-) -> list[str]:
-    """Copy each `MACHINE_KEYS` setting the live workspace file holds and the machine
-    file lacks into the machine file; the keys copied, sorted.
-
-    The one reader of the retired live file left, and only while a PC may not have run
-    it yet: no live file is nothing to copy. `root` is the directory both files sit in;
-    `workspace`, when given, names the live file itself.
-
-    One-shot by construction: a key already in the machine file is never overwritten,
-    so a second run copies nothing and a value set since with `machine_role.py --set`
-    survives. Nothing to copy writes nothing. Raises `RegistryError` for a malformed
-    machine file, which is left as found.
-    """
-    if workspace is not None:
-        live_path = workspace
-    elif root is not None:
-        live_path = root / _roots.WORKSPACE_FILE_NAME
-    else:
-        live_path = live_workspace(repo_root)
-    live = _read(live_path)
-    if live is None:
-        return []
-    found = workspace_settings(live)
-    path = live_path.parent / MACHINE_FILE_NAME
-    text = _read(path)
-    values = parse_machine(text) if text is not None else {}
-    copied = sorted(key for key in MACHINE_KEYS if key in found and key not in values)
-    if copied:
-        write_machine(path, {**values, **{key: found[key] for key in copied}})
-    return copied
 
 
 # --- writing the registry --------------------------------------------------------------

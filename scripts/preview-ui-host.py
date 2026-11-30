@@ -920,9 +920,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
-    parser.add_argument(
         "--picks",
         default="",
         metavar="'PROJECT:REF ...'",
@@ -969,9 +966,7 @@ def report_reaped(entry: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    # Only its directory is read; no workspace file need exist.
-    workspace = sweep.projects_root.legacy_workspace(args.root, args.workspace, REPO_ROOT)
-    root = workspace.parent
+    root = sweep.projects_root.from_flags(args.root, REPO_ROOT)
 
     if args.stop:
         return report_stopped()
@@ -989,8 +984,8 @@ def main(argv: list[str] | None = None) -> int:
     # Scoped to the checkouts this script can actually serve: the scan skips a
     # frontend-less checkout's `git fetch` and `gh pr list` entirely, and cannot offer a
     # row that would land back here as a refusal.
-    projects = preview_task.ui_projects(workspace)
-    everything = preview_task.collect(workspace, fetch=args.fetch, projects=projects)
+    projects = preview_task.ui_projects(root)
+    everything = preview_task.collect(root, fetch=args.fetch, projects=projects)
 
     npm = shutil.which("npm")
     if npm is None:

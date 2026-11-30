@@ -179,18 +179,18 @@ def totals_line(snap: reclaim.Snapshot) -> str:
 
 
 def reap_status(
-    root: Path, workspace: Path | None, run: Runner = run_command, python: str = ""
+    root: Path, checkouts: Path | None, run: Runner = run_command, python: str = ""
 ) -> list[str]:
-    """`reap-stale.py status`'s own verdict lines, so this never paraphrases them. Only
-    `workspace`'s directory, the projects root, is passed on."""
+    """`reap-stale.py status`'s own verdict lines, so this never paraphrases them.
+    `checkouts`, the projects root, is passed on as `--root`."""
     argv = [
         python or sweep.console_python(),
         str(REPO_ROOT / "scripts" / "reap-stale.py"),
         "status",
     ]
     argv += ["--devkit", str(root)]
-    if workspace:
-        argv += ["--root", str(workspace.parent)]
+    if checkouts:
+        argv += ["--root", str(checkouts)]
     try:
         result = run(argv)
     except (OSError, subprocess.SubprocessError) as error:
@@ -222,7 +222,7 @@ def write_artifact(text: str, root: Path = REPO_ROOT) -> Path:
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--workspace", type=Path, default=None)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument("--devkit", type=Path, default=REPO_ROOT)
     parser.add_argument(
         "--top", type=int, default=TOP, help="images to list (default: %(default)s)"
@@ -233,7 +233,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = args.devkit.expanduser().resolve()
-    workspace = args.workspace or sweep.default_workspace(root)
+    checkouts = sweep.projects_root.from_flags(args.root, root)
     now = time.time()
     when = _dt.datetime.now()
 
@@ -256,14 +256,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             sessions_section(
                 table,
                 rc_machine.sessions_store(),
-                workspace.parent if workspace else None,
+                checkouts,
                 known,
                 now,
             ),
         ),
         ("MCP servers:", [mcp_section(table)]),
         ("Dev servers:", dev_servers_section(table)),
-        ("What `reap-stale.py reap` would stop:", reap_status(root, workspace)),
+        ("What `reap-stale.py reap` would stop:", reap_status(root, checkouts)),
     ]
     text = render(when, totals_line(reclaim.snapshot()), sections)
     print(text, end="")

@@ -115,7 +115,7 @@ and requires a written reason for each exception.
 ## Ephemeral boxes
 
 One static checkout per repo, for a human browsing the stack, plus as many ephemeral boxes
-under `<workspace>/.worktrees/` as there are agent tasks in flight. `README.md` covers the
+under `<projects-root>/.worktrees/` as there are agent tasks in flight. `README.md` covers the
 commands; [`worktree-guard.md`](worktree-guard.md) covers what the guard judges, what it
 declines, and what `agent-box.py` couples to when `harness-switch.py` has stood the tier
 down.
@@ -126,7 +126,7 @@ machine — the box tier beside the two an agent CLI cuts — because the module
 it are vendored hooks in checkouts that have no `worktree.py` and no `sweep.py`. Six of
 them had spelled it privately, each with a comment saying why its copy had to exist;
 `tests/test_worktree_tiers_single_source.py` is what stops a seventh. The box tier stays
-out of `TIERS` and in `ALL_TIERS`: it anchors on the workspace, not a checkout, and it is
+out of `TIERS` and in `ALL_TIERS`: it anchors on the projects root, not a checkout, and it is
 the one tier with a lease and a reaper, so `git worktree remove` on it leaks both.
 
 The static tier's problem is that a checkout **outlives its task** — `needs-branch`,

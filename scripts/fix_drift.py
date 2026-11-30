@@ -351,11 +351,11 @@ def tend_one(project: str, checkout: Path, mode: str) -> str:
     return f"{where} -- {what}: {carry(checkout, base, verdict)}"
 
 
-def tend(workspace: Path, projects: list[str], mode: str) -> list[str]:
+def tend(root: Path, projects: list[str], mode: str) -> list[str]:
     """Every registered checkout with uncommitted work on its default branch, a line each."""
     lines = []
     for project in projects:
-        checkout = workspace.parent / project
+        checkout = root / project
         if (checkout / ".git").exists() and (line := tend_one(project, checkout, mode)):
             lines.append(line)
     return lines

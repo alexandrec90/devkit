@@ -145,13 +145,8 @@ def _flag(argv: list[str], name: str) -> Path | None:
 
 
 def root_of(argv: list[str]) -> Path | None:
-    """The projects root the pass was pointed at: `--root`, else the directory of a
-    deprecated `--workspace` (a task registered before `--root` existed), else None."""
-    root = _flag(argv, "--root")
-    if root is not None:
-        return root
-    workspace = _flag(argv, "--workspace")
-    return workspace.parent if workspace is not None else None
+    """The projects root the pass was pointed at: `--root`, else None."""
+    return _flag(argv, "--root")
 
 
 def default_branch(root: Path) -> str:

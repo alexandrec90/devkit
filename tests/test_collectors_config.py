@@ -7,7 +7,6 @@ neither starts a second writer on a laptop nor stops the only one on the desktop
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -19,13 +18,6 @@ config = load_script("scripts/collectors_config.py")
 def workspace(settings: dict):
     """`SETTING`'s value out of `settings`, as `project_registry.setting` hands it over."""
     return settings.get(config.SETTING)
-
-
-def live_file(settings: dict) -> str:
-    """A retired live workspace file carrying `settings`, which nothing may read."""
-    return "// a comment, as the real file has\n" + json.dumps(
-        {"folders": [], "settings": settings}
-    )
 
 
 def committed() -> list:
@@ -235,18 +227,16 @@ def test_a_setting_of_the_wrong_shape_is_reported():
     assert found == [] and "keyed by project" in notes[0]
 
 
-def _checkout(tmp_path: Path, registry: str | None, live: dict | None) -> Path:
+def _checkout(tmp_path: Path, registry: str | None) -> Path:
     devkit = tmp_path / "devkit"
     devkit.mkdir()
     if registry is not None:
         (devkit / "projects.toml").write_text(registry, encoding="utf-8")
-    if live is not None:
-        (tmp_path / "alex-projects.code-workspace").write_text(live_file(live), encoding="utf-8")
     return devkit
 
 
-def test_a_missing_projects_toml_is_reported_even_beside_a_live_file(tmp_path):
-    devkit = _checkout(tmp_path, None, {config.SETTING: {"b": {"service": "s"}}})
+def test_a_missing_projects_toml_is_reported(tmp_path):
+    devkit = _checkout(tmp_path, None)
     found, notes = config.declared(devkit)
     assert found == [] and len(notes) == 1 and "no projects.toml" in notes[0]
 
@@ -255,28 +245,19 @@ def test_the_value_parser_reads_nothing_as_nothing():
     assert config.parse_value(None) == ([], [])
 
 
-def test_declared_reads_projects_toml_and_never_the_workspace_file(tmp_path):
-    devkit = _checkout(
-        tmp_path,
-        '[settings."devkit.collectors".a]\nservice = "app"\n',
-        {config.SETTING: {"b": {"service": "s"}}},
-    )
+def test_declared_reads_projects_toml(tmp_path):
+    devkit = _checkout(tmp_path, '[settings."devkit.collectors".a]\nservice = "app"\n')
     assert config.declared(devkit) == ([config.Collector("a", "app")], [])
 
 
-def test_a_registry_without_the_setting_declares_nothing_whatever_the_live_file_says(tmp_path):
-    devkit = _checkout(tmp_path, "projects = []\n", {config.SETTING: {"b": {"service": "s"}}})
-    assert config.declared(devkit) == ([], [])
-
-
 def test_a_malformed_projects_toml_is_a_note_not_a_crash(tmp_path):
-    devkit = _checkout(tmp_path, "[settings\n", {config.SETTING: {"b": {"service": "s"}}})
+    devkit = _checkout(tmp_path, "[settings\n")
     found, notes = config.declared(devkit)
     assert found == [] and "projects.toml" in notes[0]
 
 
 def test_a_present_file_without_the_setting_declares_nothing_and_says_nothing(tmp_path):
-    assert config.declared(_checkout(tmp_path, "projects = []\n", None)) == ([], [])
+    assert config.declared(_checkout(tmp_path, "projects = []\n")) == ([], [])
 
 
 def test_the_committed_registry_declares_the_collectors():
