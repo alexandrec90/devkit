@@ -366,8 +366,6 @@ ALLOWED_MISSING = {
     "package.json": "a generated frontend's own file (devkit ships it only as "
     "`templates/features/electron/frontend/package.json.tmpl`): devkit has no frontend, "
     "and the README names it as what a consumer's Node pin and Electron recipe read",
-    ".vscode/tasks.json": "the file devkit does NOT own -- its absence is the rule, and "
-    "test_devkit_ships_no_project_level_tasks enforces it",
     "logs/ship-intent.md": "written by a session into its own worktree when it is done, "
     "read and consumed by the fix pass; under the ignored `logs/`, so never in the repo",
     "logs/ship-state.json": "the fix pass's record beside that intent, under the same "
