@@ -341,7 +341,9 @@ def test_the_elevated_stage_and_wait_answer_directly():
     assert machine.asks == ["upgrade-machine-apps"]
     assert apps.wait_for_worker("2099-01-01T00:00:00", machine.host, wait=60) == []
     report = apps.Report()
-    apps.upgrade_user_apps(WINGET, worker.plan_apps(LISTING, worker.USER_APPS), report, machine.host)
+    apps.upgrade_user_apps(
+        WINGET, worker.plan_apps(LISTING, worker.USER_APPS), report, machine.host
+    )
     assert machine.upgraded[-1] == "astral-sh.uv"
 
 

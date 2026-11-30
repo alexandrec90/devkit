@@ -87,7 +87,9 @@ QUICK_TIMEOUT = 60
 Runner = Callable[[Sequence[str], int], "subprocess.CompletedProcess[str]"]
 
 
-def run_command(argv: Sequence[str], timeout: int = QUICK_TIMEOUT) -> subprocess.CompletedProcess[str]:
+def run_command(
+    argv: Sequence[str], timeout: int = QUICK_TIMEOUT
+) -> subprocess.CompletedProcess[str]:
     """Spawn `argv` with no window and a closed stdin; a timeout or a missing program is a
     returncode, since an unattended job's traceback goes nowhere."""
     try:

@@ -145,7 +145,11 @@ def render_plan(schedule: Schedule, windows: bool = WINDOWS) -> str:
         f"and no container runs, and started again after. Each move is in {ARTIFACT}.",
     ]
     if not windows:
-        lines += ["", "  via crontab, which this installer does not edit:", f"    {crontab_line(schedule)}"]
+        lines += [
+            "",
+            "  via crontab, which this installer does not edit:",
+            f"    {crontab_line(schedule)}",
+        ]
     return "\n".join(lines)
 
 
