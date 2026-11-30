@@ -150,7 +150,7 @@ def test_origin_tip_is_the_remote_branch_or_nothing():
 def test_collect_leaves_the_tip_unknown_when_git_cannot_read_it(tmp_path):
     (tmp_path / "carameli").mkdir()
     e2e_results.write(red(), tmp_path / "devkit")
-    found = e2e_results.collect(tmp_path / "w", ["carameli"], lambda _p: _git("x", code=1))
+    found = e2e_results.collect(tmp_path, ["carameli"], lambda _p: _git("x", code=1))
     assert [f.tip for f in found] == [""]
 
 

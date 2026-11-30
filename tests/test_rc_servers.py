@@ -18,7 +18,7 @@ from pathlib import Path
 
 import project_registry
 import pytest
-from support import load_script
+from support import load_script, refuses_retired_flag
 
 rc_config = load_script("scripts/rc_config.py")
 rc_machine = load_script("scripts/rc_machine.py")
@@ -465,14 +465,16 @@ def test_a_deferred_cycle_does_not_record_the_day(monkeypatch, tmp_path):
     assert plan.state.last_update == ""
 
 
-def test_main_refuses_the_retired_workspace_flag(monkeypatch, tmp_path, capsys):
+def test_main_refuses_the_retired_workspace_flag(monkeypatch, tmp_path):
     """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
     monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: False)
     root = opted(tmp_path, ["devkit"])
-    with pytest.raises(SystemExit) as stopped:
-        rc.main(["status", "--workspace", str(tmp_path / "w"), "--devkit", str(root)])
-    assert stopped.value.code == 2
-    assert "--workspace" in capsys.readouterr().err
+    refuses_retired_flag(
+        monkeypatch,
+        rc.main,
+        ["status", "--workspace", str(tmp_path / "w"), "--devkit", str(root)],
+        "--workspace",
+    )
 
 
 def test_main_is_a_no_op_on_a_registry_that_opted_nothing_in(tmp_path):

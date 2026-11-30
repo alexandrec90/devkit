@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from support import sweep
+from support import refuses_retired_flag, sweep
 
 import devkit_manifest
 
@@ -126,13 +126,15 @@ def test_main_sweeps_the_registry_under_the_root_with_no_workspace_file(
     assert seen == {"root": tmp_path, "names": ["devkit", "radio"]}
 
 
-def test_main_refuses_the_retired_workspace_flag(tmp_path, monkeypatch, capsys):
+def test_main_refuses_the_retired_workspace_flag(tmp_path, monkeypatch):
     """`--workspace` named the root by a retired VS Code file; it is a usage error now."""
     monkeypatch.setattr(sweep, "sweep", lambda *a, **k: pytest.fail("swept"))
-    with pytest.raises(SystemExit) as stopped:
-        sweep.main(["--workspace", str(tmp_path / "w"), "--no-fetch", "--json"])
-    assert stopped.value.code == 2
-    assert "--workspace" in capsys.readouterr().err
+    refuses_retired_flag(
+        monkeypatch,
+        sweep.main,
+        ["--workspace", str(tmp_path / "w"), "--no-fetch", "--json"],
+        "--workspace",
+    )
 
 
 def test_main_stops_on_an_unreadable_or_empty_registry(tmp_path, monkeypatch, capsys):

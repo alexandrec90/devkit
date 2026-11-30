@@ -14,8 +14,8 @@ paths:
 Vendored from devkit, like `engineering.md`: change it there.
 
 A test that needs this workstation cannot run in CI, and a skip there is not coverage.
-That means a test that needs the live workspace file, a GUI, the Docker stack, a browser
-or a credential. Before this tier such tests ran only when a person happened to run the
+That means a test that needs the machine's registered checkouts, a GUI, the Docker stack,
+a browser or a credential. Before this tier such tests ran only when a person happened to run the
 suite on the default branch.
 
 **Reach them from `scripts/e2e.py`.** devkit's `devkit-local-e2e` job runs that

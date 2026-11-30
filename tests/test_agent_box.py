@@ -299,7 +299,7 @@ def test_delete_forces_the_reap(monkeypatch, capsys):
     refusing the thing that was asked for."""
     monkeypatch.setattr(box, "boxes_for", lambda *_a: candidates("x"))
     monkeypatch.setattr(box.devkit_project, "resolve_project", lambda *_a, **_k: Path("C:/p"))
-    monkeypatch.setattr(box.worktree, "known_projects", lambda _w: ["p"])
+    monkeypatch.setattr(box.worktree, "known_projects", lambda: ["p"])
     runner = FakeRunner()
     assert box.delete("p", Path("C:/ws"), "agent/x", runner=runner) == box.EXIT_OK
     assert runner.ran("--force")

@@ -171,6 +171,7 @@ __all__ = [
     "load_script",
     "local",
     "project_registry",
+    "refuses_retired_flag",
     "sweep",
     "task_slug",
     "vendor_manifest",
@@ -283,6 +284,47 @@ def vendor_manifest(root: Path) -> None:
     # shape) has Claude Code link its `.venv` into every worktree, and the template is
     # strict JSON before rendering, with no room for a block that only one shape carries.
     load_script("scripts/project_settings.py").settings_pass(root)
+
+
+def _parser_tree(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
+    """`parser` and every subparser under it, however deep."""
+    found = [parser]
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                found += _parser_tree(sub)
+    return found
+
+
+def refuses_retired_flag(monkeypatch, main, argv: list[str], flag: str) -> None:
+    """`main(argv)` stops as a usage error, and no parser it built knows `flag`.
+
+    The retired-flag tests once asserted that argparse's error text named the flag, which
+    holds only while argparse happens to complain about the flag first: with a positional
+    whose choices are fixed it reports the flag's *value* as an invalid choice instead, and
+    the message never names the flag at all. What the test means is the parser's shape --
+    the flag is not an option, nor a prefix argparse would expand to one -- so that is
+    what this reads, from every parser `main` asked to parse, subparsers included.
+    """
+    seen: list[argparse.ArgumentParser] = []
+    original = argparse.ArgumentParser.parse_known_args
+
+    def spy(self, *args, **kwargs):
+        seen.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_known_args", spy)
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == 2
+    assert seen, "main never parsed its arguments"
+    options = {
+        option
+        for parser in seen
+        for each in _parser_tree(parser)
+        for option in each._option_string_actions
+    }
+    assert not [option for option in options if option.startswith(flag)], options
 
 
 def windows_layout(tmp_path, *names: str):

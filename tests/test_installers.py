@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from support import REPO_ROOT, load_script
+from support import REPO_ROOT, load_script, refuses_retired_flag
 
 installers = load_script("scripts/installers.py")
 
@@ -474,17 +474,19 @@ def test_main_passes_the_registry_s_options_through(tmp_path, monkeypatch):
     assert runner.calls[0][2:] == ["--check", "--merge"]
 
 
-def test_main_refuses_the_retired_workspace_flag(tmp_path, monkeypatch, capsys):
+def test_main_refuses_the_retired_workspace_flag(tmp_path, monkeypatch):
     """No caller or registration passes `--workspace` since the VS Code workspace file
     was retired, so naming it is a usage error, not an argument quietly dropped."""
     root = a_checkout(tmp_path, "install-a.py")
     runner = Answers({"install-a.py": 0})
     monkeypatch.setattr(installers, "run_command", runner)
-    with pytest.raises(SystemExit) as stopped:
-        installers.main(["--devkit", str(root), "--workspace", str(tmp_path / "w")])
-    assert stopped.value.code == 2
+    refuses_retired_flag(
+        monkeypatch,
+        installers.main,
+        ["--devkit", str(root), "--workspace", str(tmp_path / "w")],
+        "--workspace",
+    )
     assert runner.calls == []
-    assert "--workspace" in capsys.readouterr().err
 
 
 def test_run_command_captures_and_reports_a_spawn_failure_as_a_code(tmp_path):

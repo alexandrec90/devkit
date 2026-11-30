@@ -7132,7 +7132,7 @@ def new_without_git(monkeypatch, tmp_path):
     Returns the kwargs `spawn_plan` was handed, which is where the decision lands.
     """
     captured: dict = {}
-    monkeypatch.setattr(worktree, "known_projects", lambda _w: ["devkit"])
+    monkeypatch.setattr(worktree, "known_projects", lambda: ["devkit"])
     monkeypatch.setattr(worktree.devkit_project, "resolve_project", lambda *a, **k: tmp_path)
     monkeypatch.setattr(worktree.sweep, "git_for", lambda _d: _git_stub())
     monkeypatch.setattr(worktree.sweep, "_out", lambda _r: "")

@@ -23,7 +23,7 @@ JUNIT = """\
   <failure message="AssertionError: differs">trace</failure>
 </testcase>
 <testcase classname="tests.test_b" name="test_box[x]" file="tests/test_b.py" line="1">
-  <skipped type="pytest.skip" message="the live workspace is rendered from the static checkout&#10;more">s</skipped>
+  <skipped type="pytest.skip" message="the registry is read from the static checkout&#10;more">s</skipped>
 </testcase>
 <testcase classname="tests.test_c.TestD" name="test_broke" line="1">
   <error message="fixture blew up">e</error>
@@ -41,7 +41,7 @@ def test_the_report_is_read_into_ids_pytest_s_summary_would_print(tmp_path):
         e2e.Case(
             "tests/test_b.py::test_box[x]",
             "skipped",
-            "the live workspace is rendered from the static checkout\nmore",
+            "the registry is read from the static checkout\nmore",
         ),
         e2e.Case("tests/test_c.py::TestD::test_broke", "failed", "fixture blew up"),
     ]
@@ -81,7 +81,7 @@ def test_an_unreadable_report_is_no_cases(tmp_path):
 
 
 PASS = e2e.Case("tests/a.py::t", "passed")
-SKIP = e2e.Case("tests/b.py::u", "skipped", "no live workspace\nsecond line")
+SKIP = e2e.Case("tests/b.py::u", "skipped", "no registered checkout\nsecond line")
 
 
 def test_under_the_scheduler_a_skip_fails_the_run_and_signs_it():
@@ -89,7 +89,7 @@ def test_under_the_scheduler_a_skip_fails_the_run_and_signs_it():
     so a skip there is the machine drifting from what the tests assume."""
     code, lines = e2e.verdict(0, [PASS, SKIP], strict=True)
     assert code == 1
-    assert lines[0] == "FAILED tests/b.py::u - skipped: no live workspace"
+    assert lines[0] == "FAILED tests/b.py::u - skipped: no registered checkout"
     assert fix_plan.signature_from_logs(lines) == ("tests/b.py::u",)
 
 
@@ -97,7 +97,7 @@ def test_by_hand_a_skip_is_listed_and_does_not_fail_the_run():
     """A fixer in a box reproduces what it can; the scheduled run re-tests the rest."""
     code, lines = e2e.verdict(0, [PASS, SKIP], strict=False)
     assert code == 0
-    assert lines == ["SKIPPED tests/b.py::u - skipped: no live workspace"]
+    assert lines == ["SKIPPED tests/b.py::u - skipped: no registered checkout"]
 
 
 def test_a_run_that_executed_nothing_is_red_whoever_ran_it():
