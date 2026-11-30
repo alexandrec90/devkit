@@ -70,15 +70,11 @@ import worktree
 import wt_profile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# `notify.py` says notifications are a task-wrapper concern and that a diagnostic script
-# should never import it. This is the one caller that cannot use the wrapper, and the
-# reason is the exit code: a task wrapper toasts on every run and decides pass from
-# fail by the code it propagates, which for a scheduled task **is** its `Last Result`.
-# Making findings exit non-zero would have `schedule_health` reporting this job as
-# broken every day it had something to say; keeping it 0 would toast "Passed in 9s" at a
-# machine with nothing wrong. Neither is the message. So the decision -- *is there
-# anything to say* -- is made here, where it is already computed, and only the toast is
-# borrowed. `notify.py`'s docstring carries the same exception.
+# The toast is raised here rather than by a wrapper reading the exit code, because for a
+# scheduled task that code **is** its `Last Result`: making findings exit non-zero would
+# have `schedule_health` reporting this job as broken every day it had something to say.
+# So the decision -- *is there anything to say* -- is made here, where it is already
+# computed. `notify.py`'s docstring says the same.
 NOTIFY_TITLE = "devkit workspace"
 # Windows hands a brand new console window to every console child of a console-less
 # parent, and the scheduled pass runs under `pythonw.exe`. See `scripts/windowless-jobs.md`.

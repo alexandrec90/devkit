@@ -233,7 +233,8 @@ def elevating() -> dict:
 
 
 def test_a_launcher_at_the_same_elevation_as_the_windows_says_nothing():
-    """The ordinary machine, and the one the operator gets by running VS Code elevated.
+    """The ordinary machine, and the one the operator gets by launching from an elevated
+    terminal.
     A note on a tab that is about to land correctly is noise on every single spawn."""
     assert wt.window_note(elevating(), elevated=True) == ""
     assert wt.window_note(settings(other()), elevated=False) == ""
@@ -245,6 +246,7 @@ def test_an_unelevated_launcher_facing_elevated_windows_is_told_why():
     assert note.startswith("\n"), "it is appended to a line the launcher already prints"
     assert "elevate" in note, "the setting to change is named"
     assert "elevated" in note.lower() and "-w 0" in note
+    assert "VS Code" not in note, "retired: the remedy names no editor"
 
 
 def test_elevate_inherited_from_profiles_defaults_counts(tmp_path):

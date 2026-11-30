@@ -16,7 +16,8 @@ editor.
 writes one line to its artifact and exits; `plan` writes what it would do; `dispatch`
 does it. So the wiring is complete from the day it is installed, and turning it on is
 one setting rather than a change to any file here. That is deliberate: the first week is
-manual passes through the VS Code task, read one at a time, before anything runs unseen.
+manual passes (`devkit_project.py --project devkit fix-pass`), read one at a time,
+before anything runs unseen.
 
 A scheduled pass always dispatches through `claude-bg`: a tab is a window, and the
 scheduler has no desktop to open one on.

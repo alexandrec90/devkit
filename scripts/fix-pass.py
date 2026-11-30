@@ -671,7 +671,7 @@ def hand_to_scheduled_task() -> int:
     """Start the scheduled pass now instead of running this one elevated.
 
     An elevated process may not launch a background session (`agent_tabs.ELEVATED`: its
-    service would lock the scheduled pass out), so a pass run from an elevated VS Code
+    service would lock the scheduled pass out), so a pass run from an elevated terminal
     refused every launch and left each to a scheduled pass up to 30 minutes away. The
     task runs with the user's ordinary token, so starting it is that same pass, now.
 

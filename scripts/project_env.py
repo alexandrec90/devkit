@@ -109,6 +109,6 @@ def missing_commit_tooling() -> str | None:
         "pre-commit gate, and the generator installs pre-commit into the project's "
         ".venv with uv.\n"
         "  install uv:  winget install astral-sh.uv   (or see docs.astral.sh/uv)\n"
-        "  already installed? Restart VS Code or the terminal: a process started before "
+        "  already installed? Restart the terminal: a process started before "
         "the install keeps the PATH it had."
     )

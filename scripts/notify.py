@@ -5,8 +5,8 @@ needs nothing installed. This used to `from win11toast import toast` behind a ba
 `except Exception: pass`, and that package is not a dependency of this project and never
 was — devkit's runtime dependency list is empty by contract, and a generated project
 installs nothing for it either. So the import raised `ModuleNotFoundError` on every
-call, the `except` swallowed it, and **no task has ever produced a toast** in any
-project: `notify-wrap.py` wrapped 40-odd tasks and timed them for nothing.
+call, the `except` swallowed it, and **no task ever produced a toast** in any
+project: the task wrapper that called it wrapped 40-odd tasks and timed them for nothing.
 
 Two things this file does differently as a result:
 
@@ -16,27 +16,20 @@ Two things this file does differently as a result:
   [Windows.UI.Notifications.ToastNotificationManager…]` — so the interpreter is
   `System32\WindowsPowerShell\v1.0\powershell.exe` by absolute path, never whatever
   `powershell` resolves to on `PATH`.
-- **A failure says so on stderr.** A toast must still never break the wrapped task, so
-  every error is caught — but caught silently is what hid the above for the lifetime of
-  the wrapper. `notify-wrap.py` runs inside the task's own terminal, which now persists
-  per run, so one line there is seen without going anywhere near `logs/`.
+- **A failure says so on stderr.** A toast must still never break its caller, so every
+  error is caught — but caught silently is what hid the above for the lifetime of the
+  wrapper, so one line on stderr says why.
 
 `AppUserModelID` has to name an application Windows already knows, or the notifier
 accepts the toast and shows nothing. Windows PowerShell's own id is the one identity
 present on any machine that can run this at all; a devkit-specific id would need a
 registered shortcut, which is an install step this file exists to avoid.
 
-Called by `scripts/notify-wrap.py` — never imported by diagnostic scripts directly.
-Notifications are a task-wrapper concern, not a script concern.
-
-**One script imports it anyway, and the exception is about the exit code.**
-`workspace-status.py --notify` runs unattended, from a Scheduled Task, where the code the
-wrapper propagates is the task's `Last Result` — so "there is something to report" cannot
-be spelled as a non-zero exit without `schedule_health.py` reporting the job as broken
-every day the workspace has anything to say, and spelling it as zero would toast "Passed"
-at a machine with nothing wrong. The wrapper decides from the exit code and toasts on
-every run; that script has the finding in hand and toasts only when there is one. Nothing
-interactive gets to use this argument: a clicked task has a human watching its terminal.
+**One caller, and the reason is the exit code.** `workspace-status.py --notify` runs
+unattended, from a Scheduled Task, where its exit code is the task's `Last Result` — so
+"there is something to report" cannot be spelled as a non-zero exit without
+`schedule_health.py` reporting the job as broken every day the workspace has anything to
+say. That script has the finding in hand and toasts only when there is one.
 """
 
 import os

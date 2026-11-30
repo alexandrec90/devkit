@@ -23,6 +23,13 @@ keeps the project's own. `lint-all.py.tmpl` gained that when its secrets pass re
 projects no other way (05000136); those whose copy differs anywhere else keep their own.
 `tests/test_template_refresh.py` holds `REFRESHED` to that.
 
+**A template devkit stopped shipping is deleted the same way** (`RETIRED`): the copy goes
+only when it is byte for byte some committed version of that template, and a project's
+own edit keeps it, named. VS Code's retirement left every consumer holding a
+`.vscode/tasks.json` of comments and empty lists, and a `notify-wrap.py` toasting tasks
+nothing clicks. A retired module the project's own scripts still import stays
+(`IMPORTED_AS`).
+
 **A refresh that rewrote a file re-reconciles the untested-symbol ratchet.** The pull's
 own reconcile ran before the refresh, so the functions the newer template added --
 devkit's code, tested in devkit -- read to the project's vendored gate as debt the
@@ -52,8 +59,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REFRESHED: dict[str, str] = {
     "scripts/run-tests.py": "templates/core/scripts/run-tests.py.tmpl",
     "scripts/lint-all.py": "templates/core/scripts/lint-all.py.tmpl",
-    ".vscode/tasks.json": "templates/core/dot-vscode/tasks.json.tmpl",
 }
+# Project path -> the template devkit no longer ships, whose untouched copy is deleted.
+# In order: `notify.py` is judged after the wrapper that imported it is gone.
+RETIRED: dict[str, str] = {
+    # VS Code is retired; the file held only a policy comment and empty lists.
+    ".vscode/tasks.json": "templates/core/dot-vscode/tasks.json.tmpl",
+    # The completion toast for a clicked VS Code task; nothing clicks one now.
+    "scripts/notify-wrap.py": "templates/core/scripts/notify-wrap.py",
+    # Imported by `notify-wrap.py` alone in a generated project.
+    "scripts/notify.py": "templates/core/scripts/notify.py",
+}
+# A retired module the project's own scripts may still import, by target.
+IMPORTED_AS: dict[str, str] = {"scripts/notify.py": "notify"}
+
+REMOVED_LINE = "an untouched copy of a template devkit retired, deleted"
 # The line of a project's copy that holds what it was rendered with, by target.
 RENDERED_LINES: dict[str, re.Pattern[str]] = {
     "scripts/lint-all.py": re.compile(r"^MYPY_SCOPE = .*$", re.M),
@@ -136,6 +156,45 @@ def refresh_one(
     return f"{target}: {REFRESHED_LINE}"
 
 
+def importers(project: Path, module: str) -> list[str]:
+    """The project's `scripts/*.py` that import `module`, as paths relative to it."""
+    found = re.compile(rf"^\s*(?:import {module}\b|from {module} import\b)", re.M)
+    hits = []
+    for script in sorted((project / "scripts").glob("*.py")):
+        if script.stem == module:
+            continue
+        try:
+            text = script.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if found.search(text):
+            hits.append(script.relative_to(project).as_posix())
+    return hits
+
+
+def retire_one(
+    project: Path, target: str, devkit: Path, runner: Runner = sweep.run_windowless
+) -> str | None:
+    """Delete `project`'s `target` when it is an untouched copy of the retired template.
+    Returns what was found, as one line, or None when the project holds no copy."""
+    path = project / target
+    if not path.is_file():
+        return None
+    template = RETIRED[target]
+    module = IMPORTED_AS.get(target)
+    still = importers(project, module) if module else []
+    if still:
+        return f"{target}: retired, but still imported by {', '.join(still)} -- left as it is"
+    try:
+        text = _lf(path.read_bytes().decode("utf-8", errors="replace"))
+    except OSError:
+        return f"{target}: unreadable, left as it is"
+    if text not in past_versions(devkit, template, runner):
+        return f"{target}: retired, but the project's own -- left as it is, delete it by hand"
+    path.unlink()
+    return f"{target}: {REMOVED_LINE}"
+
+
 def reconcile_untested(project: Path, rewritten: tuple[str, ...]) -> tuple[int, int] | None:
     """devkit's `sync-devkit.reconcile_untested_baseline` on `project`, with `rewritten`
     counted among the paths devkit wrote alongside the MANIFEST."""
@@ -166,11 +225,18 @@ def refresh(
     runner: Runner = sweep.run_windowless,
     reconcile: Reconciler = reconcile_untested,
 ) -> list[str]:
-    """`refresh_one` for every entry of `REFRESHED`, then the ratchet reconciled when any
-    file was rewritten."""
+    """`refresh_one` for every entry of `REFRESHED` and `retire_one` for every entry of
+    `RETIRED`, then the ratchet reconciled when any file was rewritten or deleted."""
     lines = [refresh_one(project, target, devkit, runner) for target in REFRESHED]
     done = zip(REFRESHED, lines, strict=True)
     rewritten = tuple(target for target, line in done if line.endswith(REFRESHED_LINE))
+    for target in RETIRED:
+        line = retire_one(project, target, devkit, runner)
+        if line is None:
+            continue
+        lines.append(line)
+        if line.endswith(REMOVED_LINE):
+            rewritten += (target,)
     if rewritten:
         lines.append(ratchet_line(reconcile(project, rewritten)))
     return lines

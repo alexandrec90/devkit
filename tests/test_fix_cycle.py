@@ -776,9 +776,9 @@ def test_the_ledger_backlog_rides_along_without_holding_anyone():
 
 
 def test_a_devkit_local_e2e_red_gets_its_session_and_holds_no_project_fixer():
-    """devkit's local tier judges its workstation tooling -- a picker over its budget, a
-    task VS Code cannot resolve -- not the harness a project fixer runs under, so it is
-    devkit's to fix and no reason to stop every other repository's fixes behind it."""
+    """devkit's local tier judges its workstation tooling -- the elevated worker on real
+    Win32, the projects' state on origin -- not the harness a project fixer runs under,
+    so it is devkit's to fix and no reason to stop every other repository's fixes behind it."""
     local = failure(
         kind=fix_plan.LOCAL, project="devkit", number=0, head="", url="", workflow="Local E2E"
     )

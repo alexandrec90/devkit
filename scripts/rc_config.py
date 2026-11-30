@@ -59,7 +59,7 @@ LOCAL_E2E_SETTING = "devkit.localE2e"
 
 # `same-dir` is `remote-control`'s own default and is kept as this job's default
 # deliberately -- but it is a default, not a prohibition, and `"spawn": "worktree"` is a
-# reasonable thing for a machine to ask for: a phone has no VS Code tasks, so spawning
+# reasonable thing for a machine to ask for: a phone cannot cut a box itself, so spawning
 # in place is the only isolation a mobile session gets otherwise.
 #
 # What the opt-in actually costs. Claude Code cuts its worktrees under

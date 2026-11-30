@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Run a checkout's vendored-harness tests and write failures to a parseable artifact.
 
-The backend for the workspace's "Test: Harness Hook Tests" task. This used to be a
-task in devkit's own `.vscode/tasks.json`, a second copy in
-`templates/core/dot-vscode/tasks.json.tmpl` that every generated project inherited,
-and a third spelling inside carameli's `run-tests.py` as `--target=hook-tests` — three
+The backend for `devkit_project.py`'s `test-hooks` action. This used to be an editor
+task in devkit, a second copy in a template every generated project inherited, and a
+third spelling inside carameli's `run-tests.py` as `--target=hook-tests` — three
 definitions of one invocation that is byte-identical everywhere.
 
 It is identical everywhere because the vendored tier is: `scripts/hooks/tests/` is at

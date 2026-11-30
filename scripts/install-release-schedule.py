@@ -148,7 +148,7 @@ def release_arguments(python: str, root: Path = REPO_ROOT, checkouts: str = "") 
     """The arguments the scheduled task runs, as one string -- interpreter excluded.
 
     Nested `log-wrap.py --always <label> -- <python> release-pipeline.py ...`, the same
-    nesting a dispatched VS Code task gets from `devkit_project.plan_command`. The inner
+    nesting a dispatched action gets from `devkit_project.plan_command`. The inner
     interpreter is the **console** one, and that is the half `tests/test_scheduled_jobs.py`
     checks across every wrapped job at once: the wrapper spawns it with
     `CREATE_NO_WINDOW`, which Windows ignores for a GUI-subsystem child, so a

@@ -83,7 +83,7 @@ repos:
 
       # `--force-exclude` on both: pre-commit passes explicit filenames, and ruff applies
       # `exclude` to those only when told to. Without it, staging a change to
-      # `templates/core/scripts/notify.py` gets that file reformatted under devkit's
+      # `templates/core/scripts/e2e.py` gets that file reformatted under devkit's
       # config instead of the one that ships beside it — see ruff.toml.
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -104,7 +104,7 @@ repos:
         args: [--fix=lf] # matches .gitattributes' `eol=lf`
       - id: check-merge-conflict
       - id: check-json
-        # settings.json is JSON; tasks.json is JSONC and would fail a strict parser.
+        # Only the strict-JSON file; other `.json` here may be JSONC.
         files: ^\.claude/settings\.json$
       - id: check-yaml
       - id: check-toml

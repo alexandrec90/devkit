@@ -25,8 +25,8 @@ is a setting no test can drive and that newer Windows versions document as ignor
 while `GetLastInputInfo` is one stdlib call a test can replace.
 
 **What is tested is origin's tip, from the static checkout.** A box would be cut fresh
-and could not answer the checks whose whole subject is the static checkout (the live
-workspace file is rendered from it). So each checkout must be on its default branch with
+and could not answer the checks whose whole subject is the static checkout (the
+checkouts beside it, which `support.live_checkouts` reads). So each checkout must be on its default branch with
 no tracked edit, and is fast-forwarded to `origin/<default>` -- `merge --ff-only`, the
 same move `sweep.py --sync` makes, which never rewrites anything. A checkout that is not
 in that state is skipped with the reason written to its result: a person is working in
@@ -431,8 +431,10 @@ def run_pass(
 
 # Projects whose tier opens windows on this desktop (tkinter, for one). A person back at
 # the keyboard mid-run would find one under their cursor, so these wait for a PC that has
-# been left for much longer, and run about once a day.
-OPENS_WINDOWS = frozenset({"devkit", "radio"})
+# been left for much longer, and run about once a day. devkit left this set with VS Code:
+# its tier drove VS Code's windows, and what is left (the elevated worker's real Win32
+# calls, `gh` reads of origin) opens none.
+OPENS_WINDOWS = frozenset({"radio"})
 WINDOWED_IDLE_MINUTES = 60.0
 WINDOWED_GAP = _dt.timedelta(hours=20)
 # How long after a run the next may start, however often the tip moves.

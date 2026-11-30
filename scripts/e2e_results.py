@@ -3,8 +3,8 @@
 
 **The gap this closes.** The fix pass sends a project's fixer at what a GitHub gate says
 and at nothing else (`fix_red.collect_red`). A test that cannot run on a hosted runner --
-it reads the live workspace file, drives VS Code, needs the Docker stack, a browser, a
-credential, the static checkout itself -- was therefore skipped in CI, never run by a
+it needs the Docker stack, a browser, a credential, real Win32, the static checkout
+itself -- was therefore skipped in CI, never run by a
 session (`session-scope.md`), and skipped again in every fixer's box. devkit carried a
 dozen such tests that ran only when a person happened to type `pytest` on `main`, and
 every VS Code task regression that unit tests could not see -- an Escape that ran the

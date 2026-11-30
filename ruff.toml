@@ -10,7 +10,7 @@ exclude = ["templates"]
 # Make that exclusion hold for explicitly-named paths too. By default `exclude` is
 # only consulted while *walking* a directory, so a file passed on the command line is
 # linted regardless — and the things that lint devkit do exactly that: pre-commit
-# passes the staged files, and `lint-all.py --changed` passes the diff. Without this, editing `templates/core/scripts/notify.py`
+# passes the staged files, and `lint-all.py --changed` passes the diff. Without this, editing `templates/core/scripts/e2e.py`
 # gets it checked under devkit's config (whose `scripts/**` allowances do not match
 # that path, so the bandit subprocess warnings fire on intentional calls) and
 # *reformatted* in place — devkit rewriting its own template content as a side effect
