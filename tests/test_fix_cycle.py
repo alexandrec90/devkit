@@ -46,19 +46,44 @@ def decision(action, *failures) -> fix_plan.Decision:
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("value", "expected"),
     [
-        ('{"settings": {"devkit.fixPass": "dispatch"}}', fix_cycle.DISPATCH),
-        ('{"settings": {"devkit.fixPass": "plan"}}', fix_cycle.PLAN),
-        ('{"settings": {"devkit.fixPass": "on"}}', fix_cycle.OFF),
-        ('{"settings": {}}', fix_cycle.OFF),
-        ("{not json", fix_cycle.OFF),
-        ("[]", fix_cycle.OFF),
+        ("dispatch", fix_cycle.DISPATCH),
+        ("plan", fix_cycle.PLAN),
+        ("on", fix_cycle.OFF),
+        (None, fix_cycle.OFF),
+        (["plan"], fix_cycle.OFF),
     ],
 )
-def test_the_switch_is_off_unless_the_workspace_file_says_plan_or_dispatch(text, expected):
+def test_mode_value_is_off_unless_the_value_says_plan_or_dispatch(value, expected):
     """A misspelt value must not turn dispatch on; `off` is the safe reading of everything."""
-    assert fix_cycle.mode_from_workspace(text) == expected
+    assert fix_cycle.mode_value(value) == expected
+
+
+def _live(tmp_path: Path, mode: str) -> Path:
+    workspace = tmp_path / "alex-projects.code-workspace"
+    workspace.write_text(json.dumps({"settings": {fix_cycle.SETTING: mode}}), encoding="utf-8")
+    return workspace
+
+
+def test_the_switch_is_read_from_the_machine_file_at_the_root(tmp_path):
+    _live(tmp_path, fix_cycle.OFF)
+    (tmp_path / ".devkit-machine.json").write_text(
+        json.dumps({fix_cycle.SETTING: fix_cycle.DISPATCH}), encoding="utf-8"
+    )
+    assert fix_cycle.mode_here(tmp_path) == fix_cycle.DISPATCH
+
+
+def test_without_a_machine_file_the_switch_is_off_whatever_the_workspace_file_says(tmp_path):
+    _live(tmp_path, fix_cycle.PLAN)
+    assert fix_cycle.mode_here(tmp_path) == fix_cycle.OFF
+    assert fix_cycle.mode_here(tmp_path / "absent") == fix_cycle.OFF
+
+
+@pytest.mark.parametrize("body", ["{", "[]", '{"devkit.fixPass": "on"}', '{"devkit.fixPass": 1}'])
+def test_a_malformed_or_misspelt_machine_file_is_off(tmp_path, body):
+    (tmp_path / ".devkit-machine.json").write_text(body, encoding="utf-8")
+    assert fix_cycle.mode_here(tmp_path) == fix_cycle.OFF
 
 
 # --- classification -------------------------------------------------------------------
@@ -704,8 +729,8 @@ def test_the_history_line_says_why_nothing_went():
     assert line["capped"] == ["carameli #412 -- 2 session(s) sent -- needs a human"]
 
 
-def test_the_history_line_carries_what_the_tray_shows():
-    """`tray_state.fix_pass_states` reads only this line: the fixers at work, the steps
+def test_the_history_line_carries_what_the_dashboard_shows():
+    """`devkit_dashboard.passes_view` reads only these lines: the fixers at work, the steps
     awaiting a person, and the groups still owed a fixer."""
     account = fix_cycle.Account(
         fix_cycle.DISPATCH,

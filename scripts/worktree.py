@@ -14,7 +14,7 @@ So this is not "sweep, but faster". It is the other half of the model:
 | | Static checkout | Ephemeral box |
 | --- | --- | --- |
 | Lives in | `<workspace>/<project>` | `<workspace>/.worktrees/<box>` |
-| Listed in the workspace file | yes | **no** — invisible to `sweep.py` by design |
+| Listed in `projects.toml` | yes | **no** — invisible to `sweep.py` by design |
 | Port slot | pinned in `ports.toml` `[slots]` | leased on spawn, released on reap |
 | Ends by | `sweep --sync` parking it home | `reap` deleting it |
 | Stranded work is | found afterwards | **impossible**: reap refuses until it ships |
@@ -103,6 +103,8 @@ import git_policy
 # seam the hooks use, so a box provisions the way its project says to rather than the way
 # this file guesses.
 import harness_config
+import node_toolchain
+import project_registry
 import reconcile_journal
 import sweep
 import task_branch as tb
@@ -157,11 +159,22 @@ REAP_LOCK_STALE = 900.0
 # `sweep.source_checkout` parses a box name and this module imports that one.
 NAME_SEP = sweep.NAME_SEP
 
-# The workspace file sits beside the checkouts, one level above this repo — unless this
-# repo IS a box, in which case it sits one level above `.worktrees/` instead. This module
-# was the only one resolving both; `sweep.default_workspace` is that logic, moved down so
-# every workspace-aware script gets it instead of its own naive copy.
-DEFAULT_WORKSPACE = sweep.default_workspace(REPO_ROOT)
+# `--workspace` survives as a deprecated spelling of the projects root: the registry is
+# `project_registry`'s, and installed scheduled tasks still pass the flag. `--root` is
+# the spelling new registrations carry.
+WORKSPACE_HELP = (
+    "deprecated: names the projects root (this file's directory); the project list "
+    "comes from projects.toml, and the file is never read"
+)
+
+
+def workspace_from(root: Path | None, workspace: Path | None) -> Path:
+    """The workspace path a CLI handed `--root` and/or the deprecated `--workspace`
+    threads, resolved: `--workspace` as given, else a path in `--root`, else one in
+    this checkout's projects root. The code here and the CLIs beside it still thread a
+    `workspace` and read only its `.parent`; no file need be there."""
+    return sweep.projects_root.legacy_workspace(root, workspace, REPO_ROOT).resolve()
+
 
 # Verdicts that mean the work has left the box, so the box is free to destroy.
 #   spent-branch  nothing beyond the base — nothing to lose
@@ -478,7 +491,7 @@ NEWBORN_GRACE_DAYS = 1.0 / 24.0
 # that said "ship it" to nobody. Stranded is not a reap: `reconcile` still holds the box,
 # but it says *stranded* rather than *holding*, and the remedy it names is
 # `/triage-boxes` -- an agent reading each one and shipping (`rescue --ship`) or reaping
-# it -- rather than the user. A project on hold (`sweep.on_hold`) is stranded at any
+# it -- rather than the user. A project on hold (`on_hold_projects`) is stranded at any
 # age, since nothing is meant to be in flight there at all.
 STRANDED_AGE_DAYS = 1.0
 
@@ -506,10 +519,11 @@ def stranded(
 
 
 def on_hold_projects(workspace: Path) -> frozenset[str]:
-    """`sweep.on_hold` over the workspace file, or nothing when it cannot be read."""
+    """`devkit.onHold` for the machine whose projects root is `workspace`'s directory --
+    its machine file, and nothing else -- or nothing when that cannot be read."""
     try:
-        return sweep.on_hold(workspace.read_text(encoding="utf-8"))
-    except OSError:
+        return sweep.held(project_registry.setting(sweep.ON_HOLD_SETTING, root=workspace.parent))
+    except (project_registry.RegistryError, OSError):
         return frozenset()
 
 
@@ -582,12 +596,17 @@ class ProvisionStep:
 
     `skip_if` is a path, relative to the box, whose presence when the step comes up
     means an earlier step already did its work (`provision_steps` says when).
+
+    `node` is the Node range the step must run under (`node_toolchain.requirement`):
+    `run_provision` puts a satisfying Node first on PATH, fetching a per-user copy when
+    PATH's is older, and fails the step naming `node <have> < <need>` when it cannot.
     """
 
     label: str
     argv: tuple[str, ...] = ()
     shell_command: str = ""
     skip_if: str = ""
+    node: str = ""
 
 
 @dataclass(frozen=True)
@@ -1323,7 +1342,11 @@ def provision_steps(
 
 
 def frontend_step(
-    frontend_dir: str, locked: bool, windows: bool, after_install_command: bool
+    frontend_dir: str,
+    locked: bool,
+    windows: bool,
+    after_install_command: bool,
+    node_need: str = "",
 ) -> ProvisionStep:
     """`provision_steps`' npm install of `frontend_dir`.
 
@@ -1339,6 +1362,9 @@ def frontend_step(
     run PATH's. carameli's did, and the second `npm ci` died on PATH's Node 18 under
     `engine-strict` (e5e65461). npm writes `.package-lock.json` only once an install
     completes.
+
+    `node_need` is the range the frontend asks for, and the step carries it so the install
+    runs under a Node that satisfies it rather than PATH's (`ProvisionStep.node`).
     """
     verb = "ci" if locked else "install"
     done = f"{frontend_dir}/node_modules/.package-lock.json" if after_install_command else ""
@@ -1346,6 +1372,7 @@ def frontend_step(
         f"npm {verb} ({frontend_dir})",
         (npm_executable(windows), verb, "--prefix", frontend_dir, "--no-audit", "--no-fund"),
         skip_if=done,
+        node=node_need,
     )
 
 
@@ -1459,12 +1486,15 @@ def plan_provision(
                 f"override it.",
                 file=sys.stderr,
             )
+    # The Node half of the same pin: read off the frontend's own `.nvmrc` /
+    # `.node-version` / `engines.node` before `npm_target` may point the install elsewhere.
+    node_need = node_toolchain.requirement(source, frontend_dir)[0] if frontend_dir else ""
     # Read off the SOURCE checkout, like every other marker here: the lockfile is
     # tracked, so the box is guaranteed the same answer and the dry run shows the verb
     # that will actually run.
     frontend_dir = npm_target(source, frontend_dir)
     frontend_locked = bool(frontend_dir) and (source / frontend_dir / "package-lock.json").is_file()
-    return provision_steps(
+    steps = provision_steps(
         present,
         install_command,
         frontend_dir,
@@ -1472,6 +1502,10 @@ def plan_provision(
         python_version=python_version,
         frontend_locked=frontend_locked,
     )
+    if frontend_dir and node_need:
+        # The frontend step is always the ladder's last (`provision_steps`).
+        steps = (*steps[:-1], replace(steps[-1], node=node_need))
+    return steps
 
 
 def plan_env_templates(source: Path) -> dict[str, str]:
@@ -2983,8 +3017,34 @@ def install_env(path: Path, environ: Mapping[str, str] | None = None) -> dict[st
     return {**(os.environ if environ is None else environ), UV_ENVIRONMENT_VAR: str(real)}
 
 
+def step_node(
+    step: ProvisionStep,
+    env: dict[str, str] | None,
+    provide: Callable[[str], node_toolchain.Provision] = node_toolchain.provide,
+) -> tuple[ProvisionStep, dict[str, str] | None, str]:
+    """`step` and `env` under the Node `step.node` asks for, or why there is none.
+
+    `(step, env, "")` unchanged for a step that asks for no Node, or whose need PATH's
+    Node meets. Otherwise the provided copy goes first on PATH and an `npm` argv is bound
+    to it, since PATH's `npm.cmd` would run PATH's `node.exe`: ibkr_trader's `>=24`
+    frontend met Node 18 that way on desktop-ml5f3pj (2026-11-27).
+    """
+    if not step.node:
+        return step, env, ""
+    provision = provide(step.node)
+    if not provision.ok:
+        return step, env, provision.problem
+    if provision.bin_dir is None:
+        return step, env, ""
+    bound = replace(step, argv=node_toolchain.rebind(step.argv, provision))
+    return bound, node_toolchain.environ(provision, env), ""
+
+
 def run_provision(
-    path: Path, steps: tuple[ProvisionStep, ...], timeout: float = 900.0
+    path: Path,
+    steps: tuple[ProvisionStep, ...],
+    timeout: float = 900.0,
+    provide_node: Callable[[str], node_toolchain.Provision] = node_toolchain.provide,
 ) -> tuple[bool, list[str]]:
     """Run the install ladder in the box. `(ok, notes)`; stops at the first failure.
 
@@ -2995,11 +3055,15 @@ def run_provision(
     """
     notes: list[str] = []
     worktree_env.mark_provisioned(path, False)
-    env = install_env(path)
+    base_env = install_env(path)
     for step in steps:
         if step.skip_if and (path / step.skip_if).is_file():
             notes.append(f"already provisioned: {step.label}")
             continue
+        step, env, problem = step_node(step, base_env, provide_node)
+        if problem:
+            notes.append(f"FAILED provision: {step.label}: {problem}")
+            return False, notes
         try:
             if step.shell_command:
                 # `[python] install_command` is a shell string by contract, authored in
@@ -3256,12 +3320,17 @@ def load_registry(root: Path) -> devkit_ports.Registry | None:
     return None
 
 
-def known_projects(workspace: Path) -> list[str]:
-    """Registered checkouts, from the same parser `sweep` and the dispatcher use."""
+def known_projects(workspace: Path | None = None) -> list[str]:
+    """Registered projects, off `project_registry` as the dispatcher reads them.
+
+    `workspace` is **deprecated** and not read: the registry is `projects.toml`. It stays
+    in the signature until the callers that still pass it are rewritten.
+    """
+    del workspace
     try:
-        return devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise WorktreeError(f"cannot read the workspace registry at {workspace}: {exc}") from exc
+        return devkit_project.known_projects()
+    except project_registry.RegistryError as exc:
+        raise WorktreeError(f"cannot read the project registry: {exc}") from exc
 
 
 def run_steps(
@@ -5326,15 +5395,17 @@ def sync_checkouts(
     for one tier's lifecycle -- the thing the box/checkout split exists to avoid.
     It was retired once this pass had been syncing every checkout unattended for
     long enough to prove it; `sweep.py --sync` remains reachable on the CLI.
+
+    The checkouts are `project_registry.all_projects()`; `workspace` is a deprecated
+    alias for where they sit, and only its directory is read.
     """
     try:
-        registry = workspace.read_text(encoding="utf-8")
-    except OSError as exc:
+        names = sweep.managed(project_registry.all_projects())
+    except project_registry.RegistryError as exc:
         # A pass that cannot read the registry has not decided anything, so it must not
         # report a clean sweep of the checkouts it never looked at.
-        return 1, {"rows": [], "failed": True, "report": f"cannot read {workspace}: {exc}"}
+        return 1, {"rows": [], "failed": True, "report": f"cannot read the registry: {exc}"}
 
-    names = sweep.parse_workspace(registry)
     if not names:
         return 0, {"rows": [], "failed": False, "report": ""}
 
@@ -6251,7 +6322,8 @@ def add_common_args(parser: argparse.ArgumentParser, dry_run: bool = True) -> No
 
     One function called per subparser is the version with neither failure mode.
     """
-    parser.add_argument("--workspace", type=Path, default=DEFAULT_WORKSPACE)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
+    parser.add_argument("--workspace", type=Path, default=None, help=WORKSPACE_HELP)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     apply_mode = parser.add_mutually_exclusive_group()
     apply_mode.add_argument(
@@ -6486,10 +6558,10 @@ def main(argv: list[str] | None = None) -> int:
         "reconcile",
         help="unattended pass: reap boxes whose PR merged, reclaim disk, report the rest",
     )
-    # `--no-merge` is the default and looks redundant, and is not: the workspace picker
-    # feeding this must supply one real token in every branch, because an empty string
-    # reaches argparse as a stray positional and is rejected. Same reason
-    # `new-project.py` carries `--dry-run` alongside `--yes`.
+    # `--no-merge` is the default and looks redundant, and is not: spelling it lets an
+    # installed task's argv say which it chose, and a reader of `schtasks /query` see it
+    # without knowing the default. Same reason `new-project.py` carries `--dry-run`
+    # alongside `--yes`.
     merging = fix.add_mutually_exclusive_group()
     merging.add_argument(
         "--merge",
@@ -6624,14 +6696,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
-    if not args.workspace.is_file():
-        print(f"worktree: no workspace file at {args.workspace}", file=sys.stderr)
-        return 2
-    # Every path this tool prints is derived from the workspace's parent, and most of
-    # them are paths someone else has to act on -- an agent re-issuing an edit, a `cd`
-    # before /ship. A relative `--workspace` made all of them relative to a cwd the
-    # reader does not necessarily share.
-    args.workspace = args.workspace.resolve()
+    # Every path this tool prints is derived from the projects root, and most of them are
+    # paths someone else has to act on -- an agent re-issuing an edit, a `cd` before
+    # /ship. A relative root made all of them relative to a cwd the reader does not
+    # necessarily share. No workspace file need exist: only its directory is read.
+    args.workspace = workspace_from(args.root, args.workspace)
 
     try:
         if args.mode == "list":

@@ -19,6 +19,7 @@ import subprocess
 import types
 from pathlib import Path
 
+import project_registry
 import pytest
 from support import REPO_ROOT, load_script, sweep
 
@@ -106,65 +107,32 @@ def test_an_argparse_failure_still_writes_the_artifact():
     assert "--all" in text
 
 
-# --- the checklist that names the checkouts -----------------------------------
-#
-# `Devkit: Upgrade Projects` used to pass `--all` and nothing else, so adopting a release
-# in four consumers of five was a terminal command. The task ticks boxes now and hands
-# the ticked names in as the positional; these cover the two ends of that -- what a
-# selection is, and what backing out of one has to do.
+# --- the positional that names the checkouts ----------------------------------
 
 
-def test_the_checklist_arrives_as_one_comma_delimited_positional():
-    """A VS Code input resolves to ONE string, so the multi-pick joins on `separator`.
-    Splitting it back is this function, and it is the whole of the task's contract."""
+def test_the_selection_is_one_comma_delimited_positional():
+    """Splitting it back is this function, and it is the whole of the CLI's contract."""
     assert up.project_selection("carameli,data-lake") == ["carameli", "data-lake"]
     assert up.project_selection("") == []
     assert up.project_selection(None) == []
-    # Order is the tick order and duplicates cannot survive: a checkout upgraded twice
-    # would cut a second box on a branch the first one already holds.
+    # Order is kept and duplicates cannot survive: a checkout upgraded twice would cut a
+    # second box on a branch the first one already holds.
     assert up.project_selection(" carameli , data-lake ,carameli") == ["carameli", "data-lake"]
 
 
-def test_an_escaped_checklist_is_never_mind_rather_than_a_checkout_name():
-    """Escaping leaves the input unresolved and VS Code passes the literal through.
-    Read as a name it is "not in workspace.code-workspace", exit 2 -- an operator error
-    reported for the one gesture that means cancel."""
-    assert up.picked_nothing("${input:adoptProjects}") is True
-    assert up.picked_nothing("carameli,data-lake") is False
-    assert up.picked_nothing("") is False
-    assert up.picked_nothing(None) is False
-
-
-def test_backing_out_of_the_checklist_upgrades_nothing_and_empties_the_artifact(capsys):
-    """Exit 0, because cancelling is a decision. And the log is emptied rather than
-    left: the previous run's failure still sitting in `logs/upgrade.log` is what makes
-    "I cancelled it" indistinguishable from "it broke".
-
-    Both literals, because that is what the task actually passes. `picked_nothing` reads
-    the first one, but it only ever sees an argv argparse already accepted -- and
-    `${input:sweepApply}` arrives as a second positional, so the run died at
-    `unrecognized arguments`, exit 2, with a failure artifact naming a usage error. The
-    guard therefore sits ahead of `argparse`, which is what this exercises."""
-    (up.REPO_ROOT / up.ARTIFACT).parent.mkdir(parents=True, exist_ok=True)
-    (up.REPO_ROOT / up.ARTIFACT).write_text("carameli: the previous run failed", encoding="utf-8")
-
-    assert up.main(["${input:adoptProjects}", "${input:sweepApply}"]) == 0
-    out = capsys.readouterr().out
-    assert "cancelled" in out
-    # Both prompts named: which one was dismissed is the only trace a quick-pick that
-    # never opened leaves behind.
-    assert "adoptProjects" in out and "sweepApply" in out
-    assert (up.REPO_ROOT / up.ARTIFACT).read_text(encoding="utf-8") == ""
-
-
-def test_a_cancelled_checklist_upgrades_nothing(monkeypatch):
-    """The other half: exit 0 is only a cancel if nothing was spawned on the way out."""
+def test_a_picker_literal_is_no_longer_a_cancel_but_a_usage_error(monkeypatch):
+    """The VS Code task layer is gone, and with it the reading of `${input:...}` as
+    *never mind*: a second positional is argparse's usage error, exit 2, written to the
+    artifact like any other, and nothing is spawned on the way out."""
 
     def refuse(*args, **kwargs):
-        raise AssertionError("a cancelled task must not spawn anything")
+        raise AssertionError("a refused run must not spawn anything")
 
     monkeypatch.setattr(up.subprocess, "run", refuse)
-    assert up.main(["${input:adoptProjects}", "${input:sweepApply}"]) == 0
+    with pytest.raises(SystemExit) as exc:
+        up.main(["${input:adoptProjects}", "${input:sweepApply}"])
+    assert exc.value.code == 2
+    assert "argv never parsed" in (up.REPO_ROOT / up.ARTIFACT).read_text(encoding="utf-8")
 
 
 # --- naming ------------------------------------------------------------------
@@ -1015,8 +983,20 @@ def test_a_missing_checkout_directory_is_an_unadopted_one(tmp_path):
 # --- the CLI scope contract ---------------------------------------------------
 
 
+# The project registry `main` validates against, as the last `workspace` set it. The
+# workspace path only names the projects root; `devkit.onHold` is in the machine file.
+REGISTERED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    REGISTERED.clear()
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
+
+
 def workspace(tmp_path, *names):
-    """A `.code-workspace` listing `names`, as `parse_workspace` reads them."""
+    """A `.code-workspace` beside checkouts `names`, and a registry listing them."""
+    REGISTERED[:] = names
     path = tmp_path / "alex-projects.code-workspace"
     path.write_text(json.dumps({"folders": [{"path": n} for n in names]}), encoding="utf-8")
     return path
@@ -1172,8 +1152,8 @@ def test_a_failed_policy_reinstall_reaches_the_artifact_and_the_exit_code(tmp_pa
 
 
 def test_the_unattended_sweep_passes_over_a_project_on_hold(tmp_path, capsys, monkeypatch):
-    """`--all` reads `devkit.onHold` off the workspace file and upgrades everything else;
-    naming the paused project on the command line still upgrades it."""
+    """`--all` reads `devkit.onHold` off this PC's machine file and upgrades everything
+    else; naming the paused project on the command line still upgrades it."""
     monkeypatch.setattr(up, "latest_tag", lambda _devkit: "v0.5.3")
     monkeypatch.setattr(up, "commit_for", lambda _devkit, _rev: RELEASE_COMMIT)
     monkeypatch.setattr(up, "source_at_tag", _no_worktree)
@@ -1188,9 +1168,9 @@ def test_the_unattended_sweep_passes_over_a_project_on_hold(tmp_path, capsys, mo
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("1234567\n", encoding="utf-8")
     ws = workspace(tmp_path, "carameli", "ibkr_trader")
-    text = json.loads(ws.read_text(encoding="utf-8"))
-    text["settings"] = {sweep.ON_HOLD_SETTING: ["ibkr_trader"]}
-    ws.write_text(json.dumps(text), encoding="utf-8")
+    (tmp_path / ".devkit-machine.json").write_text(
+        json.dumps({sweep.ON_HOLD_SETTING: ["ibkr_trader"]}), encoding="utf-8"
+    )
 
     assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
     out = capsys.readouterr().out
@@ -1389,6 +1369,7 @@ def test_a_project_ahead_does_not_stop_the_ones_behind(tmp_path, monkeypatch):
     ws.write_text(
         json.dumps({"folders": [{"path": "carameli"}, {"path": "ibkr_trader"}]}), encoding="utf-8"
     )
+    REGISTERED[:] = ["carameli", "ibkr_trader"]
     assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 1
     assert upgraded_names == ["ibkr_trader"]
 
@@ -1900,12 +1881,15 @@ def test_the_artifact_says_which_mode_produced_it():
 
 
 def test_a_run_that_never_reached_a_project_still_writes_one(tmp_path, monkeypatch, capsys):
-    """`no workspace file` and `devkit has no tags` are the two failures most likely
-    to be read hours later out of a task terminal nobody was watching."""
-    assert up.main(["--all", "--workspace", str(tmp_path / "missing.code-workspace")]) == 2
+    """A name the registry lacks and `devkit has no tags` are the failures most likely
+    to be read hours later out of a task terminal nobody was watching. A workspace file
+    that is not there is no longer one of them: only its directory is read."""
+    assert up.main(["nope", "--workspace", str(tmp_path / "missing.code-workspace")]) == 2
     written = (up.REPO_ROOT / up.ARTIFACT).read_text(encoding="utf-8")
-    assert "no workspace file" in written
+    assert "nope not in the project registry" in written
+    assert "no workspace file" not in written
     assert up.ARTIFACT.as_posix() in capsys.readouterr().err
+    assert up.main(["nope", "--root", str(tmp_path)]) == 2, "`--root` names the same root"
 
 
 def test_a_run_with_nothing_to_do_clears_what_the_last_one_left(tmp_path, monkeypatch):

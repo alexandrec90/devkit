@@ -8,6 +8,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import project_registry
 import pytest
 from support import load_script
 
@@ -236,7 +237,19 @@ def test_a_tier_handed_to_ci_is_still_read_from_a_clean_checkout_only(tmp_path, 
 # --- the pass -----------------------------------------------------------------------------
 
 
+REGISTERED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    """The project registry, as `_workspace` last set it: the pass reads its projects
+    there, and the workspace file only for its settings and where the checkouts sit."""
+    REGISTERED.clear()
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
+
+
 def _workspace(tmp_path: Path, names: list[str], opted: list[str]) -> Path:
+    REGISTERED[:] = names
     folders = ",".join(f'{{"path": "{name}"}}' for name in names)
     workspace = tmp_path / "w.code-workspace"
     workspace.write_text(f'{{"folders": [{folders}]}}', encoding="utf-8")
@@ -336,7 +349,9 @@ def test_a_night_with_no_idle_runs_nothing_and_is_not_a_failure(tmp_path, capsys
     workspace = _workspace(tmp_path, ["carameli"], opted=["carameli"])
     ran, run_one = _recording()
     clock = Clock(_dt.datetime(2026, 11, 2, 6, 0))
-    seams = e2e_pass.Seams(idle=lambda: 0.0, now=clock.now, sleep=clock.sleep)
+    seams = e2e_pass.Seams(
+        root=tmp_path / "devkit", idle=lambda: 0.0, now=clock.now, sleep=clock.sleep
+    )
     code = e2e_pass.run_pass(workspace, [], _args(), seams, run_one)
     assert (code, ran) == (0, [])
     assert "never idle before 06:30; not run tonight: carameli" in capsys.readouterr().out
@@ -345,7 +360,7 @@ def test_a_night_with_no_idle_runs_nothing_and_is_not_a_failure(tmp_path, capsys
 def test_by_hand_no_wait_runs_whoever_is_at_the_keyboard(tmp_path):
     workspace = _workspace(tmp_path, ["carameli", "devkit"], opted=["carameli", "devkit"])
     ran, run_one = _recording()
-    seams = e2e_pass.Seams(idle=lambda: 0.0)
+    seams = e2e_pass.Seams(root=tmp_path / "devkit", idle=lambda: 0.0)
     code = e2e_pass.run_pass(workspace, ["devkit"], _args(no_wait=True), seams, run_one)
     assert (code, ran) == (0, ["devkit"])
 
@@ -392,13 +407,24 @@ def _due_run(tmp_path, names, idle: float):
         now=lambda: NOON,
         git_for=lambda _path: fake_git(log=log),
     )
-    code = e2e_pass.run_due(workspace, _args(due=True), seams, run_one)
+    deployed: list = []
+    code = e2e_pass.run_due(
+        workspace, _args(due=True), seams, run_one, deploy=lambda _w, n, _s: deployed.append(n)
+    )
+    assert deployed == [names], "what merged is deployed on every fire, before anything else"
     return code, ran, log
 
 
 def test_a_pc_in_use_is_left_alone_without_so_much_as_a_fetch(tmp_path, capsys):
     assert _due_run(tmp_path, ["carameli"], idle=2) == (0, [], [])
     assert "the PC is in use" in capsys.readouterr().out
+
+
+def test_the_deploy_is_the_real_one_by_default():
+    import inspect
+
+    default = inspect.signature(e2e_pass.run_due).parameters["deploy"].default
+    assert default is e2e_pass.deploy_merged.deploy_all
 
 
 def test_a_tier_that_opens_windows_waits_for_a_pc_that_was_left(tmp_path):
@@ -432,10 +458,19 @@ def test_a_checkout_someone_is_working_in_never_hides_a_red(tmp_path, monkeypatc
 
 
 def _assigned(workspace: Path, hosts) -> None:
-    """Add `devkit.localE2e` with `hosts` to a `_workspace` file."""
-    text = workspace.read_text(encoding="utf-8").rstrip()[:-1]
-    setting = json.dumps({e2e_pass.SETTING: {"hosts": hosts}})
-    workspace.write_text(f'{text}, "settings": {setting}}}', encoding="utf-8")
+    """Set `devkit.localE2e`'s `hosts` in the `projects.toml` of the devkit checkout
+    beside a `_workspace` -- where the pass reads it, as `Seams.root`."""
+    devkit = workspace.parent / "devkit"
+    devkit.mkdir(exist_ok=True)
+    if isinstance(hosts, str):
+        value = json.dumps(hosts)
+    else:
+        value = (
+            "{" + ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in hosts.items()) + "}"
+        )
+    (devkit / "projects.toml").write_text(
+        f'[settings."{e2e_pass.SETTING}"]\nhosts = {value}\n', encoding="utf-8"
+    )
 
 
 def test_a_machine_hosts_does_not_name_tests_nothing_and_says_who_does(tmp_path, capsys):
@@ -444,7 +479,9 @@ def test_a_machine_hosts_does_not_name_tests_nothing_and_says_who_does(tmp_path,
     workspace = _workspace(tmp_path, ["carameli", "devkit"], opted=["carameli", "devkit"])
     _assigned(workspace, "desktop-a")
     ran, run_one = _recording()
-    seams = e2e_pass.Seams(idle=lambda: 1e9, now=lambda: NIGHT, host="desktop-b")
+    seams = e2e_pass.Seams(
+        root=tmp_path / "devkit", idle=lambda: 1e9, now=lambda: NIGHT, host="desktop-b"
+    )
     assert e2e_pass.run_pass(workspace, [], _args(), seams, run_one) == 0
     assert ran == []
     assert "carameli: tested by desktop-a, not here (desktop-b)" in capsys.readouterr().out
@@ -453,12 +490,51 @@ def test_a_machine_hosts_does_not_name_tests_nothing_and_says_who_does(tmp_path,
 def test_projects_can_be_spread_across_machines(tmp_path):
     workspace = _workspace(tmp_path, ["carameli", "devkit"], opted=["carameli", "devkit"])
     _assigned(workspace, {"*": "desktop-a", "carameli": "desktop-b"})
-    assert e2e_pass.tested_here(workspace, ["carameli", "devkit"], "desktop-b") == ["carameli"]
+    root = tmp_path / "devkit"
+    assert e2e_pass.tested_here(workspace, ["carameli", "devkit"], "desktop-b", root) == [
+        "carameli"
+    ]
     for host, expected in (("desktop-a", ["devkit"]), ("desktop-b", ["carameli"])):
         ran, run_one = _recording()
-        seams = e2e_pass.Seams(idle=lambda: 1e9, now=lambda: NIGHT, host=host)
+        seams = e2e_pass.Seams(root=root, idle=lambda: 1e9, now=lambda: NIGHT, host=host)
         e2e_pass.run_pass(workspace, [], _args(), seams, run_one)
         assert ran == expected, host
+
+
+def test_a_project_assigned_to_a_host_with_no_heartbeat_is_tested_here(tmp_path, capsys):
+    """2026-11-28: every project but tvshell was assigned a laptop that had not run the
+    tier for days, so it ran nowhere. A host beating keeps its projects; one silent loses
+    them to whoever fires; heartbeats nobody could read keep the assignment."""
+    workspace = _workspace(tmp_path, ["carameli", "devkit"], opted=["carameli", "devkit"])
+    _assigned(workspace, {"*": "desktop-a", "carameli": "desktop-b"})
+    root = tmp_path / "devkit"
+    names = ["carameli", "devkit"]
+
+    assert e2e_pass.tested_here(workspace, names, "desktop-b", root, frozenset()) == names
+    assert "devkit: tested here -- desktop-a has no fresh worker heartbeat" in (
+        capsys.readouterr().out
+    )
+    alive = frozenset({"desktop-a"})
+    assert e2e_pass.tested_here(workspace, names, "desktop-b", root, alive) == ["carameli"]
+    assert e2e_pass.tested_here(workspace, names, "desktop-b", root, None) == ["carameli"]
+
+    ran, run_one = _recording()
+    seams = e2e_pass.Seams(
+        root=root,
+        idle=lambda: 1e9,
+        now=lambda: NIGHT,
+        host="desktop-b",
+        alive=lambda _r, _h: frozenset(),
+    )
+    e2e_pass.run_pass(workspace, [], _args(), seams, run_one)
+    assert ran == names
+
+
+def test_live_hosts_reads_the_worker_heartbeats_or_says_it_could_not(monkeypatch):
+    beats = iter([{"desktop-a": 1.0}, None])
+    monkeypatch.setattr(e2e_pass.job_claims, "workers_alive", lambda *_a: next(beats))
+    assert e2e_pass.live_hosts(Path("devkit"), "desktop-b") == frozenset({"desktop-a"})
+    assert e2e_pass.live_hosts(Path("devkit"), "desktop-b") is None
 
 
 def test_a_missing_tier_is_recorded_only_by_the_machine_assigned_it(tmp_path):
@@ -475,12 +551,12 @@ def test_a_missing_tier_is_recorded_only_by_the_machine_assigned_it(tmp_path):
 
 
 def _role(workspace: Path, role: str, hosts=None) -> None:
-    """Give a `_workspace` file `devkit.machineRole`, and `devkit.localE2e` hosts if any."""
-    text = workspace.read_text(encoding="utf-8").rstrip()[:-1]
-    settings: dict[str, object] = {"devkit.machineRole": role}
+    """Give the machine beside a `_workspace` `devkit.machineRole` in its machine file,
+    and `devkit.localE2e` hosts if any."""
+    machine = workspace.parent / ".devkit-machine.json"
+    machine.write_text(json.dumps({"devkit.machineRole": role}), encoding="utf-8")
     if hosts is not None:
-        settings[e2e_pass.SETTING] = {"hosts": hosts}
-    workspace.write_text(f'{text}, "settings": {json.dumps(settings)}}}', encoding="utf-8")
+        _assigned(workspace, hosts)
 
 
 def _role_run(tmp_path, role: str, disk=None, hosts=None):
@@ -498,7 +574,8 @@ def _role_run(tmp_path, role: str, disk=None, hosts=None):
         host="pc-a",
         disk=lambda: disk,
     )
-    return e2e_pass.run_due(workspace, _args(due=True), seams, run_one), ran, seams
+    code = e2e_pass.run_due(workspace, _args(due=True), seams, run_one, deploy=lambda *_a: None)
+    return code, ran, seams
 
 
 def test_a_role_with_no_hosts_claims_each_run_and_a_named_host_stands(tmp_path):
@@ -509,8 +586,11 @@ def test_a_role_with_no_hosts_claims_each_run_and_a_named_host_stands(tmp_path):
     assert e2e_pass.shared(workspace, seams) == "worker"
     (tmp_path / "b").mkdir()
     _role(_workspace(tmp_path / "b", ["carameli"], opted=[]), "worker", hosts="pc-a")
-    assert e2e_pass.shared(tmp_path / "b" / "w.code-workspace", seams) == ""
-    assert e2e_pass.shared(tmp_path / "missing.code-workspace", seams) == ""
+    seams_b = e2e_pass.Seams(root=tmp_path / "b" / "devkit")
+    assert e2e_pass.shared(tmp_path / "b" / "w.code-workspace", seams_b) == ""
+    (tmp_path / "c").mkdir()
+    seams_c = e2e_pass.Seams(root=tmp_path / "c" / "devkit")
+    assert e2e_pass.shared(tmp_path / "c" / "missing.code-workspace", seams_c) == ""
     assert e2e_pass.job_id("carameli", "b31b60cbbbbbcccc") == "e2e-carameli-b31b60cbbbbb"
 
 
@@ -594,25 +674,50 @@ def test_a_run_s_claim_is_marked_finished_on_the_machine_that_holds_it(tmp_path)
 
 @pytest.mark.parametrize(
     "text",
-    ["{", "[]", '{"settings": []}', '{"settings": {"devkit.localE2e": "pc"}}', "{}"],
+    [None, "", "[settings]\n", '[settings]\n"devkit.localE2e" = "pc"\n'],
+    ids=["no-file", "empty", "no-setting", "not-a-table"],
 )
-def test_an_absent_or_broken_setting_assigns_nobody_so_every_machine_tests_its_own(text):
-    assert e2e_pass.assignment(text).hosts == ()
+def test_an_absent_or_broken_setting_assigns_nobody_so_every_machine_tests_its_own(tmp_path, text):
+    root = tmp_path / "devkit"
+    root.mkdir()
+    if text is not None:
+        (root / "projects.toml").write_text(text, encoding="utf-8")
+    assert e2e_pass.assignment(tmp_path / "w.code-workspace", root).hosts == ()
 
 
-def test_the_canonical_workspace_assigns_the_nightly_run_to_a_machine():
+def test_a_malformed_projects_toml_assigns_nobody(tmp_path):
+    root = tmp_path / "devkit"
+    root.mkdir()
+    (root / "projects.toml").write_text("[settings\n", encoding="utf-8")
+    assert e2e_pass.assignment(tmp_path / "none", root).hosts == ()
+
+
+def test_projects_toml_assigns_and_the_workspace_file_is_never_read(tmp_path):
+    workspace = _workspace(tmp_path, ["carameli"], opted=[])
+    workspace.write_text(
+        json.dumps({"settings": {e2e_pass.SETTING: {"hosts": "desktop-a"}}}), encoding="utf-8"
+    )
+    root = tmp_path / "devkit"
+    root.mkdir()
+    assert e2e_pass.assignment(workspace, root).hosts == ()
+    (root / "projects.toml").write_text(
+        '[settings."devkit.localE2e"]\nhosts = "desktop-b"\n', encoding="utf-8"
+    )
+    assert e2e_pass.assignment(workspace, root).hosts == (("*", "desktop-b"),)
+
+
+def test_the_committed_registry_assigns_the_nightly_run_to_a_machine(tmp_path):
     """With several PCs registering the job, an absent setting would have each of them
     test every project; the committed file names the one that does."""
-    canonical = (Path(__file__).resolve().parents[1] / "workspace.jsonc").read_text(
-        encoding="utf-8"
-    )
-    assert e2e_pass.assignment(canonical).hosts
+    root = Path(__file__).resolve().parents[1]
+    assert e2e_pass.assignment(tmp_path / "none", root).hosts
 
 
-def test_registered_reads_the_workspace_and_opted_in_splits_it_by_the_contract(tmp_path):
+def test_registered_reads_the_registry_and_opted_in_splits_it_by_the_contract(tmp_path):
     workspace = _workspace(tmp_path, ["carameli", "roguelike"], opted=["roguelike"])
+    workspace.write_text('{"folders": [{"path": "not-the-registry"}]}', encoding="utf-8")
     names = e2e_pass.registered(workspace)
-    assert names == ["carameli", "roguelike"]
+    assert names == ["carameli", "roguelike"], "the workspace file's folders were read"
     assert e2e_pass.opted_in(workspace, names) == (["roguelike"], ["carameli"])
 
 
@@ -623,10 +728,9 @@ def test_run_contract_hands_the_runner_the_timeout_it_was_given(tmp_path):
     assert seen["argv"][-1] == str(tmp_path / "scripts" / "e2e.py")
 
 
-def test_main_reports_each_last_result_and_refuses_a_missing_workspace(
-    tmp_path, monkeypatch, capsys
-):
+def test_main_reports_each_last_result_and_needs_no_workspace_file(tmp_path, monkeypatch, capsys):
     workspace = _workspace(tmp_path, ["carameli"], opted=["carameli"])
+    workspace.unlink()
     monkeypatch.setattr(e2e_pass.sweep, "default_workspace", lambda _root: workspace)
     results.write(
         results.Result("carameli", results.PASSED, sha="b31b60cbbbbb"), tmp_path / "devkit"
@@ -634,16 +738,15 @@ def test_main_reports_each_last_result_and_refuses_a_missing_workspace(
     read = results.read
     monkeypatch.setattr(results, "read", lambda name: read(name, tmp_path / "devkit"))
     assert e2e_pass.main(["status"]) == 0
-    assert "carameli: passed at b31b60cbb" in capsys.readouterr().out
-    monkeypatch.setattr(e2e_pass.sweep, "default_workspace", lambda _root: tmp_path / "none")
-    assert e2e_pass.main(["status"]) == 2
-    assert "no workspace file at" in capsys.readouterr().err
+    said = capsys.readouterr()
+    assert "carameli: passed at b31b60cbb" in said.out
+    assert "no workspace file" not in said.err
 
 
 def test_a_name_the_workspace_does_not_register_is_refused(tmp_path, capsys):
     workspace = _workspace(tmp_path, ["carameli"], opted=[])
     assert e2e_pass.run_pass(workspace, ["nope"], _args(no_wait=True)) == 2
-    assert "not registered in the workspace: nope" in capsys.readouterr().err
+    assert "not in the project registry: nope" in capsys.readouterr().err
 
 
 def test_each_result_is_one_line_that_says_what_happened():

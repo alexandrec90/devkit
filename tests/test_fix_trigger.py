@@ -8,6 +8,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import project_registry
 import pytest
 from support import load_script
 
@@ -247,12 +248,18 @@ def test_the_ledgers_rows_are_read_off_its_end(tmp_path):
 # --- what is new, and starting the pass ------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def registry(monkeypatch):
+    """The project registry `Machine` stands for: the trigger reads its projects there,
+    and the machine file at the root only for `devkit.fixPass`."""
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: ["devkit"])
+
+
 class Machine:
     def __init__(self, tmp_path: Path, mode="dispatch", started=0):
         self.root, self.started = tmp_path, started
-        self.workspace = tmp_path / "w.code-workspace"
-        text = {"folders": [{"path": "devkit"}], "settings": {"devkit.fixPass": mode}}
-        self.workspace.write_text(json.dumps(text), encoding="utf-8")
+        machine = tmp_path / project_registry.MACHINE_FILE_NAME
+        machine.write_text(json.dumps({"devkit.fixPass": mode}), encoding="utf-8")
         checkout(tmp_path, "devkit", "https://github.com/me/devkit.git")
         self.repo = repo()
         self.calls: list[list[str]] = []
@@ -269,7 +276,7 @@ class Machine:
         return subprocess.CompletedProcess(argv, self.started, "", "ERROR: no such task")
 
     def fire(self, now=NOW) -> int:
-        return trigger.run_once(self.workspace, self.run, now)
+        return trigger.run_once(self.root, self.run, now)
 
     @property
     def starts(self) -> int:
@@ -374,6 +381,21 @@ def test_signals_gathers_every_source(tmp_path):
     assert {key.split(":")[0] for key in found} == {"red", "conflict", "tree", "local", "event"}
 
 
+def test_a_red_whose_revert_clock_reached_each_mark_starts_a_pass_once_per_mark(tmp_path):
+    """A red nothing lands on raises no other signal: without this, the half-hourly
+    backstop would stretch the revert grace by up to thirty minutes."""
+    devkit = tmp_path / "devkit"
+    seen = trigger.red_seen.first_seen(devkit, "roguelike", "revert", "a" * 40, NOW)
+    grace, ceiling = trigger.red_seen.REVERT_GRACE, trigger.red_seen.REVERT_CEILING
+    assert trigger.revert_signals(devkit, seen + grace - _dt.timedelta(seconds=1)) == set()
+    at = f"revert-due:roguelike@{'a' * 12}"
+    assert trigger.revert_signals(devkit, seen + grace) == {f"{at}:grace"}
+    assert trigger.revert_signals(devkit, seen + ceiling) == {f"{at}:grace", f"{at}:ceiling"}
+    repos: dict[str, dict] = {}
+    assert "revert-due" not in str(trigger.signals(tmp_path, ["roguelike"], repos)), "no clock"
+    assert trigger.revert_signals(tmp_path / "nowhere", NOW + ceiling) == set()
+
+
 def test_what_still_stands_is_remembered_and_the_rest_forgotten(tmp_path):
     long_ago = (NOW - trigger.REMEMBER - _dt.timedelta(days=1)).isoformat()
     kept = trigger.remember({"gone": long_ago, "standing": long_ago}, ["standing"], NOW)
@@ -403,6 +425,9 @@ def test_the_names_spelled_here_are_their_owners():
     assert trigger.SHIP_STATE == fix_pass.ship_intent.STATE_FILE.name
 
 
-def test_main_refuses_a_missing_workspace(tmp_path, capsys):
-    assert trigger.main(["--workspace", str(tmp_path / "none")]) == 2
-    assert "no workspace file" in capsys.readouterr().err
+def test_main_needs_no_workspace_file_and_takes_a_deprecated_one_as_its_root(tmp_path, monkeypatch):
+    fired = []
+    monkeypatch.setattr(trigger, "run_once", lambda root: fired.append(root) or 0)
+    assert trigger.main(["--root", str(tmp_path)]) == 0
+    assert trigger.main(["--workspace", str(tmp_path / "none" / "w.code-workspace")]) == 0
+    assert fired == [tmp_path.resolve(), (tmp_path / "none").resolve()]

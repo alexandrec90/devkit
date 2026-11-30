@@ -17,7 +17,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from support import LIVE_WORKSPACE, REPO_ROOT, load_script, needs_live_workspace, sweep
+import pytest
+from support import REPO_ROOT, live_checkouts, load_script, local, sweep
 
 ws = load_script("scripts/workspace-status.py")
 harness_triage = load_script("scripts/harness_triage.py")
@@ -134,18 +135,35 @@ def test_a_repo_with_no_tags_reports_nothing(tmp_path):
 # --- it must never break a session -------------------------------------------
 
 
-def test_an_absent_workspace_is_silent_and_successful(tmp_path, monkeypatch, capsys):
-    """The registry is workstation-local: on CI or a fresh clone there is simply
-    nothing to report, which is not an error."""
-    monkeypatch.setattr(ws, "DEFAULT_WORKSPACE", tmp_path / "nope.code-workspace")
+def test_an_empty_registry_is_silent_and_successful(tmp_path, monkeypatch, capsys):
+    """Nothing registered is simply nothing to report, which is not an error."""
+    monkeypatch.setattr(ws, "ROOT", tmp_path)
+    monkeypatch.setattr(ws.project_registry, "all_projects", lambda *_a, **_k: [])
     assert ws.main([]) == 0
     assert capsys.readouterr().out == ""
 
 
+def test_a_root_with_no_workspace_file_still_reports(tmp_path, monkeypatch, capsys):
+    """The pass used to stop at a missing live file; it reads the root and the registry."""
+    _workspace_reporting(monkeypatch, tmp_path, "[workspace] something to say")
+    monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
+    assert not (tmp_path / ws.sweep.WORKSPACE_FILE_NAME).exists()
+    assert ws.main([]) == 0
+    assert "something to say" in capsys.readouterr().out
+
+
+def test_the_pass_sweeps_the_root_it_resolved(tmp_path, monkeypatch):
+    """`ROOT`, not a workspace file's directory, is what the sweep is pointed at."""
+    seen = []
+    _workspace_reporting(monkeypatch, tmp_path, "")
+    monkeypatch.setattr(ws.sweep, "sweep", lambda root, *a, **k: seen.append(root) or [])
+    assert ws.main([]) == 0
+    assert seen == [tmp_path]
+
+
 def _crashing(monkeypatch, tmp_path) -> None:
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"folders": [{"path": "proj"}]}', encoding="utf-8")
-    monkeypatch.setattr(ws, "DEFAULT_WORKSPACE", workspace)
+    monkeypatch.setattr(ws, "ROOT", tmp_path)
+    monkeypatch.setattr(ws.project_registry, "all_projects", lambda *_a, **_k: ["proj"])
     monkeypatch.setattr(ws.sweep, "sweep", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
 
 
@@ -192,9 +210,8 @@ def _workspace_reporting(monkeypatch, tmp_path, message: str) -> None:
     workstation's menu from whatever `gh` said. That dropdown scans when it opens now, so
     the pass has no side effect left to contain.
     """
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"folders": [{"path": "proj"}]}', encoding="utf-8")
-    monkeypatch.setattr(ws, "DEFAULT_WORKSPACE", workspace)
+    monkeypatch.setattr(ws, "ROOT", tmp_path)
+    monkeypatch.setattr(ws.project_registry, "all_projects", lambda *_a, **_k: ["proj"])
     monkeypatch.setattr(ws.sweep, "sweep", lambda *a, **k: [])
     monkeypatch.setattr(ws, "render", lambda *a, **k: message)
     monkeypatch.setattr(ws, "toolchain_lines", lambda *a, **k: [])
@@ -236,6 +253,23 @@ def test_a_toast_that_cannot_be_shown_costs_nothing(monkeypatch, tmp_path, capsy
     _workspace_reporting(monkeypatch, tmp_path, "[workspace] something is wrong")
     assert ws.main(["--notify"]) == 0
     assert "something is wrong" in capsys.readouterr().out
+
+
+def test_the_daily_pass_moves_this_pcs_settings_into_the_machine_file(
+    monkeypatch, tmp_path, capsys
+):
+    _workspace_reporting(monkeypatch, tmp_path, "")
+    workspace = tmp_path / ws.sweep.WORKSPACE_FILE_NAME
+    workspace.write_text(
+        '{"folders": [{"path": "proj"}], "settings": {"devkit.fixPass": "plan"}}',
+        encoding="utf-8",
+    )
+    assert ws.main([]) == 0
+    machine = tmp_path / ws.machine_role.project_registry.MACHINE_FILE_NAME
+    assert json.loads(machine.read_text(encoding="utf-8")) == {"devkit.fixPass": "plan"}
+    assert "moved devkit.fixPass into" in capsys.readouterr().out
+    assert ws.main([]) == 0
+    assert "moved" not in capsys.readouterr().out, "one-shot: a second day copies nothing"
 
 
 def test_the_toast_body_leads_with_the_first_finding_and_counts_the_rest():
@@ -600,8 +634,8 @@ def test_the_preview_line_reaches_the_rendered_message():
 def test_this_pass_writes_no_dropdown_file():
     """It briefly was the plug checklist's writer, because that dropdown loaded a cached
     file and `worktree.reconcile` -- the previous writer -- had been stood down. The
-    dropdown runs `plug-projects.py --rows` when it opens now, so both the rebuild and
-    the line reporting it are gone.
+    dropdown is gone with the VS Code task layer, so both the rebuild and the line
+    reporting it are gone.
 
     Asserted rather than left to rot: the side effect was the reason this module's own
     fixtures had to stub a `gh`-shelling write, and a revert would silently start
@@ -614,9 +648,8 @@ def test_this_pass_writes_no_dropdown_file():
 def test_the_report_is_toolchain_and_render_and_nothing_else(monkeypatch, capsys, tmp_path):
     """The composition `main` now makes. A leftover checklist warning would appear here
     as a third line on a pass that has nothing to say."""
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"folders": [{"path": "proj"}]}', encoding="utf-8")
-    monkeypatch.setattr(ws, "DEFAULT_WORKSPACE", workspace)
+    monkeypatch.setattr(ws, "ROOT", tmp_path)
+    monkeypatch.setattr(ws.project_registry, "all_projects", lambda *_a, **_k: ["proj"])
     monkeypatch.setattr(ws.sweep, "sweep", lambda *a, **k: [])
     monkeypatch.setattr(ws, "toolchain_lines", lambda **k: [])
     monkeypatch.setattr(ws, "render", lambda *a, **k: "")
@@ -636,13 +669,12 @@ def test_no_agent_hook_is_expected_at_the_workspace_root():
 def toolchain(**over):
     """A fully-provisioned workstation, minus whatever the caller overrides.
 
-    The extension and Codex reporters are injected rather than left to their defaults
+    The Codex and terminal reporters are injected rather than left to their defaults
     because both read the machine running the tests -- which would make every assertion
-    here depend on what its VS Code has installed and how its `CODEX_HOME` is set up."""
+    here depend on how its `CODEX_HOME` and terminal are set up."""
     args = {
         "which": lambda _n: "/usr/bin/uv",
         "git": lambda *a: "someone",
-        "extensions": list,
         "codex": list,
         "terminal": list,
         "launchers": list,
@@ -672,25 +704,21 @@ def test_an_unset_git_identity_is_reported_with_the_key_that_is_missing():
     assert "Author identity unknown" in lines[0]
 
 
-def test_a_missing_vs_code_extension_joins_the_other_prerequisites():
-    """Same category and same reason -- no symptom until the moment it is needed -- so it
-    is reported in the same place rather than in a check somebody runs. The knowledge of
-    how VS Code records an install lives in `vscode_extensions.py`; this is the wiring,
-    which is otherwise the kind of line whose absence looks exactly like good news."""
-    assert toolchain(extensions=lambda: ["no such extension"]) == ["no such extension"]
+def test_no_vs_code_extension_is_a_prerequisite_any_more():
+    """VS Code is retired, and the tasks whose pickers needed its extensions with it, so
+    a machine without them is not a finding."""
+    assert not hasattr(ws, "vscode_extensions")
+    with pytest.raises(TypeError):
+        ws.toolchain_lines(extensions=list)
 
 
 def test_the_injected_reporters_default_to_the_real_ones():
     """An injected default that nothing wires up in production is a test passing alone.
-    Both reporters read this machine, so what is asserted is that the wiring reaches
+    The reporters read this machine, so what is asserted is that the wiring reaches
     them -- not what they find here."""
-    assert ws.vscode_extensions.report_lines is not None
     assert ws.codex_context.report_lines is not None
     assert ws.toolchain_lines(which=lambda _n: "/usr/bin/uv", git=lambda *a: "someone") == (
-        ws.vscode_extensions.report_lines()
-        + ws.codex_context.report_lines()
-        + ws.wt_profile.status_lines()
-        + ws.launcher_lines()
+        ws.codex_context.report_lines() + ws.wt_profile.status_lines() + ws.launcher_lines()
     )
 
 
@@ -699,15 +727,26 @@ def test_a_dead_launcher_in_any_checkout_is_named_with_the_checkout_and_its_fix(
 ):
     """513c55e5: `.venv/Scripts/mypy` dead for 26 days, and nothing said so until a session
     tried it. No gate runs a launcher, so a check somebody has to run would never fire."""
-    workspace = tmp_path / "ws.code-workspace"
-    workspace.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(ws.sweep, "parse_workspace", lambda _text: ["fine", "broken"])
+    monkeypatch.setattr(ws.project_registry, "all_projects", lambda *_a, **_k: ["fine", "broken"])
     gaps = {"broken": ws.toolchain.Gap("8 console scripts dead", "uv sync --reinstall")}
-    monkeypatch.setattr(ws.toolchain, "launcher_gap", lambda root: gaps.get(root.name))
-    assert ws.launcher_lines(workspace) == [
+    seen = []
+    monkeypatch.setattr(
+        ws.toolchain, "launcher_gap", lambda root: seen.append(root) or gaps.get(root.name)
+    )
+    assert ws.launcher_lines(tmp_path) == [
         "broken: 8 console scripts dead (fix: uv sync --reinstall)"
-    ]
-    assert ws.launcher_lines(tmp_path / "gone.code-workspace") == [], "no workspace to read"
+    ], "the checkouts come off the registry"
+    assert seen == [tmp_path / "fine", tmp_path / "broken"], "under the root it was given"
+    monkeypatch.setattr(ws, "ROOT", tmp_path / "default")
+    seen.clear()
+    ws.launcher_lines()
+    assert seen[0].parent == tmp_path / "default", "ROOT when no root is given"
+    monkeypatch.setattr(
+        ws.project_registry,
+        "all_projects",
+        lambda *_a, **_k: ws.project_registry.parse_registry("projects = ["),
+    )
+    assert ws.launcher_lines(tmp_path) == [], "no registry to read"
     assert toolchain(launchers=lambda: ["broken: x"]) == ["broken: x"]
 
 
@@ -857,14 +896,15 @@ def test_standing_another_job_down_leaves_the_reconcile_fallback_alone():
 UNADOPTED_EXCEPTIONS: dict[str, str] = {}
 
 
-@needs_live_workspace
+@local
 def test_every_registered_checkout_is_a_devkit_project():
-    """The shape check devkit did not have. Being registered in the workspace means
-    devkit's tooling manages you -- and every one of those tools (the vendored hooks,
-    the commit gate, `lint-fix.py`, `upgrade-project.py`) silently does nothing for a
-    checkout that never adopted. Nothing goes red; the work simply is not done."""
-    names = sweep.parse_workspace(LIVE_WORKSPACE.read_text(encoding="utf-8"))
-    faults = dict(ws.adoption_faults(LIVE_WORKSPACE.parent, names))
+    """The shape check devkit did not have. Being registered means devkit's tooling
+    manages you -- and every one of those tools (the vendored hooks, the commit gate,
+    `lint-fix.py`, `upgrade-project.py`) silently does nothing for a checkout that never
+    adopted. Nothing goes red; the work simply is not done."""
+    checkouts = live_checkouts()
+    names = [name for name, _ in checkouts]
+    faults = dict(ws.adoption_faults(checkouts[0][1].parent, names))
 
     unexpected = sorted(set(faults) - set(UNADOPTED_EXCEPTIONS))
     assert not unexpected, (
@@ -1101,165 +1141,12 @@ def test_the_events_line_reaches_the_rendered_message():
     assert "[workspace] 1 harness defect(s) open" in message
 
 
-# --- the live workspace file vs devkit's canonical copy -----------------------
-
-
-def _live(tmp_path, settings):
-    """A minimal live workspace file with `settings` as its only interesting key."""
-    path = tmp_path / "alex-projects.code-workspace"
-    path.write_text(
-        json.dumps({"folders": [{"path": "devkit"}], "settings": settings}),
-        encoding="utf-8",
-        newline="\n",
-    )
-    return path
-
-
-def _canonical(tmp_path, monkeypatch, folders, settings):
-    """devkit's copy, standing in for the real `workspace.jsonc`."""
-    canonical = tmp_path / "workspace.jsonc"
-    canonical.write_text(
-        json.dumps({"folders": folders, "settings": settings}), encoding="utf-8", newline="\n"
-    )
-    monkeypatch.setattr(ws.devkit_project, "CANONICAL_WORKSPACE", canonical)
-    return canonical
-
-
-def _checkout(monkeypatch, branch="main", dirty=""):
-    """The two git answers `publish_verdict` reads, without spawning git."""
-    monkeypatch.setattr(
-        ws, "_git", lambda *args: branch if args[0] == "rev-parse" else dirty, raising=True
-    )
-    monkeypatch.setattr(ws.task_branch, "detect_default_branch", lambda *_a, **_k: "main")
-
-
-def test_no_workspace_line_when_the_pair_agrees(tmp_path, monkeypatch):
-    _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"a": "b"})
-    assert ws.workspace_sync_line(_live(tmp_path, {"a": "b"})) == ""
-
-
-def test_a_publishable_difference_is_published_not_merely_reported(tmp_path, monkeypatch):
-    """The failure this replaced: a merged PR, a synced checkout, and no new tasks."""
-    canonical = _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"c": "d"})
-    _checkout(monkeypatch)
-    live = _live(tmp_path, {"a": "b"})
-    ws.devkit_project.write_stamp(live, ws.devkit_project.semantic_digest(live.read_text("utf-8")))
-
-    line = ws.workspace_sync_line(live)
-
-    assert live.read_text(encoding="utf-8") == canonical.read_text(encoding="utf-8")
-    # Two: settings are compared per key, and `a` went while `c` arrived.
-    assert "published 2 change(s) from devkit" in line
-    assert "reload the window" in line
-
-
-def test_a_project_registered_elsewhere_is_left_out_not_reported_as_drift(tmp_path, monkeypatch):
-    """The other workstation's session start, after a project was plugged in on one.
-    The registry is global and the checkout is not, so the render is this machine's
-    view and the pair agrees once it is written -- rather than a line about a folder
-    this machine never asked for, on every session start until someone clones it."""
-    canonical_text = ws.devkit_project.canonical_text()
-    canonical = tmp_path / "workspace.jsonc"
-    canonical.write_text(canonical_text, encoding="utf-8", newline="\n")
-    monkeypatch.setattr(ws.devkit_project, "CANONICAL_WORKSPACE", canonical)
-    names = ws.devkit_project.known_projects(canonical_text)
-    for name in names[1:]:
-        (tmp_path / name).mkdir()
-    _checkout(monkeypatch)
-    live = tmp_path / ws.devkit_project.DEFAULT_WORKSPACE.name
-    live.write_text(canonical_text, encoding="utf-8", newline="\n")
-    ws.devkit_project.write_stamp(live, ws.devkit_project.semantic_digest(canonical_text))
-
-    line = ws.workspace_sync_line(live)
-
-    assert "published" in line
-    assert names[0] not in ws.devkit_project.known_projects(live.read_text(encoding="utf-8"))
-    assert ws.workspace_sync_line(live) == ""
-
-
-def test_a_live_edit_devkit_never_wrote_is_refused_rather_than_overwritten(tmp_path, monkeypatch):
-    """No stamp means someone else's edit. `publish_workspace` owns that refusal."""
-    _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"c": "d"})
-    _checkout(monkeypatch)
-    live = _live(tmp_path, {"a": "b"})
-    before = live.read_text(encoding="utf-8")
-
-    line = ws.workspace_sync_line(live)
-
-    assert live.read_text(encoding="utf-8") == before
-    assert "carries edits devkit never wrote" in line
-    assert "--adopt-workspace" in line
-
-
-def test_a_live_edit_already_on_a_pushed_branch_is_a_merge_awaited_not_a_failure(
-    tmp_path, monkeypatch
-):
-    """4ea2781c: `new-project.py` registered photolab in the live file and opened #704 for
-    `workspace.jsonc`, and until it merged every daily publish refused and was filed as a
-    failure asking for `--adopt-workspace` or `--force`. git held the edit all along."""
-    _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"c": "d"})
-    _checkout(monkeypatch)
-    live = _live(tmp_path, {"a": "b", "c": "d"})
-    before = live.read_text(encoding="utf-8")
-    branch = {"folders": [{"path": "devkit"}], "settings": {"a": "b", "c": "d"}}
-    monkeypatch.setattr(
-        ws.devkit_project, "pending_copies", lambda _live: iter([("origin/agent/reg", branch)])
-    )
-
-    line = ws.workspace_sync_line(live)
-
-    assert live.read_text(encoding="utf-8") == before, "the edit is not dropped meanwhile"
-    assert "on unmerged origin/agent/reg, so it publishes once that merges" in line
-    assert ws.failure_kind(line) == ""
-
-
-def test_a_live_edit_no_branch_holds_is_still_the_refusal(tmp_path, monkeypatch):
-    """One held edit beside one nobody holds is still a decision owed."""
-    _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"c": "d"})
-    _checkout(monkeypatch)
-    live = _live(tmp_path, {"a": "b", "e": "f"})
-    branch = {"folders": [{"path": "devkit"}], "settings": {"a": "b", "c": "d"}}
-    monkeypatch.setattr(
-        ws.devkit_project, "pending_copies", lambda _live: iter([("origin/agent/reg", branch)])
-    )
-
-    line = ws.workspace_sync_line(live)
-
-    assert ws.failure_kind(line) == "workspace-publish-refused"
-    ahead_only = ["setting missing from the workspace: c"]
-    assert ws.held_line(live, branch, ahead_only) == "", "nothing of the live file's to hold"
-
-
-def test_a_task_branch_checkout_reports_the_drift_and_publishes_nothing(tmp_path, monkeypatch):
-    """A branch's copy is a proposal. Publishing it would ship it to every window."""
-    _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"c": "d"})
-    _checkout(monkeypatch, branch="agent/whatever-0823")
-    live = _live(tmp_path, {"a": "b"})
-    before = live.read_text(encoding="utf-8")
-
-    line = ws.workspace_sync_line(live)
-
-    assert live.read_text(encoding="utf-8") == before
-    assert "not published (devkit is on agent/whatever-0823, not main)" in line
-    assert "--check-workspace" in line
-
-
-def test_publish_verdict_names_each_reason_and_is_empty_when_there_is_none():
-    assert ws.publish_verdict("main", "main", False) == ""
-    assert "not master" in ws.publish_verdict("main", "master", False)
-    assert "uncommitted changes" in ws.publish_verdict("main", "main", True)
-
-
-def test_a_missing_canonical_copy_is_silence_not_a_failed_session(tmp_path, monkeypatch):
-    """This file's whole contract: never the reason a session start goes wrong."""
-    monkeypatch.setattr(ws.devkit_project, "CANONICAL_WORKSPACE", tmp_path / "gone.jsonc")
-    assert ws.workspace_sync_line(_live(tmp_path, {"a": "b"})) == ""
-
-
-def test_the_workspace_sync_line_reaches_the_rendered_message():
-    """A helper nothing calls is a check that reports nothing."""
-    message = ws.render([], {}, "", workspace_sync="alex-projects.code-workspace: published 3")
-    assert "[workspace] alex-projects.code-workspace: published 3" in message
+def test_the_pass_no_longer_publishes_the_workspace_file():
+    """VS Code is retired: nothing renders the live file, so the daily pass carries no
+    sync line and files no refused publish."""
+    for gone in ("workspace_sync_line", "publish_verdict", "held_line", "PUBLISH_REFUSED"):
+        assert not hasattr(ws, gone), gone
+    assert "workspace-publish-refused" not in dict(ws.FAILURES)
 
 
 # --- headroom: the disk nothing else can see ---------------------------------
@@ -1510,18 +1397,6 @@ def test_a_stopped_reconcile_pass_is_a_failure(tmp_path):
     assert ws.failure_kind(ws.scheduler_line(tmp_path, now=NOW)) == "reconcile-stopped"
 
 
-def test_a_refused_publish_is_a_failure_and_a_held_one_is_not(tmp_path, monkeypatch):
-    """Refused: the live file carries edits nobody will reconcile unless told. Held: devkit
-    is on a task branch, and the next pass on the default branch publishes."""
-    _canonical(tmp_path, monkeypatch, [{"path": "devkit"}], {"c": "d"})
-    _checkout(monkeypatch)
-    refused = ws.workspace_sync_line(_live(tmp_path, {"a": "b"}))
-    assert ws.failure_kind(refused) == "workspace-publish-refused"
-    _checkout(monkeypatch, branch="agent/whatever-0823")
-    held = ws.workspace_sync_line(_live(tmp_path, {"a": "b"}))
-    assert held and ws.failure_kind(held) == ""
-
-
 def test_a_report_of_ordinary_state_is_not_a_failure():
     reports = [
         ws.stranded_line([result("carameli", sweep.READY)]),
@@ -1562,14 +1437,14 @@ def test_a_failure_is_filed_once_while_it_stays_open(tmp_path):
 
 def test_a_count_in_the_line_does_not_split_one_failure_into_two(tmp_path):
     """The signature groups by the message, so it has to be stable across recurrences:
-    "3 difference(s)" today and "4" tomorrow is one refused publish, not two."""
-    line = "w.code-workspace: {} difference(s), and the live file carries edits devkit never wrote"
-    ws.record_failures([("workspace-publish-refused", line.format(3))], tmp_path)
-    ws.record_failures([("workspace-publish-refused", line.format(4))], tmp_path)
+    "3 checkout(s)" today and "4" tomorrow is one failure, not two."""
+    line = "PR gates upload no failure log: {} checkout(s)"
+    ws.record_failures([("gate-uploads-no-log", line.format(3))], tmp_path)
+    ws.record_failures([("gate-uploads-no-log", line.format(4))], tmp_path)
     rows = _filed(tmp_path)
     assert len(rows) == 1
-    assert "N difference(s)" in rows[0].fields["message"]
-    assert "3 difference(s)" in rows[0].fields["said"]
+    assert "N checkout(s)" in rows[0].fields["message"]
+    assert "3 checkout(s)" in rows[0].fields["said"]
 
 
 def test_the_fix_pass_reads_these_failures_as_backlog():

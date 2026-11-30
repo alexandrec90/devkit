@@ -421,7 +421,10 @@ def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | 
 
 
 def registered(workspace: Path) -> list[str]:
-    return devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
+    """The project registry. `workspace` is deprecated and not read: it still carries the
+    setting this pass reads, and only names where the checkouts sit."""
+    del workspace
+    return devkit_project.known_projects()
 
 
 def waiting(name: str, last: e2e_results.Result | None, tip: str, seams: Seams) -> bool:
@@ -541,14 +544,14 @@ def run_pass(
     # A result stays on the PC that made it, so a red here reaches a fixer only if this
     # PC's own fix pass dispatches. Every free PC becomes right once each PC can dispatch,
     # the lead's rollout step, and this check goes then.
-    mode = fix_switch.workspace_mode(workspace)
+    mode = fix_switch.root_mode(workspace.parent)
     if mode != fix_switch.DISPATCH:
         print(f"tier-pass: devkit.fixPass is {mode} here, so a red would reach no fixer; not run")
         return 0
     known = registered(workspace)
     unknown = [name for name in only if name not in known]
     if unknown:
-        print(f"tier-pass: not registered in the workspace: {', '.join(unknown)}", file=sys.stderr)
+        print(f"tier-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
         return 2
     with machine_lock(seams.root / TIER.results_dir / LOCK_FILE) as held:
         if not held:
@@ -582,10 +585,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    # Only its directory -- the projects root -- is read; no file need be there.
     workspace = sweep.default_workspace(REPO_ROOT)
-    if not workspace.is_file():
-        print(f"tier-pass: no workspace file at {workspace}", file=sys.stderr)
-        return 2
     if args.verb == "status":
         return status(workspace)
     low_priority.lower()

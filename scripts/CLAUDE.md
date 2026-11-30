@@ -91,8 +91,8 @@ project — which carries `scripts/**` allowances devkit's own config does not a
 those paths. So `templates/` is excluded from ruff (`force-exclude = true`, so the
 exclusion holds for the explicitly-named paths that `lint-all.py --changed` and
 pre-commit pass), from mypy, and from `lint-all.py`'s `--changed` scope.
-`scripts/notify.py` and `scripts/notify-wrap.py` are **byte-identical copies** of the
-files under `templates/core/scripts/`, and a test enforces that.
+`scripts/notify.py` is a **byte-identical copy** of the file under
+`templates/core/scripts/`, and a test enforces that.
 
 ## Loading a module by path
 
@@ -166,7 +166,7 @@ state a checkout can only reach by surviving the work done in it. A box cut fres
   names it too, and killing the session that asked for the reap is worse than the husk.
   A session *standing in* the box maps nothing there, so `reconcile` asks `claude agents`
   (`box_teardown.vacate`): an idle background one is stopped, any other is a `WAIT`.
-- **A box is never registered in the workspace file.** That would put it in `sweep.py`'s
+- **A box is never registered in `projects.toml`.** That would put it in `sweep.py`'s
   scope and give its lifecycle two owners; `workspace-status.py` reports boxes instead.
 - **`worktree-guard.py` is the one caller that skips provisioning.** It was built as a
   PreToolUse hook (unwired now, like every agent hook), where minutes read as a hang — so
@@ -226,7 +226,10 @@ looks like the house pattern and is a privilege escalation here:
   before anything there runs, on a reinstall too, refusing rather than reusing.
 - **The name of an empty file is the whole interface** (`elevated_worker.py`): no content
   read, no argument, nothing from the environment, which here is the user's. It is
-  Windows-only, and elsewhere each part says so and exits 0.
+  Windows-only, and elsewhere each part says so and exits 0. A verb that needs data
+  fetches it itself from a source no unelevated process here controls: `fleet-authorize`
+  reads peers' keys from devkit's origin by a literal URL and admits one only where
+  Tailscale agrees, so its trust is push access to devkit plus a place on the tailnet.
 
 Every installer declares `TASK_NAME` and `ARTIFACT`, because `pythonw.exe` sends stdout
 nowhere and a job leaves exactly what it writes itself;
@@ -235,7 +238,7 @@ either. **And every job's arguments go through `devkit_schtasks.logged`**, which
 them under `log-wrap.py --always` -- a runner that writes its own artifact included,
 because that artifact is overwritten by the next run and the wrapper's ledger event is
 not. Its label must not slug to the runner's own artifact. The exemptions -- the
-resident tray, the fix pass, whose runner files its own, and the elevated worker -- are
+resident dashboard gateway, the fix pass, whose runner files its own, and the elevated worker -- are
 `OFF_THE_LEDGER` in `tests/test_installer_contract.py`, each with its reason.
 
 **An installer is driven, not remembered.** `scripts/installers.py` runs every
@@ -291,7 +294,11 @@ at all is a backoff and a count, not a ledger row (`tier_state.py`).
 `after-merge-pass.py` acts, and neither is vendored. **A claim is a ref only one PC can
 create** (`job_claims.py`, which says why each detail of the push is the way it is): keep
 its commit unique per call, keep `FAILED` distinct from `LOST`, and keep `--no-verify`
-inside `_push`, which refuses anything outside `refs/devkit/`.
+inside `_push`, which refuses anything outside `refs/devkit/`. The same push carries each
+PC's SSH record (`refs/devkit/fleet/<host>`, `fleet_ssh.py`), so adding a PC to the fleet
+is no hand-copied key and no person's step: what a record may hold is refused rather than
+escaped, because it lands in `~/.ssh/config` and an authorized_keys file, and an
+administrator's file is written only by the elevated worker's `fleet-authorize`.
 
 **No task may be silently lost, so a change here keeps these:**
 
@@ -325,7 +332,8 @@ it solves.** What stays per machine, and is not papered over:
   claim.
 
 **Which PC takes a heavy job is a per-machine role, not a race** (`machine_role.py`,
-`devkit.machineRole` in the live workspace file, one of `devkit_project.MACHINE_SETTINGS`).
+`devkit.machineRole` in `<projects-root>/.devkit-machine.json` beside `devkit.fixPass` and
+`devkit.onHold` -- `project_registry.MACHINE_KEYS`, read from that file alone).
 Free memory alone handed heavy work to the desk a person works at whenever it had a
 moment free. A `workstation` waits `job_claims.WORKER_FIRST` from its first sight of a job
 (`job_claims.Sightings`, under `logs/claims/`) before claiming; a `worker` claims at once;

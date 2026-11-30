@@ -22,6 +22,7 @@ import sys
 import types
 from pathlib import Path
 
+import project_registry
 import pytest
 from support import box_teardown, devkit_ports, sweep, worktree
 
@@ -1651,13 +1652,11 @@ def test_branch_delete_defers_to_git_when_there_is_no_upstream():
 
 
 def test_boxes_are_invisible_to_the_sweep():
-    """A box is not a folder in the workspace file, so `sweep.py` never sees it. That
+    """A box is never registered in `projects.toml`, so `sweep.py` never sees it. That
     separation is what lets the two tiers keep different lifecycles."""
-    workspace = json.dumps({"folders": [{"path": "carameli"}, {"path": ".worktrees"}]})
-    # Even a hand-added `.worktrees` entry is a directory of boxes, not a checkout:
-    # nothing in the sweep would know what to do with it, which is why `new` never
-    # registers one.
-    assert "carameli--voicemail-0806" not in sweep.parse_workspace(workspace)
+    registered = sweep.project_registry.all_projects()
+    assert registered, "the committed registry lists no projects"
+    assert not [n for n in registered if sweep.NAME_SEP in n or n == sweep.BOXES_DIR_NAME]
 
 
 def test_a_failed_teardown_removes_the_box_but_does_not_report_success(tmp_path, monkeypatch):
@@ -1829,7 +1828,7 @@ def test_a_reap_blocked_by_a_live_process_evicts_it_and_finishes(tmp_path, monke
         ["list", "--no-fetch"],
     ],
 )
-def test_flags_are_accepted_after_the_subcommand(args, tmp_path):
+def test_flags_are_accepted_after_the_subcommand(args, tmp_path, monkeypatch):
     """Regression: `--yes` used to be a top-level-only flag.
 
     argparse accepts a top-level option only *before* the subcommand, so
@@ -1838,11 +1837,39 @@ def test_flags_are_accepted_after_the_subcommand(args, tmp_path):
     arguments: --yes". The dry run had already printed a plan by then, so it read as
     the tool refusing to do the thing it had just described.
 
-    Reaching the "no workspace file" return proves argparse accepted the argv:
-    an argparse rejection raises SystemExit instead of returning.
+    Reaching the root's resolution, the first thing after parsing, proves argparse
+    accepted the argv: an argparse rejection raises SystemExit instead.
     """
+
+    class Parsed(Exception):
+        pass
+
+    def parsed(*_args, **_kwargs):
+        raise Parsed
+
+    monkeypatch.setattr(worktree.sweep.projects_root, "legacy_workspace", parsed)
+    with pytest.raises(Parsed):
+        worktree.main([*args, "--root", str(tmp_path)])
+
+
+def test_workspace_from_takes_a_workspace_then_a_root_then_the_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(worktree, "REPO_ROOT", tmp_path / "d" / "devkit")
+    given = tmp_path / "g" / "w.code-workspace"
+    assert worktree.workspace_from(tmp_path / "r", given) == given.resolve()
+    assert worktree.workspace_from(tmp_path / "r", None).parent == (tmp_path / "r").resolve()
+    assert worktree.workspace_from(None, None).parent == (tmp_path / "d").resolve()
+    assert not hasattr(worktree, "DEFAULT_WORKSPACE")
+
+
+def test_no_workspace_file_is_needed_and_a_deprecated_one_names_the_root(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(worktree, "survey", lambda ws, **_k: seen.append(ws) or [])
+    monkeypatch.setattr(worktree, "load_registry", lambda _ws: {})
+    monkeypatch.setattr(worktree, "render_survey", lambda rows, registry: "")
     missing = tmp_path / "nope.code-workspace"
-    assert worktree.main([*args, "--workspace", str(missing)]) == 2
+    assert worktree.main(["list", "--no-fetch", "--workspace", str(missing)]) == 0
+    assert worktree.main(["list", "--no-fetch", "--root", str(tmp_path / "r")]) == 0
+    assert [ws.parent for ws in seen] == [tmp_path.resolve(), (tmp_path / "r").resolve()]
 
 
 def test_reap_uses_the_same_classifier_as_the_sweep():
@@ -1996,6 +2023,74 @@ def test_plan_provision_reads_the_lockfile_off_the_source_checkout(tmp_path):
     assert worktree.plan_provision(tmp_path, windows=False)[-1].argv[1] == "install"
     (tmp_path / "frontend" / "package-lock.json").write_text("{}", encoding="utf-8")
     assert worktree.plan_provision(tmp_path, windows=False)[-1].argv[1] == "ci"
+
+
+def test_plan_provision_carries_the_frontends_node_requirement(tmp_path):
+    """ibkr_trader: `frontend/package.json` declares `engines.node` `>=24`, and the npm
+    step has to know, or it runs under whatever Node PATH holds (Node 18 on
+    desktop-ml5f3pj, 2026-11-27)."""
+    (tmp_path / ".devkit.toml").write_text(
+        '[frontend]\nenabled = true\ndir = "frontend"\n', encoding="utf-8"
+    )
+    (tmp_path / "uv.lock").write_text("", encoding="utf-8")
+    (tmp_path / "frontend").mkdir()
+    assert worktree.plan_provision(tmp_path, windows=False)[-1].node == ""
+    (tmp_path / "frontend" / "package.json").write_text(
+        json.dumps({"engines": {"node": ">=24"}}), encoding="utf-8"
+    )
+    assert worktree.plan_provision(tmp_path, windows=False)[-1].node == ">=24"
+
+
+def _provided(bin_dir):
+    return lambda need: worktree.node_toolchain.Provision(
+        need, have="18.15.0", version="24.5.0", bin_dir=bin_dir
+    )
+
+
+def test_an_npm_step_runs_under_the_node_it_asks_for(tmp_path, monkeypatch):
+    """Node 18 on PATH and a `>=24` frontend: the install runs the provided copy's npm,
+    with that copy first on PATH, so `npm run build` later finds the same Node."""
+    calls = []
+    monkeypatch.setattr(
+        worktree.subprocess,
+        "run",
+        lambda argv, **kwargs: calls.append((argv, kwargs.get("env"))) or _completed(),
+    )
+    copy = tmp_path / "node-v24"
+    step = worktree.frontend_step(
+        "frontend", True, windows=False, after_install_command=False, node_need=">=24"
+    )
+    ok, notes = worktree.run_provision(tmp_path, (step,), provide_node=_provided(copy))
+    assert ok, notes
+    argv, env = calls[0]
+    assert Path(argv[0]).parent == copy and Path(argv[0]).stem == "npm"
+    path = next(value for key, value in env.items() if key.upper() == "PATH")
+    assert path.split(os.pathsep)[0] == str(copy)
+
+
+def test_a_node_nothing_can_provide_fails_the_step_naming_the_shortfall(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(worktree.subprocess, "run", lambda argv, **k: calls.append(argv))
+    step = worktree.ProvisionStep("npm ci (frontend)", ("npm", "ci"), node=">=24")
+
+    def refuse(need):
+        return worktree.node_toolchain.Provision(
+            need, have="18.15.0", problem="node 18.15.0 < >=24, and no Node could be fetched"
+        )
+
+    ok, notes = worktree.run_provision(tmp_path, (step,), provide_node=refuse)
+    assert ok is False and calls == []
+    assert notes == [
+        "FAILED provision: npm ci (frontend): node 18.15.0 < >=24, and no Node could be fetched"
+    ]
+
+
+def test_a_step_asking_for_no_node_or_one_path_has_runs_unchanged(tmp_path):
+    step = worktree.ProvisionStep("npm ci", ("npm", "ci"))
+    assert worktree.step_node(step, None) == (step, None, "")
+    asks = worktree.ProvisionStep("npm ci", ("npm", "ci"), node=">=24")
+    on_path = worktree.node_toolchain.Provision(">=24", have="24.1.0", version="24.1.0")
+    assert worktree.step_node(asks, None, lambda _n: on_path) == (asks, None, "")
 
 
 def test_an_unpinned_project_gets_a_venv_from_the_running_interpreter():
@@ -2524,7 +2619,7 @@ def test_git_refusal_names_why_git_will_not_read_the_checkout():
 
 def test_a_checkout_git_refuses_is_named_in_the_no_base_branch_error(tmp_path, monkeypatch):
     workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text('{"folders": [{"path": "social-scraper"}]}', encoding="utf-8")
+    register(monkeypatch, "social-scraper")
     (tmp_path / "social-scraper").mkdir()
     monkeypatch.setattr(worktree.sweep, "git_for", lambda path: _probe(128, DUBIOUS))
     with pytest.raises(worktree.WorktreeError, match="dubious ownership"):
@@ -2868,13 +2963,21 @@ def docker_engine_up(monkeypatch):
     monkeypatch.setattr(worktree, "docker_engine_down", str)
 
 
+def register(monkeypatch, *names: str) -> None:
+    """Make the project registry list `names`, as `projects.toml` would: the tool reads
+    its projects there, and a `--workspace` path only says where the checkouts sit."""
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_args, **_kw: list(names))
+
+
 @pytest.fixture
-def workspace(tmp_path):
-    """A workspace file whose parent holds the checkouts, as on a real workstation."""
+def workspace(tmp_path, monkeypatch):
+    """A workspace file whose parent holds the checkouts, as on a real workstation, and a
+    registry listing the one checkout there."""
     root = tmp_path / "ws"
     (root / "demo").mkdir(parents=True)
     path = root / "registry.code-workspace"
     path.write_text(json.dumps({"folders": [{"path": "demo"}]}), encoding="utf-8")
+    register(monkeypatch, "demo")
     return path
 
 
@@ -4769,18 +4872,15 @@ def test_sync_checkouts_asks_sweep_for_the_sync_mode_and_applies_it(workspace, m
 
 def test_the_reference_checkout_is_never_swept(tmp_path, monkeypatch):
     """A reference checkout is registered to be read, not shipped from. Reading the
-    exclusion off `sweep.parse_workspace` rather than re-listing it here is what keeps
-    the scheduled pass and the hand-run sweep agreeing about which checkouts exist.
+    exclusion off `sweep.managed` rather than re-listing it here is what keeps the
+    scheduled pass and the hand-run sweep agreeing about which checkouts exist.
 
     `DEFAULT_EXCLUDE` is empty today, so the name is put in it here; without that the
     test would pass whatever `sync_checkouts` did with the exclusion.
     """
     monkeypatch.setattr(sweep, "DEFAULT_EXCLUDE", frozenset({"reference-checkout"}))
     registry = tmp_path / "registry.code-workspace"
-    registry.write_text(
-        json.dumps({"folders": [{"path": "carameli"}, {"path": "reference-checkout"}]}),
-        encoding="utf-8",
-    )
+    register(monkeypatch, "carameli", "reference-checkout")
     swept: list[list[str]] = []
     monkeypatch.setattr(
         sweep, "sweep", lambda root, names, fetch=True: (swept.append(names), [])[1]
@@ -4792,12 +4892,40 @@ def test_the_reference_checkout_is_never_swept(tmp_path, monkeypatch):
     assert swept == [["carameli"]]
 
 
-def test_sync_checkouts_reports_a_registry_it_could_not_read(tmp_path):
+def test_sync_checkouts_reports_a_registry_it_could_not_read(tmp_path, monkeypatch):
     """Reporting a clean sweep of checkouts it never looked at is the one wrong answer
     -- it is indistinguishable from four checkouts that are genuinely current."""
+    monkeypatch.setattr(
+        project_registry,
+        "all_projects",
+        lambda *_a, **_k: project_registry.parse_registry("projects = ["),
+    )
     code, summary = worktree.sync_checkouts(tmp_path / "missing.code-workspace", apply=True)
     assert code == 1
     assert summary["failed"] is True
+    assert "cannot read the registry" in summary["report"]
+
+
+def test_sync_checkouts_needs_no_workspace_file(tmp_path, monkeypatch):
+    """The checkouts come off the project registry: the `workspace` argument only says
+    where they sit, so the file it names need not exist."""
+    register(monkeypatch, "carameli")
+    swept: list[tuple[Path, list[str]]] = []
+    monkeypatch.setattr(
+        sweep, "sweep", lambda root, names, fetch=True: (swept.append((root, names)), [])[1]
+    )
+    monkeypatch.setattr(sweep, "run_mode", lambda *a, **k: ("", 0))
+
+    code, _summary = worktree.sync_checkouts(tmp_path / "missing.code-workspace", apply=True)
+
+    assert code == 0
+    assert swept == [(tmp_path, ["carameli"])]
+
+
+def test_known_projects_reads_the_registry_not_the_workspace_file(tmp_path, monkeypatch):
+    register(monkeypatch, "carameli")
+    assert worktree.known_projects(tmp_path / "missing.code-workspace") == ["carameli"]
+    assert worktree.known_projects() == ["carameli"]
 
 
 def test_reconcile_syncs_the_checkouts_by_default(workspace, monkeypatch):
@@ -5082,7 +5210,7 @@ def test_artifact_root_is_the_checkout_a_tree_was_cut_from(tmp_path):
     assert worktree.artifact_root(tmp_path, repo_root=tree) == checkout
 
 
-def test_the_reconcile_cli_writes_the_log_of_the_workspace_it_acted_on(tmp_path):
+def test_the_reconcile_cli_writes_the_log_of_the_workspace_it_acted_on(tmp_path, monkeypatch):
     """The regression, and it is not cosmetic: `workspace-status.scheduler_line` reads
     this file's timestamp as its evidence that the job is alive, *because* `schtasks`
     reports a disabled task as healthy. A `pytest tests/ -q` run overwrote the real one
@@ -5099,6 +5227,7 @@ def test_the_reconcile_cli_writes_the_log_of_the_workspace_it_acted_on(tmp_path)
     workspace = tmp_path / "ws" / "probe.code-workspace"
     workspace.parent.mkdir()
     workspace.write_text('{"folders": []}', encoding="utf-8")
+    register(monkeypatch)
 
     assert worktree.main(["reconcile", "--yes", "--no-fetch", "--workspace", str(workspace)]) == 0
 
@@ -5116,7 +5245,7 @@ def test_a_dry_run_writes_no_log_and_says_so_by_returning_none(tmp_path):
     assert not (tmp_path / worktree.RECONCILE_LOG).exists()
 
 
-def test_a_dry_run_leaves_the_scheduled_passs_log_untouched(tmp_path):
+def test_a_dry_run_leaves_the_scheduled_passs_log_untouched(tmp_path, monkeypatch):
     """The same regression as above, reached with the right workspace and the wrong verb.
 
     `/triage-boxes` opens with `reconcile --dry-run --json` against the real workspace, so
@@ -5127,6 +5256,7 @@ def test_a_dry_run_leaves_the_scheduled_passs_log_untouched(tmp_path):
     workspace = tmp_path / "ws" / "probe.code-workspace"
     workspace.parent.mkdir()
     workspace.write_text('{"folders": []}', encoding="utf-8")
+    register(monkeypatch)
     log = workspace.parent / worktree.RECONCILE_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("# devkit worktree reconcile\n# 2026-09-03T00:30:00+00:00  exit=1\n", "utf-8")
@@ -7109,14 +7239,27 @@ def test_a_box_for_a_project_on_hold_is_stranded_at_any_age():
     assert not worktree.stranded(worktree.HOLD, pr_open=True, age_days=0.0, on_hold=True)
 
 
-def test_on_hold_projects_reads_the_workspace_file_or_answers_nothing(tmp_path):
+def test_on_hold_projects_never_reads_the_workspace_file(tmp_path):
     path = tmp_path / "ws.code-workspace"
     assert worktree.on_hold_projects(path) == frozenset()
     path.write_text(
         json.dumps({"folders": [], "settings": {sweep.ON_HOLD_SETTING: ["ibkr_trader"]}}),
         encoding="utf-8",
     )
-    assert worktree.on_hold_projects(path) == frozenset({"ibkr_trader"})
+    assert worktree.on_hold_projects(path) == frozenset()
+
+
+def test_on_hold_projects_reads_the_machine_file_and_a_broken_one_holds_nothing(tmp_path):
+    path = tmp_path / "ws.code-workspace"
+    path.write_text(
+        json.dumps({"folders": [], "settings": {sweep.ON_HOLD_SETTING: ["ibkr_trader"]}}),
+        encoding="utf-8",
+    )
+    machine = tmp_path / ".devkit-machine.json"
+    machine.write_text(json.dumps({sweep.ON_HOLD_SETTING: ["radio"]}), encoding="utf-8")
+    assert worktree.on_hold_projects(path) == frozenset({"radio"})
+    machine.write_text("{", encoding="utf-8")
+    assert worktree.on_hold_projects(path) == frozenset()
 
 
 def test_reconcile_flags_a_stranded_hold_and_still_holds_it(workspace, monkeypatch):
@@ -7149,9 +7292,8 @@ def test_reconcile_does_not_strand_a_fresh_hold_or_one_with_an_open_pr(workspace
 
 def test_reconcile_strands_a_hold_for_a_project_on_hold_at_once(workspace, monkeypatch):
     _reconcilable(workspace, monkeypatch, "demo--fresh-0806", sweep.READY, "2 uncommitted", "")
-    workspace.write_text(
-        json.dumps({"folders": [{"path": "demo"}], "settings": {sweep.ON_HOLD_SETTING: ["demo"]}}),
-        encoding="utf-8",
+    (workspace.parent / ".devkit-machine.json").write_text(
+        json.dumps({sweep.ON_HOLD_SETTING: ["demo"]}), encoding="utf-8"
     )
     _, report = worktree.reconcile(workspace, apply=False)
     assert report["boxes"][0]["stranded"] is True

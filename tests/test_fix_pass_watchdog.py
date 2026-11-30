@@ -8,6 +8,7 @@ wrong; everything that would spawn a session is replaced.
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import subprocess
 import sys
 import time
@@ -108,14 +109,26 @@ def test_a_failure_signature_ignores_numbers_and_quoted_names_but_not_the_commit
     )
 
 
-def test_the_mode_is_the_flag_else_the_workspace_switch_else_off(tmp_path):
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"settings": {\n  "devkit.fixPass": "dispatch"\n}}', encoding="utf-8")
-    assert watchdog.mode_of(["--mode", "plan"], workspace) == "plan"
-    assert watchdog.mode_of(["--scheduled"], workspace) == "dispatch"
+def _switch(root: Path, mode: str | None) -> None:
+    """This PC's machine file, setting the fix pass's switch to `mode` (None: unset)."""
+    values = {} if mode is None else {"devkit.fixPass": mode}
+    (root / ".devkit-machine.json").write_text(json.dumps(values), encoding="utf-8")
+
+
+def test_the_mode_is_the_flag_else_the_machine_switch_else_off(tmp_path):
+    _switch(tmp_path, "dispatch")
+    assert watchdog.mode_of(["--mode", "plan"], tmp_path) == "plan"
+    assert watchdog.mode_of(["--scheduled"], tmp_path) == "dispatch"
     assert watchdog.mode_of([], tmp_path / "missing") == "off"
-    assert watchdog.workspace_of(["--workspace", str(workspace)]) == workspace
-    assert watchdog.workspace_of(["--scheduled"]) is None
+
+
+def test_the_root_is_the_flag_else_a_deprecated_workspace_s_directory(tmp_path):
+    workspace = tmp_path / "w.code-workspace"
+    assert watchdog.root_of(["--root", str(tmp_path / "r")]) == tmp_path / "r"
+    assert watchdog.root_of(["--workspace", str(workspace)]) == tmp_path
+    assert watchdog.root_of(["--root", str(tmp_path), "--workspace", "x/y"]) == tmp_path
+    assert watchdog.root_of(["--scheduled"]) is None
+    assert watchdog.root_of(["--root"]) is None
 
 
 def test_a_scheduled_interpreter_is_swapped_for_its_console_twin(tmp_path, monkeypatch):
@@ -132,16 +145,24 @@ def test_a_scheduled_interpreter_is_swapped_for_its_console_twin(tmp_path, monke
 
 @pytest.fixture
 def watched(tmp_path, monkeypatch):
-    """A workspace in `dispatch`, a devkit checkout at a fixed commit, and a log of what
-    the watchdog would have done."""
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "dispatch"}}', encoding="utf-8")
+    """A projects root in `dispatch`, a devkit checkout at a fixed commit, and a log of
+    what the watchdog would have done."""
+    _switch(tmp_path, "dispatch")
     devkit = tmp_path / "devkit"
     devkit.mkdir()
-    seen: dict = {"rescues": [], "updates": 0, "outcome": (0, "fix-pass: mode=dispatch\n")}
+    seen: dict = {
+        "rescues": [],
+        "prompts": [],
+        "updates": 0,
+        "outcome": (0, "fix-pass: mode=dispatch\n"),
+        # git's answer by its argv; anything unlisted reads as the fixed commit.
+        "git": {("symbolic-ref", "--short", "refs/remotes/origin/HEAD"): "origin/main"},
+    }
     monkeypatch.setattr(watchdog, "REPO_ROOT", devkit)
     monkeypatch.setattr(
-        watchdog, "git", lambda root, *a: subprocess.CompletedProcess(a, 0, "abc123\n", "")
+        watchdog,
+        "git",
+        lambda root, *a: subprocess.CompletedProcess(a, 0, seen["git"].get(a, "abc123") + "\n", ""),
     )
     monkeypatch.setattr(watchdog, "run_pass", lambda argv, timeout: seen["outcome"])
 
@@ -153,10 +174,14 @@ def watched(tmp_path, monkeypatch):
     monkeypatch.setattr(
         watchdog,
         "rescue",
-        lambda root, kind, detail, output, now: seen["rescues"].append(kind) or "sent",
+        lambda root, kind, detail, output, now, lag=watchdog.NO_LAG: (
+            seen["rescues"].append(kind)
+            or seen["prompts"].append(watchdog.rescue_prompt(kind, detail, "b", *lag))
+            or "sent"
+        ),
     )
     monkeypatch.setattr(watchdog, "ship_rescues", lambda root: [])
-    seen["argv"] = ["--scheduled", "--workspace", str(workspace)]
+    seen["argv"] = ["--scheduled", "--root", str(tmp_path)]
     seen["devkit"] = devkit
     return seen
 
@@ -212,6 +237,56 @@ def test_a_crash_is_filed_and_repaired_once_per_signature(watched):
     assert "Traceback" in (watched["devkit"] / watchdog.FAILURE_LOG).read_text(encoding="utf-8")
 
 
+MAIN_TIP = ("rev-parse", "origin/main")
+BEHIND = ("rev-list", "--count", "HEAD..origin/main")
+
+
+def test_a_crash_that_outlives_its_rescue_is_rescued_again_once_main_moves(watched):
+    """2026-11-27: the pass crashed on a `NameError`, its rescue merged the fix (#870) to a
+    red `main`, `green` -- which the pass follows -- never moved, and with the rescue keyed
+    on the pass's own commit alone every pass for twelve hours crashed with no one sent.
+    The finding stays one row; the rescue is owed again when `origin/main` moves."""
+    watched["outcome"] = (1, TRACE)
+    watched["git"][MAIN_TIP] = "aaa111"
+    watchdog.watch(watched["argv"], NOW)
+    watchdog.watch(watched["argv"], NOW)
+    assert watched["rescues"] == ["pass-crashed"], "the same tip is not rescued twice"
+    watched["git"][MAIN_TIP] = "bbb222"
+    watchdog.watch(watched["argv"], NOW)
+    assert watched["rescues"] == ["pass-crashed", "pass-crashed"]
+    assert len(findings(watched["devkit"])) == 1, "still one finding, not one per rescue"
+
+
+def test_a_rescue_behind_a_red_main_is_told_main_s_gate_is_its_job(watched):
+    watched["outcome"] = (1, TRACE)
+    watched["git"][BEHIND] = "5"
+    watchdog.watch(watched["argv"], NOW)
+    [prompt] = watched["prompts"]
+    assert "5 commit(s) behind origin/main" in prompt
+    assert "make that gate green in the same PR" in prompt
+    assert "--workflow 'PR Gate'" in prompt
+
+
+def test_a_rescue_level_with_main_is_kept_to_the_crash():
+    text = watchdog.rescue_prompt("pass-crashed", "NameError", "b", "", "main")
+    assert "Nothing else is in scope" in text and "PR Gate" not in text
+
+
+def test_behind_base_counts_what_the_checkout_lacks(monkeypatch):
+    answers = iter(["3\n", "0\n", "fatal: bad revision\n"])
+    monkeypatch.setattr(
+        watchdog, "git", lambda root, *a: subprocess.CompletedProcess(a, 0, next(answers), "")
+    )
+    assert [watchdog.behind_base(Path("."), "main") for _ in range(3)] == ["3", "", ""]
+
+
+def test_a_rescue_key_moves_with_either_commit_and_ignores_numbers():
+    one = watchdog.rescue_key("pass-crashed", "KeyError: 'a' at line 1", "head", "tip")
+    assert one == watchdog.rescue_key("pass-crashed", "KeyError: 'b' at line 9", "head", "tip")
+    assert one != watchdog.rescue_key("pass-crashed", "KeyError: 'a' at line 1", "head2", "tip")
+    assert one != watchdog.rescue_key("pass-crashed", "KeyError: 'a' at line 1", "head", "tip2")
+
+
 def test_a_hang_is_repaired_too(watched):
     watched["outcome"] = (None, "half a record")
     assert watchdog.watch(watched["argv"], NOW) == 2
@@ -229,17 +304,22 @@ def test_a_refusal_is_filed_and_never_sent_a_session(watched):
 
 
 def test_plan_mode_files_a_crash_but_sends_no_one(watched, tmp_path):
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "plan"}}', encoding="utf-8")
+    _switch(tmp_path, "plan")
     watched["outcome"] = (1, TRACE)
     assert watchdog.watch(watched["argv"], NOW) == 2
     assert watched["rescues"] == [] and len(findings(watched["devkit"])) == 1
 
 
 def test_off_neither_updates_nor_judges_beyond_the_exit(watched, tmp_path):
-    (tmp_path / "w.code-workspace").write_text('{"settings": {}}', encoding="utf-8")
+    _switch(tmp_path, None)
     assert watchdog.watch(watched["argv"], NOW) == 0
     assert watched["updates"] == 0
+
+
+def test_a_task_registered_with_a_deprecated_workspace_still_reads_its_switch(watched, tmp_path):
+    watched["argv"] = ["--scheduled", "--workspace", str(tmp_path / "w.code-workspace")]
+    assert watchdog.watch(watched["argv"], NOW) == 0
+    assert watched["updates"] == 1, "dispatch, read off the machine file beside it"
 
 
 def test_a_pass_whose_code_moved_is_updated_and_run_once_more(watched, monkeypatch):
@@ -413,6 +493,34 @@ def test_a_rescue_cuts_a_fresh_tree_and_sends_one_background_session(tmp_path, m
     assert argv[argv.index("--disallowedTools") + 1] == "AskUserQuestion"
     assert argv[argv.index("--name") + 1] == f"{tmp_path.name}/fix-pass-rescue-0926-1200"
     assert (tree / watchdog.ORIGIN_FILE).is_file(), "fixer work: its PR merges once green"
+
+
+def test_a_rescue_behind_its_base_is_cut_off_that_base_and_says_how_far_behind(
+    tmp_path, monkeypatch
+):
+    """`Lag` carries the count and the base together: the tree is cut off that base, and
+    the prompt names both, so the session goes at the base's red first."""
+    monkeypatch.setattr(watchdog, "is_elevated", lambda: False)
+    monkeypatch.setattr(watchdog.shutil, "which", lambda _c: "claude")
+    gits = []
+    monkeypatch.setattr(
+        watchdog,
+        "git",
+        lambda root, *a: gits.append(a) or subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    spawned = []
+    monkeypatch.setattr(
+        watchdog.subprocess,
+        "run",
+        lambda argv, **k: spawned.append(argv) or subprocess.CompletedProcess(argv, 0),
+    )
+    lag = watchdog.Lag("5", "trunk")
+    watchdog.rescue(tmp_path, "pass-crashed", "x", "out", NOW, lag)
+    assert ("fetch", "--quiet", "origin", "trunk") in gits
+    assert any(a[:2] == ("worktree", "add") and a[-1] == "origin/trunk" for a in gits)
+    [argv] = spawned
+    assert "5 commit(s) behind origin/trunk" in argv[-1]
+    assert watchdog.NO_LAG == ("", ""), "no lag: the tree's own default branch"
 
 
 def test_a_rescue_is_cut_beside_the_main_checkout_not_inside_a_linked_worktree(tmp_path):

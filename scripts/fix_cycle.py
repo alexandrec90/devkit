@@ -31,9 +31,10 @@ unattended. Three rules, each pure and tested in `tests/test_fix_cycle.py`:
   sessions (`fix_budget.DEPENDABOT_DAILY`) -- and nothing else: the supervisor's spend
   watch does that job, with a person reading it.
 
-The switch is the workspace file: `"devkit.fixPass"` under `settings`, `off` (the
-default), `plan` (write what would happen, do nothing) or `dispatch`. The scheduled job
-reads it on every pass; the VS Code task passes `dispatch` explicitly. Wired to be fully
+The switch is this PC's machine file, `<projects-root>/.devkit-machine.json`
+(`project_registry.MACHINE_KEYS`; nothing else is read):
+`"devkit.fixPass"`, `off` (the default), `plan` (write what would happen, do nothing) or
+`dispatch`. The scheduled job reads it on every pass; `--mode` overrides it by hand. Wired to be fully
 automatic, and off until a week of manual passes has read right.
 """
 
@@ -47,16 +48,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import devkit_jsonc
 import e2e_results
 import fix_ledger
 import fix_plan
+import project_registry
 
 HARNESS = "harness"
 PROJECT = "project"
 UNKNOWN = "unknown"
 
-# The switch, under `"settings"` in the workspace file.
+# The switch, a `project_registry.MACHINE_KEYS` setting.
 SETTING = "devkit.fixPass"
 OFF = "off"
 PLAN = "plan"
@@ -135,15 +136,19 @@ class Harness:
 # --- the switch -----------------------------------------------------------------------
 
 
-def mode_from_workspace(text: str) -> str:
-    """`devkit.fixPass` off the workspace file; `OFF` for anything absent or misspelt."""
+def mode_value(value: object) -> str:
+    """A stored `devkit.fixPass` as a mode; `OFF` for anything absent or misspelt."""
+    return value if isinstance(value, str) and value in MODES else OFF
+
+
+def mode_here(root: Path) -> str:
+    """`devkit.fixPass` on the machine whose projects root is `root`, off its machine
+    file (`project_registry.setting`). `OFF` for anything absent, misspelt or
+    unreadable -- a malformed machine file included."""
     try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
+        return mode_value(project_registry.setting(SETTING, root=root))
+    except (project_registry.RegistryError, OSError):
         return OFF
-    settings = payload.get("settings") if isinstance(payload, dict) else None
-    value = settings.get(SETTING) if isinstance(settings, dict) else None
-    return value if value in MODES else OFF
 
 
 # --- classification -------------------------------------------------------------------
@@ -540,7 +545,7 @@ class Account:
     reverted: tuple[str, ...] = ()
     # What a pass past its send deadline left to the next one (`fix-pass.LATE`).
     late: tuple[str, ...] = ()
-    # The tray's half (`tray_state.fix_pass_states`): the fixer trees with a session at
+    # The dashboard's half (`devkit_dashboard.passes_view`): the fixer trees with a session at
     # work, each person's step the ledger awaits (`fix_loop.person_steps`), and the open
     # groups a fixer is owed. `backlog` counts rows, and counts the person's groups too,
     # so "owed and nothing sent" cannot be read off it.

@@ -13,11 +13,21 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from support import REPO_ROOT, devkit_jsonc, load_script
+from support import REPO_ROOT, load_script
 
 installers = load_script("scripts/installers.py")
 
 WHEN = _dt.datetime(2026, 9, 8, 8, 45)
+# What ships, read before `nothing_retired` empties it for every test.
+SHIPPED_RETIRED = dict(installers.RETIRED)
+
+
+@pytest.fixture(autouse=True)
+def nothing_retired(monkeypatch):
+    """`main` also deletes every `RETIRED` job still registered, through the real
+    `schtasks`: off here, so no test deletes a task on the PC it runs on. The tests of
+    `retire` name their own."""
+    monkeypatch.setattr(installers, "RETIRED", {})
 
 
 def a_checkout(root: Path, *names: str) -> Path:
@@ -104,46 +114,54 @@ def test_an_installer_with_no_task_name_reports_none(tmp_path, text):
 # --- the options an installer should keep ----------------------------------------
 
 
-def test_options_are_read_per_installer_from_the_workspace_settings():
-    text = (
-        '{"folders": [], "settings": {"devkit.installers": '
-        '{"install-reconcile-task.py": ["--merge"], "install-tray.py": []}}}'
-    )
-    assert installers.parse_options(text) == {
-        "install-reconcile-task.py": ["--merge"],
-        "install-tray.py": [],
-    }
-
-
-def test_options_survive_the_comments_a_workspace_file_carries():
-    text = '{\n  // why\n  "settings": {"devkit.installers": {"install-x.py": ["--a", "b"]}},\n}'
-    assert installers.parse_options(text) == {"install-x.py": ["--a", "b"]}
-
-
 @pytest.mark.parametrize(
-    "text",
+    "value",
     [
-        "",
-        "not json",
-        '{"settings": {}}',
-        '{"settings": {"devkit.installers": ["--merge"]}}',
-        '{"settings": {"devkit.installers": {"install-x.py": "--merge"}}}',
-        '{"settings": {"devkit.installers": {"install-x.py": ["--merge", 3]}}}',
+        None,
+        ["--merge"],
+        {"install-x.py": "--merge"},
+        {"install-x.py": ["--merge", 3]},
     ],
-    ids=["empty", "not-json", "no-setting", "not-a-map", "not-a-list", "not-strings"],
+    ids=["unset", "not-a-map", "not-a-list", "not-strings"],
 )
-def test_anything_but_a_map_of_string_lists_yields_no_options(text):
+def test_anything_but_a_map_of_string_lists_yields_no_options(value):
     """A scheduled task whose stdout goes nowhere must not crash on a hand-edited file,
     and must not hand an installer an argument that is not a string either."""
-    assert installers.parse_options(text) == {}
+    assert installers.options_of(value) == {}
 
 
-def test_a_machine_with_no_workspace_file_has_no_options(tmp_path):
-    assert installers.read_options(None) == {}
-    assert installers.read_options(tmp_path / "absent.code-workspace") == {}
-    present = tmp_path / "w.code-workspace"
-    present.write_text('{"settings": {"devkit.installers": {"a.py": ["-x"]}}}', encoding="utf-8")
-    assert installers.read_options(present) == {"a.py": ["-x"]}
+def test_options_of_keeps_only_the_entries_that_are_string_lists():
+    value = {"install-x.py": ["--a"], "install-y.py": "--b", "install-z.py": []}
+    assert installers.options_of(value) == {"install-x.py": ["--a"], "install-z.py": []}
+
+
+def test_a_checkout_without_projects_toml_has_no_options(tmp_path):
+    root = tmp_path / "devkit"
+    root.mkdir()
+    assert installers.read_options(root) == {}
+
+
+def test_options_are_read_from_projects_toml_never_the_workspace_file(tmp_path):
+    root = tmp_path / "devkit"
+    root.mkdir()
+    (root / "projects.toml").write_text(
+        '[settings."devkit.installers"]\n"a.py" = ["--merge"]\n', encoding="utf-8"
+    )
+    (tmp_path / installers.sweep.WORKSPACE_FILE_NAME).write_text(
+        '{"settings": {"devkit.installers": {"a.py": ["-x"], "b.py": []}}}', encoding="utf-8"
+    )
+    assert installers.read_options(root) == {"a.py": ["--merge"]}
+
+
+def test_a_malformed_projects_toml_yields_no_options(tmp_path):
+    root = tmp_path / "devkit"
+    root.mkdir()
+    (root / "projects.toml").write_text("[settings\n", encoding="utf-8")
+    assert installers.read_options(root) == {}
+
+
+def test_the_committed_registry_keeps_reconcile_off_merge():
+    assert installers.read_options(REPO_ROOT)["install-reconcile-task.py"] == []
 
 
 def test_the_options_follow_the_mode_on_both_spellings():
@@ -300,6 +318,60 @@ def test_the_interpreter_is_the_console_one_beside_this_process(tmp_path, monkey
     assert runner.calls[0][0] == r"C:\py\python.exe"
 
 
+class Scheduler:
+    """A `schtasks` that has the tasks `registered`, and deletes them unless `refuses`."""
+
+    def __init__(self, registered: set[str], refuses: bool = False):
+        self.registered, self.refuses = set(registered), refuses
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        verb, name = argv[1], argv[3]
+        if verb == "/Query":
+            code = 0 if name in self.registered else 1
+        elif verb == "/Delete":
+            code = 1 if self.refuses else 0
+            if not self.refuses:
+                self.registered.discard(name)
+        else:
+            code = 0
+        return subprocess.CompletedProcess(list(argv), code, "", "Access is denied." * code)
+
+
+def test_a_retired_job_still_registered_is_ended_and_deleted_by_maintain(monkeypatch):
+    """Deleting `install-tray.py` left `devkit-tray` registered on every PC, firing at a
+    `tray.py` that is gone at every logon."""
+    monkeypatch.setattr(installers, "RETIRED", {"devkit-tray": "replaced", "devkit-gone": "x"})
+    scheduler = Scheduler({"devkit-tray"})
+    [outcome] = installers.retire(True, scheduler)
+    assert (outcome.installer, outcome.verdict) == ("devkit-tray", installers.REMOVED)
+    assert ["schtasks", "/End", "/TN", "devkit-tray"] in scheduler.calls
+    assert scheduler.registered == set()
+    assert installers.retire(True, scheduler) == [], "safe to run again"
+
+
+def test_status_names_a_retired_job_and_deletes_nothing(monkeypatch):
+    monkeypatch.setattr(installers, "RETIRED", {"devkit-tray": "replaced"})
+    scheduler = Scheduler({"devkit-tray"})
+    [outcome] = installers.retire(False, scheduler)
+    assert outcome.verdict == installers.STALE and "replaced" in outcome.detail
+    assert [argv[1] for argv in scheduler.calls] == ["/Query"]
+
+
+def test_a_refused_delete_is_a_failure_naming_why(monkeypatch):
+    monkeypatch.setattr(installers, "RETIRED", {"devkit-tray": "replaced"})
+    [outcome] = installers.retire(True, Scheduler({"devkit-tray"}, refuses=True))
+    assert outcome.verdict == installers.FAILED and "Access is denied." in outcome.detail
+    assert installers.exit_code([outcome]) == 2
+
+
+def test_the_tray_is_retired():
+    """Its installer and scripts are gone; the task they registered is this list's."""
+    assert "devkit-tray" in SHIPPED_RETIRED
+    assert not (REPO_ROOT / "scripts" / "install-tray.py").exists()
+
+
 def test_a_ledger_name_no_installer_registers_is_reported(tmp_path):
     root = a_checkout(tmp_path, "install-tray.py")
     names = frozenset({"devkit-tray", "devkit-retired-job"})
@@ -393,7 +465,21 @@ def test_main_in_status_mode_exits_one_on_a_pending_install(tmp_path, monkeypatc
     assert "install-a.py: stale" in (root / installers.ARTIFACT).read_text(encoding="utf-8")
 
 
-def test_main_passes_the_workspace_file_s_options_through(tmp_path, monkeypatch):
+def test_main_passes_the_registry_s_options_through(tmp_path, monkeypatch):
+    root = a_checkout(tmp_path, "install-a.py")
+    (root / "projects.toml").write_text(
+        '[settings."devkit.installers"]\n"install-a.py" = ["--merge"]\n', encoding="utf-8"
+    )
+    runner = Answers({"install-a.py": 0})
+    monkeypatch.setattr(installers, "run_command", runner)
+    monkeypatch.setattr(installers.harness_state, "stood_down", lambda: frozenset())
+    assert installers.main(["--devkit", str(root)]) == 0
+    assert runner.calls[0][2:] == ["--check", "--merge"]
+
+
+def test_main_still_accepts_and_ignores_a_deprecated_workspace(tmp_path, monkeypatch):
+    """`fix-pass.py` and older registrations pass `--workspace`; a usage error would
+    stop the job before its artifact. The file it names is never read."""
     root = a_checkout(tmp_path, "install-a.py")
     workspace = tmp_path / "w.code-workspace"
     workspace.write_text(
@@ -403,7 +489,7 @@ def test_main_passes_the_workspace_file_s_options_through(tmp_path, monkeypatch)
     monkeypatch.setattr(installers, "run_command", runner)
     monkeypatch.setattr(installers.harness_state, "stood_down", lambda: frozenset())
     assert installers.main(["--devkit", str(root), "--workspace", str(workspace)]) == 0
-    assert runner.calls[0][2:] == ["--check", "--merge"]
+    assert runner.calls[0][2:] == ["--check"]
 
 
 def test_run_command_captures_and_reports_a_spawn_failure_as_a_code(tmp_path):
@@ -433,8 +519,8 @@ class Removals:
 
 def test_short_name_is_what_a_person_ticks(tmp_path):
     """The file name is the stable identifier -- `TASK_NAME` is not, because two
-    installers register no job at all -- but nobody wants `install-` and `.py` in a
-    picker, and the workspace checklist is spelled in these."""
+    installers register no job at all -- but nobody wants to type `install-` and `.py`
+    into `--only`."""
     assert installers.short_name(Path("scripts/install-reap-schedule.py")) == "reap-schedule"
     assert installers.short_name(Path("scripts/install-tray.py")) == "tray"
 
@@ -491,9 +577,9 @@ def test_a_failed_removal_is_reported_and_does_not_stop_the_rest(tmp_path):
     assert installers.exit_code(outcomes) == 2
 
 
-def test_nothing_ticked_means_everything_not_nothing(tmp_path):
-    """A `multiPick` the operator dismissed sends "", and a run that silently did nothing
-    would be read as "there was nothing to do"."""
+def test_nothing_named_means_everything_not_nothing(tmp_path):
+    """An empty `--only` is every installer: a run that silently did nothing would be
+    read as "there was nothing to do"."""
     assert installers.parse_only("") == []
     root = a_checkout(tmp_path, "install-alpha.py", "install-beta.py")
     chosen, missing = installers.select(installers.discover(root), [])
@@ -509,7 +595,7 @@ def test_a_tick_may_be_spelled_short_or_long(tmp_path):
         assert missing == []
 
 
-def test_the_checklist_separator_and_stray_spaces_survive():
+def test_the_list_separator_and_stray_spaces_survive():
     assert installers.parse_only(" tray , reap-schedule ,, ") == ["tray", "reap-schedule"]
 
 
@@ -537,16 +623,3 @@ def test_uninstall_carries_the_same_per_installer_options_the_check_does(tmp_pat
     runner = Removals()
     installers.decommission(root, True, {"install-alpha.py": ["--merge"]}, runner)
     assert runner.calls[0][2:] == ["--uninstall", "--yes", "--merge"]
-
-
-def test_the_scheduled_jobs_picker_offers_every_installer_on_disk():
-    """`installerJobs` is a hand-kept list, and it had already lost `collectors` and
-    `fix-pass-task` when `e2e-schedule` was added beside them: an installer missing from
-    it cannot be ticked, only reached by running every installer at once."""
-    inputs = devkit_jsonc.loads((REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8"))[
-        "tasks"
-    ]["inputs"]
-    picker = next(spec for spec in inputs if spec.get("id") == "installerJobs")
-    offered = [option for group in picker["args"]["optionGroups"] for option in group["options"]]
-    on_disk = [path.stem.removeprefix("install-") for path in installers.discover(REPO_ROOT)]
-    assert offered == on_disk

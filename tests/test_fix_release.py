@@ -18,6 +18,7 @@ from support import REPO_ROOT, load_script
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import fix_release
+import project_registry
 
 log_wrap = load_script("scripts/log-wrap.py")
 
@@ -75,6 +76,105 @@ def test_a_merge_github_failed_on_its_own_side_is_deferred_and_a_refusal_is_not(
     assert "deferred" in fix_release.merge_line(False, said)
     assert fix_release.merge_line(False, "merge conflict") == "FAILED: merge conflict"
     assert fix_release.merge_line(True, "merged PR #5") == "merged PR #5"
+
+
+# --- skew holds ---------------------------------------------------------------------------
+
+OLD_SCHEMA = {"delivery": frozenset({"flow"})}
+NEW_SCHEMA = {"delivery": frozenset({"flow", "e2e"})}
+
+
+def skew_row(number=9, labels=("hold", "devkit-skew", "merge-now"), keys=("[delivery] e2e",)):
+    body = fix_release.land_check.with_skew_line("Why.", list(keys))
+    return {"number": number, "labels": [{"name": n} for n in labels], "body": body}
+
+
+def test_a_skew_hold_is_released_once_the_adopted_schema_knows_its_keys():
+    rows = [skew_row()]
+    assert fix_release.skew_releases(rows, OLD_SCHEMA) == []
+    assert fix_release.skew_releases(rows, NEW_SCHEMA) == rows
+
+
+def test_a_persons_hold_and_a_body_naming_nothing_are_never_released():
+    persons = skew_row(labels=("hold", "merge-now"))
+    unnamed = {**skew_row(), "body": "Why."}
+    assert fix_release.skew_releases([persons, unnamed, "junk"], NEW_SCHEMA) == []
+
+
+def test_unhold_takes_the_hold_off_and_fires_the_routing_label_again():
+    assert fix_release.unhold_steps(skew_row()) == [
+        ("--remove-label", "hold,devkit-skew,merge-now"),
+        ("--add-label", "merge-now"),
+    ]
+    gated = skew_row(labels=("hold", "devkit-skew", "automerge"))
+    assert fix_release.unhold_steps(gated)[1] == ("--add-label", "automerge")
+    bare = skew_row(labels=("hold", "devkit-skew"))
+    assert fix_release.unhold_steps(bare) == [
+        ("--remove-label", "hold,devkit-skew"),
+        ("--add-label", "merge-now"),
+    ]
+
+
+def test_release_skew_holds_edits_the_labels_and_says_so(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(fix_release, "default_branch_schema", lambda _d: NEW_SCHEMA)
+
+    def gh(*a):
+        calls.append(a)
+        return subprocess.CompletedProcess(a, 0, stdout="")
+
+    lines = fix_release.release_skew_holds("roguelike", tmp_path, [skew_row()], gh)
+    assert lines == ["roguelike #9 skew hold -- released, its devkit knows the keys"]
+    assert calls[-1] == ("pr", "edit", "9", "--add-label", "merge-now")
+
+
+def test_label_names_and_routing_label_read_either_label_shape():
+    assert fix_release.label_names({"labels": [{"name": "hold"}, "automerge", {}]}) == [
+        "hold",
+        "automerge",
+        "",
+    ]
+    assert fix_release.label_names({}) == []
+    assert fix_release.routing_label({"labels": ["hold", "automerge"]}) == "automerge"
+    assert fix_release.routing_label({"labels": ["hold"]}) == "merge-now"
+
+
+def fake_git(shown: subprocess.CompletedProcess):
+    def git(*args):
+        return shown if args[0] == "show" else subprocess.CompletedProcess(args, 0, "", "")
+
+    return lambda _d: git
+
+
+SCHEMA_SOURCE = (
+    "from dataclasses import dataclass\n\n\n"
+    "@dataclass(frozen=True)\nclass DeliveryConfig:\n    flow: str = 'direct'\n    e2e: str = ''\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("shown", "expected"),
+    [
+        (subprocess.CompletedProcess([], 0, SCHEMA_SOURCE, ""), frozenset({"flow", "e2e"})),
+        (subprocess.CompletedProcess([], 128, "", "no such path"), None),
+        (subprocess.CompletedProcess([], 0, "raise RuntimeError('no')\n", ""), None),
+        (subprocess.CompletedProcess([], 0, "def broken(:\n", ""), None),
+    ],
+)
+def test_default_branch_schema_reads_the_vendored_copy_or_none(
+    monkeypatch, tmp_path, shown, expected
+):
+    monkeypatch.setattr(fix_release.sweep, "git_for", fake_git(shown))
+    schema = fix_release.default_branch_schema(tmp_path)
+    assert (schema if schema is None else schema["delivery"]) == expected
+
+
+def test_release_skew_holds_asks_nothing_when_no_pr_is_skew_held(monkeypatch, tmp_path):
+    def unasked(_d):
+        raise AssertionError("no schema read with no skew-held PR")
+
+    monkeypatch.setattr(fix_release, "default_branch_schema", unasked)
+    assert fix_release.release_skew_holds("p", tmp_path, [{"number": 1, "labels": []}], None) == []
 
 
 # --- when a release starts ----------------------------------------------------------------
@@ -195,8 +295,8 @@ def test_the_start_is_the_nightly_command_under_the_passs_own_label(tmp_path):
     pipeline = argv.index(str(tmp_path / "scripts" / "release-pipeline.py"))
     assert argv[pipeline + 1 :] == [
         *fix_release.release_schedule.PIPELINE_ARGS,
-        "--workspace",
-        str(workspace),
+        "--root",
+        str(tmp_path),
     ]
     assert fix_release.LABEL != fix_release.release_schedule.LABEL, (
         "the nightly run's record is the one a start must not overwrite"
@@ -236,14 +336,17 @@ def test_a_start_that_could_not_spawn_says_why_and_leaves_no_stamp(monkeypatch, 
 def devkit(tmp_path, monkeypatch):
     """A workspace beside a devkit checkout, with git, gh and the spawn replaced."""
     (tmp_path / "devkit").mkdir()
-    table = {"owed": list(OWED), "in_flight": 0, "started": []}
+    table = {"owed": list(OWED), "in_flight": 0, "started": [], "base": "origin/green"}
     monkeypatch.setattr(
         fix_release.sweep,
         "git_for",
         lambda _d: lambda *a: subprocess.CompletedProcess(a, 0, stdout=""),
     )
+    monkeypatch.setattr(fix_release.release_pipeline, "release_base", lambda d: table["base"])
     monkeypatch.setattr(
-        fix_release.release_pipeline, "release_needed", lambda d, tag: table["owed"]
+        fix_release.release_pipeline,
+        "release_needed",
+        lambda d, tag, base="": table["owed"] if base == table["base"] else [],
     )
     monkeypatch.setattr(fix_release, "release_pr_in_flight", lambda d: table["in_flight"])
     table["tag_run"] = 0
@@ -264,6 +367,25 @@ def test_the_step_starts_an_owed_release_when_dispatching(devkit):
     assert line.startswith("started -- 2 change(s) v0.11.25 cannot deliver")
     assert fix_release.RECORD.as_posix() in line
     assert devkit["started"] == [(devkit["workspace"].parent / "devkit", devkit["workspace"])]
+
+
+def test_a_red_main_does_not_hold_a_release_cut_from_green(devkit):
+    """2026-11-26: main stayed red for over an hour as merges each added a red, and the
+    release five projects waited on waited with them. `green` passed its gate."""
+    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", False, True, NOW)
+    assert line.startswith("started -- ") and "from origin/green" in line
+    devkit["base"] = "origin/main"
+    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", False, True, NOW)
+    assert line.startswith("not started -- ") and "not green" in line, "no green: main's tip"
+
+
+@pytest.mark.parametrize("green", [False, None, "running"])
+def test_a_main_that_is_not_green_holds_only_a_release_cut_from_main(green):
+    from_green = fix_release.base_verdict(green, "origin/green")
+    assert from_green is True
+    assert fix_release.release_refusal(OWED, "v0.11.25", from_green, 0, None, NOW) == ""
+    assert "#401" in fix_release.release_refusal(OWED, "v0.11.25", from_green, 401, None, NOW)
+    assert fix_release.base_verdict(green, "origin/main") == green
 
 
 def test_the_step_only_says_it_would_when_planning(devkit):
@@ -298,9 +420,8 @@ def test_a_tag_being_cut_is_a_release_in_flight(devkit):
 def behind(devkit, monkeypatch):
     """Nothing owed, the tag hours old, and one project still pinning the last release."""
     devkit["owed"] = []
-    devkit["workspace"].write_text(
-        '{"folders": [{"path": "devkit"}, {"path": "radio"}, {"path": "carameli"}]}',
-        encoding="utf-8",
+    monkeypatch.setattr(
+        project_registry, "all_projects", lambda *_a, **_k: ["devkit", "radio", "carameli"]
     )
     root = devkit["workspace"].parent
     pins = {"radio": "v0.11.24", "carameli": "v0.11.25"}

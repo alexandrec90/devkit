@@ -11,15 +11,13 @@ still fires and simply enforces an older policy -- there is no failure to notice
 which is why it needs a line here rather than a check someone remembers to run.
 
 **Who runs it, and the two years this file spent answering nobody.** Every docstring
-here, in `schedule_health.py`, in `vscode_extensions.py` and in three places in
-`README.md` called this "the session-start line", and the `Ship: Check Workspace`
-quick-pick row was *deleted* on the strength of that. Nothing ever ran it: devkit's
-`SessionStart` hook is `.claude/hooks/session-start.sh`, whose local branch wires the
-commit gate and reports a missing venv, and `git log -S` finds no commit that ever
-named this file in a settings file. So a missing `uv`, an unset git identity, a
-picker's absent VS Code extension, a stood-down `reconcile` and a leaked box were all
-reported to nobody, and the extension gap surfaced the only way it could -- as
-`command 'shellCommand.execute' not found` at the moment a task was clicked.
+here, in `schedule_health.py` and in three places in `README.md` called this "the
+session-start line", and a quick-pick row that ran it was *deleted* on the strength of
+that. Nothing ever ran it: devkit's `SessionStart` hook is
+`.claude/hooks/session-start.sh`, whose local branch wires the commit gate and reports a
+missing venv, and `git log -S` finds no commit that ever named this file in a settings
+file. So a missing `uv`, an unset git identity, a stood-down `reconcile` and a leaked box
+were all reported to nobody.
 
 `install-workspace-status.py` is what runs it now: a daily `devkit-workspace-status`
 job, deliberately **not** an agent hook, because the full pass is nine seconds
@@ -38,9 +36,8 @@ Design constraints, all from the fact that nobody is watching when this runs:
   have uncommitted work" does not need a fetch to be true.
 - **Silent when healthy.** Prints nothing when there is nothing to say, so the one
   time it does speak is worth reading, and raises no toast either.
-- **Absent workspace is silence, not an error.** The registry is a workstation-local
-  file; on CI, a fresh clone, or anyone else's machine there is simply nothing to
-  report.
+- **An empty registry is silence, not an error.** Nothing registered is simply nothing
+  to report.
 
 Tested in `tests/test_workspace_status.py`.
 """
@@ -61,23 +58,21 @@ from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_context
-import devkit_jsonc
-import devkit_project
 import harness_triage as _triage
 import machine_clock
+import machine_role
 import notify as _notify
+import project_registry
 import schedule_health
 import sweep
-import task_branch
 import toolchain
-import vscode_extensions
 import worktree
 import wt_profile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # `notify.py` says notifications are a task-wrapper concern and that a diagnostic script
 # should never import it. This is the one caller that cannot use the wrapper, and the
-# reason is the exit code: `notify-wrap.py` toasts on every run and decides pass from
+# reason is the exit code: a task wrapper toasts on every run and decides pass from
 # fail by the code it propagates, which for a scheduled task **is** its `Last Result`.
 # Making findings exit non-zero would have `schedule_health` reporting this job as
 # broken every day it had something to say; keeping it 0 would toast "Passed in 9s" at a
@@ -88,11 +83,11 @@ NOTIFY_TITLE = "devkit workspace"
 # Windows hands a brand new console window to every console child of a console-less
 # parent, and the scheduled pass runs under `pythonw.exe`. See `scripts/windowless-jobs.md`.
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# Box-aware (see `sweep.default_workspace`). This one had the quietest version of the
-# bug: a session started inside a box resolved a registry that does not exist, and this
-# hook's whole design is to stay silent when it cannot tell -- so it reported nothing,
-# in exactly the checkouts an agent works in.
-DEFAULT_WORKSPACE = sweep.default_workspace(REPO_ROOT)
+# Box-aware (see `projects_root.py`). This one had the quietest version of the bug: a
+# session started inside a box resolved a root holding no checkouts, and this hook's
+# whole design is to stay silent when it cannot tell -- so it reported nothing, in
+# exactly the checkouts an agent works in.
+ROOT = sweep.projects_root.projects_root(REPO_ROOT)
 # devkit's PERMANENT checkout, which is this one unless the session is in a box. The
 # adoption and retired-hook checks below exempt the source of those files by comparing
 # paths against it -- and from a box the comparison missed, so this line reported devkit
@@ -131,18 +126,15 @@ POLICY_DRIFTED = "branch policy drifted: "  # the installed hooks are not what w
 RETIRED_HOOKS = "settings wire retired hooks: "  # a hook entry spawning a deleted file
 GATE_UNREAD = "PR gates upload no failure log: "  # a red gate the pass cannot read
 RECONCILE_STOPPED = "unattended pass last ran "  # reconcile stopped, unexplained
-PUBLISH_REFUSED = "the live file carries edits devkit never wrote"  # needs a decision
 FAILURES: tuple[tuple[str, str], ...] = (
     ("branch-policy-drift", POLICY_DRIFTED),
     ("retired-hooks", RETIRED_HOOKS),
     ("gate-uploads-no-log", GATE_UNREAD),
     ("reconcile-stopped", RECONCILE_STOPPED),
-    ("workspace-publish-refused", PUBLISH_REFUSED),
 )
 # Not a failure: stranded work, boxes, previews, a project behind on devkit or a policy
 # installed from an older release (ordinary lag the daily jobs close), a checkout never
-# adopted (a state, not a fault), a publish held while devkit is on a task branch, disk
-# headroom (machine pressure, not a harness defect) and the open-defect count (which IS
+# adopted (a state, not a fault), disk headroom (machine pressure, not a harness defect) and the open-defect count (which IS
 # the ledger). Nor the `schedule:` lines: each is a job the scheduler reports failing,
 # which that job's `log-wrap.py` run and `fix_loop.job_findings` already file -- a third
 # row here would split one failure into three groups.
@@ -179,8 +171,8 @@ def stranded_line(results: list[sweep.Result]) -> str:
     the static tier has. The workspace used to carry `Ship: Sweep Workspace` and `Ship:
     Check Workspace` for the same answer on demand; neither was ever run, because a
     report you have to remember to ask for loses to one printed at the top of every
-    session. So a checkout missing from the workspace file's `folders` is not merely
-    unsweepable -- nothing anywhere will mention its stranded work.
+    session. So a checkout missing from `projects.toml` is not merely unsweepable --
+    nothing anywhere will mention its stranded work.
     """
     actionable = [r for r in results if r.verdict in sweep.ACTIONABLE]
     if not actionable:
@@ -432,7 +424,7 @@ def boxes_line(rows: list[dict]) -> str:
     a thing someone has to act on. A box is the same problem wearing a different shape:
     it holds a port slot out of a fixed ceiling and, if its project has a stack, a set of
     containers and volumes. Nothing else says a box exists — they are deliberately absent
-    from the workspace file, so the sweep cannot see them and no picker lists them.
+    from the project registry, so the sweep cannot see them.
 
     Three states, because they want different actions, and only one of them wants a
     command from whoever reads this line. A box that still holds work wants shipping. A
@@ -784,19 +776,22 @@ def _age(seconds: float) -> str:
     return f"{hours}h" if hours < 24 else f"{hours // 24}d {hours % 24}h"
 
 
-def launcher_lines(workspace: Path = DEFAULT_WORKSPACE) -> list[str]:
+def launcher_lines(root: Path | None = None) -> list[str]:
     """One line per checkout with console scripts that name a gone interpreter; [] for
-    none, or no workspace to read. No gate runs a launcher, and a filed line is a fixer."""
+    none, or no registry to read. No gate runs a launcher, and a filed line is a fixer.
+    The checkouts are the project registry's; `root` is where they sit, `ROOT` unless
+    given."""
     try:
-        names = sweep.parse_workspace(workspace.read_text(encoding="utf-8"))
-    except OSError:
+        names = sweep.managed(project_registry.all_projects())
+    except project_registry.RegistryError:
         return []
-    gaps = ((name, toolchain.launcher_gap(workspace.parent / name)) for name in names)
+    where = ROOT if root is None else root
+    gaps = ((name, toolchain.launcher_gap(where / name)) for name in names)
     return [f"{name}: {gap.line}" for name, gap in gaps if gap]
 
 
 def toolchain_lines(
-    which=shutil.which, git=None, extensions=None, codex=None, terminal=None, launchers=None
+    which=shutil.which, git=None, codex=None, terminal=None, launchers=None
 ) -> list[str]:
     """The workstation prerequisites nothing else reports missing; [] when they are set.
 
@@ -804,18 +799,18 @@ def toolchain_lines(
     so `worktree.py new`, `provision` and `session-start.sh` all end in the same failure
     wearing three different messages -- and an unset git identity surfaces as `sweep.py
     --ship` dying at `git commit` with `Author identity unknown`, at the end of the one
-    operation whose whole purpose is to get work off a machine. The third, a workspace
-    task's VS Code extension, is `vscode_extensions.py`; injected rather than called so
-    this function's own tests do not depend on what the machine running them installed.
-    The fourth, `codex_context.py`, is the same shape one runtime over: two files in
-    `CODEX_HOME` decide whether Codex reads a repo's instruction tier at all, neither is
-    in any repository, and a session that has read none of `.claude/rules/` is
-    indistinguishable from one that has. The fifth, `wt_profile.status_lines`, is a
+    operation whose whole purpose is to get work off a machine. The third,
+    `codex_context.py`, is the same shape one runtime over: two files in `CODEX_HOME`
+    decide whether Codex reads a repo's instruction tier at all, neither is in any
+    repository, and a session that has read none of `.claude/rules/` is
+    indistinguishable from one that has. The fourth, `wt_profile.status_lines`, is a
     default terminal profile that elevates: every session typed into it cuts trees the
     unelevated fix pass cannot own, and each such tree read as its own problem (1ee03f0f).
+    The reporters are injected rather than called so this function's own tests do not
+    depend on what the machine running them installed.
 
-    The first three were found by hand on a fresh workstation bootstrap, which is exactly
-    the session that has no idea which of its failures are its own doing; the fourth was
+    The first two were found by hand on a fresh workstation bootstrap, which is exactly
+    the session that has no idea which of its failures are its own doing; the third was
     found by a session noticing README asserting a mitigation this machine had lost.
     """
     run = git or _git
@@ -833,7 +828,6 @@ def toolchain_lines(
             f"(fix: git config --global {unset[0]} ...)"
         )
     reporters = (
-        extensions or vscode_extensions.report_lines,
         codex or codex_context.report_lines,
         terminal or wt_profile.status_lines,
         launchers or launcher_lines,
@@ -939,102 +933,8 @@ def events_line(source: Path = SOURCE_ROOT) -> str:
     return "\n".join(line for line in (*person, backlog, pool) if line)
 
 
-def publish_verdict(branch: str, default: str, canonical_dirty: bool) -> str:
-    """Why devkit's copy may NOT be published from this checkout; "" when it may.
-
-    Pure, so the two conditions that make an automatic render dishonest are testable
-    without a git tree. Both are about *which* copy is about to become every window's:
-    a task branch's `workspace.jsonc` is a proposal, and an uncommitted one is not even
-    that. The third condition -- the live file carrying an edit devkit never wrote --
-    is not checked here because `publish_workspace` already refuses it, and a second
-    implementation of that decision is exactly what the extraction avoided.
-    """
-    if branch != default:
-        return f"devkit is on {branch}, not {default}"
-    if canonical_dirty:
-        return f"{devkit_project.CANONICAL_WORKSPACE.name} has uncommitted changes"
-    return ""
-
-
-def held_line(workspace: Path, payload: dict, problems: list[str]) -> str:
-    """The refusal's line when every live edit is already on a pushed branch; "" else.
-
-    `new-project.py` registers a project in the live file at once and in
-    `workspace.jsonc` through a PR, so between the two every daily publish refused and
-    was filed as `workspace-publish-refused` (4ea2781c, photolab's #704) -- a failure
-    that asked for `--adopt-workspace` or `--force` while all it awaited was a merge.
-    Still a line, naming the branch: a branch that never merges keeps it in the toast,
-    and past `devkit_project.HELD_DAYS` the branch stops counting and the failure returns.
-    """
-    held = devkit_project.awaited_merge(problems, payload, devkit_project.pending_copies(workspace))
-    if not held:
-        return ""
-    return (
-        f"{workspace.name}: {len(problems)} difference(s), not published -- its own edits "
-        f"are on unmerged {', '.join(sorted(set(held.values())))}, so it publishes once "
-        "that merges"
-    )
-
-
-def workspace_sync_line(workspace: Path) -> str:
-    """Publish devkit's canonical copy to the live workspace file, and say what changed.
-
-    Reporting the drift was not enough, and the way it failed is worth keeping: a PR
-    adding three tasks merged, the checkout was synced, and the tasks still were not
-    there -- because a render is a step someone has to remember, and the whole point of
-    putting the file under devkit was to stop that being true. So a session start
-    publishes it, on the same terms `--render-workspace` does.
-
-    That is safe only because it cannot overwrite anyone: `publish_workspace` refuses a
-    live file carrying an edit devkit did not write, and `publish_verdict` refuses a
-    canonical copy that is not what merged. Anything else is reported and left alone.
-
-    Never raises -- a session start is not the place to fail over a workspace file.
-    """
-    try:
-        if not devkit_project.CANONICAL_WORKSPACE.is_file() or not workspace.is_file():
-            return ""
-        # This machine's view, not the whole registry: a project registered from another
-        # workstation and not cloned here is left out of the render, so it is not drift.
-        payload = devkit_jsonc.loads(workspace.read_text(encoding="utf-8"))
-        problems = devkit_project.workspace_drift(
-            payload, devkit_jsonc.loads(devkit_project.canonical_view(workspace)[0])
-        )
-        if not problems:
-            return ""
-        blocked = publish_verdict(
-            _git("rev-parse", "--abbrev-ref", "HEAD"),
-            task_branch.detect_default_branch(_git_run),
-            bool(_git("status", "--porcelain", "--", devkit_project.CANONICAL_WORKSPACE.name)),
-        )
-        if blocked:
-            return (
-                f"{workspace.name}: {len(problems)} difference(s) from devkit's copy, "
-                f"not published ({blocked}) -- "
-                "run `python devkit/scripts/devkit_project.py --check-workspace`"
-            )
-        outcome, published = devkit_project.publish_workspace(workspace)
-        if outcome == devkit_project.RENDER_REFUSED:
-            if held := held_line(workspace, payload, published):
-                return held
-            return (
-                f"{workspace.name}: {len(problems)} difference(s), and {PUBLISH_REFUSED} "
-                "-- `--adopt-workspace` keeps them, `--render-workspace --force` discards them"
-            )
-        if outcome != devkit_project.RENDER_PUBLISHED:
-            return ""
-        return (
-            f"{workspace.name}: published {len(published)} change(s) from devkit -- "
-            "reload the window (File > Reopen Workspace) to pick up new tasks"
-        )
-    except Exception:
-        # Never the reason a session start fails. A malformed or missing canonical copy
-        # is a real problem, but `--check-workspace` is where it should be reported.
-        return ""
-
-
 def _git_run(*args: str) -> subprocess.CompletedProcess[str]:
-    """git in devkit's own checkout, capturing stdout. The shape `task_branch` injects."""
+    """git in devkit's own checkout, capturing stdout."""
     return subprocess.run(
         ["git", "-C", str(REPO_ROOT), *args],
         capture_output=True,
@@ -1061,7 +961,6 @@ def render(
     scheduler: str = "",
     schedule: list[str] | None = None,
     events: str = "",
-    workspace_sync: str = "",
     previews: str = "",
     headroom: str = "",
 ) -> str:
@@ -1084,7 +983,6 @@ def render(
         previews,
         retired,
         events,
-        workspace_sync,
     )
     # Split, so a half that says two things gets the prefix on both.
     lines = [line for half in halves if half for line in half.splitlines() if line]
@@ -1232,18 +1130,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
-    workspace = DEFAULT_WORKSPACE
-    if not workspace.is_file():
-        return 0
+    root = ROOT
+    # The retired workspace file, read only by the one-shot machine-settings migration at
+    # the end and by `worktree.survey`, which takes its directory; it need not exist.
+    workspace = root / sweep.WORKSPACE_FILE_NAME
     resumed = machine_clock.awake_since()
     if args.notify:
         # The unattended run only: a person at a terminal is not made to wait.
         _time.sleep(catch_up_wait(SOURCE_ROOT, _time.time(), resumed))
     try:
-        names = sweep.parse_workspace(workspace.read_text(encoding="utf-8"))
+        names = sweep.managed(project_registry.all_projects())
         if not names:
             return 0
-        root = workspace.parent
         results = sweep.sweep(root, names, fetch=False)
         latest = latest_devkit_tag(root / "devkit")
         behind = projects_behind(root, names, latest) if latest else {}
@@ -1262,20 +1160,15 @@ def main(argv: list[str] | None = None) -> int:
             scheduler,
             schedule,
             events_line(),
-            workspace_sync_line(workspace),
             previews_line(),
             headroom=headroom_line(root),
         )
         # Prefixed here rather than passed into `render`: these come first because a
-        # machine missing uv, a git identity or a task's extension cannot act on the
+        # machine missing uv or a git identity cannot act on the
         # lines below, so saying them second would hand out fixes that cannot run --
         # and `render` already takes more arguments than anything should.
         tools = toolchain_lines()
         toolchain = "\n".join(f"[workspace] {line}" for line in tools)
-        # No plug-menu rebuild rides on this pass any more. That checklist was the last
-        # dropdown reading a cached file, and it now scans when it opens
-        # (`plug-projects.py --rows`), so there is nothing left for a scheduled writer to
-        # keep fresh -- and nothing for this pass to warn about when it could not.
         message = "\n".join(part for part in (toolchain, report) if part)
     except Exception:
         # The job failing, unlike a finding: exit non-zero with the traceback, so the
@@ -1299,6 +1192,7 @@ def main(argv: list[str] | None = None) -> int:
     # the report -- and raises, failing the job, since `harness_events.record` itself
     # never does and anything else here is a defect worth a traceback.
     record_failures(failures(tools, report), SOURCE_ROOT)
+    machine_role.migrate_and_say(workspace, "[workspace] ")  # this PC's own settings, once
     return 0
 
 

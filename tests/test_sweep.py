@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from support import LIVE_WORKSPACE, needs_live_workspace, sweep
+from support import sweep
 
 import devkit_manifest
 
@@ -26,7 +26,6 @@ DATE = dt.date(2026, 7, 29)
 
 State = sweep.State
 classify = sweep.classify
-parse_workspace = sweep.parse_workspace
 plan_for = sweep.plan_for
 
 
@@ -63,29 +62,13 @@ def on_anchor(**overrides) -> State:
     return State(**{**base, **overrides})
 
 
-# --- workspace parsing ------------------------------------------------------
+# --- which registered checkouts the sweep manages -----------------------------------
 
-WORKSPACE = json.dumps(
-    {
-        "folders": [
-            {"path": "carameli"},
-            {"path": "carameli-b"},
-            {"path": "ibkr_trader"},
-            {"path": "devkit"},
-            {"path": "reference-checkout"},
-        ]
-    }
-)
+REGISTRY = ["carameli", "carameli-b", "ibkr_trader", "devkit", "reference-checkout"]
 
 
-def test_workspace_folders_are_read_in_file_order():
-    assert parse_workspace(WORKSPACE, frozenset()) == [
-        "carameli",
-        "carameli-b",
-        "ibkr_trader",
-        "devkit",
-        "reference-checkout",
-    ]
+def test_managed_keeps_the_registry_order():
+    assert sweep.managed(REGISTRY, frozenset()) == REGISTRY
 
 
 def test_excluded_checkouts_are_dropped():
@@ -94,71 +77,85 @@ def test_excluded_checkouts_are_dropped():
     which is the mechanism, and the thing that has to still work when a reference
     checkout is registered again."""
     excluded = frozenset({"reference-checkout"})
-    assert "reference-checkout" not in parse_workspace(WORKSPACE, excluded)
-    assert len(parse_workspace(WORKSPACE, excluded)) == 4
+    assert "reference-checkout" not in sweep.managed(REGISTRY, excluded)
+    assert len(sweep.managed(REGISTRY, excluded)) == 4
     # And the default: nothing is excluded unless a caller says so.
-    assert len(parse_workspace(WORKSPACE)) == 5
+    assert len(sweep.managed(REGISTRY)) == 5
 
 
-def test_nested_paths_reduce_to_the_checkout_name():
-    text = json.dumps({"folders": [{"path": "nested/dir/proj"}, {"path": "win\\style\\other"}]})
-    assert parse_workspace(text, frozenset()) == ["proj", "other"]
+def test_the_workspace_file_parser_is_gone():
+    """The registry is `projects.toml`; nothing reads a workspace file's `folders`."""
+    assert not hasattr(sweep, "parse_workspace")
 
 
-def test_malformed_workspace_reports_nothing_rather_than_raising():
-    # A root-level task should print "no checkouts" and move on, not crash.
-    assert parse_workspace("{not json") == []
-    assert parse_workspace("[]") == []
-
-
-def test_commented_workspace_is_read_not_silently_skipped():
-    """The real file carries comments and the shared task block.
-
-    Under `json.loads` this returned [] — the sweep would report "no checkouts" and
-    exit 0, which reads as "nothing to ship" rather than "I could not parse the
-    registry". That failure is invisible in exactly the situation the sweep exists
-    to catch, so it gets a regression test.
-    """
-    text = """{
-        // the checkouts this sweep manages
-        "folders": [
-            { "path": "carameli" },
-            { "path": "devkit" },
-        ],
-        "tasks": { "version": "2.0.0", "tasks": [] }
-    }"""
-    assert parse_workspace(text, frozenset()) == ["carameli", "devkit"]
-
-
-@needs_live_workspace
-def test_the_real_workspace_file_still_lists_checkouts():
-    """Guards the live registry, not a fixture: sweep must never see it as empty."""
-    text = LIVE_WORKSPACE.read_text(encoding="utf-8")
-    assert parse_workspace(text), "sweep reads no checkouts from the real workspace file"
-
-
-def test_on_hold_reads_the_setting_beside_vscodes_own():
-    text = """{
-        // the checkouts this sweep manages
-        "folders": [{ "path": "carameli" }, { "path": "ibkr_trader" }],
-        "settings": {
-            "powershell.cwd": "carameli",
-            "devkit.onHold": ["ibkr_trader", "data-lake"],
-        }
-    }"""
-    assert sweep.on_hold(text) == frozenset({"ibkr_trader", "data-lake"})
-    assert sweep.ON_HOLD_SETTING == "devkit.onHold"
-
-
-def test_on_hold_is_empty_for_every_workspace_that_predates_it():
+def test_held_reads_a_stored_value_and_is_empty_for_any_other_shape():
     """An absent or misshapen setting is "nothing on hold", never an error: the pass
     that reads it runs unattended and must not stop over a config it does not need."""
-    assert sweep.on_hold(WORKSPACE) == frozenset()
-    assert sweep.on_hold("{not json") == frozenset()
-    assert sweep.on_hold("[]") == frozenset()
-    assert sweep.on_hold(json.dumps({"settings": {"devkit.onHold": "ibkr_trader"}})) == frozenset()
-    assert sweep.on_hold(json.dumps({"settings": []})) == frozenset()
-    assert sweep.on_hold(json.dumps({"settings": {"devkit.onHold": ["", 3, "x"]}})) == {"x"}
+    assert sweep.ON_HOLD_SETTING == "devkit.onHold"
+    assert sweep.held(["a", "", 3]) == frozenset({"a"})
+    assert sweep.held("a") == sweep.held(None) == sweep.held({"a": 1}) == frozenset()
+
+
+# --- main: the checkouts come off the registry --------------------------------------
+
+
+def _no_git(monkeypatch):
+    """Every checkout inspected as a directory that is not a repository."""
+    monkeypatch.setattr(
+        sweep,
+        "sweep",
+        lambda root, names, fetch=True: [
+            sweep.Result(sweep.State(name=name), sweep.SKIPPED, "not a git checkout", [])
+            for name in names
+        ],
+    )
+
+
+def test_main_sweeps_the_registry_under_the_root_with_no_workspace_file(
+    tmp_path, monkeypatch, capsys
+):
+    seen = {}
+    monkeypatch.setattr(sweep.project_registry, "all_projects", lambda: ["devkit", "radio"])
+
+    def fake(root, names, fetch=True):
+        seen.update(root=root, names=names)
+        return []
+
+    monkeypatch.setattr(sweep, "sweep", fake)
+    assert not (tmp_path / sweep.WORKSPACE_FILE_NAME).exists()
+    assert sweep.main(["--root", str(tmp_path), "--no-fetch", "--json"]) == 0
+    assert seen == {"root": tmp_path, "names": ["devkit", "radio"]}
+
+
+def test_main_takes_a_deprecated_workspace_as_its_directory(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sweep.project_registry, "all_projects", lambda: ["devkit"])
+    monkeypatch.setattr(
+        sweep, "sweep", lambda root, names, fetch=True: seen.update(root=root) or []
+    )
+    gone = tmp_path / "ws" / sweep.WORKSPACE_FILE_NAME
+    assert sweep.main(["--workspace", str(gone), "--no-fetch", "--json"]) == 0
+    assert seen["root"] == tmp_path / "ws"
+
+
+def test_main_stops_on_an_unreadable_or_empty_registry(tmp_path, monkeypatch, capsys):
+    def broken():
+        raise sweep.project_registry.RegistryError("no projects.toml at x")
+
+    monkeypatch.setattr(sweep.project_registry, "all_projects", broken)
+    _no_git(monkeypatch)
+    assert sweep.main(["--root", str(tmp_path)]) == 2
+    assert "no projects.toml at x" in capsys.readouterr().err
+    monkeypatch.setattr(sweep.project_registry, "all_projects", lambda: [])
+    assert sweep.main(["--root", str(tmp_path)]) == 2
+    assert "no checkouts registered" in capsys.readouterr().err
+
+
+def test_main_refuses_an_only_name_the_registry_lacks(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sweep.project_registry, "all_projects", lambda: ["devkit"])
+    _no_git(monkeypatch)
+    assert sweep.main(["--root", str(tmp_path), "--only", "devkt"]) == 2
+    assert "devkt, which is not registered" in capsys.readouterr().err
 
 
 def test_only_restricts_the_sweep_to_the_named_checkouts():
@@ -184,11 +181,6 @@ def test_an_unknown_only_name_is_reported_not_ignored():
     kept, unknown = sweep.select(["carameli", "devkit"], ["caramelli"])
     assert kept == []
     assert unknown == ["caramelli"]
-
-
-def test_duplicate_folder_entries_are_swept_once():
-    text = json.dumps({"folders": [{"path": "proj"}, {"path": "proj"}]})
-    assert parse_workspace(text, frozenset()) == ["proj"]
 
 
 # --- host detection ---------------------------------------------------------
@@ -2659,3 +2651,10 @@ def test_git_for_inherits_the_environment_unless_a_push_hands_it_one(tmp_path):
     }
     handed = git("config", "--get", "devkit.probe", env={**os.environ, **probe})
     assert (handed.returncode, handed.stdout.strip()) == (0, "yes")
+
+
+def test_managed_drops_the_excluded_names_and_keeps_the_registry_order(monkeypatch):
+    assert sweep.managed(["b", "ref", "a"], frozenset({"ref"})) == ["b", "a"]
+    monkeypatch.setattr(sweep, "DEFAULT_EXCLUDE", frozenset({"b"}))
+    assert sweep.managed(["b", "a"]) == ["a"]  # the default is read at call time
+    assert sweep.managed([]) == []

@@ -356,9 +356,7 @@ def world(tmp_path, monkeypatch):
     # session before it as stopped by a restart.
     monkeypatch.setattr(fix_pass.fix_loop.fix_reports, "booted_at", lambda now=None: None)
     monkeypatch.setattr(fix_pass.fix_send, "code_moved", lambda root: table["moved"])
-    monkeypatch.setattr(
-        fix_pass.devkit_project, "known_projects", lambda _t: ["devkit", "carameli"]
-    )
+    monkeypatch.setattr(fix_pass.devkit_project, "known_projects", lambda: ["devkit", "carameli"])
     monkeypatch.setattr(
         fix_pass.ship_intent, "find_intents", lambda root, projects: table["intents"]
     )
@@ -394,7 +392,7 @@ def world(tmp_path, monkeypatch):
     # Windows PC with any (D2R Net Logger, 2026-11-21) each became an open finding here.
     monkeypatch.setattr(loop.project_tasks, "unowned_on_machine", lambda claimed: [])
     monkeypatch.setattr(loop.collectors, "scheduled_tasks", lambda *a, **k: {})
-    monkeypatch.setattr(loop.collectors, "tray_rows", lambda *a, **k: [])
+    monkeypatch.setattr(loop.collectors, "status_rows", lambda *a, **k: [])
     monkeypatch.setattr(
         loop.fix_verify,
         "verify",
@@ -440,6 +438,8 @@ def world(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(fix_pass, "REPO_ROOT", tmp_path / "devkit")
+    # `devkit.localE2e` from this world's files, never the committed `projects.toml`.
+    monkeypatch.setattr(fix_pass.fix_red, "REPO_ROOT", tmp_path / "devkit")
     return table
 
 
@@ -546,7 +546,7 @@ def test_a_dispatching_pass_brings_every_installer_current_and_a_plan_does_not(w
     assert fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW) == 0
     assert world["installers"] == []
     assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
-    assert world["installers"] == [["maintain", "--workspace", str(world["workspace"])]]
+    assert world["installers"] == [["maintain"]]
 
 
 def dependabot_failure(project: str = "carameli") -> fix_plan.Failure:
@@ -719,7 +719,7 @@ def test_a_failed_installer_is_filed_for_the_devkit_session(world, monkeypatch, 
     artifact.write_text("install-x.py: failed -- Access is denied\n", encoding="utf-8")
     world["installers_code"] = 2
     journal = fix_pass.Journal(tmp_path)
-    assert fix_pass.refresh_installers(world["workspace"], journal) == 2
+    assert fix_pass.refresh_installers(journal) == 2
     (finding,) = journal.findings
     assert finding.kind == "installer-failed" and finding.project == "devkit"
     kept = Path(finding.evidence)
@@ -727,7 +727,7 @@ def test_a_failed_installer_is_filed_for_the_devkit_session(world, monkeypatch, 
     artifact.write_text("rewritten by the next run\n", encoding="utf-8")
     assert "Access is denied" in kept.read_text(encoding="utf-8")
     world["installers_code"] = 1  # stale, and repaired: nothing to file
-    assert fix_pass.refresh_installers(world["workspace"], journal) == 1
+    assert fix_pass.refresh_installers(journal) == 1
     assert len(journal.findings) == 1
 
 
@@ -918,12 +918,13 @@ def test_a_dispatch_from_a_stale_worktree_runs_as_a_plan(monkeypatch, capsys):
 
 
 def test_the_cli_run_from_a_stale_worktree_plans_and_says_why(monkeypatch, tmp_path, capsys):
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "dispatch"}}', encoding="utf-8")
+    (tmp_path / ".devkit-machine.json").write_text(
+        '{"devkit.fixPass": "dispatch"}', encoding="utf-8"
+    )
     seen = []
     monkeypatch.setattr(fix_pass, "run", lambda ws, mode, launch, **k: seen.append(mode) or 0)
     monkeypatch.setattr(fix_pass.fix_send, "stale_tree", lambda root: "aaa..bbb")
-    assert fix_pass.main(["--workspace", str(workspace)]) == 0
+    assert fix_pass.main(["--root", str(tmp_path)]) == 0
     assert seen == [fix_cycle.PLAN]
     assert "aaa..bbb" in capsys.readouterr().err
 
@@ -1970,21 +1971,18 @@ def test_the_release_step_reads_devkits_verdict_and_lands_on_the_record(world):
     assert "release  started -- 1 change(s)" in artifact(world)
 
 
-def test_the_cli_reads_the_switch_from_the_workspace_and_forces_the_background_agent_when_scheduled(
+def test_the_cli_reads_the_switch_from_the_machine_file_and_forces_the_background_agent_when_scheduled(
     monkeypatch, tmp_path
 ):
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "plan"}}', encoding="utf-8")
+    (tmp_path / ".devkit-machine.json").write_text('{"devkit.fixPass": "plan"}', encoding="utf-8")
+    root = str(tmp_path)
     seen = []
     monkeypatch.setattr(
         fix_pass, "run", lambda ws, mode, launch, **k: seen.append((mode, launch.agent)) or 0
     )
-    assert fix_pass.main(["--scheduled", "--agent", "codex", "--workspace", str(workspace)]) == 0
-    assert (
-        fix_pass.main(["--mode", "dispatch", "--agent", "codex", "--workspace", str(workspace)])
-        == 0
-    )
-    assert fix_pass.main(["--workspace", str(workspace)]) == 0
+    assert fix_pass.main(["--scheduled", "--agent", "codex", "--root", root]) == 0
+    assert fix_pass.main(["--mode", "dispatch", "--agent", "codex", "--root", root]) == 0
+    assert fix_pass.main(["--root", root]) == 0
     assert seen == [
         (fix_cycle.PLAN, "claude-bg"),
         (fix_cycle.DISPATCH, "codex"),
@@ -1992,8 +1990,19 @@ def test_the_cli_reads_the_switch_from_the_workspace_and_forces_the_background_a
     ]
 
 
+def test_a_deprecated_workspace_names_the_root_and_need_not_exist(monkeypatch, tmp_path):
+    """A task registered before `--root` passes `--workspace`; only its directory is
+    read, so a PC whose live file is gone runs the pass as before."""
+    (tmp_path / ".devkit-machine.json").write_text('{"devkit.fixPass": "plan"}', encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(fix_pass, "run", lambda ws, mode, launch, **k: seen.append((ws, mode)) or 0)
+    gone = tmp_path / "alex.code-workspace"
+    assert fix_pass.main(["--scheduled", "--workspace", str(gone)]) == 0
+    assert seen == [(gone.resolve(), fix_cycle.PLAN)]
+
+
 def test_the_parser_defaults_to_the_background_agent_and_no_mode():
-    """No mode means the workspace file decides, which is the scheduled job's whole
+    """No mode means the machine file decides, which is the scheduled job's whole
     contract; the agent default is the one a scheduler can open."""
     args = fix_pass.build_parser().parse_args([])
     assert (args.mode, args.agent, args.scheduled) == (None, "claude-bg", False)
@@ -2056,11 +2065,6 @@ def test_the_pass_lock_outlives_no_pass_the_watchdog_lets_run():
     assert fix_pass.RUN_LOCK_STALE < watchdog.TIMEOUT.total_seconds() + 5 * 60
 
 
-def test_a_missing_workspace_is_a_usage_error(tmp_path, capsys):
-    assert fix_pass.main(["--workspace", str(tmp_path / "nope")]) == fix_pass.EXIT_USAGE
-    assert "no workspace file" in capsys.readouterr().err
-
-
 def test_a_crash_is_written_to_the_record_before_the_traceback(world, monkeypatch, tmp_path):
     """The first real dispatch died on a TypeError and the artifact still described the
     previous pass; a crash is the one outcome the record must not miss."""
@@ -2075,15 +2079,18 @@ def test_a_crash_is_written_to_the_record_before_the_traceback(world, monkeypatc
 
 
 def test_a_cli_missing_from_path_is_named_before_the_pass_starts(world, monkeypatch, capsys):
-    """`gh` installed after VS Code started is absent from every task's PATH; the pass
-    died on a `FileNotFoundError` naming no program. It now names it and never starts."""
+    """`gh` installed after a terminal opened is absent from that terminal's PATH; the
+    pass died on a `FileNotFoundError` naming no program. It now names it and never
+    starts, and tells the reader to open a new terminal -- not to restart a VS Code
+    nothing runs in any more."""
     monkeypatch.setattr(fix_pass, "missing_tools", lambda: ["gh"])
     monkeypatch.setattr(fix_pass, "run", lambda *a, **k: pytest.fail("the pass started"))
     code = fix_pass.main(["--mode", "dispatch", "--workspace", str(world["workspace"])])
     assert code == fix_pass.EXIT_USAGE
     assert "not usable from this PATH: gh" in capsys.readouterr().err
     assert artifact(world).startswith("fix-pass: FAILED -- not usable from this PATH: gh")
-    assert "restart VS Code" in artifact(world)
+    assert "open a new terminal" in artifact(world)
+    assert "VS Code" not in artifact(world)
 
 
 def test_missing_tools_counts_a_store_alias_and_a_missing_binary_alike(monkeypatch):
@@ -2436,13 +2443,11 @@ def test_a_project_on_hold_is_read_and_fixed_like_any_other(world, monkeypatch):
     """The pass once skipped `devkit.onHold` checkouts, and three "unwire the agent
     hooks" PRs sat red in them indefinitely: a PR that exists is work in flight, and
     nothing but the pass would ever move it."""
-    world["workspace"].write_text(
-        '{"folders": [{"path": "devkit"}, {"path": "carameli"}, {"path": "paused"}], '
-        '"settings": {"devkit.onHold": ["paused"]}}',
-        encoding="utf-8",
+    (world["workspace"].parent / ".devkit-machine.json").write_text(
+        '{"devkit.onHold": ["paused"]}', encoding="utf-8"
     )
     monkeypatch.setattr(
-        fix_pass.devkit_project, "known_projects", lambda _t: ["devkit", "carameli", "paused"]
+        fix_pass.devkit_project, "known_projects", lambda: ["devkit", "carameli", "paused"]
     )
     seen = []
     monkeypatch.setattr(

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import json
 import shutil
 import subprocess
 import tomllib
 from pathlib import Path
 
+import project_registry
 import pytest
 from support import generate, load_script
 
@@ -98,14 +100,31 @@ def _seams(tmp_path: Path, runs=None, **fields):
     return tier_pass.Seams(**(base | fields))
 
 
+REGISTERED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    """The project registry, as `_workspace` last set it: the pass reads its projects
+    there, and the machine file at the root only for `devkit.fixPass`."""
+    REGISTERED.clear()
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
+
+
+def _switch(root: Path, mode: str) -> None:
+    """This PC's machine file at `root`, with `devkit.fixPass` set to `mode` ("" unset)."""
+    values = {"devkit.fixPass": mode} if mode else {}
+    (root / project_registry.MACHINE_FILE_NAME).write_text(json.dumps(values), encoding="utf-8")
+
+
 def _workspace(tmp_path: Path, names: list[str], mode: str = "dispatch") -> Path:
-    folders = ",".join(f'{{"path": "{name}"}}' for name in names)
-    workspace = tmp_path / "w.code-workspace"
-    switch = f'"devkit.fixPass": "{mode}"' if mode else ""
-    workspace.write_text(f'{{"folders": [{folders}], "settings": {{{switch}}}}}', encoding="utf-8")
+    """A projects root at `tmp_path` registering `names`; the returned path is the
+    workspace the pass still threads, whose directory alone is read -- no file is there."""
+    REGISTERED[:] = names
+    _switch(tmp_path, mode)
     for name in names:
         (tmp_path / name / ".git").mkdir(parents=True)
-    return workspace
+    return tmp_path / "w.code-workspace"
 
 
 def _args(**fields) -> argparse.Namespace:
@@ -567,15 +586,15 @@ def test_held_for_worker_reads_the_role_beside_the_devkit_checkout(tmp_path, mon
 
     monkeypatch.setattr(claims, "workers_alive", alive)
     root = tmp_path / "devkit"
-    workspace = tier_pass.sweep.default_workspace(root)
-    workspace.parent.mkdir(parents=True, exist_ok=True)
-    workspace.write_text('{"settings": {"devkit.machineRole": "workstation"}}', encoding="utf-8")
+    machine = tier_pass.sweep.projects_root.projects_root(root) / ".devkit-machine.json"
+    machine.parent.mkdir(parents=True, exist_ok=True)
+    machine.write_text('{"devkit.machineRole": "workstation"}', encoding="utf-8")
     assert tier_pass.held_for_worker("tier-a-1", root).startswith("held for a worker")
-    workspace.write_text('{"settings": {"devkit.machineRole": "worker"}}', encoding="utf-8")
+    machine.write_text('{"devkit.machineRole": "worker"}', encoding="utf-8")
     assert tier_pass.held_for_worker("tier-a-2", root) == ""
     assert asked == [root], "the heartbeats are read off the devkit checkout, by a workstation"
     monkeypatch.setattr(claims, "workers_alive", lambda *_a: None)
-    workspace.write_text('{"settings": {"devkit.machineRole": "workstation"}}', encoding="utf-8")
+    machine.write_text('{"devkit.machineRole": "workstation"}', encoding="utf-8")
     assert tier_pass.held_for_worker("tier-a-3", root) == "", "no worker seen, so it runs here"
 
 
@@ -601,8 +620,10 @@ def test_not_applicable_is_decided_before_memory_so_a_short_pc_can_say_it(tmp_pa
 # --- the pass -----------------------------------------------------------------------------
 
 
-def test_the_registered_projects_are_the_workspace_file_s(tmp_path):
-    assert tier_pass.registered(_workspace(tmp_path, ["a", "b"])) == ["a", "b"]
+def test_the_registered_projects_are_the_registry_s(tmp_path):
+    workspace = _workspace(tmp_path, ["a", "b"])
+    workspace.write_text('{"folders": [{"path": "not-the-registry"}]}', encoding="utf-8")
+    assert tier_pass.registered(workspace) == ["a", "b"], "the workspace file's folders were read"
 
 
 def test_origin_is_fetched_before_its_tip_is_read(monkeypatch):
@@ -916,7 +937,7 @@ def test_a_second_pass_on_this_machine_runs_nothing(tmp_path, capsys):
 def test_an_unregistered_project_is_refused_before_anything_runs(tmp_path, capsys):
     workspace = _workspace(tmp_path, ["a"])
     assert tier_pass.run_pass(workspace, ["typo"], _args(), _seams(tmp_path)) == 2
-    assert "not registered in the workspace: typo" in capsys.readouterr().err
+    assert "not in the project registry: typo" in capsys.readouterr().err
 
 
 def test_status_lists_each_last_result(tmp_path, capsys):
@@ -932,10 +953,12 @@ def test_the_cli_takes_the_pass_s_bounds():
     assert args.pass_minutes == tier_pass.DEFAULT_PASS_MINUTES
 
 
-def test_main_refuses_a_machine_with_no_workspace_file(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(tier_pass.sweep, "default_workspace", lambda _r: tmp_path / "absent")
-    assert tier_pass.main(["status"]) == 2
-    assert "no workspace file" in capsys.readouterr().err
+def test_main_runs_on_a_machine_with_no_workspace_file(tmp_path, monkeypatch, capsys):
+    REGISTERED[:] = []
+    absent = tmp_path / "absent" / "w.code-workspace"
+    monkeypatch.setattr(tier_pass.sweep, "default_workspace", lambda _r: absent)
+    assert tier_pass.main(["status"]) == 0
+    assert "no workspace file" not in capsys.readouterr().err
 
 
 def test_main_dispatches_each_verb(tmp_path, monkeypatch):
@@ -990,10 +1013,8 @@ def test_a_real_run_at_origin_s_tip_leaves_the_static_checkout_as_it_was(tmp_pat
     suite = 'import sys\nprint("FAILED tests/test_a.py::test_x - no")\nsys.exit(1)\n'
     checkout, tip = _project(tmp_path, "carameli", suite)
     workspace = tmp_path / "w.code-workspace"
-    workspace.write_text(
-        '{"folders": [{"path": "carameli"}], "settings": {"devkit.fixPass": "dispatch"}}',
-        encoding="utf-8",
-    )
+    _switch(tmp_path, "dispatch")
+    REGISTERED[:] = ["carameli"]
     head_before = _git(checkout, "rev-parse", "HEAD")
     seams = tier_pass.Seams(
         root=tmp_path / "devkit",

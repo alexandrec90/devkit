@@ -57,9 +57,10 @@ checkout holds is not something a 15-minute timer should do. Without it a fix me
 the project never reached the container its health check runs in, so ibkr_trader's
 collector finding came back after every merged fix (51cca249) -- the image was a day old.
 
-`tray_rows` is the tray's half: one live `docker ps` per poll, plus the last verdict of
-each project's own `health` command, which the pass records because running it takes a
-process inside the container and the tray polls every two minutes.
+`status_rows` is the status half, which devkit's dashboard (`devkit_dashboard.py`) and the
+fix pass read: one live `docker ps` per read, plus the last verdict of each project's own
+`health` command, which the pass records because running it takes a process inside the
+container and the dashboard reads every minute it is open.
 """
 
 from __future__ import annotations
@@ -88,6 +89,7 @@ import collector_tasks
 import collectors_config as config
 import docker_memory
 import machine_clock
+import project_registry
 import sweep
 import worktree_env
 
@@ -157,7 +159,7 @@ PS_FORMAT = (
 
 # Seconds. `up` is long because the first one on a machine builds the image.
 PS_TIMEOUT = 30
-TRAY_PS_TIMEOUT = 15
+STATUS_PS_TIMEOUT = 15
 UP_TIMEOUT = 1800
 STOP_TIMEOUT = 120
 HEALTH_TIMEOUT = 120
@@ -209,7 +211,7 @@ SCHEDULED_MOVE_BOUND = (
 # it (`follow_handoffs`): two of its passes, 15 minutes apart, and the restore.
 HANDOFF_GRACE = 2 * 15 * 60 + PICKUP_BOUND
 # What `move` writes into `PASS_LOCK` beside `{started_at, until}`: who holds it and for
-# which collectors, so the tray keeps those rows green for the hour a move stops them
+# which collectors, so the status rows stay green for the hour a move stops them
 # (`move_holding`), and a scheduled collector's fire runs nothing meanwhile (`fire`). A
 # pass writes neither; `IN_PASS` speaks for it.
 HOLDER, PROJECTS = "holder", "projects"
@@ -267,10 +269,8 @@ WSL_STUCK = ("STOP_PENDING", "START_PENDING")
 # Its step is marked `PERSON_STEP`, so its ledger group awaits the person rather than a
 # fixer, whose unelevated session cannot restart a service (aa6a9022).
 WSL_PROBE_TIMEOUT = 60
-# `harness_triage.PERSON_STEP`, which a test holds this to. Taken from `collector_tasks`
-# rather than imported from `harness_triage`: the resident tray imports this module, and
-# `install-tray.TRAY_MODULES` would have to watch `harness_triage` and everything it
-# imports for edits.
+# `harness_triage.PERSON_STEP`, which a test holds this to. Taken from `collector_tasks`,
+# which spells it for its own reason, rather than imported from `harness_triage`.
 PERSON_STEP = collector_tasks.PERSON_STEP
 WSL_HUNG = (
     f"docker is not answering: WSL itself does not answer (`wsl --list` ran past "
@@ -312,8 +312,8 @@ HOLD_SINCE = "hold_since"
 # passes every 15 left no pass that found nothing in flight (0c428d0e).
 BUSY_HOLD = 10 * 60
 
-# The tray's three levels, spelled as `tray_state` spells them. Not imported from there:
-# `tray_state` imports this module, and `test_collectors.py` pins the two to each other.
+# A status row's three levels, spelled as `devkit_dashboard` spells them. Not imported
+# from there: it imports this module, and `test_devkit_dashboard.py` pins the two together.
 OK, WARN, FAIL = "ok", "warn", "fail"
 ROW_PREFIX = "collector: "
 # A row's state when the project's own verdict is the failing part.
@@ -492,7 +492,7 @@ class WslProbes:
 class Docker(WslProbes):
     """Everything that touches the engine: one captured, window-less spawn per call.
     `restarts` is where `revive_engine` records a restart of Docker Desktop; None, as
-    for the tray, makes none. `holds` names the runs a restart would cut short now
+    for a status read, makes none. `holds` names the runs a restart would cut short now
     (`scheduled_in_flight`); None holds it for nothing."""
 
     def __init__(
@@ -791,7 +791,7 @@ def check_health(
     clock: float | None = None,
 ) -> dict:
     """Run the project's own health command; the verdict is theirs, so it is not a failure
-    of this job -- the tray shows it amber rather than turning the job red. A failing one
+    of this job -- its status row is amber rather than turning the job red. A failing one
     that says a name could not be looked up carries `UNRESOLVED_SINCE`, from `last` (the
     project's previous record) while it went on saying so, else `clock`."""
     code, out = docker.health(box, target.collector.health)
@@ -977,7 +977,7 @@ def keep_running(
     code = redeploy(target, box, docker, git or Git(), report, last)
     if code.pop("deployed", False):
         # As on a start: the container is seconds old and its verdict would be noise. The
-        # record holds no `ok`, so the tray shows the row green until it has settled.
+        # record holds no `ok`, so the status row is green until it has settled.
         return {**code, STARTED_AT: clock}
     if not target.collector.health:
         return code or None
@@ -1514,7 +1514,7 @@ def take_lock(path: Path, until: float, clock: float, extra: dict | None = None)
 
 def move_holding(path: Path, clock: float) -> dict[str, str]:
     """`{project: holder}` for each collector a live `move` holds `PASS_LOCK` for; {}
-    while a pass holds it, or nothing does. The tray's reason to keep a collector `move`
+    while a pass holds it, or nothing does. The status rows' reason to keep a collector `move`
     stopped for its export green (`holding`)."""
     if lock_holder(path, clock) is None:
         return {}
@@ -1570,7 +1570,7 @@ def status(
     """Read-only: what is declared, what this machine was told (`chosen`, the targets
     `targets` drew from the assignment), and what is running."""
     if not collectors:
-        report.say(f"no collectors declared -- add `{config.SETTING}` to the workspace file")
+        report.say(f"no collectors declared -- add `{config.SETTING}` to devkit's projects.toml")
     in_containers = any(not t.collector.scheduled for t in chosen)
     containers: list[Container] | None = docker.ps() if in_containers else []
     python = collector_tasks.interpreter() if any(t.collector.scheduled for t in chosen) else ""
@@ -1708,7 +1708,7 @@ def move_one(collector: config.Collector, dest: str, here: Here) -> None:
     `PASS_LOCK` is held throughout, waited for as a verb waits for it: a scheduled pass
     meanwhile stands down rather than restarting the service or re-registering the task
     under the dump. The lock names this move and the collector (`move_holding`), so the
-    tray keeps its row green and a scheduled collector's fire runs nothing (`fire`)."""
+    status row stays green and a scheduled collector's fire runs nothing (`fire`)."""
     name = collector.project
     checkout = here.checkout(collector)
     holder = {HOLDER: f"`collectors.py move` to {dest}", PROJECTS: [name]}
@@ -1987,7 +1987,7 @@ def handoff_status(
                 )
 
 
-# --- the tray's half --------------------------------------------------------------
+# --- the status half ------------------------------------------------------------
 
 
 def row(
@@ -2035,7 +2035,7 @@ def down_row(box: Container | None, busy: bool, held: str = "") -> tuple[str, st
 def holding(target: Target, moving: dict[str, str], sent: dict[str, dict]) -> str:
     """`row`'s `held` for `target`: for a `run` one, the `move` exporting it (`moving`,
     `move_holding`); for a `stop` one, the machine this one handed it to (`sent`,
-    `handoff.OUTGOING`). Local files only -- the tray asks the store nothing."""
+    `handoff.OUTGOING`). Local files only -- a status read asks the store nothing."""
     if target.mode == config.RUN:
         return moving.get(target.collector.project, "")
     record = sent.get(target.collector.project)
@@ -2052,18 +2052,18 @@ def assigned(root: Path = REPO_ROOT) -> tuple[list[config.Collector], list[Targe
         return [], []
     collectors, _notes = config.declared(base)
     acted = lease.effective(collectors, assignment, lease.load(base / lease.RECORD))
-    return collectors, targets(collectors, acted, sweep.default_workspace(base).parent)
+    return collectors, targets(collectors, acted, project_registry.projects_root(base))
 
 
 def scheduled_tasks(root: Path = REPO_ROOT) -> dict[str, str]:
     """`{task name: its log}` for each scheduled collector this machine runs.
 
-    The tray asks the scheduler about these beside devkit's own jobs, in the same query,
+    devkit's dashboard asks the scheduler about these beside devkit's own jobs, in one query,
     and judges them the same way (`schedule_health.problems`). A `stop` one is not here:
-    its task is deleted, and `tray_rows` reports it. Nor is one a live `move` holds
+    its task is deleted, and `status_rows` reports it. Nor is one a live `move` holds
     (`move_holding`): its task is deleted for the export while the assignment is still
-    `run`, and a task missing then is the move at work, not a defect for the tray to show
-    red or the fix pass to file (`fix_loop.unscheduled`). `tray_rows` reports that too.
+    `run`, and a task missing then is the move at work, not a defect for the dashboard to show
+    red or the fix pass to file (`fix_loop.unscheduled`). `status_rows` reports that too.
     """
     _collectors, chosen = assigned(root)
     if not any(t.collector.scheduled and t.mode == config.RUN for t in chosen):
@@ -2078,7 +2078,7 @@ def scheduled_tasks(root: Path = REPO_ROOT) -> dict[str, str]:
     }
 
 
-def tray_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tuple[str, str, str]]:
+def status_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tuple[str, str, str]]:
     """`(row name, level, detail)` per collector assigned to this machine, except the
     scheduled ones it runs, which are scheduler rows (`scheduled_tasks`) unless a `move`
     holds one (`scheduled_row`). Never raises.
@@ -2106,7 +2106,7 @@ def tray_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tupl
     sent = handoff.load_outgoing(base / handoff.OUTGOING)
     moving = move_holding(base / PASS_LOCK, clock)
     if chosen:
-        containers = (docker or Docker(TRAY_PS_TIMEOUT)).ps()
+        containers = (docker or Docker(STATUS_PS_TIMEOUT)).ps()
         health = load_health(base / HEALTH)
         busy = in_pass(base / IN_PASS, clock)
         rows += [
@@ -2124,7 +2124,7 @@ def tray_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tupl
 
 
 def scheduled_row(target: Target, held: str) -> tuple[str, str, str]:
-    """`tray_rows`' row for a scheduled collector that is no scheduler row: a `stop` one,
+    """`status_rows`' row for a scheduled collector that is no scheduler row: a `stop` one,
     green, saying where it was handed off to if it was; and a `run` one a `move` holds,
     whose task that move removed for the export (`scheduled_tasks`) -- green, as `row`
     keeps a container a move stopped."""
@@ -2138,12 +2138,8 @@ def scheduled_row(target: Target, held: str) -> tuple[str, str, str]:
 
 VERBS = {"run-here": config.RUN, "stop-here": config.STOP, "release": None}
 
-# The value of the picker row that runs nothing (`picker_rows.NOTHING`): drawn when no
-# collector is declared, so a click on it has to be a quiet no-op, not a usage error.
-NOTHING = "none"
-
 # One scheduled collector, run by hand in this terminal. Not one of `VERBS`: it assigns
-# nothing, so the picker offers it per collector and never for "all".
+# nothing, so it takes one collector by name and never "all".
 ONCE = "run-once"
 
 # The verbs that act on exactly one collector, named.
@@ -2154,34 +2150,20 @@ SINGLE = ("fire", ONCE)
 MOVE = "move"
 
 
-def split_pick(argv: Sequence[str]) -> list[str]:
-    """`run-here:ibkr_trader` -> `run-here ibkr_trader`.
-
-    The VS Code task's picker hands its pick over as one argument, and one argument is
-    all the dispatcher can pass through; typed at a terminal the two words arrive apart
-    and nothing changes.
-    """
-    if not argv or ":" not in argv[0]:
-        return list(argv)
-    verb, _, project = argv[0].partition(":")
-    return [verb, *([project] if project else []), *argv[1:]]
-
-
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "mode",
         nargs="?",
         default="status",
-        choices=("status", "maintain", MOVE, *SINGLE, *VERBS, NOTHING),
+        choices=("status", "maintain", MOVE, *SINGLE, *VERBS),
         help=(
             "status: report only (default). maintain: what the scheduler runs. run-here / "
             "stop-here: assign this machine, then act on it now. release: forget. "
             "move NAME.. --to HOST: hand them, data and all, to HOST, which takes them over "
             "on its next pass. "
             "fire NAME: run one scheduled collector once (what its own task runs). "
-            "run-once NAME: the same, by hand, its output in this terminal. "
-            "Also takes `<mode>:<project>`, the VS Code picker's spelling."
+            "run-once NAME: the same, by hand, its output in this terminal."
         ),
     )
     parser.add_argument("projects", nargs="*", help="collectors to assign (default: all)")
@@ -2189,7 +2171,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--to", help="move: the machine to hand them to, by its hostname (any case)"
     )
     parser.add_argument("--devkit", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
-    args = parser.parse_args(split_pick(sys.argv[1:] if argv is None else argv))
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.to is not None and args.mode != MOVE:
         parser.error("--to is for `move` only")
     return args
@@ -2249,7 +2231,7 @@ def fire(
     elif moving:
         code, lines = 0, [f"{moving} is handing it to another machine -- nothing run"]
     else:
-        checkout = sweep.default_workspace(base).parent / collector.project
+        checkout = project_registry.projects_root(base) / collector.project
         start = now.astimezone().isoformat(timespec="seconds")
         write_file(base / collector_tasks.start_path(name), start + "\n")
         code, lines = collector_tasks.fire(
@@ -2272,7 +2254,7 @@ def run_once(
     run: collector_tasks.Runner,
     streamer: collector_tasks.Streamer | None = None,
 ) -> int:
-    """`run-once <name>`: the VS Code task's "run it now", whatever this machine's
+    """`run-once <name>`: "run it now", by hand, whatever this machine's
     assignment -- a first run before `run-here` is the case it exists for.
 
     Refused while the scheduled task is running, for the reason `collector_tasks.running`
@@ -2294,7 +2276,7 @@ def run_once(
             f"share its browser profile. Wait for it, or end it with `schtasks /End /TN {task}`."
         )
         return 2
-    checkout = sweep.default_workspace(base).parent / collector.project
+    checkout = project_registry.projects_root(base) / collector.project
     code = collector_tasks.run_once(collector, checkout, streamer or collector_tasks.stream)
     print(f"collectors: {name} exited {code}")
     return code
@@ -2352,9 +2334,6 @@ def main(
     handoffs: handoff.Handoff | None = None,
 ) -> int:
     args = parse_args(argv)
-    if args.mode == NOTHING:
-        print("collectors: nothing picked -- no collector is declared, so nothing was done")
-        return 0
     base = config.home(args.devkit.expanduser().resolve())
     now = _dt.datetime.now()
     collector_tasks.keep_docker_on_path()
@@ -2373,7 +2352,7 @@ def main(
     for note in notes:
         report.fail(note)
     assignment = config.load_assignment(base / config.ASSIGNMENT)
-    workspace = sweep.default_workspace(base).parent
+    workspace = project_registry.projects_root(base)
 
     def in_flight() -> list[str]:
         """The scheduled runs a restart would cut short, by the assignment as it stands."""

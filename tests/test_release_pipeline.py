@@ -515,6 +515,43 @@ def test_a_tag_run_that_lost_to_another_pushing_the_same_tag_is_no_failure(monke
     assert "another run pushed v1.0.0" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("root", [None, Path("projects")], ids=["unnamed", "named"])
+def test_the_adoption_pass_is_handed_the_root_never_a_workspace_file(monkeypatch, tmp_path, root):
+    calls = []
+
+    class Upgrade:
+        REPO_ROOT = tmp_path
+        ARTIFACT = Path("upgrade.log")
+
+        @staticmethod
+        def write_artifact(_root, _text):
+            return None
+
+    monkeypatch.setattr(rp, "main_fallback", lambda _devkit: "v1.0.0")
+    monkeypatch.setattr(rp, "tag_run_in_flight", lambda _devkit: None)
+    monkeypatch.setattr(rp, "push_tag", lambda *_args: None)
+    monkeypatch.setattr(rp, "upgrade_module", lambda: Upgrade)
+    monkeypatch.setattr(rp, "read_text", lambda _path: "")
+    monkeypatch.setattr(rp, "adoption_outcome", lambda *_args: 0)
+    monkeypatch.setattr(
+        rp,
+        "_run",
+        lambda cmd, *_a, **_k: calls.append(list(cmd)) or subprocess.CompletedProcess(cmd, 0),
+    )
+    assert rp.run_pipeline(Path("devkit"), "v1.0.0", True, root) == 0
+    [command] = calls
+    assert "--workspace" not in command
+    assert (command[-2:] == ["--root", str(root)]) if root else "--root" not in command
+
+
+def test_the_adoption_root_is_root_else_a_deprecated_workspace_s_directory(tmp_path):
+    parse = rp.build_parser().parse_args
+    assert rp.adoption_root(parse(["--root", str(tmp_path)])) == tmp_path
+    workspace = tmp_path / "w.code-workspace"
+    assert rp.adoption_root(parse(["--workspace", str(workspace)])) == tmp_path
+    assert rp.adoption_root(parse([])) is None
+
+
 def test_push_tag_goes_on_only_once_the_tag_landed(monkeypatch):
     _tag_step(monkeypatch, tagged=True)
     assert rp.push_tag(Path("devkit"), "v1.0.0") is None
@@ -577,22 +614,9 @@ def test_the_release_regates_right_after_confirming_the_tag():
     )
 
 
-def test_backing_out_of_the_consumer_checklist_cuts_no_release(capsys):
-    """The other half of the pair in `upgrade-project`: there an escaped picker is a
-    graceful no-op, because the picker IS the subject. Here the click is the whole
-    release, so escaping refuses before anything is tagged -- and it must refuse before
-    `gh` is even probed, or a machine without it would report the wrong reason."""
-    assert rp.main(["--projects=${input:adoptProjects}"]) == 1
-    err = capsys.readouterr().err
-    assert "nothing was picked" in err
-    # `--no-adopt` is the spelling for "release, but adopt nowhere"; the refusal has to
-    # name it, or the reader's only way out of the loop is to tick a box they don't want.
-    assert "--no-adopt" in err
-
-
-def test_the_projects_flag_is_the_checklists_own_spelling():
-    """The task passes `--projects=${input:adoptProjects}`, so the flag has to exist,
-    default to every consumer, and read through the same splitter the positional does."""
+def test_the_projects_flag_reads_through_upgrade_projects_splitter():
+    """`--projects` defaults to every consumer and reads through the same splitter
+    `upgrade-project.py`'s positional does, so the two cannot disagree on a list."""
     assert rp.build_parser().parse_args([]).projects == ""
     parsed = rp.build_parser().parse_args(["--projects=carameli,data-lake"])
     assert rp.upgrade_module().project_selection(parsed.projects) == ["carameli", "data-lake"]
@@ -811,6 +835,32 @@ def test_a_tag_the_checkout_does_not_have_answers_nothing_rather_than_raising(tm
 
 def test_a_directory_that_is_not_a_checkout_answers_nothing(tmp_path):
     assert rp.changed_since_tag(tmp_path, "v0.0.1") == []
+
+
+def test_what_is_owed_is_what_green_carries_and_never_what_main_alone_does(tmp_path):
+    """Main's tip may be red; a release is cut from `green`, so that is what it owes."""
+    run = _a_repo(tmp_path)
+    run("commit", "--allow-empty", "-m", "first")
+    (tmp_path / "released.py").write_text("", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-m", "base")
+    run("commit", "--allow-empty", "-m", "Release v0.0.1")
+    run("tag", "v0.0.1")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "sync-devkit.py").write_text("", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-m", "judged green")
+    run("update-ref", "refs/remotes/origin/green", "HEAD")
+    (tmp_path / ".pre-commit-hooks.yaml").write_text("", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-m", "red on main")
+    run("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    assert rp.release_base(tmp_path) == rp.release.GREEN
+    assert rp.changed_since_tag(tmp_path, "v0.0.1", rp.release.GREEN) == ["scripts/sync-devkit.py"]
+    assert rp.release_needed(tmp_path, "v0.0.1") == ["scripts/sync-devkit.py"]
+    run("update-ref", "refs/remotes/origin/green", "v0.0.1~2")
+    assert rp.release_needed(tmp_path, "v0.0.1") == [], "a green behind the release owes nothing"
 
 
 # --- what a failed prepare leaves behind --------------------------------------
@@ -1092,8 +1142,11 @@ def test_the_clear_out_happens_before_the_worktree_is_cut(tmp_path):
     assert source.index("discard_stale_branch(devkit, branch, run)") < source.index(
         '"worktree", "add"'
     ), "the worktree is cut before the ref is cleared"
-    assert "release.prepare(devkit, version, _run, _say)" in inspect.getsource(rp.prepare_pr)
-    assert "prepare_pr(devkit, version)" in inspect.getsource(rp.run_pipeline)
+    assert "release.prepare(devkit, version, _run, _say, base)" in inspect.getsource(rp.prepare_pr)
+    assert "prepare_pr(devkit, version, base)" in inspect.getsource(rp.prepare_and_merge)
+    assert "prepare_and_merge(devkit, version, release_base(devkit))" in inspect.getsource(
+        rp.run_pipeline
+    )
 
 
 # --- a push that never got its PR ---------------------------------------------
@@ -1326,6 +1379,93 @@ def test_a_reused_pr_that_cannot_take_main_stops_the_release(monkeypatch):
     assert steps == ["gh pr update-branch"]
 
 
+def test_an_open_pr_cut_from_green_is_reused_without_taking_main_in(monkeypatch):
+    """Its tree is a commit whose gate passed plus the bump; main's tip may be red, and
+    bringing it in is what would hand the release that red."""
+    steps = _pr_stage(monkeypatch, "OPEN", "")
+    monkeypatch.setattr(
+        rp.release, "bring_up_to", lambda *a: steps.append(f"up to {a[2]}") or (True, "")
+    )
+
+    assert rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN) == (7, "")
+    assert steps == [f"up to {rp.release.GREEN}"], "green, never main's update-branch"
+
+
+def test_an_open_pr_cut_from_an_older_green_is_brought_up_to_today_s(monkeypatch):
+    """#857, 2026-11-26..29: cut from a green whose pre-commit gate was red. The fix
+    merged and green moved on, but every run reused #857 as it was, re-read its old red
+    and stopped -- so no release carried `[delivery] e2e` and every consumer that set it
+    failed `test_manifest_has_no_unknown_keys`."""
+    asked: list[tuple] = []
+    _pr_stage(monkeypatch, "OPEN", "")
+    monkeypatch.setattr(
+        rp.release,
+        "bring_up_to",
+        lambda *a: asked.append(a[1:3]) or (True, f"brought {a[1]} up to {a[2]}"),
+    )
+
+    assert rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN) == (7, "")
+    assert asked == [("release/v0.0.2", rp.release.GREEN)]
+
+
+def test_a_reused_green_pr_that_cannot_take_green_stops_the_release(monkeypatch):
+    _pr_stage(monkeypatch, "OPEN", "")
+    monkeypatch.setattr(rp.release, "bring_up_to", lambda *_a: (False, "merge conflict"))
+
+    number, why = rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN)
+    assert number == 0
+    assert "#7" in why and "merge conflict" in why
+    assert rp.reuse_green_pr(Path("devkit"), 7, "release/v0.0.2", rp.release.GREEN) == (
+        0,
+        f"could not bring #7 up to {rp.release.GREEN}: merge conflict",
+    )
+
+
+def test_a_new_release_branch_is_cut_from_the_base_it_is_given(monkeypatch):
+    bases: list[str] = []
+    _pr_stage(monkeypatch, "", "not on origin")
+    monkeypatch.setattr(
+        rp.release, "prepare", lambda *a: bases.append(a[-1]) or (True, "release/v0.0.2")
+    )
+    assert rp.prepare_pr(Path("devkit"), "v0.0.2", rp.release.GREEN) == (42, "")
+    assert bases == [rp.release.GREEN]
+
+
+def test_the_release_pr_merges_as_a_merge_commit_under_the_release_subject():
+    """A squash would leave the tagged bump out of main's history, where the newest-tag
+    test looks for it; the subject is what every reader of a release commit matches."""
+    argv = rp.merge_argv(42, "v0.0.2")
+    assert "--merge" in argv and "--squash" not in argv
+    assert argv[argv.index("--subject") + 1] == "Release v0.0.2 (#42)"
+    assert rp.release.release_commit("m\x1fa b\x1fRelease v0.0.2 (#42)\n", "v0.0.2") == "b"
+
+
+def test_the_tag_dispatch_names_the_commit_only_when_there_is_one():
+    assert rp.tag_inputs("v0.0.2", "abc") == [
+        "-f",
+        "version=v0.0.2",
+        "-f",
+        "phase=tag",
+        "-f",
+        "commit=abc",
+    ]
+    assert rp.tag_inputs("v0.0.2", "") == ["-f", "version=v0.0.2", "-f", "phase=tag"]
+
+
+def test_the_tag_commit_is_read_off_main_after_a_fetch(monkeypatch):
+    calls: list[list[str]] = []
+
+    def run(cmd, *_a, **_kw):
+        calls.append(list(cmd))
+        out = "m\x1fmain1 bump1\x1fRelease v1.0.0 (#5)\n" if "log" in cmd else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(rp, "_run", run)
+    assert rp.release_tag_commit(Path("devkit"), "v1.0.0") == "bump1"
+    assert "fetch" in calls[0] and rp.release.MAIN in calls[1]
+    assert rp.release_tag_commit(Path("devkit"), "v9.9.9") == "", "main's tip, as before"
+
+
 REJECTED = "`git push -u origin release/v0.0.2`: ! [remote rejected] (reference already exists)"
 
 
@@ -1409,8 +1549,10 @@ def test_a_yielded_release_exits_clean_and_a_failed_one_does_not(capsys):
 
 def test_the_pipeline_exits_through_prepare_outcome():
     """`run_pipeline` reads no PR to drive -- a failure or a yield -- through
-    `prepare_outcome`, so a yield is never mistaken for PR number -1."""
-    assert "return prepare_outcome(number, failure)" in inspect.getsource(rp.run_pipeline)
+    `prepare_outcome`, so a yield is never mistaken for PR number -1. The read moved into
+    `prepare_and_merge` (#869), whose ending `run_pipeline` returns unchanged."""
+    assert "return prepare_outcome(number, failure)" in inspect.getsource(rp.prepare_and_merge)
+    assert "(ended := prepare_and_merge(" in inspect.getsource(rp.run_pipeline)
 
 
 def _git_run(cmd, env=None):

@@ -51,7 +51,6 @@ exception is **coding-agent hooks**: none is wired, here or in any generated pro
 | Shape must not degrade | `scripts/hooks/structure_check.py` (size, complexity, fan-out, cycles, orphans, suppressions, dependencies and declared boundaries, ratcheted against `.devkit-structure.txt`; `--tighten` after a fix, `[structure]` in `.devkit.toml` to tune) |
 | Failure artifacts | `logs/lint-errors.log`, `logs/test-failures.log` |
 | Scheduled-failure reporting | `.github/workflows/scheduled-failure-issue.yml` → `scripts/report-workflow-failure.py` opens one assigned issue when `Nightly` fails, and closes it when it passes |
-| VS Code tasks | the multi-root workspace file — devkit owns no `.vscode/tasks.json`, which is the rule it prescribes |
 
 Not decoration — a utility that only runs downstream is a utility nobody tests. When
 the agent hooks were still wired, running them here surfaced four bugs that had shipped
@@ -65,9 +64,9 @@ utility it does not use.
 
 ## New workstation
 
-One line, once, per machine. There is no way to make it zero — every VS Code task in this
-workspace lives in the workspace file, which arrives with the clone this makes — but it is
-the only command a machine ever needs typed at it.
+One line, once, per machine. There is no way to make it zero — every devkit script
+arrives with the clone this makes — but it is the only command a machine ever needs typed
+at it.
 
 ```powershell
 # Dry run is the DEFAULT: prints every step, changes nothing.
@@ -77,17 +76,16 @@ the only command a machine ever needs typed at it.
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/alexandrec90/devkit/main/scripts/bootstrap-machine.ps1))) -Yes
 ```
 
-It wingets git, uv, the GitHub CLI and VS Code; installs Python with
+It wingets git, uv and the GitHub CLI; installs Python with
 `uv python install --default` rather than from python.org, whose installer ships no
 `python3.exe` and so leaves every devkit hook on the Microsoft Store alias (uv's bin
 directory goes ahead of `WindowsApps` on the user PATH); clones devkit; persists `DEVKIT_DIR`; runs
 `install-installers-schedule.py --yes` and then `installers.py maintain`, which is the
-step that actually puts every job on the machine rather than waiting for the first logon;
-renders the live workspace file with `devkit_project.py --render-workspace`, since nothing
-else writes it before `devkit-workspace-status`'s first daily pass; installs the two VS Code extensions the workspace tasks resolve their inputs through; and
-names anything left that only you can answer, such as an unset git identity, a `gh` that
-is not logged in, or a VS Code that was open during the installs and must be fully
-restarted — its tasks keep the PATH it launched with. Every step
+step that actually puts every job on the machine rather than waiting for the first logon
+(the project registry is `projects.toml`, committed in the clone, so there is nothing
+to render); and names anything left that only you can answer, such as an unset git
+identity, a `gh` that is not logged in, or a terminal opened before the installs, which
+keeps the PATH it started with. Every step
 checks before it acts, so re-running it repairs a machine rather than doubling anything
 up. `-Path` chooses where to clone, `-SkipPrerequisites` leaves the software to whatever
 else manages it.
@@ -96,15 +94,12 @@ else manages it.
 one installer anybody runs by hand, because it registers `devkit-installers` — which
 discovers every other `scripts/install-*.py` by glob and runs its `--check`, and its
 `--yes` where that says to, daily and at every logon. An installer added next month is
-picked up with no registration step. The tray icon reports what the scheduler is doing,
-and the *Machine: Scheduled Jobs* workspace task manages the set by hand when you want to
-— tick the jobs, then **check only** (`status`), **install or repair** (`maintain`, the
-same pass the schedule runs, and what repairs a machine that has drifted) or **remove**
-(`uninstall`, which asks once more before it does anything).
-
-The tray has no *Exit*: closing it removed the icon and left every job running, which is
-indistinguishable from a machine with nothing to report. `schtasks /End /TN devkit-tray`
-stops it and `python scripts/install-tray.py --restart` brings it back.
+picked up with no registration step. devkit's dashboard, <http://127.0.0.1:8790/>, reports
+what the scheduler and the fix pass are doing, and `scripts/installers.py` manages the
+set by hand when you want to: **check only** (`status`), **install or repair**
+(`maintain`, the same pass the schedule runs, and what repairs a machine that has
+drifted, deleting any job devkit retired) or **remove** (`uninstall`, dry unless
+`--yes`).
 
 To take it all off again:
 
@@ -455,7 +450,7 @@ python scripts/harness-switch.py                       # what is off right now
 python scripts/harness-switch.py --off                 # hooks, instructions and jobs
 python scripts/harness-switch.py --off --group hooks   # one group at a time
 python scripts/harness-switch.py --on --group instructions
-python scripts/harness-switch.py --off --job devkit-tray  # one scheduled job, from any group
+python scripts/harness-switch.py --off --job devkit-dashboards  # one job, from any group
 ```
 
 | Group | What it stands down | How |
@@ -484,7 +479,7 @@ python scripts/ledger-pool.py --unset                   # back to the checkout's
 ```
 
 With no branch tier wired, `scripts/agent-box.py` is what cuts, runs, ships and destroys a
-box on purpose. It is one verb per workspace task, and the tasks are the intended way in:
+box on purpose, one verb at a time:
 
 ```bash
 python scripts/agent-box.py spawn --project carameli --slug voicemail --agent claude
@@ -515,15 +510,9 @@ Haiku offers none (it takes no `--effort` at all) and Codex's `ultra` is offered
 Codex is the only CLI in play.
 
 ```bash
-python scripts/agent-options.py models --agent=claude   # the dropdown, as it will draw
-python scripts/agent-options.py efforts --agent=claude --model=claude:claude-opus-5
 python scripts/agent-worktree.py new --pick devkit:main --model=claude:claude-opus-5 \
     --effort=max
 ```
-
-The three workspace tasks that spend a session ask for all of this as a chain — which
-agent, then which of that CLI's models, then which of that model's levels — and a stage
-with one possible answer is never drawn. `.claude/rules/vscode-tasks.md` owns the wiring.
 
 ### A plain worktree, in the directories the agent CLIs use
 
@@ -549,8 +538,6 @@ python scripts/agent-worktree.py new --pick devkit:main --slug voicemail --agent
 python scripts/agent-worktree.py list                          # every checkout's worktrees
 python scripts/agent-worktree.py remove --picks "devkit:voicemail-0905"
 python scripts/agent-worktree.py remove --picks "devkit:spike-0905" --force keep
-python scripts/agent-worktree.py rows                          # the delete dropdown's rows, live
-python scripts/agent-worktree.py bases                         # the base-branch dropdown's rows
 ```
 
 **Not the box tier.** No port lease, no reaper, and no provisioner of its own — what a
@@ -563,12 +550,9 @@ so `/ship` and the branch policy read it exactly as they read a box's.
 `remove` refuses anything holding uncommitted paths or unpushed commits and names it;
 `--force force` discards. The local branch is deleted only with `git branch -d`, so a
 branch whose commits exist nowhere else is kept and said so, and origin's copy is never
-touched. *Agent: New Worktree* and *Agent: Delete Worktrees* are the same two verbs with
-dropdowns, and each runs its own scan when it opens — `agent-worktree.py bases` for what a
-branch can be cut from, `rows` for what can be destroyed. That matters most for the delete
-list, whose rows carry what each worktree holds (`clean and pushed`, `2 uncommitted
-path(s)`): read from a cache, that warning would be as old as the last scheduled pass, and
-it describes what the click is about to destroy.
+touched. `list` scans when it runs and says what each worktree holds (`clean and pushed`,
+`2 uncommitted path(s)`): read from a cache, that warning would be as old as the last
+scheduled pass, and it describes what `remove` is about to destroy.
 
 ### Shipping: `/land`, or an intent file
 
@@ -590,10 +574,10 @@ and the body after a blank one, and stops (`.claude/ship-intent.md`). It may com
 push itself too; the intent is what tells the pass it is done, and the only thing it
 knows that nothing else can recover is *why* the change was made.
 
-`scripts/fix-pass.py` is what does the rest, every half hour and whenever `scripts/fix_trigger.py` sees something newly red (asked every two minutes), once `devkit.fixPass` in the
-workspace file is switched on (`scripts/install-fix-pass-task.py` registers it, wired and
-off, and `off` means this PC sends no fixers: the ship task below still ships), or by hand through the *Agent: Fix What Is Red* task, which passes `dispatch`
-explicitly and asks only which agent. One pass, in order:
+`scripts/fix-pass.py` is what does the rest, every half hour and whenever `scripts/fix_trigger.py` sees something newly red (asked every two minutes), once `devkit.fixPass` in this
+PC's `<projects-root>/.devkit-machine.json` is switched on (`scripts/install-fix-pass-task.py` registers it, wired and
+off, and `off` means this PC sends no fixers: the ship task below still ships), or by hand
+as `python scripts/fix-pass.py --mode dispatch`. One pass, in order:
 
 The rule behind the order: anything a script can do, no session does. A fixer is sent at
 the one part that needs a change to the code, told to fix that and stop, and ends the
@@ -663,7 +647,7 @@ what the scheduled job does while the switch says `plan`. What each dispatch loo
 - **A red PR** gets a worktree on its own head branch with the gate's logs under
   `logs/gate/` and a prompt naming the failing tests; the fixer fixes, writes its
   intent, and the next pass commits and pushes to the PR. Same tier as the rows above,
-  so *Agent: Delete Worktrees* lists what it left behind; an existing Claude or Codex
+  so `agent-worktree.py list` shows what it left behind; an existing Claude or Codex
   worktree, or a live devkit box on the PR branch, is reused. The pass stamps the
   worktree with the ledger key (`logs/fix-dispatch.json`), which is how a blocked
   report finds its entry.
@@ -674,7 +658,7 @@ what the scheduled job does while the switch says `plan`. What each dispatch loo
 - **One vendored test failing in two or more consumers** is one devkit defect, and gets
   **one** session in devkit, on a fresh branch, with every consumer's logs beside it and
   the affected PRs named. This is the shape a devkit release fans out into, and the one
-  the old per-PR dropdown cost eight sessions on.
+  the old per-PR menu cost eight sessions on.
 - **A failing scheduled workflow** gets a fresh branch off the default branch in that
   project, the run's logs, and a prompt that ends with the ship intent; its PR carries
   `Closes #N` for the issue it was sent at, and the issue also closes itself when the
@@ -790,12 +774,15 @@ default branch does not hold a conflict's resolver, since nothing waits on it be
 green. One red on nothing but formatting or the Codex mirror sends no fixer for
 `fix_plan.TIDY_GRACE`, since the post-merge tidy rewrites both; past that it is a failure
 like any other, because tidy cannot land everything (`.github/workflows` is restored
-before it stages). And one that stays red for two hours from when a pass first saw it
-(`scripts/red_seen.py`, under `logs/red-seen/`) is reverted (`scripts/fix_revert.py`):
+before it stages). And one that stays red for `red_seen.REVERT_GRACE` from when a pass
+first saw it (`scripts/red_seen.py`, under `logs/red-seen/`), or to
+`red_seen.REVERT_CEILING` while a fixer sent at it may still be working
+(`fix_ledger.fixer_at_branch`), is reverted (`scripts/fix_revert.py`; the fix trigger
+starts a pass at each mark, so neither waits for the half-hourly fire):
 every PR commit after `origin/green` up to the oldest whose failing jobs overlap the
 tip's, newest first, each on `agent/revert-<sha7>` with
 `.devkit-queue/reland-<sha7>.toml` beside it, so the reverted work is queued to land again
-with the failure fixed. Tidy's own commit (its exact subject and author), a release and a
+with the failure fixed: the task names the commit, every failing id and the red run. Tidy's own commit (its exact subject and author), a release and a
 revert are never named; a tidy commit that touched the same files goes in the same revert,
 since it rewrote those lines. One revert per sha, ever, and a re-land (`Reland-of: <sha>`)
 that goes red is reverted without another re-land and filed. A revert that conflicts is
@@ -850,13 +837,12 @@ python scripts/preview-task.py            # menu, then bring the pick up and ope
 python scripts/preview-task.py --list     # print the menu and exit (agents: --json)
 python scripts/preview-task.py --pick 3   # take row 3 without asking
 python scripts/preview-task.py --all      # re-serve every standing preview
-python scripts/preview-task.py --rows     # the dropdown's rows, live
 ```
 
 `--all` is the post-reboot case: Docker stops every container on a restart while the
 boxes, their branches and their port leases all survive, so each preview lands back on
-the port it had before. It is a terminal tool: no VS Code task dispatches it, because a
-click asking "show me this branch" should not cost an image build (see below).
+the port it had before. Asking "show me this branch" should not cost an image build,
+which is what the frontend-only host below is for.
 
 A checkout with no compose stack contributes no rows, which keeps devkit out of a menu it
 would publish nothing for. Neither does a branch, box or PR under `agent/auto/`: that
@@ -866,21 +852,19 @@ agent session changed that I could look at", so a scheduler's work is discovery 
 declines — but a *standing* preview is never filtered out, because somebody asked for
 that one by name.
 
-#### The one-click version serves the frontend and nothing else
+#### The cheap version serves the frontend and nothing else
 
 `scripts/preview-ui-host.py` reads the same menu and answers a pick with `npm run dev`
 on the branch's frontend directory — no box, no image build, no backend — one host port
-per ticked row, each opened once it answers. That is the *Preview: Open a UI Branch*
-task, and it is the only preview task there is.
+per pick, each opened once it answers.
 
 ```bash
 python scripts/preview-ui-host.py --picks="carameli:agent/foo carameli:agent/bar"
-python scripts/preview-ui-host.py --rows      # the dropdown's rows, live
 python scripts/preview-ui-host.py --stop      # stop every host preview server
 ```
 
-The dropdown lists only checkouts declaring `[frontend] dir` in `.devkit.toml`
-(`ui_projects`), since a pick from anywhere else is an option that can only refuse. When
+It serves only checkouts declaring `[frontend] dir` in `.devkit.toml` (`ui_projects`),
+since a pick from anywhere else can only refuse. When
 the *stack* is what you need — an API, a worker, a database — that is the terminal menu
 above, or `worktree.py preview` under it.
 
@@ -980,20 +964,20 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min | `logs/reconcile.log` |
 | `devkit-local-e2e` | `scripts/install-e2e-schedule.py` | every 30 min, what moved, only while the PC is idle | `logs/scheduled-local-e2e.log`, results under `logs/e2e/` |
 | `devkit-medium-tier` | `scripts/install-tier-schedule.py` | every 15 min, whatever the person is doing, behind `devkit.fixPass` being `dispatch` | `logs/scheduled-medium-tier.log`, results under `logs/medium-tier/` |
-| `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release once devkit's gate passes (`scripts/fix_release.py`) | `logs/scheduled-devkit-release.log` |
+| `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release from `green`, the newest commit whose gate passed, whatever main's tip is doing (`scripts/fix_release.py`, `RELEASING.md`) | `logs/scheduled-devkit-release.log` |
 | `devkit-upgrade-projects` | `scripts/install-upgrade-schedule.py` | daily 03:00 | `logs/upgrade.log` |
 | `devkit-docker-stop-idle` | `scripts/install-docker-stop-idle.py` | daily 03:30 | `logs/scheduled-docker-stop-idle.log` |
 | `devkit-docker-prune` | `scripts/install-docker-prune.py` | daily 04:00 | `logs/scheduled-docker-prune.log` |
 | `devkit-global-tools` | `scripts/install-global-tools.py` | daily 04:30 | `logs/global-tools.log` |
 | `devkit-rc-servers` | `scripts/install-rc-schedule.py` | every 15 min | `logs/rc-servers.log` |
 | `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min | `logs/reap-stale.log` |
-| `devkit-tray` | `scripts/install-tray.py` | at logon, resident | `logs/tray.log` |
 | `devkit-installers` | `scripts/install-installers-schedule.py` | daily 08:45, and at logon | `logs/installers.log` |
 | `devkit-workspace-status` | `scripts/install-workspace-status.py` | daily 09:00 | `logs/scheduled-workspace-status.log` |
 | `devkit-fix-pass` | `scripts/install-fix-pass-task.py` | every 30 min, and whenever `devkit-fix-trigger` starts it, behind `devkit.fixPass` | `logs/fix-pass.log` |
 | `devkit-fix-trigger` | `scripts/install-fix-trigger.py` | every 2 min; starts the fix pass when something is newly red or a devkit commit passed, moves `green`, and starts the checkout sync and collectors for what moved (`scripts/fix_trigger.py`) | `logs/scheduled-fix-trigger.log` |
 | `devkit-ship` | `scripts/install-ship-schedule.py` | every 2 min, on every PC; a fire with nothing to ship exits within seconds | `logs/ship-pass.log` |
 | `devkit-collectors` | `scripts/install-collectors.py` | every 15 min, and at logon; acts only where `run-here`/`stop-here` assigned | `logs/collectors.log` |
+| `devkit-dashboards` | `scripts/install-dashboards.py` | at logon, resident; its 15-min repetition restarts a gateway that died | `logs/dashboards.log` |
 | `devkit-elevated` | `scripts/install-elevated-worker.py` | every 5 min, elevated; installed once per PC by an administrator, never by a job | `C:\ProgramData\devkit\elevated\worker.log` |
 | `devkit-after-merge` | `scripts/install-after-merge-schedule.py` | every 5 min, on every PC | `logs/scheduled-after-merge.log`, each task under `logs/after-merge/` |
 
@@ -1009,14 +993,18 @@ The format is `.claude/ship-intent.md`'s last section; the decisions are `script
 
 #### Which PC takes the heavy work: `workstation` or `worker`
 
-With two PCs on the same jobs, each says what it is, in its own live workspace file
-(`devkit.machineRole`, beside `devkit.fixPass`):
+With two PCs on the same jobs, each says what it is, in its own
+`<projects-root>/.devkit-machine.json` (`devkit.machineRole`, beside `devkit.fixPass` and
+`devkit.onHold`), and nowhere else: a key that file does not set is unset. A PC still
+holding them in the retired live workspace file gets them copied out once by the daily
+`devkit-workspace-status` pass, and `--migrate` does the same by hand:
 
 ```bash
 python scripts/machine_role.py                       # this PC's role, and what it means
 python scripts/machine_role.py --set worker          # the PC nobody sits at
 python scripts/machine_role.py --set workstation     # the PC you work at
 python scripts/machine_role.py --set unset           # order by free memory alone, as before
+python scripts/machine_role.py --migrate             # copy this PC's settings out of the workspace file
 ```
 
 A `worker` claims a heavy job the moment it sees one, and its after-merge pass refreshes a
@@ -1080,9 +1068,9 @@ profile in the default directory rather than another tab in that worktree.
 
 What no profile can do is put an **unelevated tab in an elevated window**: `-w` only ever
 sees windows at its own elevation. On a machine whose default profile carries
-`"elevate": true`, every window opened by hand is elevated while VS Code is not, so a tab
-spawned from a task gets a window of its own however `-w 0` is spelled. Run VS Code
-elevated, or drop `"elevate"` from the default profile — the two sides have to match, and
+`"elevate": true`, every window opened by hand is elevated while an unelevated launcher is
+not, so a tab it spawns gets a window of its own however `-w 0` is spelled. Run the
+launcher elevated, or drop `"elevate"` from the default profile — the two sides have to match, and
 the launchers print which way they are mismatched when they can see it coming.
 
 ```bash
@@ -1099,11 +1087,12 @@ decision, not maintenance.
 
 An option an installer should keep — `--merge` on the reconcile pass — is remembered by
 nothing but the registered task, so a re-register from defaults would silently drop it.
-Put it in the workspace file's `settings` as `devkit.installers`, keyed by installer file
+Put it in devkit's `projects.toml` as `devkit.installers`, keyed by installer file
 name; the pass passes it to that installer's `--check` and `--yes` alike:
 
-```jsonc
-"devkit.installers": { "install-reconcile-task.py": ["--merge"] }
+```toml
+[settings."devkit.installers"]
+"install-reconcile-task.py" = ["--merge"]
 ```
 
 `tests/test_installer_contract.py` holds every installer to the contract the pass relies
@@ -1114,9 +1103,8 @@ new installer joins the pass by existing, and one that cannot be driven fails th
 `devkit-workspace-status` is the workspace's own health report, and it is a scheduled job
 for a reason worth knowing before you move it: `workspace-status.py` was written as a
 SessionStart line, every document here called it one, and **nothing ever ran it** — so a
-missing `uv`, an unset git identity, a stranded checkout and an uninstalled picker
-extension were all reported to nobody until the extension surfaced as `command
-'shellCommand.execute' not found` at the moment a task was clicked. It is not an agent
+missing `uv`, an unset git identity and a stranded checkout were all reported to nobody.
+It is not an agent
 hook now either, and deliberately: the pass is nine seconds, which as a per-session tax is
 the kind that gets a check disabled. `--notify` toasts only when there is something to
 report, so a healthy workspace is silent.
@@ -1125,7 +1113,7 @@ The first three are the branch-delivery half, and are the ones
 `scripts/harness-switch.py --off --group jobs` disables: they exist to move agent
 branches along. The rest are machine maintenance and are left running, because stopping
 the vacuum cleaner is not part of stopping cooking. Any one of them can still be stood
-down by name — `--off --job devkit-tray` — and every installer declares which half it is
+down by name — `--off --job devkit-dashboards` — and every installer declares which half it is
 in (`GROUP`), which is what the switch's list is held to.
 
 `scripts/schedule_health.py` answers the question no artifact can — *did it run at all*
@@ -1139,11 +1127,16 @@ Every job above runs unelevated, and one recovery cannot: the DACL on `WSLServic
 an unelevated token neither start nor stop, and a service stuck in `STOP_PENDING` hangs
 every `wsl` call until an administrator ends it. A dispatcher running tasks as admin would
 run merged, unreviewed code as admin, so there is no dispatcher. Each PC gets
-`devkit-elevated`, a worker with one verb that takes no arguments:
+`devkit-elevated`, a worker with two verbs, neither taking arguments:
 
 ```bash
 python scripts/elevated_request.py restart-wsl-service   # from any unelevated process
+python scripts/elevated_request.py fleet-authorize       # peers' SSH keys, see fleet.py
 ```
+
+`fleet-authorize` adds fleet peers' ed25519 keys to sshd's administrators file. It
+appends and never removes, and it trusts only what it fetches from devkit's origin and
+what Tailscale says; `elevated_worker.py`'s docstring has the trade-off.
 
 Or `elevated_request.request(verb)` from Python. Either way the only thing crossing to the
 elevated side is the name of an empty file in `C:\ProgramData\devkit\requests\`: the worker
@@ -1197,8 +1190,9 @@ container, so what needs an owner is the container: up where it should run, down
 should not, and visibly healthy. `restart: unless-stopped` gives none of that. It revives a
 container on whichever machine last started one, and does nothing where nobody did.
 
-Which collectors exist is declared once, in `workspace.jsonc`, beside
-`devkit.remoteControl`: the service, and the project's own health command, run inside the
+Which collectors exist is declared once, in devkit's `projects.toml`, beside
+`devkit.remoteControl` (`[settings."devkit.collectors".<project>]`, one table each; the
+shape below is the same value as JSON): the service, and the project's own health command, run inside the
 container and trusted for its exit code.
 
 ```jsonc
@@ -1223,7 +1217,7 @@ without a console window, and kills the whole process tree if the command outrun
 task. It writes `logs/collector-<name>.log` and exits with the command's own code, so 0
 must also cover "ran and deliberately did nothing". The command is read at fire time, so
 editing it needs no re-registration. Only a changed `minutes` does, and the next pass
-makes it. `collectors.py run-once <name>` (a row of the picker below) runs a scheduled
+makes it. `collectors.py run-once <name>` runs a scheduled
 collector by hand with its output in the terminal, whatever this machine is set to —
 its first, slow run before `run-here`, say — and refuses while the scheduled run is going,
 since the two would share one browser profile.
@@ -1238,10 +1232,6 @@ python scripts/collectors.py run-here            # this machine runs them all; s
 python scripts/collectors.py stop-here           # this machine must not; stops them now
 python scripts/collectors.py release ibkr_trader # forget one: neither started nor stopped
 ```
-
-The VS Code task **Machine: Ingestion Collectors** does the same from one pick. It lists
-every verb, for all collectors or for one, beside what this PC is set to now
-(`scripts/collectors_picker.py`).
 
 A machine never assigned is **hands off**, so a fresh workstation starts nothing.
 
@@ -1273,12 +1263,11 @@ any case). `python scripts/collectors.py` shows a handoff waiting in either dire
 `collector_handoff.py` holds the contract the project's command answers to.
 
 A collector without a `handoff` moves by hand, and its data stays where it was: `stop-here`
-on the old machine, then `run-here` on the new one. `move` is not a row of the picker:
-devkit keeps no list of the workspace's machines, and the picker cannot ask for a typed name.
+on the old machine, then `run-here` on the new one.
 
 While `move` exports, it holds the collectors pass lock (`PASS_LOCK` in
 `scripts/collectors.py`), waiting for it as `run-here` does. A scheduled pass meanwhile stands down rather than restarting the
-service under the dump, a scheduled collector's fire runs nothing, and the tray keeps the row green. The receiving pass runs its import
+service under the dump, a scheduled collector's fire runs nothing, and the dashboard keeps the row green. The receiving pass runs its import
 under its own lock, whose bound allows for the restore, so two imports never overlap.
 
 `devkit-collectors` is registered everywhere and acts only on the assignment. It starts a
@@ -1292,11 +1281,11 @@ terms -- unless the project's own PR gate pins that sibling to a commit: then th
 built from a context staged at the pin, and only a move of the pin redeploys it. A container it started or redeployed is not health-checked for its
 `settle` minutes (default 60, settable per collector beside `health`): until every job
 inside has fired on the new code, the verdict is still the old code's. A scheduled collector's task is registered on a `run-here` machine, and
-removed on a `stop-here` or `release`. The tray gets a `collector: <name>` row per
-assigned collector. A container shows its live state on every poll, plus the last health
+removed on a `stop-here` or `release`. devkit's dashboard gets a `collector: <name>` row
+per assigned collector. A container shows its live state on every read, plus the last health
 verdict, shown amber rather than red because it is the project's verdict, not a failure
 of the job. A scheduled one is judged from its task like any devkit job: red on a failed
-or missing run, amber when overdue. Clicking it opens that fire's log. Neither kind is in
+or missing run, amber when overdue; its row names that fire's log. Neither kind is in
 `schedule_health.report`, so a collector's failure is never filed as a devkit defect.
 
 #### Every PC at once: `fleet.py`
@@ -1311,9 +1300,31 @@ python scripts/fleet.py rebalance               # what would relieve the shortes
 python scripts/fleet.py rebalance --apply       # make that one move
 ```
 
-There is no list of machines. A PC joins by being on the tailnet with this checkout at the
-same place under its home and accepting the SSH key of the PC you run this from. One that
-does not answer costs a row saying why, and changes nothing else: `fleet.py` holds no state
+There is no list of machines. A PC joins by being on the tailnet with this checkout and
+OpenSSH Server running; the rest sets itself up. The PCs share no login, so each publishes
+who it is for SSH -- its login name, its ed25519 public key (made if it has none), its
+tailnet address and where its checkout sits under its home -- as
+`refs/devkit/fleet/<host>` in this repository, and `fleet.py join` on every PC reads the
+others' into a marked block of `~/.ssh/config` (`Host` / `HostName` / `User`, nothing
+outside the markers touched) and adds their keys to the file its own sshd reads. The
+`devkit-after-merge` job runs `join` every cycle, so by hand it is only for a PC you want
+set up now:
+
+```bash
+python scripts/fleet.py join        # publish this PC, configure and authorize the others
+```
+
+For an administrator login that file is `C:\ProgramData\ssh\administrators_authorized_keys`,
+which only an elevated process may write, so `join` asks the
+[elevated worker](#the-elevated-worker-one-admin-action-per-pc) for `fleet-authorize`. The
+worker fetches the records from devkit's origin itself and adds a key only for a host
+Tailscale lists at the address its record claims; a failure reaches the fix pass like any
+other worker result. Nothing is left to a person but installing the worker. Keys are only
+ever added. **The trade-off:** whoever can push refs to this repository *and* is a peer on
+the tailnet can add an SSH key that logs in to an administrator account. One PC that
+does not answer costs a row saying why in words -- no published login (wrong user), no
+config entry here, its key not authorized there, sshd not listening, offline -- and changes
+nothing else: `fleet.py` holds no state
 and a move is still `collectors.py move`, run over SSH on the machine that owns the
 collector and picked up by the destination's next pass. A PC that answers but whose
 checkout predates `fleet.py` says so rather than reading as unreachable: pull devkit there.
@@ -1338,6 +1349,36 @@ it over, the one with most free memory first; a PC that comes back stands by. No
 moves, so it suits only a collector whose copies can be merged afterwards. A PC on a devkit
 older than this ignores the claim.
 
+#### Dashboards that sleep when nobody is looking
+
+`devkit.dashboards` in `projects.toml` declares each project's dashboard. One stdlib
+gateway, `scripts/dashboards.py serve` (task `devkit-dashboards`, at logon, resident),
+holds every dashboard's public port on 127.0.0.1. The first request starts that dashboard
+and waits until it answers. After 30 minutes with no traffic (`idleMinutes`), the gateway
+stops it, so it holds no memory until the next request. An entry is a host `command` run
+from the checkout, carrying `{port}`, or a compose `service` with the `backendPort` it
+publishes. The public port is the project's `app` port in `ports.toml` unless the entry
+names one.
+
+```bash
+python scripts/dashboards.py                 # each URL, awake or asleep
+python scripts/dashboards.py open d2-trader  # open it in the browser, which wakes it
+python scripts/install-dashboards.py --yes   # register the gateway and start it
+```
+
+A host dashboard is restarted onto merged code once its checkout's default branch moves.
+The gateway's own log is `logs/dashboards.log`, and each dashboard's output from its last
+wake is in `logs/dashboards/<project>.log`. A wake that dies before serving names the line
+of that output saying why, in the log, the state file and the 503.
+
+A host command runs under the Node its checkout's frontend asks for: `.nvmrc` or
+`.node-version`, else `engines.node` in its `package.json`. Where PATH's `node` falls
+short, `scripts/node_toolchain.py` provides a per-user copy under
+`%LOCALAPPDATA%\devkit\node` (`~/.cache/devkit/node` elsewhere), fetched once from
+nodejs.org and checked against the release's published SHA-256 digests. `worktree.py provision` runs the
+frontend's npm install under the same copy. When no copy can be had, the 503 says
+`node <have> < <need>`.
+
 #### Remote Control servers, and why keeping them up is a job
 
 `claude remote-control` puts a session running on this machine in front of the phone at
@@ -1357,18 +1398,18 @@ CLI in the gap, and starts them again. Restarting inside four hours brings each 
 back, so the cycle costs the conversations nothing.
 
 Nothing is served until you opt a project in, because a standing server costs real
-memory. The setting lives beside `devkit.onHold` in devkit's `workspace.jsonc` --
-canonical-then-publish like every other workspace edit, because a hand edit of the live
-file has to be merged back by hand before anything can publish again:
+memory. The setting lives in devkit's `projects.toml`, `[settings."devkit.remoteControl"]`,
+changed on a task branch like any committed file; the examples below are its value as
+JSON:
 
 ```jsonc
 "devkit.remoteControl": ["devkit", "carameli"]
 ```
 
-or `"all"` in place of the list, which serves every project in `folders` -- on hold or
-not -- and re-reads them on every fire, so a project plugged in later gets a server with
-no edit here. That is every project *checked out on this machine*, because the live file
-is rendered per machine. Or, with the knobs:
+or `"all"` in place of the list, which serves every project in the registry
+(`projects.toml`'s `projects`) -- on hold or not -- and re-reads them on every fire, so a
+project plugged in later gets a server with no edit here; `hosts` says which machine
+serves which. Or, with the knobs:
 
 ```jsonc
 "devkit.remoteControl": {
@@ -1393,6 +1434,11 @@ server it was running for that project on its next fire. Hosts are spelled as
 lowercased. A project `hosts` leaves unassigned is served nowhere, and each machine's
 `logs/rc-servers.log` says which host it is waiting on. There is no failover: while the
 named machine is off, its projects have no server.
+
+**Turning it off** is removing the setting: the next fire on each machine stops every
+server its state file holds and runs no CLI update, since nothing is cycled. Stand the job
+down too (`harness-switch.py --off --job devkit-rc-servers` on each PC), so the installer
+keeps it registered disabled. The setting is unset today.
 
 `permissionMode` reaches the server as `--permission-mode`, and **it does not raise the
 mode of a session the phone spawns.** A spawned session is handed the server's mode as the
@@ -1479,10 +1525,13 @@ and `logs/reap-stale.log` names that tree until the stack moves to the checkout.
 may open -- pytest run elevated leaves such a `.pytest_cache` -- is not counted as a
 failure: its line in `logs/reap-stale.log` gives the command to run from an elevated
 shell. The settings sit beside
-`devkit.remoteControl`:
+`devkit.remoteControl` in `projects.toml`, unset there so the defaults hold:
 
-```jsonc
-"devkit.reapStale": {"sessionIdleMinutes": 120, "devServers": true, "dockerClis": true}
+```toml
+[settings."devkit.reapStale"]
+sessionIdleMinutes = 120
+devServers = true
+dockerClis = true
 ```
 
 ```bash
@@ -1490,7 +1539,7 @@ python scripts/reap-stale.py status               # what it would stop, touching
 python scripts/install-reap-schedule.py --yes     # every 15 minutes, from the static checkout
 ```
 
-The *Machine: What Is Eating Memory* task (`scripts/memory-inventory.py`) is the
+`scripts/memory-inventory.py` is the
 read-only page in front of that: the images holding the most memory, every `claude`
 process with its role and idle time, the MCP servers, every dev server with its owner,
 and `reap-stale.py status`'s own verdict as the last section. It answers the question a
@@ -1502,47 +1551,42 @@ transcript, so such a session reads as active for as long as anyone works in tha
 checkout. Worktree-spawned sessions are matched by id and have no such ambiguity, which
 is one more reason `spawn: worktree` is the setting to prefer.
 
-#### The tray indicator: nothing is ever totally invisible
+#### devkit's dashboard: nothing is ever totally invisible
 
 Unattended jobs are invisible by construction. They run windowless, their stdout goes
 nowhere, and the only sign one has stopped is a line in the next `workspace-status.py`
-report — which requires someone to read it. `devkit-tray` is the always-on half of that:
-one notification-area icon, green when every registered job is healthy, amber when one
-is late or has never run, red when one has failed or is disabled. Right-click lists them
-all; clicking a job opens its own log.
+report — which requires someone to read it. devkit's dashboard,
+<http://127.0.0.1:8790/>, is the always-there half of that. It is served by the
+dashboard gateway like any project's (`devkit.dashboards.devkit` in `projects.toml`), so
+it wakes on the first request, sleeps when unused, and runs merged code after a merge.
+It replaced the taskbar tray, which `installers.py maintain` deletes (`RETIRED`).
+
+| Section | What it shows | Read off |
+| --- | --- | --- |
+| alerts | each step the ledger awaits a person for, with the command that retires it; the fixers turning amber | the newest fix-pass history line |
+| fixers | each session the pass dispatched: when, project, task, how long, tool calls, tokens in, out and cached, and the ledger items its branch resolved; output tokens per day | Claude Code transcripts opening with the pass's `ROLE` |
+| fix passes | every pass: mode, fixers sent, findings filed, backlog, owed, at work, waiting, and why project sends were held; passes and sends per day | `logs/fix-pass.history.jsonl` |
+| issues | what is open on the harness-events ledger, what was registered, what was resolved and where it landed; both per day | `harness_triage.load` |
+| scheduled jobs | every job and collector: verdict, last and next run, cadence, how long its last run took, how much it printed, failures this week, and its last runs and their causes | the scheduler, and `logs/job-runs.jsonl` |
 
 It makes no judgement of its own — `schedule_health.problems` decides what counts as a
-problem, and the tray adds only how loud each answer is. A second opinion would be worse
-than no indicator, because it would disagree with the `workspace-status.py` line about
-the same machine. A machine with nothing registered shows **amber, not green**: green over a set
-of zero jobs is the most misleading thing it could say.
+problem, `collectors.status_rows` how a collector is, and the pass whether the fixers are
+stuck; the page adds only how loud each answer is. A second opinion would disagree with
+the `workspace-status.py` line about the same machine. The fixers turn amber when a red
+harness holds every send, or when one has been owed for `devkit_dashboard.STUCK_PASSES`
+passes with none sent, at work or waiting. A stale login step does not stay red: the pass
+retires it once a fixer that began after it reaches an outcome (`fix_loop.retire_login`).
 
-The fix pass gets rows of its own, read off the newest line of
-`logs/fix-pass.history.jsonl` and judged by the pass, not the tray. A **`your step`** row,
-red, for each step the harness-defect ledger awaits a person for (`claude auth login`, a
-command only an administrator can run), with the command that retires it. A step the pass
-can take itself is never one: it starts a quit Docker Desktop, and answers Claude Code's
-trust prompt for a checkout (`fix_reports.trust`). And one **`fixers`** row: how many
-are at work, waiting, owed, and when one was last sent. It turns amber when a red harness
-holds every send, or when a fixer has been owed for `tray_state.STUCK_PASSES` passes with
-none sent, at work or waiting. Clicking either opens `logs/fix-pass.log`. A stale login
-row does not keep the tray red: the pass retires it once a fixer that began after it
-reaches an outcome (`fix_loop.retire_login`).
+A job's duration and output size come from `log-wrap.py`, which appends one line per run
+to `logs/job-runs.jsonl`; a job shows runs from its first run under it. A job not run
+under it (`OFF_THE_LEDGER` in `tests/test_installer_contract.py`: the gateway, the fix
+pass, the elevated worker) shows the scheduler's view alone. "How much it printed" is the generic measure of what a job did: no collector
+reports rows collected today, so a collector row carries its project's own health verdict.
 
 ```bash
-python scripts/tray.py --once            # what it would show, as text
-python scripts/install-tray.py --yes     # start it at every logon
-python scripts/install-tray.py --restart # adopt an edited tray.py without logging out
+python scripts/dashboards.py open devkit        # the page, which wakes it
+python scripts/devkit_dashboard.py --once       # the same state as JSON
 ```
-
-`--restart` exists because the tray is resident rather than a pass: it imported `tray.py`
-at logon and holds it until the session ends, so a change to the icon shows up nowhere —
-no error, no stale-looking log — until the process is replaced. It acts on the registered
-task by name, so it restarts whichever checkout is installed even when run from a
-worktree.
-
-Windows only, and stdlib only — Shell_NotifyIcon through `ctypes`. `tray.py --once`
-prints the same verdict anywhere, which is also how the read path is tested.
 
 The global-tools pass is the machine-wide counterpart to the project upgrade. Some of
 this workspace's MCP servers are launched from a **globally installed** npm bin rather
@@ -1606,7 +1650,7 @@ One failure none of these jobs can mend is WSL's own service stuck stopping — 
 Update WSL install that cannot stop it leaves it there, every `wsl` call hangs, and
 Docker's engine cannot start. The jobs run unelevated and may not end a service, so they
 detect it and name a person's step, which surfaces in the morning toast:
-**"Docker: Recover Stuck WSL"** (`docker-maint.py recover-wsl`). It ends the service
+`docker-maint.py recover-wsl`. It ends the service
 through one UAC prompt, installs the pending WSL update so the failed install has
 nothing left to retry, and restarts Docker Desktop as the signed-in user, never
 elevated. On a healthy WSL it changes nothing.
@@ -1614,9 +1658,9 @@ elevated. On a healthy WSL it changes nothing.
 A seventh job stood in that table until 2026-09-02: a nightly `git-merge-default.py`
 against a reference checkout, so its trunk arrived daily instead of as one unreviewable
 merge weeks later. It was the only scheduled job that touched a working tree a human was
-going to open, and it went when the checkout did. `git-merge-default.py` itself stays —
-it is the "Git: Merge Origin Default into Current Branch" task, which is where that
-merge is now asked for by hand rather than nightly.
+going to open, and it went when the checkout did. `git-merge-default.py` itself stays,
+for that merge asked for by hand rather than nightly:
+`python scripts/git-merge-default.py --checkout <name>`.
 
 **Every job in the table above is registered on one laptop, and that is the standing
 weakness of this tier.** `Get-ScheduledTaskInfo` on 2026-09-02 reported `devkit-release`,
@@ -1629,42 +1673,19 @@ host that is awake: a job whose work is pure GitHub API traffic (`devkit-release
 `devkit-upgrade-projects`) has no reason to be pinned to a laptop, while the ones that
 manage this machine's boxes, containers and global npm tree have no reason to leave it.
 
-## Reading the workspace task block
+## Running a project action
 
-`workspace.jsonc` is devkit's canonical copy of the multi-root workspace file, and the
-part of it worth reviewing -- every VS Code task and every `${input:...}` picker they ask
--- is the part JSONC hides best: each task's label, what it actually runs and its `detail`
-are separated by `presentation`, `icon` and `problemMatcher` blocks that never differ.
-
-`scripts/workspace-task-index.py` prints that block as tables instead.
+The generic actions -- test, lint, the Docker verbs, the per-project ones -- are
+`scripts/devkit_project.py`'s `ACTIONS`, run in a named checkout:
 
 ```bash
-python scripts/workspace-task-index.py                 # the LIVE workspace VS Code is running
-python scripts/workspace-task-index.py --canonical     # devkit's copy, i.e. this branch's proposal
-python scripts/workspace-task-index.py --format markdown --out review.md
+python scripts/devkit_project.py --project devkit lint
+python scripts/devkit_project.py --list      # the registered projects
+python scripts/devkit_project.py --check     # who implements which action
 ```
 
-Tasks are grouped by the domain in their label, one table per domain, with the wrapper
-layers (`notify-wrap.py`, `log-wrap.py`) stripped so the *Runs* column shows what
-executes. Then the pickers get a table of their own -- kind, the question asked, and every
-answer on offer with the default starred -- followed by a *Parameter | Asked by*
-cross-reference, which is where a picker no task uses shows up as `(unused)`.
-
-The parameter half is not an afterthought: a one-click task takes its blast radius from
-whatever its picker defaults to, and that default is the value furthest from the task's
-own definition in the file.
-
-The default target is the **live** file rather than the canonical one, because the
-question this answers is usually "what will the button in my window do". Pass
-`--canonical` to review a branch's proposal instead; with no live file on the machine (CI)
-it falls back to the canonical copy and says so in the header. Every run also writes the
-report under `logs/`, which is git-ignored -- a generated view of a file already in the
-repo is not a second copy anyone should have to keep true. (The file name is not spelled
-here on purpose: `test_doc_claims.py` reads a path in prose as a claim that it exists, and
-this one exists only after a run.)
-
-**"Workspace: List Tasks as a Table"** is the one-click form, and its picker chooses which
-copy. It is a report, not a gate: nothing fails, and nothing is written outside `logs/`.
+Each run is wrapped in `log-wrap.py`, so a failure leaves its artifact under that
+checkout's `logs/`.
 
 ## Authoring changes
 
@@ -1674,7 +1695,7 @@ Projects then `--pull`. Only `--push` from the one project actively authoring a 
 ## Creating a new project
 
 `scripts/new-project.py` renders a whole project from `templates/` — the harness
-seam, a Docker stack on registry-allocated ports, VS Code tasks, and a PR gate whose
+seam, a Docker stack on registry-allocated ports, and a PR gate whose
 drift check actually gates — instead of copying whichever existing repo was nearest.
 
 ```bash
@@ -1684,11 +1705,6 @@ python scripts/new-project.py sports_betting --preset data --description "..."
 # Apply. --no-remote stops before the GitHub repo is created.
 python scripts/new-project.py sports_betting --preset data --yes
 ```
-
-There is also a VS Code task, **"Project: New from devkit"**, in the shared workspace
-block (`workspace.jsonc` here, the multi-root workspace file live). A user-level
-copy in `%APPDATA%/Code/User/tasks.json` is callable from any window, which matters
-because a window opened on the project it creates sees no task list at all.
 
 | Preset | Features | Shaped like |
 | --- | --- | --- |
@@ -1735,29 +1751,21 @@ can delete.
 
 The initial commit runs the new project's pre-commit gate, so the generator builds the
 project's `.venv` with `uv sync` first. With neither `uv` nor `pre-commit` on `PATH` it
-refuses before writing anything. A tool installed after VS Code started is not on its
-`PATH` until VS Code restarts.
+refuses before writing anything. A tool installed after a terminal opened is not on its
+`PATH` until a new terminal is opened.
 
 ### Plugging a project in and out
 
 Creating one is not the only way a project enters the workspace, and deleting the
-folder is not how it leaves. The registry is the `folders` list in the workspace
-file, and **every tool here reads it** — `sweep.py`, `worktree.py`,
-`workspace-status.py`, the task dispatcher's project pickers, and the (unwired)
-worktree guard. Editing that list by hand means
-editing the canonical copy, remembering the four pickers that mirror it, and
-republishing; missing any of the three leaves a project half-registered.
+folder is not how it leaves. The registry is `projects.toml`, and **every tool here
+reads it** — `sweep.py`, `worktree.py`, `workspace-status.py`, the action dispatcher,
+and the (unwired) worktree guard.
 
-`scripts/plug-projects.py` is the whole operation as a checkbox list. The VS Code task
-**"Workspace: Plug / Unplug Projects"** draws that list as a quick-pick with real
-checkboxes, scanned live when it opens, each row saying what its own tick will do; OK
-applies it and Escape changes nothing. The pick is the confirmation, so the task asks
-nothing in the terminal. A tick is an **action on that row**, not a picture of the
-registry: the extension behind the picker cannot open a list pre-ticked, so an
-untouched row says nothing and an empty pick changes nothing.
+`scripts/plug-projects.py` is the whole operation. A plug or unplug is an **action on
+that project**, not a picture of the registry: naming nothing changes nothing.
 
 ```bash
-python scripts/plug-projects.py            # the list, then tick and apply
+python scripts/plug-projects.py            # the list, then choose and apply
 python scripts/plug-projects.py --list     # read-only; works from a box too
 python scripts/plug-projects.py --plug apt-finder --unplug geo --yes
 python scripts/plug-projects.py --plug social-scraper --yes   # registered elsewhere: clone it here
@@ -1768,40 +1776,35 @@ not the workspace currently knows about it:
 
 | Source | Read from |
 | --- | --- |
-| plugged | the `folders` list of devkit's `workspace.jsonc`, minus `NOT_PROJECTS` |
-| on disk | directories beside the workspace file carrying a `.git` or a `.devkit.toml` |
+| plugged | devkit's `projects.toml`, minus `NOT_PROJECTS` |
+| on disk | directories in the projects root carrying a `.git` or a `.devkit.toml` |
 | on GitHub | `gh repo list --no-archived` |
 
-**The registry is global; the checkouts are per machine.** `workspace.jsonc` is
+**The registry is global; the checkouts are per machine.** The registry is
 committed, so a project plugged in on one PC is registered on every PC that pulls
-devkit — but each PC's live `.code-workspace` is rendered through
-`devkit_project.machine_view`, the registry minus every project with no checkout
-beside the file. So the other PCs see nothing until they choose to: the picker draws
-the project as *registered, not on this PC*, and ticking that row clones it here and
-leaves the registry alone. Two workstations holding two different subsets of the
+devkit, and the other PCs hold no checkout of it until they choose to: the list shows
+the project as *registered, not on this PC*, and plugging it clones it here and leaves
+the registry alone. Two workstations holding two different subsets of the
 registry is the ordinary state. To drop a project from one PC only, delete its
-checkout — the next render leaves it out — and `--check-workspace` names what a
-machine's render omits.
+checkout.
 
-Ticking an unplugged project clones its repo when only the repo exists, and creates
-the repo when only the folder does — so the checkbox is the whole action in both
-directions. Ticking a registered project that is on this PC retires it from the
+Plugging an unplugged project clones its repo when only the repo exists, and creates
+the repo when only the folder does — so the one flag is the whole action in both
+directions. Unplugging a registered project that is on this PC retires it from the
 registry, on every PC, and **touches nothing on disk**: it removes the entry and
 leaves the folder exactly where it was, which is what makes the toggle safe to
 experiment with. Before it unplugs, it names anything that would be stranded — a live
 box on that project, uncommitted files, unpushed commits — and refuses without
 `--force`.
 
-The write path is canonical-then-publish, never a hand edit of the live file, so the
-run refuses from a task branch, from inside a box, and over a live workspace file
-carrying an edit devkit never wrote. Its own edit to `workspace.jsonc` goes onto a task
-branch in a worktree of its own, with a ship intent, for the fix pass to ship
-(`hand_off_registry`). A clone onto this PC edits nothing there. Every run's failures
+The write goes to the committed registry, `projects.toml`, so the run refuses from
+a task branch and from inside a box. Its edit goes onto a task branch in a worktree of
+its own, with a ship intent, for the fix pass to ship (`hand_off_registry`). A clone onto this PC edits nothing there. Every run's failures
 land in `logs/plug-projects.log`, overwritten per run and emptied by a clean one.
 
 ### Retiring a project, and restoring it
 
-A tick in the picker is the registry and nothing else, so a project unticked there keeps
+A registry edit is the registry and nothing else, so a project dropped from it keeps
 its collector, its claimed scheduled tasks, its compose containers, and a GitHub repo
 that Dependabot keeps opening PRs on. Naming the project on the command line does the
 whole retirement on this machine, and its reverse:
@@ -1871,8 +1874,8 @@ locally; the `generated-project` job above is what exercises them.
 
 ### The local end-to-end tier: what no hosted runner can run
 
-Some tests need *this workstation*: the live workspace file, VS Code itself, a project's
-Docker stack, a browser session, a credential. CI deselects them, a session never runs the
+Some tests need *this workstation*: the checkouts beside devkit, a project's Docker
+stack, a browser session, a credential. CI deselects them, a session never runs the
 whole suite, and a box is not the static checkout -- so until this tier they ran only
 when a person happened to run the suite on `main`. Now `devkit-local-e2e`
 (`scripts/install-e2e-schedule.py`) runs what moved every half hour the PC has been idle for
@@ -1884,15 +1887,12 @@ ten minutes (an hour, for a tier that opens windows), and a red one reaches the 
 | `scripts/e2e-pass.py run --due` | Ends at once on a PC in use; else, for each project whose tip moved, fast-forwards each static checkout to `origin/<default>` (skipping, with the reason, one a person is working in), runs its `scripts/e2e.py`, writes `logs/e2e/<project>/result.json` and `output.log` in devkit. Exits 0 on a red result. |
 | `scripts/e2e_results.py` | Turns a red result into a `fix_plan.LOCAL` failure, read by `fix_red.collect_red`. A result older than the tip is held until the next run re-tests it. A finished red starts a fix pass within two minutes (`scripts/fix_trigger.py`). |
 | `scripts/e2e-pass.py status` | Each project's last result. |
-| `devkit.localE2e` in `workspace.jsonc` | **Which PC tests which project.** `hosts` takes `devkit.remoteControl`'s shape: one machine name, or `{"*": "pc-a", "carameli": "pc-b"}`. Every PC registers the job and tests only what this assigns it, so moving the job is editing this value. |
+| `devkit.localE2e` in `projects.toml` | **Which PC tests which project.** `hosts` takes `devkit.remoteControl`'s shape: one machine name, or `{"*": "pc-a", "carameli": "pc-b"}`. Every PC registers the job and tests only what this assigns it, so moving the job is editing this value. |
 
-devkit's own `scripts/e2e.py` runs every test marked `local`, and `needs_live_workspace` and
-`needs_the_static_checkout` in `tests/support.py` apply that mark themselves. Under the
-scheduler a skip there is a failure. That covers the live-workspace checks,
-`tests/test_workspace_tasks_live.py` (every picker run for real, every task cancelled,
-every path and extension present) and `tests/test_vscode_tasks_e2e.py`, which clicks
-every workspace task in an isolated VS Code. Set `DEVKIT_VSCODE_E2E_ONLY` to a
-comma-separated list of labels to drive just those.
+devkit's own `scripts/e2e.py` runs every test marked `local`; one that needs this
+machine's checkouts reads them through `live_checkouts` in `tests/support.py`, which
+fails rather than skips when it finds none. Under the scheduler a skip there is a
+failure.
 
 A project without the tier gets one from its fixer, sent the night the pass records it
 missing; to write it yourself, add its `scripts/e2e.py`. A pytest marker of its own,
@@ -2100,8 +2100,7 @@ was inverted underneath it and its expectation became the opposite of shipped po
 `enforce-capped-bash.decide` about the exact command the smoke prompts for and fails if
 the two ever disagree again, at no cost, in every PR gate.
 
-Both are reachable from **Test: Run Suite**, as the two menu rows marked `PAID`, backed
-by `scripts/hook-tests-live.py`; it prints what it is about to spend before launching
+Both run through `scripts/hook-tests-live.py` (the `test-hooks-live` action); it prints what it is about to spend before launching
 anything, and writes failures to
 `logs/hook-test-live-failures.log`. It exists because the raw `pytest` invocations above
 have two ways to cost nothing and prove nothing while exiting 0 — the CLI is not on
@@ -2112,7 +2111,7 @@ inherits, which is what makes the preflight a promise rather than a guess: with 
 model named on the command line and in the environment, no settings file, profile or
 stray shell export can put a pricier one in front of the CLI. `--model` and `--effort`
 override for one run; `--model` is refused for `both`, because one name cannot be valid
-for two CLIs. The task is scoped to devkit alone: these suites live in `tests/`, which
+for two CLIs. The action is scoped to devkit alone: these suites live in `tests/`, which
 is never vendored, so no consuming project has the file.
 
 For a local diagnostic, run `codex doctor --summary` first; it checks installation,

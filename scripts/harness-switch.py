@@ -16,7 +16,7 @@ answer to "what is actually off right now".
 | `jobs` | the scheduled jobs that deliver agent branches | `schtasks /Change /DISABLE` |
 
 `--job <name>` stands one scheduled job down (or back up) by name, from any group:
-`--off --job devkit-tray`. The ledger records every name either way, and that record is
+`--off --job devkit-dashboards`. The ledger records every name either way, and that record is
 what the job's installer and `installers.py` honour -- a stood-down job is registered
 *disabled* rather than skipped, so `--on` never needs an install.
 
@@ -94,7 +94,7 @@ WINDOWS = os.name == "nt"
 
 # The scheduled tasks that exist to move agent branches along, and only those. The others
 # this machine runs -- `devkit-docker-prune`, `devkit-docker-stop-idle`,
-# `devkit-global-tools`, `devkit-tray`, `devkit-rc-servers`, `devkit-reap-stale` -- are
+# `devkit-global-tools`, `devkit-dashboards`, `devkit-rc-servers`, `devkit-reap-stale` -- are
 # machine maintenance that
 # has nothing to do with whether an agent is running, so switching them off here would be
 # turning off the vacuum cleaner because you stopped cooking.
@@ -171,10 +171,11 @@ def default_roots(workspace: Path) -> list[Path]:
 
     The user tier and the workspace root come first because they are the two that reach a
     session running in an ephemeral box, where the checkout tier is the box's own copy.
+    The projects are the registry's; `workspace` is a deprecated alias for the projects
+    root, and only its directory is read.
     """
     roots = [Path.home() / ".claude", workspace.parent]
-    text = workspace.read_text(encoding="utf-8") if workspace.is_file() else ""
-    roots += [workspace.parent / name for name in devkit_project.known_projects(text)]
+    roots += [workspace.parent / name for name in devkit_project.known_projects()]
     return [root for root in roots if root.is_dir()]
 
 
@@ -321,8 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--off", action="store_true", help="stand the selected groups down")
     action.add_argument("--on", action="store_true", help="put the selected groups back")
-    # Accepted rather than inferred from "no verb", so the workspace task's picker can
-    # offer three literal values instead of one option that is the absence of the others.
+    # Accepted rather than inferred from "no verb", so each of the three is spellable.
     action.add_argument("--status", action="store_true", help="report and change nothing")
     parser.add_argument(
         "--group",
@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="TASK",
         help=(
-            "one scheduled job by name, from any group (e.g. devkit-tray); repeatable. "
+            "one scheduled job by name, from any group (e.g. devkit-dashboards); repeatable. "
             "Recorded in the ledger so its installer registers it disabled"
         ),
     )
@@ -347,15 +347,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import worktree
 
-    workspace = (args.workspace or worktree.DEFAULT_WORKSPACE).resolve()
-
-    # A dismissed quick-pick leaves the literal `${input:harnessGroups}` in the argument:
-    # VS Code aborts a run itself only for its own input types, never for a `command` one.
-    # Treated as a cancel here, which is where it has to be -- `log-wrap.py` passes its
-    # tail through untouched, so a check in the wrapper would prove nothing about this.
-    if args.group is not None and "${input:" in args.group:
-        print("harness-switch: no groups picked; nothing done")
-        return EXIT_OK
+    workspace = worktree.workspace_from(None, args.workspace)
 
     # `--job` alone means that job alone; a `--group` beside it means both.
     groups = [] if args.group is None and args.job else selected_groups(args.group or "all")

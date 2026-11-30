@@ -20,7 +20,7 @@ generator change or a test is not a thing any consumer can adopt, and tagging on
 spends a release plus an adoption PR in every project to deliver nothing.
 
 But **"release what a consumer cannot otherwise reach" is not a judgement at all.**
-`release_needed` computes it from the diff between the newest tag and `origin/main`,
+`release_needed` computes it from the diff between the newest tag and `origin/green`,
 restricted to the two tiers a consumer actually receives -- the vendored `MANIFEST`
 and the published pre-commit channel. That is the same condition `upgrade-project.py`
 already detects and warns about, so the nightly pass was in the position of announcing
@@ -30,21 +30,24 @@ flag, and it is the entire difference between the click and the 2am pass.
 What it does, in order:
 
 1.  pick the version (`patch`/`minor`/`major` off the newest tag, or an explicit `vX.Y.Z`)
-2.  bump `FALLBACK_DEVKIT_REF` on a `release/vX.Y.Z` branch cut from `origin/main`
+2.  bump `FALLBACK_DEVKIT_REF` on a `release/vX.Y.Z` branch cut from `origin/green`
+    (`release_base`: the newest commit whose gate passed, so a red main tip holds no
+    release; `origin/main` only where there is no `green`)
 3.  open its PR **as the authenticated user**, never as a token -- a bot-authored PR
     gets no PR Gate, which is the trap `RELEASING.md` warns about
-4.  wait for the gate in one blocking call
+4.  wait for the gate in one blocking call -- on a `release/` PR it judges the branch's
+    own head, not GitHub's merge with main (`pr-gate.yml`)
 5.  **verify the red is the expected red** -- see `gate_verdict`
-6.  squash-merge it
-7.  dispatch `release.yml phase=tag`, which runs the suite against the tagged commit
-    before pushing the tag, and wait for it
+6.  merge it as a merge commit (`merge_argv`), so the bump commit is in main's history
+7.  dispatch `release.yml phase=tag` at that bump commit (`release_tag_commit`), which
+    runs the suite against it before pushing the tag, and wait for it
 8.  fetch the new tag, re-run the gate on the default branch (the merge's own run
     predates the tag, so it is red by construction), and hand off to
     `upgrade-project.py`, which opens an adoption PR
     per consumer and labels each one for auto-merge
 
-Step 8's *scope* is the one thing the click asks that the schedule cannot: `--projects`
-takes the consumers ticked in `Devkit: Cut Release`'s checklist, and omitting it means
+Step 8's *scope* is the one thing a hand run can say that the schedule cannot:
+`--projects` takes the consumers to adopt in, comma-delimited, and omitting it means
 `--all`, which is what the 2am pass wants. Narrowing it does not narrow the release --
 the tag is the tag -- it decides only whose adoption PR opens tonight.
 
@@ -54,7 +57,7 @@ release's own chicken-and-egg -- and a judgement typed at 1am against a red PR i
 genuinely broken release gets merged. Encoded, it is also the only step that can refuse.
 
 **Nothing here touches the static checkout's working tree.** The bump happens in a
-throwaway worktree cut from `origin/main`, so a release can be cut while the checkout
+throwaway worktree cut from `origin/green`, so a release can be cut while the checkout
 sits on someone else's branch with uncommitted work -- unlike `release.py --yes`, which
 runs `git checkout -b` in place. It writes no artifact of its own, because both of its
 callers wrap it in `log-wrap.py`: `devkit_project.plan_command` does it for the click,
@@ -370,12 +373,11 @@ def deliverable_changes(paths: Sequence[str], vendored: Sequence[str]) -> list[s
 def adoption_scope(projects: Sequence[str]) -> str:
     """The one argv token that tells `upgrade-project.py` which consumers to adopt in.
 
-    `--all` when the checklist ticked nothing, which is what the scheduled pass wants and
-    what this script did unconditionally before the picker existed -- a release nobody is
-    watching should reach every consumer, and only a human at the dropdown has a reason
-    to narrow it.
+    `--all` when `--projects` named nothing, which is what the scheduled pass wants -- a
+    release nobody is watching should reach every consumer, and only a human running it
+    by hand has a reason to narrow it.
 
-    One token rather than a flag and a value, because a ticked selection is a positional
+    One token rather than a flag and a value, because a selection is a positional
     for that script; and spelled once here because it appears three times -- the command,
     the dry run's plan, and the retry line printed when the adoption pass fails. A retry
     naming a different scope from the run it retries is a remedy for something else.
@@ -386,13 +388,15 @@ def adoption_scope(projects: Sequence[str]) -> str:
 def plan_steps(version: str, adopt: bool, projects: Sequence[str] = ()) -> list[str]:
     """The dry run's account of itself: what `--yes` would do, in order."""
     steps = [
-        f"cut {release.branch_for(version)} from origin/main in a throwaway worktree",
+        f"cut {release.branch_for(version)} from origin/green (origin/main if there is no "
+        "green) in a throwaway worktree",
         f"set {release.FALLBACK_CONST} = {version!r} in scripts/new-project.py, and commit it",
         f"push {release.branch_for(version)} (SKIP={release.SKIP_PUSH_GATE}: CI is its "
         "gate) and open its PR against main",
         f"wait for PR Gate, then verify {EXPECTED_RED_TEST} is its only failure",
-        "squash-merge the PR",
-        f"dispatch {RELEASE_WORKFLOW} phase=tag, which tests the tagged commit then pushes {version}",
+        "merge the PR as a merge commit",
+        f"dispatch {RELEASE_WORKFLOW} phase=tag at the bump commit, which tests it then "
+        f"pushes {version}",
         "fetch the new tag",
     ]
     if adopt:
@@ -519,8 +523,8 @@ def upgrade_module():
     """`scripts/upgrade-project.py`, loaded by path.
 
     Hyphenated filename, hence the loader. Two questions are answered from there rather
-    than reimplemented here -- what the `MANIFEST` vendors, and how a VS Code checklist
-    spells its selection -- and both for the same reason: the adoption pass *is* that
+    than reimplemented here -- what the `MANIFEST` vendors, and how a comma-delimited
+    selection is split -- and both for the same reason: the adoption pass *is* that
     script, so a second spelling in this file would agree with it until the day one of
     them was the reason a release did not fire, or adopted somewhere nobody ticked.
     """
@@ -544,22 +548,33 @@ def vendored_paths() -> list[str]:
     return list(upgrade_module().manifest_paths())
 
 
-def changed_since_tag(devkit: Path, tag: str) -> list[str]:
-    """Repo-relative paths `origin/<default>` carries that `tag` does not; [] on error."""
+def release_base(devkit: Path) -> str:
+    """What a release is cut from: `origin/green`, or `origin/main` with no `green`."""
+    return release.release_base(devkit, _run)
+
+
+def changed_since_tag(devkit: Path, tag: str, ref: str = "") -> list[str]:
+    """Repo-relative paths `ref` (`origin/<default>` by default) carries that `tag` does
+    not; [] on error."""
     git = sweep.git_for(devkit)
     default_branch = task_branch.detect_default_branch(git, fallback="main")
     if not default_branch:
         return []
-    result = git("diff", "--name-only", f"{tag}..origin/{default_branch}")
+    result = git("diff", "--name-only", f"{tag}..{ref or f'origin/{default_branch}'}")
     if result.returncode != 0:
         return []
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def release_needed(devkit: Path, tag: str) -> list[str]:
-    """What `tag` cannot deliver that `origin/main` has: the `--if-needed` predicate.
+def release_needed(devkit: Path, tag: str, base: str = "") -> list[str]:
+    """What `tag` cannot deliver that `base` has: the `--if-needed` predicate.
 
-    Empty means every change on main since the last release is devkit's own -- a doc,
+    `base` is what the release would be cut from (`release_base`): `green`, the newest
+    commit whose gate passed, whatever main's tip is doing -- a red main holds no
+    release. A `green` that has not reached what `tag` released owes nothing: its diff
+    against the tag would read older work as changes (`release.base_is_past`).
+
+    Empty means every change on `base` since the last release is devkit's own -- a doc,
     a generator change, a test, this file -- and cutting a tag for it would spend an
     adoption PR in every consumer to deliver nothing they can run.
 
@@ -574,7 +589,10 @@ def release_needed(devkit: Path, tag: str) -> list[str]:
     repository state this could not read.
     """
     try:
-        return deliverable_changes(changed_since_tag(devkit, tag), vendored_paths())
+        base = base or release_base(devkit)
+        if base == release.GREEN and not release.base_is_past(devkit, tag, base, _run):
+            return []
+        return deliverable_changes(changed_since_tag(devkit, tag, base), vendored_paths())
     except Exception:
         return []
 
@@ -661,17 +679,37 @@ def prepare_outcome(number: int, failure: str) -> int:
     return 2
 
 
-def prepare_pr(devkit: Path, version: str) -> tuple[int, str]:
+def reuse_green_pr(devkit: Path, number: int, branch: str, base: str) -> tuple[int, str]:
+    """`prepare_pr` for an open PR cut from `green`: `(number, "")`, or `(0, why)`.
+
+    Cut from a commit whose gate passed, and judged as that commit plus the bump:
+    bringing main in would hand it main's red, which is what `green` is there to keep out
+    of a release. But the green it was cut from may since have moved past a red it
+    carried, so it is brought up to today's green (`release.bring_up_to`), never left on
+    the old one.
+    """
+    _say(f"reusing the open prepare PR #{number} for {branch}, cut from green")
+    ok, detail = release.bring_up_to(devkit, branch, base, _run)
+    if not ok:
+        return 0, f"could not bring #{number} up to {base}: {detail}"
+    if detail:
+        _say(detail)
+    return number, ""
+
+
+def prepare_pr(devkit: Path, version: str, base: str = release.MAIN) -> tuple[int, str]:
     """The prepare PR's number, pushing and opening it as needed; `(0, why)` on failure.
 
     Reuses an open PR; otherwise opens one for a branch an earlier run pushed and died
     before its PR (`resume_refusal` says when that branch is safe to reuse), and
-    only failing both cuts the branch afresh. A branch whose PR was *closed* is never
-    resumed: closing it was somebody's decision, and `prepare` refuses it out loud.
-    `(ANOTHER_RUN, why)` when a concurrent run pushed the branch first.
+    only failing both cuts the branch afresh off `base`. A branch whose PR was *closed*
+    is never resumed: closing it was somebody's decision, and `prepare` refuses it out
+    loud. `(ANOTHER_RUN, why)` when a concurrent run pushed the branch first.
     """
     branch = release.branch_for(version)
     number, state = release_pr(devkit, branch)
+    if state == "OPEN" and base == release.GREEN:
+        return reuse_green_pr(devkit, number, branch, base)
     if state == "OPEN":
         _say(f"reusing the open prepare PR #{number} for {branch}")
         # A PR left open by an earlier run carries the main it was cut from. Its gate
@@ -684,8 +722,8 @@ def prepare_pr(devkit: Path, version: str) -> tuple[int, str]:
     if not (refusal := resume_refusal(devkit, version, state)):
         _say(f"{branch} is on origin with no PR -- an earlier run stopped before opening it")
     else:
-        _say(f"preparing {branch}")
-        ok, detail = release.prepare(devkit, version, _run, _say)
+        _say(f"preparing {branch} from {base}")
+        ok, detail = release.prepare(devkit, version, _run, _say, base)
         if not ok and lost_the_push_race(devkit, branch, refusal):
             return ANOTHER_RUN, f"another run pushed {branch} while this one prepared it"
         if not ok:
@@ -828,8 +866,35 @@ def tag_run_in_flight(devkit: Path) -> int:
     return 0
 
 
-def dispatch_tag_workflow(devkit: Path, version: str) -> tuple[int, str]:
-    """Dispatch `release.yml phase=tag` and return `(run_id, error)`.
+def release_tag_commit(devkit: Path, version: str) -> str:
+    """The commit `version`'s tag names (`release.release_commit`), read off main after
+    a fetch: the bump on top of `green` the release PR merged. "" when no release commit
+    is found, and the tag workflow tags main's tip as it always did -- whose suite, run
+    on that commit before any push, still refuses a red one."""
+    _run(["git", "-C", str(devkit), "fetch", "--quiet", "origin"])
+    log = _run(
+        [
+            "git",
+            "-C",
+            str(devkit),
+            "log",
+            "--first-parent",
+            f"--format={release.RELEASE_LOG_FORMAT}",
+            f"-{release.RELEASE_LOG_DEPTH}",
+            release.MAIN,
+        ]
+    )
+    return release.release_commit(log.stdout or "", version) if log.returncode == 0 else ""
+
+
+def tag_inputs(version: str, commit: str) -> list[str]:
+    """The `-f` inputs of the tag dispatch; `commit` only when there is one to name."""
+    named = ["-f", f"commit={commit}"] if commit else []
+    return ["-f", f"version={version}", "-f", "phase=tag", *named]
+
+
+def dispatch_tag_workflow(devkit: Path, version: str, commit: str = "") -> tuple[int, str]:
+    """Dispatch `release.yml phase=tag` at `commit` and return `(run_id, error)`.
 
     The tag is pushed **by the workflow**, never from here. `git_policy` refuses a
     hand-pushed release tag outright, and the reason is the point rather than the
@@ -839,17 +904,7 @@ def dispatch_tag_workflow(devkit: Path, version: str) -> tuple[int, str]:
     """
     before = newest_workflow_run(devkit)
     dispatch = _run(
-        [
-            "gh",
-            "workflow",
-            "run",
-            RELEASE_WORKFLOW,
-            "-f",
-            f"version={version}",
-            "-f",
-            "phase=tag",
-        ],
-        cwd=devkit,
+        ["gh", "workflow", "run", RELEASE_WORKFLOW, *tag_inputs(version, commit)], cwd=devkit
     )
     if dispatch.returncode != 0:
         return 0, (dispatch.stderr or dispatch.stdout).strip()
@@ -877,8 +932,10 @@ def _stop(message: str) -> int:
 def push_tag(devkit: Path, version: str) -> int | None:
     """Have `release.yml` tag `version` and see it through: None once it did, else the
     code the pipeline ends on -- 0 when another run got there first."""
-    _say(f"dispatching {RELEASE_WORKFLOW} phase=tag -- it tests the tagged commit before pushing")
-    run_id, error = dispatch_tag_workflow(devkit, version)
+    commit = release_tag_commit(devkit, version)
+    at = commit[:12] if commit else f"{release.MAIN}, no release commit being found"
+    _say(f"dispatching {RELEASE_WORKFLOW} phase=tag at {at} -- it tests that commit first")
+    run_id, error = dispatch_tag_workflow(devkit, version, commit)
     if error:
         print(f"release-pipeline: {error}", file=sys.stderr)
         return 2
@@ -900,14 +957,62 @@ def push_tag(devkit: Path, version: str) -> int | None:
     return None
 
 
+def merge_argv(number: int, version: str) -> list[str]:
+    """How the release PR merges: a merge commit, never a squash, so the commit the tag
+    names -- the bump on top of `green` -- is in main's history and `git describe`
+    there finds it. Its subject is the squash's would have been, which is what every
+    reader of a release commit matches (`fix_revert.RELEASE_SUBJECT`, the newest-tag
+    test's `_release_subject`)."""
+    subject = f"Release {version} (#{number})"
+    return ["gh", "pr", "merge", str(number), "--merge", "--subject", subject, "--delete-branch"]
+
+
+def prepare_and_merge(devkit: Path, version: str, base: str) -> int | None:
+    """Steps 2-6: the release PR cut off `base`, its gate read, and its merge; None once
+    it merged, else the code the pipeline ends on."""
+    number, failure = prepare_pr(devkit, version, base)
+    if number <= 0:
+        return prepare_outcome(number, failure)
+
+    _say(f"waiting for the gate on #{number} (one blocking call; this takes minutes)")
+    wait_for_checks(devkit, number)
+    rollup = pr_rollup(devkit, number)
+    gate = gate_state(rollup)
+    failing = (
+        download_failing_tests(devkit, failed_run_id(devkit, rollup))
+        if gate.state == "FAILED"
+        else []
+    )
+    verdict, reason = gate_verdict(gate, failing)
+    _say(f"gate {gate.state}: {reason}")
+    if verdict != VERDICT_PROCEED:
+        return _stop(f"not merging #{number} -- {reason}")
+
+    merged = _run(merge_argv(number, version), cwd=devkit)
+    # `--delete-branch` exits 1 when only the *local* branch delete fails, which is
+    # routine here: the branch was pushed from a worktree that no longer exists. The
+    # PR's own state is the authority on whether the merge happened.
+    state = _gh_json(["pr", "view", str(number), "--json", "state"], devkit)
+    if not (isinstance(state, dict) and state.get("state") == "MERGED"):
+        print(
+            f"release-pipeline: merge of #{number} failed: "
+            f"{(merged.stderr or merged.stdout).strip()}",
+            file=sys.stderr,
+        )
+        return 2
+    _say(f"merged #{number}")
+    return None
+
+
 def run_pipeline(
     devkit: Path,
     version: str,
     adopt: bool,
-    workspace: Path | None,
+    root: Path | None,
     projects: Sequence[str] = (),
 ) -> int:
-    """Execute the release. 0 done, 1 refused, 2 a step failed."""
+    """Execute the release. 0 done, 1 refused, 2 a step failed. `root` is the projects
+    root the adoption pass is handed; None leaves it to resolve its own."""
     if main_fallback(devkit) == version:
         # Resumable: the prepare PR has already merged, so the bump is on main and only
         # the tag is missing. Re-running the task after a network failure at step 7
@@ -916,38 +1021,8 @@ def run_pipeline(
         if another := tag_run_in_flight(devkit):
             _say(f"{RELEASE_WORKFLOW} run {another} is already at it -- leaving the rest to that")
             return 0
-    else:
-        number, failure = prepare_pr(devkit, version)
-        if number <= 0:
-            return prepare_outcome(number, failure)
-
-        _say(f"waiting for the gate on #{number} (one blocking call; this takes minutes)")
-        wait_for_checks(devkit, number)
-        rollup = pr_rollup(devkit, number)
-        gate = gate_state(rollup)
-        failing = (
-            download_failing_tests(devkit, failed_run_id(devkit, rollup))
-            if gate.state == "FAILED"
-            else []
-        )
-        verdict, reason = gate_verdict(gate, failing)
-        _say(f"gate {gate.state}: {reason}")
-        if verdict != VERDICT_PROCEED:
-            return _stop(f"not merging #{number} -- {reason}")
-
-        merged = _run(["gh", "pr", "merge", str(number), "--squash", "--delete-branch"], cwd=devkit)
-        # `--delete-branch` exits 1 when only the *local* branch delete fails, which is
-        # routine here: the branch was pushed from a worktree that no longer exists. The
-        # PR's own state is the authority on whether the merge happened.
-        state = _gh_json(["pr", "view", str(number), "--json", "state"], devkit)
-        if not (isinstance(state, dict) and state.get("state") == "MERGED"):
-            print(
-                f"release-pipeline: merge of #{number} failed: "
-                f"{(merged.stderr or merged.stdout).strip()}",
-                file=sys.stderr,
-            )
-            return 2
-        _say(f"merged #{number}")
+    elif (ended := prepare_and_merge(devkit, version, release_base(devkit))) is not None:
+        return ended
 
     if (ended := push_tag(devkit, version)) is not None:
         return ended
@@ -969,8 +1044,8 @@ def run_pipeline(
         "--devkit",
         str(devkit),
     ]
-    if workspace is not None:
-        command += ["--workspace", str(workspace)]
+    if root is not None:
+        command += ["--root", str(root)]
     upgrade = upgrade_module()
     # Emptied first, so a pass that dies before writing its own leaves nothing that
     # `adoption_outcome` could read as the previous run's verdict.
@@ -1074,14 +1149,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--devkit", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
     parser.add_argument(
-        "--workspace", type=Path, default=None, help="workspace file for the adoption pass"
+        "--root", type=Path, default=None, help="the projects root for the adoption pass"
+    )
+    parser.add_argument(
+        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
     )
     parser.add_argument(
         "--projects",
         default="",
         help=(
-            "comma-delimited consumer names to open adoption PRs in, as the "
-            "`Devkit: Cut Release` checklist emits them. Omitted means every consumer"
+            "comma-delimited consumer names to open adoption PRs in. Omitted means every consumer"
         ),
     )
     parser.add_argument(
@@ -1107,18 +1184,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
 
-    upgrade = upgrade_module()
-    if upgrade.picked_nothing(args.projects):
-        # Escaping the consumer checklist is backing out of the click, and the click is
-        # the whole release -- so nothing is cut. `--no-adopt` is the spelling for
-        # "release, but adopt nowhere"; an escaped picker is not a request for it.
-        print(
-            "release-pipeline: nothing was picked -- no release was cut. Tick the "
-            "consumers to adopt in, or pass --no-adopt to release without adopting.",
-            file=sys.stderr,
-        )
-        return 1
-    projects = upgrade.project_selection(args.projects)
+    projects = upgrade_module().project_selection(args.projects)
 
     if _run(["gh", "--version"]).returncode != 0:
         print(
@@ -1145,7 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
             # job that never fired look identical in `schtasks`, so the quiet night has
             # to be a sentence in the artifact rather than an absence of one.
             print(
-                f"release-pipeline: nothing to release -- every change on main since "
+                f"release-pipeline: nothing to release -- every change on green since "
                 f"{current} is devkit's own (docs, tests, generator). A consumer can "
                 f"already reach everything {current} delivers."
             )
@@ -1169,7 +1235,15 @@ def main(argv: list[str] | None = None) -> int:
     healed = precommit_store.say_healed(precommit_store.heal())
     if healed:
         print(f"release-pipeline: {healed}")
-    return run_pipeline(args.devkit, version, args.adopt, args.workspace, projects)
+    return run_pipeline(args.devkit, version, args.adopt, adoption_root(args), projects)
+
+
+def adoption_root(args: argparse.Namespace) -> Path | None:
+    """The projects root the adoption pass is handed: `--root`, else the directory of the
+    deprecated `--workspace`, else None, which leaves the pass to resolve its own."""
+    if args.root is not None:
+        return args.root
+    return args.workspace.parent if args.workspace is not None else None
 
 
 if __name__ == "__main__":

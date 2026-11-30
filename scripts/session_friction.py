@@ -222,7 +222,7 @@ NO_VERIFY = re.compile(r"\bgit\b[^\n]*--no-verify")
 COMMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("no-verify", NO_VERIFY),
     # In command position, so a heredoc's text is not a poll; and not `gh pr checks
-    # --watch`, which `.claude/rules/engineering.md` prescribes as the one blocking wait.
+    # --watch`, which `.claude/fixer.md` prescribes as the one blocking wait.
     # Nor one settle right before that same `--watch`, which returns at once when a push
     # has no checks yet: one call, not a loop (44a5ff19).
     (
@@ -937,7 +937,8 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
             ):
                 continue
             missing = _missing_command(text, found)
-            if missing in SHELL_OWN or missing in HOST_PROBES or looked_up(missing, command):
+            named = missing or _cmd_missing(text, found)
+            if named in SHELL_OWN or named in HOST_PROBES or looked_up(named, command):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"
@@ -950,6 +951,22 @@ def _missing_command(text: str, found: re.Match[str]) -> str:
     if found.group().lower() != "command not found":
         return ""
     named = SHELL_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.end() + 1])
+    return named.group(1) if named else ""
+
+
+# cmd.exe's spelling of a missing command: `'wmic' is not recognized as an internal ...`.
+CMD_MISSING = re.compile(r"'([\w.+-]+)' $")
+
+
+def _cmd_missing(text: str, found: re.Match[str]) -> str:
+    """The command cmd.exe's "is not recognized" at `found` names, or "" for none.
+
+    Only for telling a host probe from a toolchain gap: `wmic` gone from a Windows 11
+    laptop, asked over `ssh` by a session surveying it, was filed as an environment
+    defect (fc17e901) because only the Bash spelling was read for its name."""
+    if not found.group().lower().startswith("is not recognized"):
+        return ""
+    named = CMD_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.start()])
     return named.group(1) if named else ""
 
 
@@ -1254,7 +1271,7 @@ def detect(events: Iterable[Event], targeted_runner: bool = False) -> list[tuple
 SETTLED_BY_THE_SESSION = frozenset({"user-frustration"})
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 # The vendored rule that takes the suite off a session. A project without it -- one held
-# back from adoption (workspace.jsonc `devkit.onHold`), or never adopted -- asked for no
+# back from adoption (`devkit.onHold`), or never adopted -- asked for no
 # targeted run, so a whole one there is no friction: 0a4b17f3 was a data-lake session
 # whose CLAUDE.md names `run-tests.py` as "the suite", filed as if it had been told not to.
 SCOPE_RULE = ".claude/rules/session-scope.md"
@@ -1317,17 +1334,24 @@ ENGINEERING_RULE = ".claude/rules/engineering.md"
 FILE_WRITES_BAN = "**Write and edit files with the Write and Edit tools, never through Bash**"
 
 
-def _engineering_says(phrase: str, cwd: str, workspace_root: Path, project: str) -> bool:
-    """The session's tree carries `phrase` in `ENGINEERING_RULE`; its project's checkout
+def _engineering_says(
+    phrase: str, cwd: str, workspace_root: Path, project: str, files=(ENGINEERING_RULE,)
+) -> bool:
+    """The session's tree carries `phrase` in one of `files`; its project's checkout
     decides once the tree is gone. Neither there to read: it may well have, so the
     finding stands."""
     for root in (Path(cwd), workspace_root / project):
         if root.is_dir():
-            try:
-                return phrase in (root / ENGINEERING_RULE).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return False
+            return any(phrase in _text_of(root / name) for name in files)
     return True
+
+
+def _text_of(path: Path) -> str:
+    """The file's text, or "" when it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
@@ -1339,13 +1363,17 @@ def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
 # no project's rules, so nobody told it how to wait and no project can fix that it was
 # not: 507a7a04, a person's session at `C:\Users\alexa\vs-code` pacing a merge, was filed
 # against a project named `vs-code`. A poll's cost is an instruction unheeded, and it is
-# judged as a heredoc write is: where the instruction was.
+# judged as a heredoc write is: where the instruction was. The section moved from the
+# always-loaded rule to `FIXER_RULE`, since a project session waits on no gate, so a copy
+# from before the move still counts.
 WAITING_RULE = "## Waiting: one backgrounded call, not a poll loop"
+FIXER_RULE = ".claude/fixer.md"
 
 
 def asks_for_backgrounded_waits(cwd: str, workspace_root: Path, project: str) -> bool:
     """The session's rules carried `WAITING_RULE`, per `_engineering_says`."""
-    return _engineering_says(WAITING_RULE, cwd, workspace_root, project)
+    files = (FIXER_RULE, ENGINEERING_RULE)
+    return _engineering_says(WAITING_RULE, cwd, workspace_root, project, files)
 
 
 # "No module named 'x'" -- quoted, as Python names a module import failed on. Unquoted

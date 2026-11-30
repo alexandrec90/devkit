@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run every registered project's local end-to-end tests, once you are away from the PC.
 
-The tests no hosted runner can run -- the live workspace file, VS Code itself, a Docker
-stack, a browser, a credential -- run here, on the workstation that has all of them, and
+The tests no hosted runner can run -- the checkouts beside this one, a Docker stack, a
+browser, a credential -- run here, on the workstation that has all of them, and
 what they find reaches the fix pass as a red default branch (`e2e_results.py` owns that
 half and says why it is a result file rather than this job's exit code).
 
-    e2e-pass.py run --due             # what `devkit-local-e2e` runs every half hour
+    e2e-pass.py run --due             # what `devkit-local-e2e` runs every half hour,
+                                      # after deploying what merged (`deploy_merged.py`)
     e2e-pass.py run [PROJECT ...]     # by hand: these, once the PC is idle
     e2e-pass.py run --no-wait devkit  # now, by hand, whoever is at the keyboard
     e2e-pass.py status                # each project's last result
@@ -80,6 +81,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import deploy_merged
 import devkit_project
 import e2e_results
 import job_claims
@@ -113,9 +115,8 @@ SETTING = rc_config.LOCAL_E2E_SETTING
 
 DEFAULT_IDLE_MINUTES = 10
 DEFAULT_UNTIL = "06:30"
-# One project's ceiling. devkit's own tier drives every workspace task twice in a real
-# VS Code, which is most of half an hour; a hung editor is the likely way to reach this,
-# and the run is ended with its whole process tree and recorded red, naming the timeout.
+# One project's ceiling. A hung browser or stack is the likely way to reach it, and the
+# run is ended with its whole process tree and recorded red, naming the timeout.
 DEFAULT_TIMEOUT_MINUTES = 60
 # How often the idle wait looks again.
 POLL_SECONDS = 120
@@ -245,6 +246,8 @@ class Seams:
     host: str = field(default_factory=rc_config.harness_events.host_name)
     # Free disk on the checkouts' drive (`job_claims.disk_refusal`).
     disk: Callable[[], int | None] = job_claims.disk_here
+    # The other hosts with a fresh worker heartbeat (`live_hosts`), for `tested_here`.
+    alive: Callable[[Path, str], frozenset[str] | None] = lambda root, host: live_hosts(root, host)
 
 
 def run_project(
@@ -312,21 +315,53 @@ def record_missing(
 
 
 def registered(workspace: Path) -> list[str]:
-    return devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
+    """The project registry. `workspace` is deprecated and not read: it only names where
+    the checkouts sit."""
+    del workspace
+    return devkit_project.known_projects()
 
 
-def assignment(text: str) -> rc_config.Config:
-    """`SETTING`'s `hosts` off a workspace file; no hosts for anything absent or broken,
-    which reads as "every machine tests its own"."""
-    return rc_config.setting_hosts(text, SETTING)
+def assignment(workspace: Path, root: Path) -> rc_config.Config:
+    """`SETTING`'s `hosts` off the `projects.toml` of the devkit checkout at `root`; no
+    hosts for anything absent or broken, which reads as "every machine tests its own".
+    `workspace` is deprecated and not read."""
+    del workspace
+    return rc_config.read_hosts(SETTING, root)
 
 
-def tested_here(workspace: Path, names: list[str], host: str) -> list[str]:
-    """The names `SETTING` assigns this machine, saying where each other one is tested."""
-    config = assignment(workspace.read_text(encoding="utf-8"))
+def live_hosts(root: Path, host: str) -> frozenset[str] | None:
+    """The other hosts whose worker heartbeat is fresh (`job_claims.workers_alive`); None
+    when origin's heartbeats could not be read."""
+    workers = job_claims.workers_alive(root, time.time(), host)
+    return None if workers is None else frozenset(workers)
+
+
+def tested_here(
+    workspace: Path,
+    names: list[str],
+    host: str,
+    root: Path = REPO_ROOT,
+    alive: frozenset[str] | None = None,
+) -> list[str]:
+    """The names `SETTING` assigns this machine, saying where each other one is tested.
+
+    `alive` is `live_hosts`'s answer. A project assigned to a host not in it is tested
+    here too: the 2026-11-28 report found every project but tvshell assigned to a laptop
+    that had not run anything for days, so the tier ran nowhere and nobody saw. The e2e
+    claim keeps a taken-over run to one PC, and a host beating again gets its projects
+    back on the next fire. None -- the heartbeats unreadable -- keeps the assignment.
+    """
+    config = assignment(workspace, root)
     here, elsewhere = rc_config.assigned_here(config, names, host, verb="tested")
     for line in elsewhere:
         print(line, flush=True)
+    if alive is None:
+        return here
+    for name in names:
+        owner = rc_config.host_for(config, name)
+        if name not in here and owner and owner not in alive:
+            print(f"{name}: tested here -- {owner} has no fresh worker heartbeat", flush=True)
+            here.append(name)
     return here
 
 
@@ -367,9 +402,14 @@ def run_pass(
     known = registered(workspace)
     unknown = [name for name in only if name not in known]
     if unknown:
-        print(f"e2e-pass: not registered in the workspace: {', '.join(unknown)}", file=sys.stderr)
+        print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    having, lacking = opted_in(workspace, tested_here(workspace, only or known, seams.host))
+    having, lacking = opted_in(
+        workspace,
+        tested_here(
+            workspace, only or known, seams.host, seams.root, seams.alive(seams.root, seams.host)
+        ),
+    )
     having += to_run_after_all(workspace, lacking, seams)
     deadline = deadline_at(args.until, seams.now())
     need = args.idle_minutes * 60.0
@@ -389,7 +429,7 @@ def run_pass(
 
 # --- the scheduled run ---------------------------------------------------------------------
 
-# Projects whose tier opens windows on this desktop: VS Code, tkinter. A person back at
+# Projects whose tier opens windows on this desktop (tkinter, for one). A person back at
 # the keyboard mid-run would find one under their cursor, so these wait for a PC that has
 # been left for much longer, and run about once a day.
 OPENS_WINDOWS = frozenset({"devkit", "radio"})
@@ -437,20 +477,29 @@ def run_due(
     args: argparse.Namespace,
     seams: Seams | None = None,
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
+    deploy: Callable[[Path, list[str], Seams], object] = deploy_merged.deploy_all,
 ) -> int:
-    """What the scheduled job runs, every half hour: each project owed a run, for as long
-    as the PC stays idle.
+    """What the scheduled job runs, every half hour: what merged deployed, whoever is at
+    the PC (`deploy_merged.py`), then each project owed a run, for as long as the PC
+    stays idle.
 
     Nothing waits here. A PC in use is the next fire's, a half hour on, so a red is
     re-tested the first time its person steps away rather than the next night. Idle is
-    asked again before each project, and first of all, so a fire at a PC in use fetches
-    nothing.
+    asked again before each project, and before the first, so a fire at a PC in use
+    tests nothing.
     """
     seams = seams or Seams()
+    names = tested_here(
+        workspace,
+        registered(workspace),
+        seams.host,
+        seams.root,
+        seams.alive(seams.root, seams.host),
+    )
+    deploy(workspace, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
         return 0
-    names = tested_here(workspace, registered(workspace), seams.host)
     role = shared(workspace, seams)
     due = []
     tips: dict[str, str] = {}
@@ -494,11 +543,9 @@ def shared(workspace: Path, seams: Seams) -> str:
     """This machine's role when it claims each run, else "": it has one
     (`machine_role.py`) and `SETTING` names no `hosts`. Named hosts are a person's
     assignment and stand; no role is today's behaviour, every machine testing its own."""
-    try:
-        text = workspace.read_text(encoding="utf-8")
-    except OSError:
+    if assignment(workspace, seams.root).hosts:
         return ""
-    return "" if assignment(text).hosts else machine_role.role_of(text)
+    return machine_role.role_here(workspace.parent)
 
 
 def not_ours(name: str, project_dir: Path, job: str, role: str, seams: Seams) -> str:
@@ -551,10 +598,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    # Only its directory -- the projects root -- is read; no file need be there.
     workspace = sweep.default_workspace(REPO_ROOT)
-    if not workspace.is_file():
-        print(f"e2e-pass: no workspace file at {workspace}", file=sys.stderr)
-        return 2
     if args.verb == "status":
         return status(workspace)
     low_priority.lower()

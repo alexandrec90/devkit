@@ -182,9 +182,15 @@ def test_an_entry_from_before_a_cleared_commit_does_not_reach_back():
 
 
 def test_a_range_is_not_overdue_before_the_grace_runs_out():
-    assert fix_revert.RED_GRACE == _dt.timedelta(hours=2)
-    assert not fix_revert.overdue(NOW, NOW + _dt.timedelta(hours=1, minutes=59))
-    assert fix_revert.overdue(NOW, NOW + _dt.timedelta(hours=2))
+    assert fix_revert.RED_GRACE == _dt.timedelta(minutes=20)
+    assert not fix_revert.overdue(NOW, NOW + _dt.timedelta(minutes=19))
+    assert fix_revert.overdue(NOW, NOW + _dt.timedelta(minutes=20))
+
+
+def test_a_fixer_at_the_red_holds_it_to_the_ceiling_and_no_further():
+    assert fix_revert.RED_CEILING == _dt.timedelta(minutes=45)
+    assert not fix_revert.overdue(NOW, NOW + _dt.timedelta(minutes=44), fixing=True)
+    assert fix_revert.overdue(NOW, NOW + _dt.timedelta(minutes=45), fixing=True)
 
 
 def test_only_tidys_own_commit_is_exempt_not_its_prefix():
@@ -230,6 +236,15 @@ def test_a_test_failure_says_something_about_a_commit():
     assert not fix_revert.revertible(red(tip_running=True)), "the fix may be what is running"
 
 
+def test_a_red_the_harness_explains_reverts_none_of_the_project_s_commits():
+    """4de3ca5f: agent-terminal, red on the vendored manifest test a release had not
+    delivered, was held behind the harness for days, and its growing range was filed
+    `revert-range-long` again on every pass."""
+    vendored = "scripts/hooks/tests/test_repo_contract.py::test_manifest_has_no_unknown_keys"
+    assert not fix_revert.revertible(red(signature=(vendored, "tests/test_x.py::test_y")))
+    assert fix_revert.revertible(red(signature=("tests/test_x.py::test_y",)))
+
+
 def test_a_tidy_red_past_its_grace_is_eligible_like_any_other():
     """D5: tidy cannot land `.github/workflows`, so someone else has to."""
     formatting = red(signature=("Lint + hook-script tests / Format",), tidy_lapsed=True)
@@ -250,9 +265,50 @@ def test_the_reland_task_is_toml_and_says_what_to_do():
 
 
 def test_a_long_signature_is_cut_in_the_prompt():
-    sig = tuple(f"tests/test_{n}.py::t" for n in range(9))
+    sig = tuple(f"tests/test_{n}.py::t" for n in range(fix_revert.RELAND_SHOWN + 3))
     task = tomllib.loads(fix_revert.reland_task(commit("a"), red(signature=sig)))
     assert "(+3 more)" in task["agent"]
+
+
+def test_the_reland_task_carries_every_failure_and_the_run_so_it_is_not_landed_red():
+    """The re-landing session sees nothing else of the red: an id it was not told of, or a
+    run it cannot find, lands the same work red again."""
+    sig = tuple(f"tests/test_{n}.py::t" for n in range(9))
+    failure = red(signature=sig, url="https://github.com/o/r/actions/runs/9")
+    prompt = tomllib.loads(fix_revert.reland_task(commit("a"), failure))["agent"]
+    assert all(ident in prompt for ident in sig) and "more)" not in prompt
+    assert failure.url in prompt and "gh run view 9 --log-failed" in prompt
+    assert "git show a" in prompt and "Do not land it unchanged" in prompt
+    waited = fix_revert.reland_task(commit("a"), failure, _dt.timedelta(minutes=45))
+    assert "45 minutes" in tomllib.loads(waited)["agent"]
+    assert "20 minutes" in fix_revert.revert_intent(commit("a"), failure)
+
+
+def test_split_failure_sorts_the_ids_by_the_files_the_commit_touched():
+    sig = (
+        "tests/test_land.py::test_x",
+        "lint scripts/land.py",
+        "scripts/fix_release.py::y",
+        "tests/test_fix_prompts.py::test_z",
+    )
+    mine, others = fix_revert.split_failure(sig, frozenset({"scripts/land.py"}))
+    assert mine == ("tests/test_land.py::test_x", "lint scripts/land.py")
+    assert others == ("scripts/fix_release.py::y", "tests/test_fix_prompts.py::test_z")
+    assert fix_revert.split_failure(sig, frozenset()) == ((), sig)
+
+
+def test_a_reland_names_its_own_share_of_a_shared_red_run_apart():
+    """0b2a2c28: a re-land was credited with #861's and #864's failures from the same run,
+    and splitting its share from the range's took several turns."""
+    sig = ("tests/test_land.py::test_x", "tests/test_fix_prompts.py::test_z")
+    task = fix_revert.reland_task(
+        commit("a"), red(signature=sig), paths=frozenset({"scripts/land.py"})
+    )
+    prompt = tomllib.loads(task)["agent"]
+    assert "files that commit touched: tests/test_land.py::test_x." in prompt
+    assert "likely other commits' of the range" in prompt and sig[1] in prompt
+    alone = tomllib.loads(fix_revert.reland_task(commit("a"), red(signature=sig)))["agent"]
+    assert f"The failure: {', '.join(sig)}." in alone
 
 
 def test_the_revert_is_staged_and_a_merge_commit_names_its_mainline():
@@ -568,8 +624,25 @@ def test_a_first_pass_after_a_sleep_gives_the_fixer_its_chance(world):
     bad = world.write("a.txt", "two\n", "Break a thing (#1)")
     world.fail(bad)
     assert world.a_pass(5.0) == []
-    assert world.a_pass(6.5) == [], "the grace runs from that first pass"
-    assert world.a_pass(7.0) != []
+    assert world.a_pass(5.25) == [], "the grace runs from that first pass"
+    assert world.a_pass(5.5) != []
+
+
+def test_a_fixer_still_at_the_red_holds_the_revert_until_the_ceiling(world):
+    """Reverting under a fixer about to land queues the same work twice. It holds out
+    loud, and only to the ceiling: a fixer that has not landed by then is not landing."""
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad)
+    assert world.a_pass() == []
+    sent = (world.started + _dt.timedelta(minutes=2)).isoformat(timespec="seconds")
+    key = f"{fix_plan.BRANCH}:roguelike:0:{bad}:0123456789ab:{fix_plan.DISPATCH}"
+    world.root.mkdir(parents=True, exist_ok=True)
+    (world.root / "ledger").write_text(json.dumps({key: {"when": sent, "sent": 1}}), "utf-8")
+    [held] = world.a_pass(0.5)
+    assert "holds the revert" in held and sent in held and world.no_tree_was_cut()
+    assert "FAILED" not in held, "a hold is not filed"
+    [line] = world.a_pass(0.75)
+    assert f"agent/revert-{bad[:7]}" in line
 
 
 def test_unreadable_state_starts_the_grace_again(world):

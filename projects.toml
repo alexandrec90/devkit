@@ -1,0 +1,143 @@
+# The project registry: every checkout devkit manages, in the order tools list them.
+#
+# `scripts/project_registry.py` reads this file, and owns why it is TOML and why the
+# settings one PC alone decides live elsewhere (`<projects-root>/.devkit-machine.json`).
+# It replaced the `folders` of the retired VS Code workspace file, and is the only
+# registry: `new-project.py` and `plug-projects.py` write here and nowhere else.
+#
+# A project counts on a PC when its checkout sits beside devkit's there; one registered
+# here and absent from a machine is simply not that machine's.
+
+projects = [
+    "ibkr_trader",
+    "devkit",
+    "data-lake",
+    "sports_betting",
+    "roguelike",
+    "social-scraper",
+    "productivity-tracker",
+    "skinamp",
+    "photolab",
+    "homelab",
+    "agent-terminal",
+    "d2-trader",
+    "tvshell",
+    "radio",
+    "host-scripts",
+    "personal-website",
+]
+
+# Settings every PC shares, keyed by their full name, quoted ("devkit.collectors"). Read
+# through `project_registry.setting`, and only from here: a key absent here is unset.
+# The settings one PC alone decides -- devkit.fixPass, devkit.onHold,
+# devkit.machineRole -- are never here.
+#
+# `devkit.reapStale` is unset: `reap-stale.py`'s defaults are the setting.
+#
+# `devkit.remoteControl` is unset: nobody reaches a session from the phone (2026-11-29),
+# and each standing server held 100-300 MB on a PC short of memory. `devkit-rc-servers` is
+# stood down by name on each PC (`harness-switch.py --off --job`); a pass that still fires
+# stops whatever its state file holds -- see README, "Remote Control servers".
+[settings]
+
+# Which machine runs each project's nightly local end-to-end tests (`devkit-local-e2e`,
+# `scripts/e2e-pass.py`). Every PC registers the job; at fire time each tests only what
+# `hosts` assigns it, so two PCs never test, record and send fixers at the same red. Same
+# shape as `devkit.remoteControl`'s: one name for every project, or a table to spread
+# them. Moving the job to another PC is editing this value on a task branch -- nothing is
+# re-registered.
+[settings."devkit.localE2e"]
+# tvshell's tier checks the TV's own logs and crash events, so it runs on the PC the TV
+# is plugged into. Every other project's runs on the always-on background PC.
+hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj" }
+
+# Ingestion that runs with nobody connected, kept going by `devkit-collectors` -- see
+# README, "Ingestion collectors". Declared here for every machine; RUN on none until
+# `collectors.py run-here` on that machine, which is recorded in devkit's ignored `logs/`
+# and so never follows this file to a second PC.
+# A `service` is a compose service kept up; `health` runs inside the container and its
+# exit code is the project's own verdict on whether ingestion is pulling data, not asked
+# for `settle` minutes (default 60) after a start or redeploy.
+# A `command` is argv run from the project's checkout every `minutes`, by a Scheduled
+# Task named after the collector (never `devkit-`: it is not devkit's job), after
+# starting the compose services it `needs`. Its exit code is the verdict.
+[settings."devkit.collectors".ibkr_trader]
+service = "app"
+health = ["ibkr-trader", "health"]
+# Its image copies the sibling data-lake checkout in, so a merge there redeploys it as
+# one in ibkr_trader does.
+buildsFrom = ["data-lake"]
+# The project's own command that carries its database through its archive store for
+# `collectors.py move` (`collector_handoff`); `--extra archive` because boto3 comes only
+# with it.
+handoff = ["uv", "run", "--extra", "archive", "python", "scripts/handoff.py"]
+# Its `app` and `db` caps. Not `rebalance`: the move carries the whole database.
+memoryGb = 3
+
+[settings."devkit.collectors".sports_betting]
+service = "collector"
+health = ["sports-betting", "health", "--quiet"]
+# As ibkr_trader's. The data-lake store it imports lazily is declared in no form (its
+# pyproject says why), so the argv brings the sibling itself: a hand install into the
+# venv was missing on the second PC, and every `uv sync` removes one.
+handoff = ["uv", "run", "--with-editable", "../data-lake[archive]", "python", "scripts/handoff.py"]
+# Its one container's cap. `rebalance`: the only collector whose move is cheap.
+memoryGb = 0.5
+rebalance = true
+# Its datasets merge by union, so a second PC may take it over without a move.
+failover = true
+
+# On the host, not in a container: it drives the installed Chrome with the browser
+# profiles in its checkout. `handoff` dumps its `db` through the archive store; boto3 is a
+# core dependency, so no extra.
+[settings."devkit.collectors".social-scraper]
+command = ["uv", "run", "social-scraper", "scrape"]
+minutes = 30
+needs = ["db"]
+handoff = ["uv", "run", "python", "scripts/handoff.py"]
+# An estimate of its `db` and Chrome, which `docker stats` sees only half of. Not
+# `rebalance`: its browser logins belong to one machine.
+memoryGb = 2
+
+# Dashboards the `devkit-dashboards` gateway (scripts/dashboards.py) serves on 127.0.0.1:
+# each sleeps after `idleMinutes` (30 unless set) without a byte and wakes on the next
+# request. `port` is the public one, else the project's `app` port in ports.toml.
+# `{port}` is filled per wake with a free port; `{python}` is the gateway's console
+# interpreter.
+#
+# A compose service: its container stops on sleep, so the VM holds it only while it is in
+# use. `backendPort` is what d2-trader's compose publishes `app` on; the redeploy stays its
+# own `release.py`.
+[settings."devkit.dashboards".d2-trader]
+service = "app"
+backendPort = 18010
+
+# ui-task.py builds a stale frontend before serving, so a first wake after a frontend
+# merge takes a build. It ends itself with its parent, the gateway.
+[settings."devkit.dashboards".ibkr_trader]
+command = ["{python}", "scripts/ui-task.py", "--port", "{port}", "--no-open"]
+startSeconds = 600
+
+# The Mise-o-jeu+ extension's verdict server. Its port is pinned by the extension's
+# manifest, not a slot.
+[settings."devkit.dashboards".sports_betting]
+command = ["uv", "run", "sports-betting", "overlay-serve", "--port", "{port}"]
+port = 8765
+
+# devkit's own: fix passes, fixers, the ledger and every scheduled job, in place of the
+# old taskbar tray (scripts/devkit_dashboard.py). Stackless, so no slot: the port is
+# pinned. A first wake after a while reads every new fixer transcript once.
+[settings."devkit.dashboards".devkit]
+command = ["{python}", "scripts/devkit_dashboard.py", "--port", "{port}"]
+port = 8790
+
+# Options an installer should keep, keyed by installer file name. The daily
+# `devkit-installers` pass (`installers.py`) re-registers a scheduled job from what its
+# installer builds today, and an option chosen at install time is remembered by nothing
+# but the registered task -- so it goes here, and is passed to that installer's `--check`
+# and `--yes` alike.
+[settings."devkit.installers"]
+# No `--merge`: the fix pass merges green ADOPTION PRs itself and nothing else, so every
+# other green PR is the auto-merge workflow's (a fixer's carries the label) or a
+# person's. Reconcile keeps reaping.
+"install-reconcile-task.py" = []
