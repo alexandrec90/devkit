@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -61,6 +62,21 @@ def test_the_module_loads_in_a_fresh_isolated_interpreter():
 
 def test_the_log_machine_apps_waits_on_is_the_one_the_worker_writes():
     assert request.LOG == worker.HOME + "\\" + worker.LOG_NAME
+
+
+@pytest.mark.parametrize("module", ["elevated_request", "fix_elevated"])
+def test_the_fix_pass_import_chain_loads_in_a_fresh_interpreter(module):
+    """`fix-pass.py` imports `fix_elevated`, which imports this module: a name used at
+    module level before it is assigned (`LOG` ahead of `HOME`) crashed every pass with a
+    NameError before it did anything."""
+    done = subprocess.run(
+        [sys.executable, "-c", f"import {module}"],
+        cwd=REPO_ROOT / "scripts",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_an_installed_copy_without_the_apps_verb_is_told_apart(installed, tmp_path):

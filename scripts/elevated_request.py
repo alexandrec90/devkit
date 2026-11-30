@@ -43,6 +43,8 @@ UPGRADE_MACHINE_APPS = "upgrade-machine-apps"
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"
 HOME = ROOT + r"\elevated"
+# The worker's own log: `elevated_worker.LOG_NAME`. After `HOME`, which it is built from.
+LOG = HOME + r"\worker.log"
 WORKER_NAME = "elevated_worker.py"
 WORKER = HOME + "\\" + WORKER_NAME
 RESULTS = HOME + r"\results.json"
