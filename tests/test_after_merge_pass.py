@@ -641,6 +641,7 @@ def test_a_session_is_stamped_as_the_passs_and_told_how_to_finish(world, monkeyp
         return 0
 
     fix_trees = after_merge_pass.fix_trees
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: False)
     monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda *a: (tree, "agent/after-merge-x-1106"))
     monkeypatch.setattr(fix_trees, "provision_tree", lambda path: ["provisioned"])
     monkeypatch.setattr(after_merge_pass.fix_send.fix_prs, "open_session", open_session)
@@ -660,12 +661,43 @@ def test_a_session_is_stamped_as_the_passs_and_told_how_to_finish(world, monkeyp
 
 
 def test_a_session_with_no_tree_to_open_in_says_so(world, monkeypatch):
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: False)
     monkeypatch.setattr(after_merge_pass.fix_trees, "cut_fresh_tree", lambda *a: (None, "x"))
     task = am.parse("carameli", f"{am.QUEUE_DIR}/x.toml", "a" * 12, 'agent = "do it"')
     board = after_merge_pass.Board("carameli", world.checkout, "main")
     code, said, _, _ = after_merge_pass.launch_session(task, board, "go")
     assert code == 1 and "could not cut" in said
     assert after_merge_pass.Session(code, said).tree == ""
+
+
+def test_an_elevated_pass_cuts_no_tree_for_a_session_it_may_not_launch(world, monkeypatch):
+    """2026-11-30: a worker's jobs ran as the built-in Administrator, which UAC never
+    filters, so every launch was refused after its tree was cut and provisioned -- 2,293
+    trees in four days. Refused first, there is nothing to leave behind."""
+    cut: list = []
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: True)
+    monkeypatch.setattr(after_merge_pass.fix_trees, "cut_fresh_tree", lambda *a: cut.append(a))
+    task = am.parse("carameli", f"{am.QUEUE_DIR}/x.toml", "a" * 12, 'agent = "do it"')
+    board = after_merge_pass.Board("carameli", world.checkout, "main")
+    code, said, where, branch = after_merge_pass.launch_session(task, board, "go")
+    assert code != 0 and cut == []
+    assert after_merge_pass.agent_tabs.ELEVATED in said
+    assert (where, branch) == ("", "")
+
+
+def test_a_refused_launch_takes_its_tree_and_branch_away(world, monkeypatch):
+    """No session reads a refused tree back, and the next cycle cuts a fresh one."""
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(after_merge_pass.fix_trees, "provision_tree", lambda path: [])
+    monkeypatch.setattr(
+        after_merge_pass.fix_send.fix_prs, "open_session", lambda *a: 1, raising=True
+    )
+    task = am.parse("carameli", f"{am.QUEUE_DIR}/x.toml", "a" * 12, 'agent = "do it"')
+    board = after_merge_pass.Board("carameli", world.checkout, "main")
+    code, _, where, branch = after_merge_pass.launch_session(task, board, "go")
+    assert code != 0 and (where, branch) == ("", "")
+    assert len(out(world.checkout, "worktree", "list").splitlines()) == 1, "the tree is gone"
+    assert "after-merge" not in out(world.checkout, "branch", "--list"), "and its branch"
 
 
 def test_a_tree_with_no_stamp_has_no_session_left_to_wait_for(tmp_path):

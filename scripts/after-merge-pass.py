@@ -67,6 +67,7 @@ import after_merge
 import after_merge_board
 import after_merge_tidy
 import agent_models
+import agent_tabs
 import agent_worktrees as aw
 import devkit_project
 import fix_budget
@@ -150,6 +151,17 @@ class Session:
 
 
 def _open_session(task: Task, board: Board, prompt: str) -> tuple[int, str, str]:
+    """A session in a tree cut for it: `(exit code, the tree, its branch)`.
+
+    A launch that is refused leaves nothing behind: no tree, no branch. An elevated process
+    is refused before anything is cut (`agent_tabs.ELEVATED`), and any other refusal has
+    its tree and branch removed, since no session will ever read them back. Kept, each was
+    a provisioned tree per task per cycle: a worker whose scheduled jobs ran as the built-in
+    Administrator, never filtered, left 2,293 of them in four days, 54 GB in one project.
+    """
+    if agent_tabs.is_elevated():
+        print(f"agent-tabs: {agent_tabs.ELEVATED}", file=sys.stderr)
+        return fix_send.EXIT_FAILED, "", ""
     name = tb.branch_name(tb.slugify(f"after merge {task.name}"), set())
     tree, branch = fix_trees.cut_fresh_tree(board.path, name, board.base)
     if tree is None:
@@ -165,6 +177,11 @@ def _open_session(task: Task, board: Board, prompt: str) -> tuple[int, str, str]
     code = fix_send.fix_prs.open_session(
         SESSION, tree, branch, fix_send.fix_prs.tab_safe(body), title
     )
+    if code != 0:
+        git = sweep.git_for(board.path)
+        git("worktree", "remove", "--force", str(tree))
+        git("branch", "-D", branch)
+        return code, "", ""
     return code, str(tree), branch
 
 
