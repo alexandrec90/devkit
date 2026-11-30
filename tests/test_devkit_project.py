@@ -161,14 +161,16 @@ def test_without_root_the_checkouts_sit_under_the_registrys_root(tmp_path, monke
     assert calls == [tmp_path / "alpha"]
 
 
-def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, monkeypatch, capsys):
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, monkeypatch):
     """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
     registry_lists(monkeypatch, "alpha")
     monkeypatch.setattr(devkit_project.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
-    with pytest.raises(SystemExit) as stopped:
-        devkit_project.main(["--workspace", str(tmp_path / "w"), "--project", "alpha", "test"])
-    assert stopped.value.code == 2
-    assert "--workspace" in capsys.readouterr().err
+    support.refuses_retired_flag(
+        monkeypatch,
+        devkit_project.main,
+        ["--workspace", str(tmp_path / "w"), "--project", "alpha", "test"],
+        "--workspace",
+    )
 
 
 def test_a_dispatched_task_runs_in_utf8_mode_down_to_its_grandchildren(tmp_path, monkeypatch):

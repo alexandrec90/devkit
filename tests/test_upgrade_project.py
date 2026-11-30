@@ -21,7 +21,7 @@ from pathlib import Path
 
 import project_registry
 import pytest
-from support import REPO_ROOT, load_script, sweep
+from support import REPO_ROOT, load_script, refuses_retired_flag, sweep
 
 up = load_script("scripts/upgrade-project.py")
 
@@ -1883,12 +1883,11 @@ def test_a_run_that_never_reached_a_project_still_writes_one(tmp_path, monkeypat
     assert up.ARTIFACT.as_posix() in capsys.readouterr().err
 
 
-def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, capsys):
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, monkeypatch):
     """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
-    with pytest.raises(SystemExit) as stopped:
-        up.main(["nope", "--workspace", str(tmp_path / "w")])
-    assert stopped.value.code == 2
-    assert "--workspace" in capsys.readouterr().err
+    refuses_retired_flag(
+        monkeypatch, up.main, ["nope", "--workspace", str(tmp_path / "w")], "--workspace"
+    )
 
 
 def test_a_run_with_nothing_to_do_clears_what_the_last_one_left(tmp_path, monkeypatch):

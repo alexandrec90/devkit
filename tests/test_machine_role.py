@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from support import refuses_retired_flag
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import machine_role as mr
@@ -64,14 +65,11 @@ def test_the_cli_shows_and_sets_this_machine_s_role_in_the_machine_file(tmp_path
 
 
 @pytest.mark.parametrize("flag", ["--workspace", "--migrate"])
-def test_the_retired_workspace_flags_are_usage_errors(tmp_path, flag, capsys):
+def test_the_retired_workspace_flags_are_usage_errors(tmp_path, flag, monkeypatch):
     """`--workspace` and `--migrate` served the retired VS Code workspace file; both PCs
     have migrated, so naming either is a mistake to report, not a request to honour."""
     argv = [flag, str(tmp_path / "w")] if flag == "--workspace" else [flag]
-    with pytest.raises(SystemExit) as stopped:
-        mr.main(["--root", str(tmp_path), *argv])
-    assert stopped.value.code == 2
-    assert flag in capsys.readouterr().err
+    refuses_retired_flag(monkeypatch, mr.main, ["--root", str(tmp_path), *argv], flag)
     assert not _machine_file(tmp_path).exists()
 
 

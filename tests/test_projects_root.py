@@ -52,8 +52,11 @@ def test_add_flags_gives_a_parser_root_defaulting_to_none(tmp_path):
     assert roots.from_flags(args.root) == tmp_path
 
 
-def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, capsys):
-    """`--workspace` named the root by a VS Code file in it; that file is retired."""
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path):
+    """`--workspace` named the root by a VS Code file in it; that file is retired.
+
+    The parser's options, not argparse's error text, are what say the flag is gone: the
+    text names whichever argument argparse happened to trip on first."""
     parser = argparse.ArgumentParser()
     roots.add_flags(parser)
     try:
@@ -62,7 +65,7 @@ def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, capsys):
         assert exc.code == 2
     else:
         raise AssertionError("--workspace was accepted")
-    assert "--workspace" in capsys.readouterr().err
+    assert not [o for o in parser._option_string_actions if o.startswith("--workspace")]
 
 
 def test_sweep_re_exports_the_resolvers_rather_than_copying_them():
