@@ -4,7 +4,7 @@
 `reap-stale.py` explains what the job reaps and what it never touches. This registers
 it: a Task Scheduler entry on Windows, a crontab line elsewhere, invoking
 
-    <python> scripts/reap-stale.py maintain --workspace <workspace>
+    <python> scripts/reap-stale.py maintain --root <projects-root>
 
 every `--every` minutes. Each fire stops the Remote Control sessions nobody has used for
 `sessionIdleMinutes`, the named servers `rc-servers.py` no longer owns once nothing live

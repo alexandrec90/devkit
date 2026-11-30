@@ -433,8 +433,8 @@ written half-expanded**: compose's dotenv parser does no substitution of its own
 surviving `${...}` would reach the application as those literal characters, and leaving
 the seeded line in force is at least a value somebody chose.
 
-Boxes live in `<workspace>/.worktrees/` and are deliberately absent from the multi-root
-workspace file — registering one would hand `sweep.py` a second owner for its lifecycle.
+Boxes live in `<projects-root>/.worktrees/` and are deliberately absent from
+`projects.toml` — registering one would hand `sweep.py` a second owner for its lifecycle.
 Nothing cuts one automatically: `scripts/worktree-guard.py` is kept but not wired as an
 agent hook, so a box is made on purpose, through `worktree.py new` or
 `agent-box.py spawn` below. Each box is leased to the session it was cut for, and
@@ -995,16 +995,13 @@ The format is `.claude/ship-intent.md`'s last section; the decisions are `script
 
 With two PCs on the same jobs, each says what it is, in its own
 `<projects-root>/.devkit-machine.json` (`devkit.machineRole`, beside `devkit.fixPass` and
-`devkit.onHold`), and nowhere else: a key that file does not set is unset. A PC still
-holding them in the retired live workspace file gets them copied out once by the daily
-`devkit-workspace-status` pass, and `--migrate` does the same by hand:
+`devkit.onHold`), and nowhere else: a key that file does not set is unset.
 
 ```bash
 python scripts/machine_role.py                       # this PC's role, and what it means
 python scripts/machine_role.py --set worker          # the PC nobody sits at
 python scripts/machine_role.py --set workstation     # the PC you work at
 python scripts/machine_role.py --set unset           # order by free memory alone, as before
-python scripts/machine_role.py --migrate             # copy this PC's settings out of the workspace file
 ```
 
 A `worker` claims a heavy job the moment it sees one, and its after-merge pass refreshes a

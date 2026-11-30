@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_cycle
 import fix_switch
 import project_registry
-import projects_root
 
 
 @pytest.mark.parametrize(
@@ -32,13 +31,6 @@ def test_the_switch_is_read_off_the_machine_file(tmp_path, text, mode):
 
 def test_a_root_with_no_machine_file_is_off(tmp_path):
     assert fix_switch.root_mode(tmp_path / "missing") == fix_switch.OFF
-
-
-def test_the_retired_workspace_file_is_never_read(tmp_path):
-    (tmp_path / projects_root.WORKSPACE_FILE_NAME).write_text(
-        '{"settings": {"devkit.fixPass": "dispatch"}}', encoding="utf-8"
-    )
-    assert fix_switch.root_mode(tmp_path) == fix_switch.OFF
 
 
 def test_the_machine_file_is_the_one_the_registry_writes(tmp_path):

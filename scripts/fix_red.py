@@ -50,7 +50,7 @@ BILLING_DETAIL = (
 
 
 def collect_red(
-    workspace: Path, projects: list[str], refused: list[fix_plan.Failure]
+    root: Path, projects: list[str], refused: list[fix_plan.Failure]
 ) -> tuple[list[fix_plan.Failure], bool | str | None, list[str]]:
     """Everything red, devkit's default-branch verdict (None: unreadable), and the
     checkouts whose default-branch verdict could not be read.
@@ -63,23 +63,21 @@ def collect_red(
     harness-defect backlog is `backlog_failure`'s, read separately so that a crash here
     is still something the devkit session is sent at.
     """
-    found = menu.scan(workspace, projects)
-    branches = gate_evidence.collect_default_branches(workspace, projects)
-    failures = refused + gate_evidence.collect(workspace, found)
+    found = menu.scan(root, projects)
+    branches = gate_evidence.collect_default_branches(root, projects)
+    failures = refused + gate_evidence.collect(root, found)
     failures += [failure for _, failure in branches.values() if failure]
     # After the branches: their read fetched origin, which the local runs' tips are read
     # against. The tests no hosted runner can run, red on this machine (`e2e_results`),
     # and the project's own tests, red on this machine through the day (`tier-pass.py`).
-    failures += e2e_results.collect(workspace, e2e_here(workspace, projects), sweep.git_for)
-    failures += e2e_results.collect(workspace, projects, sweep.git_for, tier=e2e_results.MEDIUM)
+    failures += e2e_results.collect(root, e2e_here(projects), sweep.git_for)
+    failures += e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM)
     green, _ = branches.get(fix_cycle.DEVKIT, (None, None))
     unread = [name for name, (verdict, _) in branches.items() if verdict is None]
     return failures, green, unread
 
 
-def e2e_here(
-    workspace: Path, projects: list[str], host: str = "", root: Path | None = None
-) -> list[str]:
+def e2e_here(projects: list[str], host: str = "", root: Path | None = None) -> list[str]:
     """The projects whose nightly local result is this machine's to act on: the ones
     `devkit.localE2e` assigns it, as `e2e-pass.py` reads the same setting at fire time.
 
@@ -89,9 +87,8 @@ def e2e_here(
     assigned PC's own pass acts on its fresh results. The medium tier has no
     assignment, so every machine reads its own; so does this tier with no `hosts`, or no
     file to read them from. `root` is the devkit checkout whose `projects.toml` assigns
-    them (default: this one); `workspace` is deprecated and not read.
+    them (default: this one).
     """
-    del workspace
     config = rc_config.read_hosts(rc_config.LOCAL_E2E_SETTING, REPO_ROOT if root is None else root)
     here, _ = rc_config.assigned_here(
         config, projects, host or rc_config.harness_events.host_name(), verb="tested"
@@ -144,14 +141,14 @@ def _retire(ctx: fix_loop.Context, items: list, note: str) -> list[str]:
 
 
 def backlog_failure(
-    workspace: Path, in_flight: dict[str, str] | None = None
+    root: Path, in_flight: dict[str, str] | None = None
 ) -> fix_plan.Failure | None:
     """The harness-defect ledger's open backlog as one failure; None when it is empty.
     `in_flight` is `fix_loop.in_flight`'s: groups waiting on a merge send nothing."""
-    devkit_dir = workspace.parent / fix_cycle.DEVKIT
+    devkit_dir = root / fix_cycle.DEVKIT
     if not devkit_dir.is_dir():
         return None
-    return fix_backlog.ledger_failure(devkit_dir, gate_evidence.evidence_root(workspace), in_flight)
+    return fix_backlog.ledger_failure(devkit_dir, gate_evidence.evidence_root(root), in_flight)
 
 
 # bc1ec6d1: one `HTTP 504` from the dispatch API was filed as a harness defect and sent a

@@ -526,9 +526,10 @@ def run_ids_from_rollup(rollup: object) -> tuple[str, ...]:
 # --- collecting everything red ------------------------------------------------------------
 
 
-def evidence_root(workspace: Path) -> Path:
-    """Where downloads land before a worktree exists to copy them into."""
-    return workspace.parent / ".evidence"
+def evidence_root(root: Path) -> Path:
+    """Where downloads land before a worktree exists to copy them into: `.evidence` in
+    the projects root `root`."""
+    return root / ".evidence"
 
 
 def evidence_slot(failure: fix_plan.Failure) -> str:
@@ -692,13 +693,13 @@ def read_default_branch(
 
 
 def collect_default_branches(
-    workspace: Path, projects: list[str]
+    projects_root: Path, projects: list[str]
 ) -> dict[str, tuple[bool | str | None, fix_plan.Failure | None]]:
     """Every checkout's default branch, read the same way a PR's gate is."""
-    root = evidence_root(workspace)
+    root = evidence_root(projects_root)
     verdicts = {}
     for name in projects:
-        project_dir = workspace.parent / name
+        project_dir = projects_root / name
         if not project_dir.is_dir():
             continue
         sweep.git_for(project_dir)("fetch", "--quiet", "origin")
@@ -789,17 +790,17 @@ def read_issue(project: str, project_dir: Path, issue: dict, root: Path) -> fix_
     )
 
 
-def collect(workspace: Path, found: dict[str, list[dict]]) -> list[fix_plan.Failure]:
+def collect(projects_root: Path, found: dict[str, list[dict]]) -> list[fix_plan.Failure]:
     """Every red PR in `found` and every open tracker issue, each with its evidence.
 
     `found` is `broken_pr_menu.scan`'s answer, passed in rather than taken here so the
     one scan the CLI already runs is not run twice. Issues are asked about per project
     in `found`, which is the registry.
     """
-    root = evidence_root(workspace)
+    root = evidence_root(projects_root)
     failures: list[fix_plan.Failure] = []
     for project, prs in found.items():
-        project_dir = workspace.parent / project
+        project_dir = projects_root / project
         # One fetch per checkout, so `is_behind` and the tip checks compare against
         # what origin has now rather than whenever this checkout last looked.
         sweep.git_for(project_dir)("fetch", "--quiet", "origin")

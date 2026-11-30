@@ -512,7 +512,7 @@ def run_once(
     """One fire, for the checkouts under the projects root `root`."""
     now = now or _dt.datetime.now(_dt.UTC)
     mode = fix_switch.root_mode(root)
-    projects = devkit_project.known_projects()  # the registry, not the workspace file
+    projects = devkit_project.known_projects()
     path = state_path(root)
     seen, follow = read_state(path)
     repos = repositories(root, projects, run)
@@ -538,11 +538,8 @@ def run_once(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
-    parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    return run_once(projects_root.from_flags(args.root, args.workspace, REPO_ROOT).resolve())
+    return run_once(projects_root.from_flags(args.root, REPO_ROOT).resolve())
 
 
 if __name__ == "__main__":

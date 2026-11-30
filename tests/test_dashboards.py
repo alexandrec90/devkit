@@ -946,7 +946,7 @@ def test_a_gateway_with_no_staleness_check_or_a_failing_one_keeps_serving(tmp_pa
     assert any("git vanished" in line for line in lines)
 
 
-def workspace_with(tmp_path, entries) -> Path:
+def registry_with(tmp_path, entries) -> Path:
     """A devkit checkout under `tmp_path` whose `projects.toml` declares `entries`, each
     a command dashboard on an explicit port -- never the live registry: these run in CI."""
     devkit = tmp_path / "devkit"
@@ -960,15 +960,11 @@ def workspace_with(tmp_path, entries) -> Path:
     return devkit
 
 
-def test_declared_reads_the_registry_of_the_checkout_and_never_a_workspace_file(tmp_path):
+def test_declared_reads_the_registry_of_the_checkout(tmp_path):
     missing = tmp_path / "nowhere"
     found, notes = dashboards.declared(missing)
     assert found == [] and len(notes) == 1 and "no projects.toml" in notes[0]
-    (tmp_path / dashboards.sweep.WORKSPACE_FILE_NAME).write_text(
-        json.dumps({"settings": {dashboards.SETTING: {"q": {"command": ["s", "{port}"]}}}}),
-        encoding="utf-8",
-    )
-    devkit = workspace_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
     found, notes = dashboards.declared(devkit)
     assert [d.project for d in found] == ["p"] and notes == []
     assert dashboards.checkout_of("p", devkit) == tmp_path / "p"
@@ -980,7 +976,7 @@ def test_home_prefers_devkit_dir(tmp_path, monkeypatch):
 
 
 def test_serve_with_no_checkout_on_this_pc_serves_nothing(tmp_path, monkeypatch):
-    devkit = workspace_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
     monkeypatch.setattr(dashboards, "die_with_me", lambda: "")
     dashboard = Dashboard(project="p", port=9100, command=("s", "{port}"))
     monkeypatch.setattr(dashboards, "checkout_of", lambda project, root: tmp_path / "absent")
@@ -991,7 +987,7 @@ def test_serve_with_no_checkout_on_this_pc_serves_nothing(tmp_path, monkeypatch)
 
 
 def test_main_status_and_open(tmp_path, monkeypatch, capsys):
-    devkit = workspace_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
     monkeypatch.setenv("DEVKIT_DIR", str(devkit))
     opened: list[str] = []
     monkeypatch.setattr(dashboards.webbrowser, "open", opened.append)

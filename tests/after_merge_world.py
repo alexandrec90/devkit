@@ -80,18 +80,6 @@ class World:
         self.write(name, "README.md", "hello\n")
         git(self.base, "clone", "-q", remote.as_posix(), str(self.ws / name))
         self.projects.append(name)
-        self.write_workspace()
-
-    def write_workspace(self) -> None:
-        folders = [{"path": name} for name in self.projects]
-        settings = {"devkit.fixPass": self.mode}
-        self.workspace.write_text(
-            json.dumps({"folders": folders, "settings": settings}), encoding="utf-8"
-        )
-
-    @property
-    def workspace(self) -> Path:
-        return self.ws / "w.code-workspace"
 
     def write(self, project: str, path: str, text: str) -> None:
         """Commit `path` to `main` on the remote, as a merged PR would."""
@@ -186,7 +174,6 @@ class World:
         return replace(base, **changes)
 
     def run(self, **changes) -> int:
-        self.write_workspace()
         seams = self.seams(**changes)
         code = after_merge_pass.run_pass(self.ws, [], seams)
         assert not [

@@ -263,8 +263,8 @@ def test_no_box_is_cut_on_a_machine_that_cannot_look_github_up(tmp_path, monkeyp
     monkeypatch.setattr(up, "latest_tag", lambda _devkit: "v0.11.88")
     monkeypatch.setattr(up, "commit_for", lambda _devkit, _rev: RELEASE_COMMIT)
     monkeypatch.setattr(up, "source_at_tag", lambda *_a: pytest.fail("a box was cut"))
-    ws = workspace(tmp_path, "carameli")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert "carameli -- GitHub cannot be looked up" in capsys.readouterr().out
 
 
@@ -294,7 +294,7 @@ def test_an_older_adoption_box_is_discarded_once_a_newer_release_is_adopted(
     monkeypatch.setattr(up.worktree, "read_leases", lambda _root: leases)
     planned: list[tuple[str, bool]] = []
 
-    def plan(name, _workspace, force=False, **_kw):
+    def plan(name, _root, force=False, **_kw):
         planned.append((name, force))
         refusal = "3 commit(s) not on origin" if name == "carameli--held" else ""
         return up.worktree.ReapPlan(box=name, refusal=refusal)
@@ -306,12 +306,11 @@ def test_an_older_adoption_box_is_discarded_once_a_newer_release_is_adopted(
     )
     monkeypatch.setattr(up, "close_superseded", lambda _p, _t: [])
     monkeypatch.setattr(up, "open_adoption_pr", lambda _p, _t: "")
-    workspace = tmp_path / "ws.code-workspace"
-    up.pending_adoption(tmp_path / "carameli", "carameli", "v0.11.31", workspace)
+    up.pending_adoption(tmp_path / "carameli", "carameli", "v0.11.31", tmp_path)
     assert sorted(planned) == [("carameli--held", True), ("carameli--old", True)]
     assert applied == ["carameli--old"], "a refused plan is never applied"
     monkeypatch.setattr(up.worktree, "read_leases", lambda _root: {})
-    assert up.discard_superseded_boxes("carameli", "v0.11.31", workspace) == []
+    assert up.discard_superseded_boxes("carameli", "v0.11.31", tmp_path) == []
     assert "discarded carameli--old, superseded by devkit v0.11.31" in capsys.readouterr().out
 
 
@@ -580,8 +579,8 @@ def test_only_the_applying_unattended_run_fetches(tmp_path, monkeypatch, argv, f
     seen = []
     monkeypatch.setattr(up, "fetch_tags", lambda devkit: seen.append(devkit) or "")
     monkeypatch.setattr(up, "latest_tag", lambda _devkit: None)
-    ws = workspace(tmp_path, "carameli")
-    up.main([*argv, "--workspace", str(ws), "--devkit", str(tmp_path)])
+    ws = checkouts_root(tmp_path, "carameli")
+    up.main([*argv, "--root", str(ws), "--devkit", str(tmp_path)])
     assert bool(seen) is fetched
     namespace = argparse.Namespace(every=True, dry_run="--yes" not in argv)
     assert up.unattended_apply(namespace) is fetched
@@ -625,12 +624,12 @@ class BoxRun:
             ),
         )
 
-        def plan_new(project, _workspace, slug, **kw):
+        def plan_new(project, _root, slug, **kw):
             self.spawned.append((project, slug))
             self.prefixes.append(kw.get("branch_prefix", ""))
             return plan
 
-        def apply_new(_plan, _workspace, **_kw):
+        def apply_new(_plan, _root, **_kw):
             return ok, ["cut it"]
 
         def fixpoint(project, _source, **_kw):
@@ -658,7 +657,7 @@ class BoxRun:
 
     def run(self, tmp_path):
         return up.upgrade_one(
-            "data-lake", tmp_path / "checkout", "v0.8.0", tmp_path / "src", tmp_path / "ws.json"
+            "data-lake", tmp_path / "checkout", "v0.8.0", tmp_path / "src", tmp_path
         )
 
 
@@ -974,7 +973,7 @@ def test_candidates_read_the_source_and_the_stamp_off_disk(tmp_path):
 
 
 def test_a_missing_checkout_directory_is_an_unadopted_one(tmp_path):
-    """`--all` reads names from the workspace file, which can outlive a directory.
+    """`--all` reads names from the registry, which can outlive a directory.
     Reporting the skip beats crashing the whole run on one stale entry."""
     built = up.candidates_for(tmp_path, ["gone"], tmp_path / "devkit")
     assert built == [up.Candidate("gone", adopts=False)]
@@ -983,8 +982,8 @@ def test_a_missing_checkout_directory_is_an_unadopted_one(tmp_path):
 # --- the CLI scope contract ---------------------------------------------------
 
 
-# The project registry `main` validates against, as the last `workspace` set it. The
-# workspace path only names the projects root; `devkit.onHold` is in the machine file.
+# The project registry `main` validates against, as the last `checkouts_root` set it;
+# `devkit.onHold` is in the machine file under that root.
 REGISTERED: list[str] = []
 
 
@@ -994,12 +993,10 @@ def _registry(monkeypatch):
     monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
 
 
-def workspace(tmp_path, *names):
-    """A `.code-workspace` beside checkouts `names`, and a registry listing them."""
+def checkouts_root(tmp_path, *names):
+    """`tmp_path` as the projects root, with a registry listing `names`."""
     REGISTERED[:] = names
-    path = tmp_path / "alex-projects.code-workspace"
-    path.write_text(json.dumps({"folders": [{"path": n} for n in names]}), encoding="utf-8")
-    return path
+    return tmp_path
 
 
 def stamps_on_main(monkeypatch, default: str = "main"):
@@ -1052,10 +1049,10 @@ def test_multi_project_scope_is_comma_delimited():
 def test_an_untagged_devkit_stops_the_whole_run_once(tmp_path, capsys):
     """Same fact about devkit for every project; repeating it per project would read
     as four problems rather than one."""
-    ws = workspace(tmp_path, "carameli", "carameli-b")
+    ws = checkouts_root(tmp_path, "carameli", "carameli-b")
     devkit = tmp_path / "devkit-untagged"
     subprocess.run(["git", "init", "-q", str(devkit)], check=True)
-    assert up.main(["--all", "--workspace", str(ws), "--devkit", str(devkit)]) == 1
+    assert up.main(["--all", "--root", str(ws), "--devkit", str(devkit)]) == 1
     assert capsys.readouterr().err.count("no release tags") == 1
 
 
@@ -1064,8 +1061,8 @@ def test_a_devkit_git_cannot_read_is_not_an_untagged_one(tmp_path, capsys):
     dubious ownership and told the operator to cut a first release of a repo at v0.9.1,
     dropping git's own message -- the only line that named the fix. A directory git
     cannot open stands in for the refusal: same exit, same "fatal:" on stderr."""
-    ws = workspace(tmp_path, "carameli")
-    code = up.main(["--all", "--workspace", str(ws), "--devkit", str(tmp_path / "nope")])
+    ws = checkouts_root(tmp_path, "carameli")
+    code = up.main(["--all", "--root", str(ws), "--devkit", str(tmp_path / "nope")])
     err = capsys.readouterr().err
     assert code == 2
     assert "could not read devkit's release tags" in err
@@ -1078,8 +1075,8 @@ def test_naming_the_devkit_source_is_an_error_not_a_skip(tmp_path, capsys, monke
     directly, this cannot do what the operator wants, and must not exit 0."""
     monkeypatch.setattr(up, "latest_tag", lambda _devkit: "v0.5.3")
     (tmp_path / "devkit").mkdir()
-    ws = workspace(tmp_path, "devkit")
-    code = up.main(["devkit", "--workspace", str(ws), "--devkit", str(tmp_path / "devkit")])
+    ws = checkouts_root(tmp_path, "devkit")
+    code = up.main(["devkit", "--root", str(ws), "--devkit", str(tmp_path / "devkit")])
     assert code == 2
     assert up.SKIP_SOURCE in capsys.readouterr().err
 
@@ -1103,8 +1100,8 @@ def test_a_run_where_every_project_is_current_touches_nothing(tmp_path, capsys, 
     for name in ("carameli", "ibkr_trader"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("9d95e44\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli", "ibkr_trader")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli", "ibkr_trader")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert capsys.readouterr().out.count("already on devkit v0.5.3") == 2
 
 
@@ -1117,7 +1114,7 @@ def test_the_unattended_pass_refreshes_the_policy_runtime_from_the_run_s_tag(tmp
     stamps_on_main(monkeypatch)
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("9d95e44\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
+    ws = checkouts_root(tmp_path, "carameli")
     asked: list[tuple] = []
 
     def refresh(devkit, tag, dry_run, every, outcome):
@@ -1125,7 +1122,7 @@ def test_the_unattended_pass_refreshes_the_policy_runtime_from_the_run_s_tag(tmp
         return []
 
     monkeypatch.setattr(up.policy_runtime, "refresh", refresh)
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert asked == [(tmp_path, "v0.5.3", False, True, up.Outcome)]
 
 
@@ -1137,13 +1134,13 @@ def test_a_failed_policy_reinstall_reaches_the_artifact_and_the_exit_code(tmp_pa
     stamps_on_main(monkeypatch)
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("9d95e44\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
+    ws = checkouts_root(tmp_path, "carameli")
     monkeypatch.setattr(
         up.policy_runtime,
         "refresh",
         lambda *_a, **_kw: [up.Outcome(up.policy_runtime.POLICY_SCOPED, 2, "upgrade: refused")],
     )
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 2
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 2
     artifact = (up.REPO_ROOT / up.ARTIFACT).read_text(encoding="utf-8")
     assert "(policy)" in artifact
     assert "upgrade: refused" in artifact
@@ -1167,17 +1164,17 @@ def test_the_unattended_sweep_passes_over_a_project_on_hold(tmp_path, capsys, mo
     for name in ("carameli", "ibkr_trader"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("1234567\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli", "ibkr_trader")
+    ws = checkouts_root(tmp_path, "carameli", "ibkr_trader")
     (tmp_path / ".devkit-machine.json").write_text(
         json.dumps({sweep.ON_HOLD_SETTING: ["ibkr_trader"]}), encoding="utf-8"
     )
 
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert up.SKIP_ON_HOLD in out
     assert "ibkr_trader" not in upgraded and "carameli" in upgraded
 
-    assert up.main(["ibkr_trader", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    assert up.main(["ibkr_trader", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert "ibkr_trader" in upgraded
 
 
@@ -1190,8 +1187,8 @@ def test_a_project_on_an_older_release_is_still_upgraded(tmp_path, capsys, monke
     monkeypatch.setattr(up, "upgrade_one", done())
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("1234567\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert "already on devkit" not in capsys.readouterr().out
 
 
@@ -1225,8 +1222,8 @@ def test_a_stale_project_whose_adoption_is_already_open_is_left_alone(
     )
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("1234567\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert "already up for adoption in #170" in capsys.readouterr().out
 
 
@@ -1246,8 +1243,8 @@ def test_one_project_refusing_does_not_stop_the_others(tmp_path, capsys, monkeyp
     for name in ("carameli", "ibkr_trader"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("v0.5.2\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli", "ibkr_trader")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 1
+    ws = checkouts_root(tmp_path, "carameli", "ibkr_trader")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 1
     assert seen == ["carameli", "ibkr_trader"]
 
 
@@ -1261,8 +1258,8 @@ def test_the_run_reports_the_worst_outcome(tmp_path, monkeypatch):
     for name in ("carameli", "ibkr_trader"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("v0.5.2\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli", "ibkr_trader")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 2
+    ws = checkouts_root(tmp_path, "carameli", "ibkr_trader")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 2
 
 
 def test_one_source_worktree_serves_the_whole_run(tmp_path, monkeypatch):
@@ -1281,8 +1278,8 @@ def test_one_source_worktree_serves_the_whole_run(tmp_path, monkeypatch):
     for name in ("carameli", "ibkr_trader"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("v0.5.2\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli", "ibkr_trader")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli", "ibkr_trader")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert built == ["v0.5.3"]
 
 
@@ -1294,8 +1291,8 @@ def test_a_dry_run_still_reports_a_refusal(tmp_path, monkeypatch):
     monkeypatch.setattr(up, "upgrade_one", done(1))
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("v0.5.2\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
-    assert up.main(["--all", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 1
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--root", str(ws), "--devkit", str(tmp_path)]) == 1
 
 
 def test_a_dry_run_never_builds_a_source_worktree(tmp_path, capsys, monkeypatch):
@@ -1306,8 +1303,8 @@ def test_a_dry_run_never_builds_a_source_worktree(tmp_path, capsys, monkeypatch)
     monkeypatch.setattr(up, "upgrade_one", done())
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("v0.5.2\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
-    assert up.main(["--all", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert "Dry run" in capsys.readouterr().out
 
 
@@ -1321,7 +1318,7 @@ def ahead(tmp_path, monkeypatch, *names):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("1234567\n", encoding="utf-8")
         receipt(tmp_path / name, "v0.8.0")
-    return workspace(tmp_path, *names)
+    return checkouts_root(tmp_path, *names)
 
 
 # The backwards refusal itself moved into `upgrade_one`, where it reads the box rather
@@ -1344,7 +1341,7 @@ def test_the_backwards_refusal_reaches_the_artifact(tmp_path, monkeypatch):
     monkeypatch.setattr(up, "upgrade_one", refuses_backwards)
     monkeypatch.setattr(up, "source_at_tag", _no_worktree)
     ws = ahead(tmp_path, monkeypatch, "carameli")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 1
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 1
     written = (up.REPO_ROOT / up.ARTIFACT).read_text(encoding="utf-8")
     assert "carameli" in written and "v0.8.0" in written
 
@@ -1366,11 +1363,8 @@ def test_a_project_ahead_does_not_stop_the_ones_behind(tmp_path, monkeypatch):
     (tmp_path / "ibkr_trader").mkdir()
     (tmp_path / "ibkr_trader" / "DEVKIT_VERSION").write_text("1234567\n", encoding="utf-8")
     receipt(tmp_path / "ibkr_trader", "v0.6.0")
-    ws.write_text(
-        json.dumps({"folders": [{"path": "carameli"}, {"path": "ibkr_trader"}]}), encoding="utf-8"
-    )
     REGISTERED[:] = ["carameli", "ibkr_trader"]
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 1
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 1
     assert upgraded_names == ["ibkr_trader"]
 
 
@@ -1526,7 +1520,7 @@ def upgraded(tmp_path, monkeypatch, git, *, runs, divergence="", check=None):
         up, "verify_pull", lambda *_a: check or subprocess.CompletedProcess(["check"], 0, "", "")
     )
     return up.upgrade_one(
-        "carameli", tmp_path / "checkout", "v0.7.0", tmp_path / "src", tmp_path / "ws.json"
+        "carameli", tmp_path / "checkout", "v0.7.0", tmp_path / "src", tmp_path
     ), run
 
 
@@ -1882,14 +1876,19 @@ def test_the_artifact_says_which_mode_produced_it():
 
 def test_a_run_that_never_reached_a_project_still_writes_one(tmp_path, monkeypatch, capsys):
     """A name the registry lacks and `devkit has no tags` are the failures most likely
-    to be read hours later out of a task terminal nobody was watching. A workspace file
-    that is not there is no longer one of them: only its directory is read."""
-    assert up.main(["nope", "--workspace", str(tmp_path / "missing.code-workspace")]) == 2
+    to be read hours later out of a task terminal nobody was watching."""
+    assert up.main(["nope", "--root", str(tmp_path / "missing")]) == 2
     written = (up.REPO_ROOT / up.ARTIFACT).read_text(encoding="utf-8")
     assert "nope not in the project registry" in written
-    assert "no workspace file" not in written
     assert up.ARTIFACT.as_posix() in capsys.readouterr().err
-    assert up.main(["nope", "--root", str(tmp_path)]) == 2, "`--root` names the same root"
+
+
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, capsys):
+    """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
+    with pytest.raises(SystemExit) as stopped:
+        up.main(["nope", "--workspace", str(tmp_path / "w")])
+    assert stopped.value.code == 2
+    assert "--workspace" in capsys.readouterr().err
 
 
 def test_a_run_with_nothing_to_do_clears_what_the_last_one_left(tmp_path, monkeypatch):
@@ -1901,8 +1900,8 @@ def test_a_run_with_nothing_to_do_clears_what_the_last_one_left(tmp_path, monkey
     stamps_on_main(monkeypatch)
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("9d95e44\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert stale.read_text(encoding="utf-8") == ""
 
 
@@ -1994,8 +1993,8 @@ def test_the_gap_is_reported_once_for_the_run_before_any_box(tmp_path, capsys, m
     for name in ("carameli", "ibkr_trader"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "DEVKIT_VERSION").write_text("9d95e44\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli", "ibkr_trader")
-    assert up.main(["--all", "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)]) == 0
+    ws = checkouts_root(tmp_path, "carameli", "ibkr_trader")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
     assert capsys.readouterr().err.count("enforce-capped-bash.py") == 1
 
 
@@ -2006,8 +2005,8 @@ def _owed_release_run(tmp_path, monkeypatch, *selection: str) -> int:
     stamps_on_main(monkeypatch)
     (tmp_path / "carameli").mkdir()
     (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("9d95e44\n", encoding="utf-8")
-    ws = workspace(tmp_path, "carameli")
-    return up.main([*selection, "--yes", "--workspace", str(ws), "--devkit", str(tmp_path)])
+    ws = checkouts_root(tmp_path, "carameli")
+    return up.main([*selection, "--yes", "--root", str(ws), "--devkit", str(tmp_path)])
 
 
 def test_the_undelivered_release_reaches_the_artifact_and_a_named_runs_exit_code(

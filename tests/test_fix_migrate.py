@@ -32,7 +32,7 @@ def _commit(repo: Path, path: str, text: str) -> None:
 
 @pytest.fixture
 def checkout(tmp_path):
-    """`carameli` beside a workspace file, on `main`, level with its origin, shipping
+    """`carameli` in a projects root, on `main`, level with its origin, shipping
     its upgrade script."""
     origin, checkout = tmp_path / "carameli.git", tmp_path / "ws" / "carameli"
     _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
@@ -172,8 +172,9 @@ def test_only_the_registered_database_checkouts_are_tended(checkout, monkeypatch
     """By name, as `db-revision` is scoped: devkit has no database, and a project absent
     from this machine has no checkout to look in."""
     monkeypatch.setattr(fm.devkit_project, "DB_PROJECTS", ("carameli", "ibkr_trader"))
-    workspace = checkout.parent / "test.code-workspace"
     script = Script()
-    lines = fm.tend(workspace, ["devkit", "carameli", "ibkr_trader"], fix_cycle.DISPATCH, script)
+    lines = fm.tend(
+        checkout.parent, ["devkit", "carameli", "ibkr_trader"], fix_cycle.DISPATCH, script
+    )
     assert lines == ["carameli -- database upgraded to head"]
     assert script.calls == ["--check", ""]

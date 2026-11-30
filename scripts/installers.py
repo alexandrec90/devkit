@@ -454,12 +454,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
             "pass wants"
         ),
     )
-    # Both accepted and ignored, for one reason: a job was registered passing it, and a
-    # usage error would stop that job before its artifact until the next `maintain`
-    # re-registers it without. `--running-under` since #427; `--workspace` since the
-    # settings left the workspace file (`fix-pass.py` passed it). Drop each once no
+    # Accepted and ignored, for one reason: a job was registered passing it, and a usage
+    # error would stop that job before its artifact until the next `maintain`
+    # re-registers it without. `--running-under` since #427. Drop it once no
     # registration or caller on a machine names it.
-    parser.add_argument("--workspace", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--running-under", default="", help=argparse.SUPPRESS)
     parser.add_argument(
         "--devkit",

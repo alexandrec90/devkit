@@ -8,7 +8,6 @@ are injected; the scan, the window and the once-only record are what is under te
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import sys
 from pathlib import Path
 
@@ -25,18 +24,17 @@ BEFORE = ew.UNELEVATED_SINCE - _dt.timedelta(days=3)
 
 @pytest.fixture(autouse=True)
 def registry(monkeypatch):
-    """The project registry `workspace` stands for: the check reads its checkouts there."""
+    """The project registry the root holds checkouts of: the check reads them there."""
     monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: ["devkit", "carameli"])
 
 
 def workspace(tmp_path: Path) -> Path:
-    """A workspace with one devkit session tree, one carameli box, and a devkit checkout."""
+    """A projects root with one devkit session tree, one carameli box, and a devkit
+    checkout."""
     (tmp_path / "devkit" / ".claude" / "worktrees" / "hazy" / ".pytest_cache").mkdir(parents=True)
     (tmp_path / "devkit" / ".claude" / "worktrees" / "hazy" / "scripts").mkdir()
     (tmp_path / ".worktrees" / "carameli--fix-0930" / ".pytest_cache").mkdir(parents=True)
-    file = tmp_path / "devkit.code-workspace"
-    file.write_text(json.dumps({"folders": [{"path": "devkit"}, {"path": "carameli"}]}), "utf-8")
-    return file
+    return tmp_path
 
 
 def locked(names: set[str]):
@@ -143,15 +141,15 @@ def test_an_unreadable_registry_checks_nothing(tmp_path, monkeypatch):
         "all_projects",
         lambda *_a, **_k: project_registry.parse_registry("projects = ["),
     )
-    assert ew.check(tmp_path / "none.code-workspace", tmp_path, True, print) == 0
+    assert ew.check(tmp_path, tmp_path, True, print) == 0
 
 
-def test_the_checkouts_come_off_the_registry_not_the_workspace_file(tmp_path):
-    """Only the directory a `workspace` path names is read: the file need not exist."""
+def test_the_checkouts_come_off_the_registry_under_the_root(tmp_path):
+    """The registry names the checkouts; the root only says where they sit."""
     workspace(tmp_path)
     seen: list = []
     ew.check(
-        tmp_path / "none.code-workspace",
+        tmp_path,
         tmp_path,
         False,
         print,

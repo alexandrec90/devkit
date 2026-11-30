@@ -244,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         # difference is not pedantry: that test looks for `.worktrees/` and so misses a
         # agent-CLI worktree entirely -- the kind a `--worktree` flag cuts,
         # which is where an agent asked to wire this up is actually standing.
-        # `source_checkout` already resolves both, which is why `default_workspace`,
+        # `source_checkout` already resolves both, which is why `projects_root`,
         # `workspace-status.py` and every other installer go through it.
         print(
             f"install-workspace-status: {REPO_ROOT} is a temporary checkout, which is "

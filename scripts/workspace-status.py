@@ -60,7 +60,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_context
 import harness_triage as _triage
 import machine_clock
-import machine_role
 import notify as _notify
 import project_registry
 import schedule_health
@@ -1040,7 +1039,7 @@ def _version_key(tag: str) -> tuple[int, ...]:
         return (-1,)
 
 
-def box_survey(workspace: Path) -> list[dict]:
+def box_survey(root: Path) -> list[dict]:
     """`worktree.survey`, downgraded to silence on any failure.
 
     Never fetches, for this file's no-network contract, and never raises: the survey
@@ -1048,7 +1047,7 @@ def box_survey(workspace: Path) -> list[dict]:
     status line.
     """
     try:
-        return worktree.survey(workspace, fetch=False)
+        return worktree.survey(root, fetch=False)
     except Exception:
         return []
 
@@ -1127,9 +1126,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
     root = ROOT
-    # The retired workspace file, read only by the one-shot machine-settings migration at
-    # the end and by `worktree.survey`, which takes its directory; it need not exist.
-    workspace = root / sweep.WORKSPACE_FILE_NAME
     resumed = machine_clock.awake_since()
     if args.notify:
         # The unattended run only: a person at a terminal is not made to wait.
@@ -1151,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
             latest,
             policy_line(latest=latest),
             adoption_line(root, names),
-            boxes_line(box_survey(workspace)),
+            boxes_line(box_survey(root)),
             checkout_config_line(root, names),
             scheduler,
             schedule,
@@ -1188,7 +1184,6 @@ def main(argv: list[str] | None = None) -> int:
     # the report -- and raises, failing the job, since `harness_events.record` itself
     # never does and anything else here is a defect worth a traceback.
     record_failures(failures(tools, report), SOURCE_ROOT)
-    machine_role.migrate_and_say(workspace, "[workspace] ")  # this PC's own settings, once
     return 0
 
 

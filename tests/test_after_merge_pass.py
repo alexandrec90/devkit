@@ -611,7 +611,6 @@ def test_a_pass_with_nothing_queued_reports_and_writes_its_state(world, capsys):
 
 def test_a_project_with_no_checkout_here_is_another_pcs(world):
     world.projects.append("elsewhere")
-    world.write_workspace()
     assert after_merge_pass.here(world.ws, []) == ["carameli"]
 
 

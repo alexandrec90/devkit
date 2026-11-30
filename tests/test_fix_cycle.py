@@ -60,22 +60,14 @@ def test_mode_value_is_off_unless_the_value_says_plan_or_dispatch(value, expecte
     assert fix_cycle.mode_value(value) == expected
 
 
-def _live(tmp_path: Path, mode: str) -> Path:
-    workspace = tmp_path / "alex-projects.code-workspace"
-    workspace.write_text(json.dumps({"settings": {fix_cycle.SETTING: mode}}), encoding="utf-8")
-    return workspace
-
-
 def test_the_switch_is_read_from_the_machine_file_at_the_root(tmp_path):
-    _live(tmp_path, fix_cycle.OFF)
     (tmp_path / ".devkit-machine.json").write_text(
         json.dumps({fix_cycle.SETTING: fix_cycle.DISPATCH}), encoding="utf-8"
     )
     assert fix_cycle.mode_here(tmp_path) == fix_cycle.DISPATCH
 
 
-def test_without_a_machine_file_the_switch_is_off_whatever_the_workspace_file_says(tmp_path):
-    _live(tmp_path, fix_cycle.PLAN)
+def test_without_a_machine_file_the_switch_is_off(tmp_path):
     assert fix_cycle.mode_here(tmp_path) == fix_cycle.OFF
     assert fix_cycle.mode_here(tmp_path / "absent") == fix_cycle.OFF
 

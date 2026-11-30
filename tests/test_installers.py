@@ -141,14 +141,11 @@ def test_a_checkout_without_projects_toml_has_no_options(tmp_path):
     assert installers.read_options(root) == {}
 
 
-def test_options_are_read_from_projects_toml_never_the_workspace_file(tmp_path):
+def test_options_are_read_from_projects_toml(tmp_path):
     root = tmp_path / "devkit"
     root.mkdir()
     (root / "projects.toml").write_text(
         '[settings."devkit.installers"]\n"a.py" = ["--merge"]\n', encoding="utf-8"
-    )
-    (tmp_path / installers.sweep.WORKSPACE_FILE_NAME).write_text(
-        '{"settings": {"devkit.installers": {"a.py": ["-x"], "b.py": []}}}', encoding="utf-8"
     )
     assert installers.read_options(root) == {"a.py": ["--merge"]}
 
@@ -477,19 +474,17 @@ def test_main_passes_the_registry_s_options_through(tmp_path, monkeypatch):
     assert runner.calls[0][2:] == ["--check", "--merge"]
 
 
-def test_main_still_accepts_and_ignores_a_deprecated_workspace(tmp_path, monkeypatch):
-    """`fix-pass.py` and older registrations pass `--workspace`; a usage error would
-    stop the job before its artifact. The file it names is never read."""
+def test_main_refuses_the_retired_workspace_flag(tmp_path, monkeypatch, capsys):
+    """No caller or registration passes `--workspace` since the VS Code workspace file
+    was retired, so naming it is a usage error, not an argument quietly dropped."""
     root = a_checkout(tmp_path, "install-a.py")
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text(
-        '{"settings": {"devkit.installers": {"install-a.py": ["--merge"]}}}', encoding="utf-8"
-    )
     runner = Answers({"install-a.py": 0})
     monkeypatch.setattr(installers, "run_command", runner)
-    monkeypatch.setattr(installers.harness_state, "stood_down", lambda: frozenset())
-    assert installers.main(["--devkit", str(root), "--workspace", str(workspace)]) == 0
-    assert runner.calls[0][2:] == ["--check"]
+    with pytest.raises(SystemExit) as stopped:
+        installers.main(["--devkit", str(root), "--workspace", str(tmp_path / "w")])
+    assert stopped.value.code == 2
+    assert runner.calls == []
+    assert "--workspace" in capsys.readouterr().err
 
 
 def test_run_command_captures_and_reports_a_spawn_failure_as_a_code(tmp_path):

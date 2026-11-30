@@ -215,12 +215,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
-        "--workspace",
-        type=Path,
-        default=None,
-        help="deprecated: a file beside the checkouts, naming the projects root",
-    )
-    parser.add_argument(
         "--interval",
         type=float,
         default=FOLLOW_SECONDS,
@@ -237,11 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    # Only the checkouts' directory is read, so no workspace file is needed: `--workspace`
-    # is a deprecated way to name it, by naming a file beside the checkouts.
-    root = args.root or (
-        args.workspace.parent if args.workspace else project_registry.projects_root(REPO_ROOT)
-    )
+    root = args.root or project_registry.projects_root(REPO_ROOT)
     if not root.is_dir():
         host.echo(f"no projects root at {root}")
         return 2

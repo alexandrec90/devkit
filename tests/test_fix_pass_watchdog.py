@@ -122,11 +122,9 @@ def test_the_mode_is_the_flag_else_the_machine_switch_else_off(tmp_path):
     assert watchdog.mode_of([], tmp_path / "missing") == "off"
 
 
-def test_the_root_is_the_flag_else_a_deprecated_workspace_s_directory(tmp_path):
-    workspace = tmp_path / "w.code-workspace"
+def test_the_root_is_the_flag_and_nothing_else(tmp_path):
     assert watchdog.root_of(["--root", str(tmp_path / "r")]) == tmp_path / "r"
-    assert watchdog.root_of(["--workspace", str(workspace)]) == tmp_path
-    assert watchdog.root_of(["--root", str(tmp_path), "--workspace", "x/y"]) == tmp_path
+    assert watchdog.root_of(["--workspace", str(tmp_path / "w.code-workspace")]) is None
     assert watchdog.root_of(["--scheduled"]) is None
     assert watchdog.root_of(["--root"]) is None
 
@@ -314,12 +312,6 @@ def test_off_neither_updates_nor_judges_beyond_the_exit(watched, tmp_path):
     _switch(tmp_path, None)
     assert watchdog.watch(watched["argv"], NOW) == 0
     assert watched["updates"] == 0
-
-
-def test_a_task_registered_with_a_deprecated_workspace_still_reads_its_switch(watched, tmp_path):
-    watched["argv"] = ["--scheduled", "--workspace", str(tmp_path / "w.code-workspace")]
-    assert watchdog.watch(watched["argv"], NOW) == 0
-    assert watched["updates"] == 1, "dispatch, read off the machine file beside it"
 
 
 def test_a_pass_whose_code_moved_is_updated_and_run_once_more(watched, monkeypatch):

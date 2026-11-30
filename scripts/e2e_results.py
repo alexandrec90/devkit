@@ -349,7 +349,7 @@ def origin_tip(git: Git, base: str) -> str:
 
 
 def collect(
-    workspace: Path,
+    projects_root: Path,
     projects: Iterable[str],
     git_for: Callable[[Path], Git],
     root: Path | None = None,
@@ -357,16 +357,16 @@ def collect(
 ) -> list[fix_plan.Failure]:
     """Every registered project's red local run, read at its base's current tip.
 
-    `root` is the devkit checkout whose `logs/` holds the results -- the one beside the
-    workspace file, which is where the scheduled job runs from.
+    `root` is the devkit checkout whose `logs/` holds the results -- by default the one
+    in `projects_root`, which is where the scheduled job runs from.
     """
-    devkit = root or workspace.parent / "devkit"
+    devkit = root or projects_root / "devkit"
     found: list[fix_plan.Failure] = []
     for project in projects:
         result = read(project, devkit, tier)
         if result is None or result.status != FAILED:
             continue
-        project_dir = workspace.parent / project
+        project_dir = projects_root / project
         tip = origin_tip(git_for(project_dir), result.base) if project_dir.is_dir() else ""
         if failure := to_failure(result, tip, devkit, tier):
             found.append(failure)

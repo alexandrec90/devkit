@@ -31,7 +31,7 @@ NONE = agent_worktree.agent_models.Launch("none")
 
 def register(monkeypatch, *names: str) -> None:
     """Make the project registry list `names`, as `projects.toml` would: the tool reads
-    its projects there, and `--workspace` only says where the checkouts sit."""
+    its projects there, and `--root` only says where the checkouts sit."""
     monkeypatch.setattr(project_registry, "all_projects", lambda *_args, **_kw: list(names))
 
 
@@ -691,30 +691,29 @@ def test_one_refusal_does_not_hide_the_removals_beside_it(workspace, monkeypatch
 
 
 def test_a_missing_registry_is_a_usage_error_rather_than_a_traceback(tmp_path, monkeypatch, capsys):
-    """The registry is `projects.toml`; a malformed one is named, not a traceback, and a
-    workspace file that is not there is no error at all."""
+    """The registry is `projects.toml`; a malformed one is named, not a traceback."""
     registry = agent_worktree.devkit_project.project_registry
 
     def missing(*_args, **_kwargs):
         raise registry.RegistryError("no projects.toml at x")
 
     monkeypatch.setattr(registry, "all_projects", missing)
-    absent = tmp_path / "nothing.code-workspace"
-    assert agent_worktree.main(["list", "--workspace", str(absent)]) == agent_worktree.EXIT_USAGE
+    assert agent_worktree.main(["list", "--root", str(tmp_path)]) == agent_worktree.EXIT_USAGE
     assert "no projects.toml" in capsys.readouterr().err
 
 
-def test_list_reads_the_root_from_root_or_from_the_deprecated_workspace(
-    tmp_path, monkeypatch, capsys
-):
-    """`--workspace` is accepted and read only for its directory -- no file is opened,
-    so one that does not exist names the same root `--root` does."""
+def test_list_reads_the_root_from_root(tmp_path, monkeypatch, capsys):
     asked: list[Path] = []
     monkeypatch.setattr(agent_worktree, "scan", lambda root: asked.append(root) or {})
-    absent = tmp_path / "nothing.code-workspace"
-    assert agent_worktree.main(["list", "--workspace", str(absent)]) == 0
     assert agent_worktree.main(["list", "--root", str(tmp_path)]) == 0
-    assert asked == [tmp_path.resolve(), tmp_path.resolve()]
+    assert asked == [tmp_path.resolve()]
+
+
+def test_workspace_is_no_longer_a_flag():
+    """The retired workspace file's `--workspace` is a usage error, not a silent alias."""
+    with pytest.raises(SystemExit) as exc:
+        agent_worktree.build_parser().parse_args(["list", "--workspace", "x.code-workspace"])
+    assert exc.value.code == 2
 
 
 def test_the_picker_verbs_are_gone():

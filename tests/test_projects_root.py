@@ -36,46 +36,41 @@ def test_an_ordinary_checkout_is_its_own_source_and_no_agent_tree(tmp_path):
     assert roots.source_checkout(tmp_path / "devkit") == tmp_path / "devkit"
 
 
-def test_the_retired_workspace_path_is_the_root_joined_to_its_name(tmp_path):
-    box = tmp_path / roots.BOXES_DIR_NAME / "devkit--x"
-    assert roots.default_workspace(box) == tmp_path / roots.WORKSPACE_FILE_NAME
-    assert roots.default_workspace(box, "other.json") == tmp_path / "other.json"
-    assert not roots.default_workspace(box).exists()
-
-
-def test_from_flags_prefers_root_then_a_deprecated_workspace_then_the_resolved_one(tmp_path):
+def test_from_flags_prefers_root_then_the_resolved_one(tmp_path):
     repo = tmp_path / "devkit"
     flagged = tmp_path / "flagged"
-    old = tmp_path / "old" / roots.WORKSPACE_FILE_NAME
-    assert roots.from_flags(flagged, old, repo) == flagged
-    assert roots.from_flags(None, old, repo) == tmp_path / "old"
-    assert roots.from_flags(None, None, repo) == tmp_path
+    assert roots.from_flags(flagged, repo) == flagged
+    assert roots.from_flags(None, repo) == tmp_path
     assert roots.from_flags(repo_root=repo) == tmp_path
 
 
-def test_legacy_workspace_keeps_a_given_one_and_otherwise_names_the_root(tmp_path):
-    repo = tmp_path / "devkit"
-    old = tmp_path / "old" / "x.code-workspace"
-    assert roots.legacy_workspace(tmp_path / "r", old, repo) == old
-    assert roots.legacy_workspace(tmp_path / "r", None, repo).parent == tmp_path / "r"
-    assert roots.legacy_workspace(repo_root=repo) == tmp_path / roots.WORKSPACE_FILE_NAME
-
-
-def test_add_flags_gives_a_parser_both_spellings_defaulting_to_none(tmp_path):
+def test_add_flags_gives_a_parser_root_defaulting_to_none(tmp_path):
     parser = argparse.ArgumentParser()
     roots.add_flags(parser)
-    assert vars(parser.parse_args([])) == {"root": None, "workspace": None}
-    args = parser.parse_args(["--root", str(tmp_path), "--workspace", "w.code-workspace"])
-    assert (args.root, args.workspace) == (tmp_path, Path("w.code-workspace"))
-    assert roots.from_flags(args.root, args.workspace) == tmp_path
+    assert vars(parser.parse_args([])) == {"root": None}
+    args = parser.parse_args(["--root", str(tmp_path)])
+    assert roots.from_flags(args.root) == tmp_path
+
+
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, capsys):
+    """`--workspace` named the root by a VS Code file in it; that file is retired."""
+    parser = argparse.ArgumentParser()
+    roots.add_flags(parser)
+    try:
+        parser.parse_args(["--workspace", str(tmp_path / "w")])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("--workspace was accepted")
+    assert "--workspace" in capsys.readouterr().err
 
 
 def test_sweep_re_exports_the_resolvers_rather_than_copying_them():
     assert sweep.source_checkout is roots.source_checkout
-    assert sweep.default_workspace is roots.default_workspace
     assert sweep.cli_worktree_checkout is roots.cli_worktree_checkout
-    assert sweep.WORKSPACE_FILE_NAME == roots.WORKSPACE_FILE_NAME
     assert sweep.NAME_SEP == roots.NAME_SEP
+    assert not hasattr(sweep, "default_workspace")
+    assert not hasattr(sweep, "WORKSPACE_FILE_NAME")
 
 
 def _imports(name: str) -> set[str]:

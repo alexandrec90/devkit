@@ -153,9 +153,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--name", default=TASK_NAME)
     parser.add_argument("--minutes", type=int, default=DEFAULT_INTERVAL_MINUTES)
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
-    parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
     parser.add_argument("--yes", dest="apply", action="store_true", help="actually call schtasks")
     return parser
 
@@ -181,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    root = projects_root.from_flags(args.root, args.workspace, REPO_ROOT).resolve()
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
     python = windowless(sys.executable)
     arguments = pass_arguments(pass_script(), root)
     if args.check:

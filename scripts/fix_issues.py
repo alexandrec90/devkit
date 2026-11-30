@@ -73,11 +73,11 @@ def sweep_project(project: str, project_dir: Path, mode: str, gh: Gh) -> list[st
     return lines
 
 
-def sweep_green(workspace: Path, projects: list[str], mode: str, gh_for=sweep.gh_for) -> list[str]:
+def sweep_green(root: Path, projects: list[str], mode: str, gh_for=sweep.gh_for) -> list[str]:
     """Every registered checkout's tracker issues that a green tip has answered."""
     lines: list[str] = []
     for project in projects:
-        project_dir = workspace.parent / project
+        project_dir = root / project
         if project_dir.is_dir():
             lines += sweep_project(project, project_dir, mode, gh_for(project_dir))
     return lines

@@ -413,36 +413,31 @@ def test_a_pr_view_that_cannot_be_read_is_empty_rather_than_a_traceback(
 
 
 def test_the_scan_covers_the_registry_not_just_the_stack_projects(monkeypatch, tmp_path):
-    """And off the project registry: the workspace file `scan` is handed is not read."""
-    workspace = tmp_path / "missing.code-workspace"
+    """And off the project registry, whatever is on disk under the root it is handed."""
     monkeypatch.setattr(menu.devkit_project, "known_projects", lambda: ["a", "b"])
     monkeypatch.setattr(menu, "broken_prs", lambda _dir: [])
-    assert sorted(menu.scan(workspace)) == ["a", "b"]
+    assert sorted(menu.scan(tmp_path / "missing")) == ["a", "b"]
 
 
 def test_the_scan_asks_every_checkout_at_once_and_keeps_the_answers_paired(monkeypatch, tmp_path):
     """A person is waiting on this now, so the calls run concurrently -- and a pool hands
     results back in completion order, which would pair the wrong PRs with the wrong
     checkout if the mapping were built from that."""
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(menu.devkit_project, "known_projects", lambda: ["slow", "fast"])
     monkeypatch.setattr(
         menu,
         "broken_prs",
         lambda project_dir: [pr(number=1 if project_dir.name == "slow" else 2)],
     )
-    found = menu.scan(workspace)
+    found = menu.scan(tmp_path)
     assert found["slow"][0]["number"] == 1
     assert found["fast"][0]["number"] == 2
 
 
 def test_an_empty_registry_scans_to_nothing_rather_than_an_empty_pool(tmp_path):
-    """`ThreadPoolExecutor` refuses `max_workers=0`, so a workspace with no checkouts has
-    to be answered before the pool is built."""
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text("{}", encoding="utf-8")
-    assert menu.scan(workspace, projects=[]) == {}
+    """`ThreadPoolExecutor` refuses `max_workers=0`, so a root with no checkouts has to
+    be answered before the pool is built."""
+    assert menu.scan(tmp_path, projects=[]) == {}
 
 
 def test_a_pick_is_a_checkout_and_a_number():

@@ -267,7 +267,7 @@ def finished(
 
 def held_for_worker(job: str, root: Path = REPO_ROOT) -> str:
     """Why this machine leaves `job` to a worker for now (`job_claims.worker_first`),
-    by the role the workspace file beside the devkit checkout at `root` gives it."""
+    by the role the machine file beside the devkit checkout at `root` gives it."""
     return job_claims.Sightings(root, SIGHTINGS).hold(machine_role.role_beside(root), job)
 
 
@@ -420,10 +420,8 @@ def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | 
 # --- the pass -----------------------------------------------------------------------------
 
 
-def registered(workspace: Path) -> list[str]:
-    """The project registry. `workspace` is deprecated and not read: it still carries the
-    setting this pass reads, and only names where the checkouts sit."""
-    del workspace
+def registered() -> list[str]:
+    """The project registry."""
     return devkit_project.known_projects()
 
 
@@ -441,15 +439,15 @@ def waiting(name: str, last: e2e_results.Result | None, tip: str, seams: Seams) 
     return True
 
 
-def unjudged(workspace: Path, names: list[str], seams: Seams, forced: bool = False) -> list[Target]:
+def unjudged(checkouts: Path, names: list[str], seams: Seams, forced: bool = False) -> list[Target]:
     """What is owed a run now, longest-waiting first: every name when `forced`.
 
-    The workspace file is the same on every PC, so a name with no checkout here is this
-    machine not holding that project: said, not recorded.
+    The registry is the same on every PC, so a name with no checkout in `checkouts` is
+    this machine not holding that project: said, not recorded.
     """
     found: list[Target] = []
     for name in names:
-        checkout = workspace.parent / name
+        checkout = checkouts / name
         if not (checkout / ".git").exists():
             print(f"{name}: no checkout on this machine", flush=True)
             continue
@@ -538,17 +536,17 @@ def judge_all(targets: list[Target], timeout: float, stop_at: _dt.datetime, seam
 
 
 def run_pass(
-    workspace: Path, only: list[str], args: argparse.Namespace, seams: Seams | None = None
+    checkouts: Path, only: list[str], args: argparse.Namespace, seams: Seams | None = None
 ) -> int:
     seams = seams or Seams()
     # A result stays on the PC that made it, so a red here reaches a fixer only if this
     # PC's own fix pass dispatches. Every free PC becomes right once each PC can dispatch,
     # the lead's rollout step, and this check goes then.
-    mode = fix_switch.root_mode(workspace.parent)
+    mode = fix_switch.root_mode(checkouts)
     if mode != fix_switch.DISPATCH:
         print(f"tier-pass: devkit.fixPass is {mode} here, so a red would reach no fixer; not run")
         return 0
-    known = registered(workspace)
+    known = registered()
     unknown = [name for name in only if name not in known]
     if unknown:
         print(f"tier-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
@@ -558,12 +556,12 @@ def run_pass(
             print("tier-pass: another pass holds this machine", flush=True)
             return 0
         stop_at = seams.now() + _dt.timedelta(minutes=args.pass_minutes)
-        targets = unjudged(workspace, only or known, seams, forced=bool(only))
+        targets = unjudged(checkouts, only or known, seams, forced=bool(only))
         return judge_all(targets, args.timeout_minutes * 60.0, stop_at, seams)
 
 
-def status(workspace: Path, root: Path = REPO_ROOT, now: Clock = _dt.datetime.now) -> int:
-    for name in registered(workspace):
+def status(root: Path = REPO_ROOT, now: Clock = _dt.datetime.now) -> int:
+    for name in registered():
         result = e2e_results.read(name, root, TIER)
         if result is not None:
             print(f"{e2e_results.line_for(result)} ({result.finished or result.started})")
@@ -585,12 +583,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    # Only its directory -- the projects root -- is read; no file need be there.
-    workspace = sweep.default_workspace(REPO_ROOT)
     if args.verb == "status":
-        return status(workspace)
+        return status()
     low_priority.lower()
-    return run_pass(workspace, list(args.projects), args)
+    return run_pass(sweep.projects_root.projects_root(REPO_ROOT), list(args.projects), args)
 
 
 if __name__ == "__main__":

@@ -288,8 +288,7 @@ def test_the_start_stamp_is_the_cooldown_clock(tmp_path):
 
 
 def test_the_start_is_the_nightly_command_under_the_passs_own_label(tmp_path):
-    workspace = tmp_path / "alex.code-workspace"
-    argv = fix_release.release_argv(tmp_path, workspace, "python.exe")
+    argv = fix_release.release_argv(tmp_path, tmp_path, "python.exe")
     wrapper = argv.index(str(tmp_path / "scripts" / "log-wrap.py"))
     assert argv[wrapper + 1 : wrapper + 4] == ["--always", fix_release.LABEL, "--"]
     pipeline = argv.index(str(tmp_path / "scripts" / "release-pipeline.py"))
@@ -334,7 +333,7 @@ def test_a_start_that_could_not_spawn_says_why_and_leaves_no_stamp(monkeypatch, 
 
 @pytest.fixture
 def devkit(tmp_path, monkeypatch):
-    """A workspace beside a devkit checkout, with git, gh and the spawn replaced."""
+    """A projects root holding a devkit checkout, with git, gh and the spawn replaced."""
     (tmp_path / "devkit").mkdir()
     table = {"owed": list(OWED), "in_flight": 0, "started": [], "base": "origin/green"}
     monkeypatch.setattr(
@@ -356,26 +355,26 @@ def devkit(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fix_release,
         "start_release",
-        lambda d, ws: table["started"].append((d, ws)) or "",
+        lambda d, root: table["started"].append((d, root)) or "",
     )
-    table["workspace"] = tmp_path / "alex.code-workspace"
+    table["root"] = tmp_path
     return table
 
 
 def test_the_step_starts_an_owed_release_when_dispatching(devkit):
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", True, True, NOW)
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", True, True, NOW)
     assert line.startswith("started -- 2 change(s) v0.11.25 cannot deliver")
     assert fix_release.RECORD.as_posix() in line
-    assert devkit["started"] == [(devkit["workspace"].parent / "devkit", devkit["workspace"])]
+    assert devkit["started"] == [(devkit["root"] / "devkit", devkit["root"])]
 
 
 def test_a_red_main_does_not_hold_a_release_cut_from_green(devkit):
     """2026-11-26: main stayed red for over an hour as merges each added a red, and the
     release five projects waited on waited with them. `green` passed its gate."""
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", False, True, NOW)
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", False, True, NOW)
     assert line.startswith("started -- ") and "from origin/green" in line
     devkit["base"] = "origin/main"
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", False, True, NOW)
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", False, True, NOW)
     assert line.startswith("not started -- ") and "not green" in line, "no green: main's tip"
 
 
@@ -389,20 +388,20 @@ def test_a_main_that_is_not_green_holds_only_a_release_cut_from_main(green):
 
 
 def test_the_step_only_says_it_would_when_planning(devkit):
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", True, False, NOW)
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", True, False, NOW)
     assert line.startswith("would start -- ")
     assert devkit["started"] == []
 
 
 def test_the_step_says_nothing_when_nothing_is_owed(devkit):
     devkit["owed"] = []
-    assert fix_release.cut_release(devkit["workspace"], "v0.11.25", True, True, NOW) == ""
+    assert fix_release.cut_release(devkit["root"], "v0.11.25", True, True, NOW) == ""
     assert devkit["started"] == []
 
 
 def test_the_step_names_its_refusal_and_starts_nothing(devkit):
     devkit["in_flight"] = 401
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", True, True, NOW)
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", True, True, NOW)
     assert line.startswith("not started -- ") and "#401" in line
     assert devkit["started"] == []
 
@@ -410,8 +409,8 @@ def test_the_step_names_its_refusal_and_starts_nothing(devkit):
 def test_a_tag_being_cut_is_a_release_in_flight(devkit):
     """Between the PR merging and the tag landing there is no PR to see."""
     devkit["tag_run"] = 77
-    assert fix_release.tag_in_flight(devkit["workspace"].parent / "devkit") == 77
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", True, True, NOW)
+    assert fix_release.tag_in_flight(devkit["root"] / "devkit") == 77
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", True, True, NOW)
     assert line.startswith("not started -- ") and "run 77 is cutting a tag" in line
     assert devkit["started"] == []
 
@@ -423,7 +422,7 @@ def behind(devkit, monkeypatch):
     monkeypatch.setattr(
         project_registry, "all_projects", lambda *_a, **_k: ["devkit", "radio", "carameli"]
     )
-    root = devkit["workspace"].parent
+    root = devkit["root"]
     pins = {"radio": "v0.11.24", "carameli": "v0.11.25"}
     for name in pins:
         (root / name).mkdir()
@@ -455,9 +454,9 @@ def behind(devkit, monkeypatch):
 
 def test_a_release_a_project_never_got_a_pr_for_is_adopted_again(behind):
     """2026-11-25: GitHub answered 500 to six adoptions, and the 03:00 job was next."""
-    root = behind["workspace"].parent
+    root = behind["root"]
     assert fix_release.unadopted(root, ["devkit", "radio", "carameli"], "v0.11.25") == ["radio"]
-    line = fix_release.cut_release(behind["workspace"], "v0.11.25", True, True, NOW)
+    line = fix_release.cut_release(behind["root"], "v0.11.25", True, True, NOW)
     assert line.startswith("opening the adoptions -- v0.11.25 has no adoption PR in radio")
     [argv] = behind["spawned"]
     assert argv[-3:] == [str(root / "devkit" / "scripts" / "upgrade-project.py"), "--all", "--yes"]
@@ -465,19 +464,19 @@ def test_a_release_a_project_never_got_a_pr_for_is_adopted_again(behind):
     stamped = fix_release.last_started(root / "devkit", fix_release.ADOPT_STARTED)
     assert stamped is not None
     soon = stamped + _dt.timedelta(hours=1)
-    assert fix_release.retry_adoptions(behind["workspace"], "v0.11.25", True, soon) == ""
+    assert fix_release.retry_adoptions(behind["root"], "v0.11.25", True, soon) == ""
     assert len(behind["spawned"]) == 1, "asked again only after the cooldown"
 
 
 def test_an_open_adoption_a_fresh_tag_and_a_dry_run_start_nothing(behind):
-    root = behind["workspace"].parent
+    root = behind["root"]
     made = fix_release.tagged_at(root / "devkit", "v0.11.25")
     fresh = made + _dt.timedelta(minutes=5)
-    assert fix_release.retry_adoptions(behind["workspace"], "v0.11.25", True, fresh) == ""
-    dry = fix_release.retry_adoptions(behind["workspace"], "v0.11.25", False, NOW)
+    assert fix_release.retry_adoptions(behind["root"], "v0.11.25", True, fresh) == ""
+    dry = fix_release.retry_adoptions(behind["root"], "v0.11.25", False, NOW)
     assert dry.startswith("would open the adoptions")
     behind["adopting"] = "#7 url"
-    assert fix_release.retry_adoptions(behind["workspace"], "v0.11.25", True, NOW) == ""
+    assert fix_release.retry_adoptions(behind["root"], "v0.11.25", True, NOW) == ""
     assert behind["spawned"] == []
 
 
@@ -486,16 +485,16 @@ def test_a_spawn_that_fails_says_why_and_stamps_nothing(behind, monkeypatch):
         raise OSError("no such interpreter")
 
     monkeypatch.setattr(fix_release.subprocess, "Popen", refuse)
-    root = behind["workspace"].parent / "devkit"
+    root = behind["root"] / "devkit"
     assert fix_release.spawn(root, ["x"], fix_release.ADOPT_STARTED) == "no such interpreter"
     assert fix_release.last_started(root, fix_release.ADOPT_STARTED) is None
 
 
 def test_a_failed_start_is_on_the_record(devkit, monkeypatch):
-    monkeypatch.setattr(fix_release, "start_release", lambda d, ws: "no such interpreter")
-    line = fix_release.cut_release(devkit["workspace"], "v0.11.25", True, True, NOW)
+    monkeypatch.setattr(fix_release, "start_release", lambda d, root: "no such interpreter")
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", True, True, NOW)
     assert line == "FAILED to start -- no such interpreter"
 
 
 def test_no_devkit_checkout_is_no_release_step(tmp_path):
-    assert fix_release.cut_release(tmp_path / "ws", "v0.11.25", True, True, NOW) == ""
+    assert fix_release.cut_release(tmp_path, "v0.11.25", True, True, NOW) == ""

@@ -26,16 +26,6 @@ def _tree(tmp_path: Path) -> tuple[Path, Path]:
     return root, devkit
 
 
-def _live(root: Path, folders: list[str], settings: dict | None = None) -> Path:
-    payload: dict = {"folders": [{"path": name} for name in folders]}
-    if settings is not None:
-        payload["settings"] = settings
-    path = root / sweep.WORKSPACE_FILE_NAME
-    # A comment, as the real file carries: the fallback must read it through JSONC.
-    path.write_text("// live\n" + json.dumps(payload), encoding="utf-8")
-    return path
-
-
 def _registry(devkit: Path, text: str) -> None:
     (devkit / pr.REGISTRY_NAME).write_text(text, encoding="utf-8")
 
@@ -45,12 +35,6 @@ def _registry(devkit: Path, text: str) -> None:
 
 def test_the_root_of_a_static_checkout_is_its_parent(tmp_path):
     root, devkit = _tree(tmp_path)
-    assert pr.projects_root(devkit) == root
-
-
-def test_the_root_needs_no_workspace_file(tmp_path):
-    root, devkit = _tree(tmp_path)
-    assert not (root / sweep.WORKSPACE_FILE_NAME).exists()
     assert pr.projects_root(devkit) == root
 
 
@@ -65,12 +49,11 @@ def test_an_agent_worktree_resolves_to_its_checkouts_root(tmp_path):
     root, devkit = _tree(tmp_path)
     tree = devkit / ".claude" / "worktrees" / "some-task"
     assert pr.projects_root(tree) == root
-    assert pr.live_workspace(tree) == root / sweep.WORKSPACE_FILE_NAME
+    assert pr.machine_path(tree) == root / pr.MACHINE_FILE_NAME
 
 
-def test_the_paths_reuse_the_sweeps_resolution(tmp_path):
+def test_the_registry_and_machine_paths(tmp_path):
     root, devkit = _tree(tmp_path)
-    assert pr.live_workspace(devkit) == sweep.default_workspace(devkit)
     assert pr.registry_path(devkit) == devkit / "projects.toml"
     assert pr.machine_path(devkit) == root / ".devkit-machine.json"
 
@@ -117,23 +100,13 @@ def test_a_malformed_machine_file_raises(text):
         pr.parse_machine(text)
 
 
-@pytest.mark.parametrize("text", ["not json", "[]", '{"settings": []}', "{}"])
-def test_workspace_settings_are_empty_for_anything_else(text):
-    assert pr.workspace_settings(text) == {}
-
-
-def test_workspace_settings_read_through_comments():
-    text = '{\n  // a reason\n  "settings": {"devkit.onHold": ["x"]}\n}'
-    assert pr.workspace_settings(text) == {"devkit.onHold": ["x"]}
-
 
 # --- the registry ----------------------------------------------------------------------
 
 
-def test_the_registry_file_is_the_registry_and_the_live_file_is_never_read(tmp_path):
-    root, devkit = _tree(tmp_path)
+def test_the_registry_file_is_the_registry(tmp_path):
+    _, devkit = _tree(tmp_path)
     _registry(devkit, 'projects = ["devkit", "radio"]\n')
-    _live(root, ["devkit", "other"])
     assert pr.all_projects(devkit) == ["devkit", "radio"]
 
 
@@ -152,11 +125,10 @@ def test_a_box_reads_its_own_copy_of_the_registry(tmp_path):
     assert pr.all_projects(box) == ["devkit", "radio"]
 
 
-def test_a_missing_registry_file_is_an_error_naming_it_even_with_a_live_file(tmp_path):
-    """No silent empty registry, and no fallback to the retired live file: a checkout
-    without `projects.toml` is broken, and "no projects" would read as "nothing to do"."""
-    root, devkit = _tree(tmp_path)
-    _live(root, ["devkit", "radio"])
+def test_a_missing_registry_file_is_an_error_naming_it(tmp_path):
+    """No silent empty registry: a checkout without `projects.toml` is broken, and "no
+    projects" would read as "nothing to do"."""
+    _, devkit = _tree(tmp_path)
     with pytest.raises(pr.RegistryError, match=r"no projects\.toml at .*projects\.toml"):
         pr.all_projects(devkit)
     with pytest.raises(pr.RegistryError, match=r"no projects\.toml"):
@@ -164,9 +136,8 @@ def test_a_missing_registry_file_is_an_error_naming_it_even_with_a_live_file(tmp
 
 
 def test_a_malformed_registry_file_raises(tmp_path):
-    root, devkit = _tree(tmp_path)
+    _, devkit = _tree(tmp_path)
     _registry(devkit, "projects = [\n")
-    _live(root, ["devkit"])
     with pytest.raises(pr.RegistryError):
         pr.all_projects(devkit)
 
@@ -204,21 +175,18 @@ def _machine(root: Path, values: dict) -> None:
 def test_a_machine_key_is_read_from_the_machine_file(tmp_path):
     root, devkit = _tree(tmp_path)
     _machine(root, {"devkit.fixPass": "dispatch"})
-    _live(root, ["devkit"], {"devkit.fixPass": "off"})
     assert pr.setting("devkit.fixPass", repo_root=devkit) == "dispatch"
 
 
-def test_a_machine_key_the_file_lacks_is_the_default_whatever_the_live_file_says(tmp_path):
+def test_a_machine_key_the_file_lacks_is_the_default(tmp_path):
     root, devkit = _tree(tmp_path)
     _machine(root, {"devkit.fixPass": "plan"})
-    _live(root, ["devkit"], {"devkit.onHold": ["radio"]})
     assert pr.setting("devkit.onHold", [], repo_root=devkit) == []
 
 
 def test_without_a_machine_file_a_machine_key_is_the_default(tmp_path):
-    """A PC that never set anything; the live file is `migrate_machine_settings`'s alone."""
-    root, devkit = _tree(tmp_path)
-    _live(root, ["devkit"], {"devkit.machineRole": "worker"})
+    """A PC that never set anything."""
+    _, devkit = _tree(tmp_path)
     assert pr.setting("devkit.machineRole", repo_root=devkit) is None
 
 
@@ -229,9 +197,8 @@ def test_a_machine_key_is_never_read_from_the_shared_file(tmp_path):
 
 
 def test_a_shared_key_is_read_from_the_registry_file(tmp_path):
-    root, devkit = _tree(tmp_path)
+    _, devkit = _tree(tmp_path)
     _registry(devkit, '[settings]\n"devkit.installers" = {"x.py" = ["--merge"]}\n')
-    _live(root, ["devkit"], {"devkit.installers": {"x.py": []}})
     assert pr.setting("devkit.installers", repo_root=devkit) == {"x.py": ["--merge"]}
 
 
@@ -242,16 +209,14 @@ def test_a_shared_key_is_never_read_from_the_machine_file(tmp_path):
     assert pr.setting("devkit.collectors", "unset", repo_root=devkit) == "unset"
 
 
-def test_a_shared_key_the_registry_lacks_is_the_default_whatever_the_live_file_says(tmp_path):
-    root, devkit = _tree(tmp_path)
+def test_a_shared_key_the_registry_lacks_is_the_default(tmp_path):
+    _, devkit = _tree(tmp_path)
     _registry(devkit, 'projects = ["devkit"]\n[settings]\n')
-    _live(root, ["devkit"], {"devkit.remoteControl": {"projects": "all"}})
     assert pr.setting("devkit.remoteControl", repo_root=devkit) is None
 
 
 def test_a_shared_key_with_no_registry_file_raises_naming_it(tmp_path):
-    root, devkit = _tree(tmp_path)
-    _live(root, ["devkit"], {"devkit.collectors": {}})
+    _, devkit = _tree(tmp_path)
     with pytest.raises(pr.RegistryError, match=r"no projects\.toml"):
         pr.setting("devkit.collectors", repo_root=devkit)
 
@@ -296,19 +261,11 @@ def test_a_root_handed_in_locates_the_machine_file(tmp_path):
     assert pr.setting("devkit.onHold", [], repo_root=devkit) == []
 
 
-def test_a_deprecated_workspace_handed_in_names_only_a_directory(tmp_path):
-    """The file a `--workspace` names is never read; only where it would be counts."""
+def test_setting_no_longer_takes_a_workspace(tmp_path):
+    """The retired `workspace=` spelling of the root is gone, not silently ignored."""
     _, devkit = _tree(tmp_path)
-    _registry(devkit, 'projects = ["devkit"]\n')
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    handed = _live(elsewhere, [], {"devkit.onHold": ["a"], "devkit.collectors": {"x": {}}})
-    assert pr.setting("devkit.onHold", repo_root=devkit, workspace=handed) is None
-    assert pr.setting("devkit.collectors", repo_root=devkit, workspace=handed) is None
-    _machine(elsewhere, {"devkit.onHold": ["b"]})
-    assert pr.setting("devkit.onHold", repo_root=devkit, workspace=handed) == ["b"]
-    absent = tmp_path / "gone" / sweep.WORKSPACE_FILE_NAME
-    assert pr.setting("devkit.onHold", "none", repo_root=devkit, workspace=absent) == "none"
+    with pytest.raises(TypeError):
+        pr.setting("devkit.onHold", repo_root=devkit, **{"workspace": tmp_path / "w"})
 
 
 # --- writing the machine file -----------------------------------------------------------
@@ -348,53 +305,6 @@ def test_set_machine_setting_refuses_a_shared_key_and_a_malformed_file(tmp_path)
     with pytest.raises(pr.RegistryError):
         pr.set_machine_setting("devkit.fixPass", "off", repo_root=devkit)
     assert (root / pr.MACHINE_FILE_NAME).read_text(encoding="utf-8") == "{"
-
-
-def test_migrate_copies_only_machine_keys_the_machine_file_lacks(tmp_path):
-    root, devkit = _tree(tmp_path)
-    live = {
-        "devkit.fixPass": "plan",
-        "devkit.onHold": [],
-        "devkit.machineRole": "worker",
-        "devkit.collectors": {},
-    }
-    _live(root, ["devkit"], live)
-    _machine(root, {"devkit.machineRole": "workstation"})
-    assert pr.migrate_machine_settings(repo_root=devkit) == ["devkit.fixPass", "devkit.onHold"]
-    assert pr.parse_machine(pr.machine_path(devkit).read_text(encoding="utf-8")) == {
-        "devkit.fixPass": "plan",
-        "devkit.onHold": [],
-        "devkit.machineRole": "workstation",
-    }
-    assert pr.migrate_machine_settings(repo_root=devkit) == [], "one-shot"
-
-
-def test_migrate_with_nothing_to_copy_writes_nothing(tmp_path):
-    root, devkit = _tree(tmp_path)
-    assert pr.migrate_machine_settings(repo_root=devkit) == []
-    _live(root, ["devkit"], {"devkit.collectors": {}})
-    assert pr.migrate_machine_settings(repo_root=devkit) == []
-    assert not pr.machine_path(devkit).exists()
-
-
-def test_migrate_reads_the_live_file_in_the_root_it_is_handed(tmp_path):
-    _, devkit = _tree(tmp_path)
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    _live(elsewhere, [], {"devkit.fixPass": "plan"})
-    assert pr.migrate_machine_settings(repo_root=devkit, root=elsewhere) == ["devkit.fixPass"]
-    assert json.loads((elsewhere / pr.MACHINE_FILE_NAME).read_text(encoding="utf-8")) == {
-        "devkit.fixPass": "plan"
-    }
-
-
-def test_migrate_leaves_a_malformed_machine_file_as_found(tmp_path):
-    root, devkit = _tree(tmp_path)
-    _live(root, ["devkit"], {"devkit.fixPass": "plan"})
-    (root / pr.MACHINE_FILE_NAME).write_text("[]", encoding="utf-8")
-    with pytest.raises(pr.RegistryError):
-        pr.migrate_machine_settings(repo_root=devkit)
-    assert (root / pr.MACHINE_FILE_NAME).read_text(encoding="utf-8") == "[]"
 
 
 # --- the committed registry ------------------------------------------------------------

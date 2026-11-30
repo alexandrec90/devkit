@@ -5,7 +5,6 @@
     machine_role.py --set worker       # the PC nobody uses: heavy work comes here first
     machine_role.py --set workstation  # the PC a person works at: heavy work only as fallback
     machine_role.py --set unset        # back to ordering by free memory alone
-    machine_role.py --migrate          # copy this PC's settings out of its workspace file
 
 Every PC fires the same scheduled jobs at the same minute, and `job_claims` used to order
 them by free memory alone (`job_claims.delay_seconds`). That is a race a busy desk wins
@@ -27,11 +26,7 @@ cheap -- the fix trigger, ship, an elevated request, the reconcile -- ignores th
 
 **The setting is this machine's, in `<projects-root>/.devkit-machine.json`**, beside
 `devkit.fixPass` (`project_registry.MACHINE_KEYS`): `"devkit.machineRole"`, read through
-`project_registry.setting` and nowhere else. `--set` writes the machine file;
-`--migrate` copies all three machine settings the retired live workspace file still
-holds and the machine file lacks (`project_registry.migrate_machine_settings`), which
-the daily `devkit-workspace-status` pass also does on every PC -- so a PC that had not
-migrated keeps its role from that pass on.
+`project_registry.setting` and nowhere else. `--set` writes the machine file.
 
 Tested in `tests/test_machine_role.py`.
 """
@@ -89,24 +84,6 @@ def role_beside(devkit_root: Path) -> str:
     return role_here(projects_root.projects_root(devkit_root))
 
 
-def migrate_line(workspace: Path) -> str:
-    """Run the one-shot migration for the machine whose live file is `workspace`, as a
-    daily pass's line: "" when there was nothing to copy, and never raises -- a pass
-    that reports on the machine must not die on the machine file."""
-    machine = workspace.parent / project_registry.MACHINE_FILE_NAME
-    try:
-        copied = project_registry.migrate_machine_settings(workspace=workspace)
-    except (project_registry.RegistryError, OSError) as exc:
-        return f"machine settings not migrated -- {exc}"
-    return f"moved {', '.join(copied)} into {machine}" if copied else ""
-
-
-def migrate_and_say(workspace: Path, prefix: str = "") -> None:
-    """`migrate_line`, printed when it has something to say: one call for a daily pass."""
-    if line := migrate_line(workspace):
-        print(f"{prefix}{line}")
-
-
 def describe(role: str, where: Path) -> str:
     """The line `machine_role.py` prints for `role`."""
     shown = role or UNSET_WORD
@@ -122,26 +99,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"write this machine's role into {project_registry.MACHINE_FILE_NAME}",
     )
     parser.add_argument(
-        "--migrate",
-        action="store_true",
-        help="copy the machine settings the live workspace file holds into the machine file",
-    )
-    parser.add_argument(
         "--root", type=Path, default=None, help="the projects root the machine file is in"
     )
-    parser.add_argument(
-        "--workspace",
-        type=Path,
-        default=None,
-        help="deprecated: names the root; also the live file `--migrate` reads",
-    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    root = projects_root.from_flags(args.root, args.workspace, REPO_ROOT)
+    root = projects_root.from_flags(args.root, REPO_ROOT)
     machine = root / project_registry.MACHINE_FILE_NAME
     try:
-        if args.migrate:
-            copied = project_registry.migrate_machine_settings(root=root, workspace=args.workspace)
-            print(f"machine_role: copied {', '.join(copied) or 'nothing'} into {machine}")
         if args.role is not None:
             wanted = UNSET if args.role == UNSET_WORD else args.role
             project_registry.set_machine_setting(SETTING, wanted, root=root)

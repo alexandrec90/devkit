@@ -643,14 +643,12 @@ def reap_outcome(path: Path, error: str, reason: str = MERGED_SAID) -> tuple[str
     return f"{REAP_REFUSED}: {error}", True
 
 
-def sweep_workspace(workspace: Path, apply: bool, say: Callable[[str], None]) -> int:
-    """Every registered checkout. The count of trees that failed to reap.
-
-    The names are the project registry's; `workspace` is a deprecated alias for the
-    directory the checkouts sit in, and the file it names is not read.
+def sweep_root(root: Path, apply: bool, say: Callable[[str], None]) -> int:
+    """Every registered checkout under the projects root `root`. The count of trees that
+    failed to reap. The names are the project registry's.
     """
     try:
         names = sweep.managed(project_registry.all_projects())
     except project_registry.RegistryError:
         return 0
-    return sum(sweep_checkout(workspace.parent / name, apply, say) for name in names)
+    return sum(sweep_checkout(root / name, apply, say) for name in names)

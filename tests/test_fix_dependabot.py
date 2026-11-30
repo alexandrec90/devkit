@@ -501,9 +501,8 @@ def test_evidence_text_names_every_job_and_alert():
 def test_collect_reads_every_registered_checkout_and_skips_a_missing_one(tmp_path, monkeypatch):
     checkout = project(tmp_path, monkeypatch)
     gh, _ = gh_world([run("uv in /.", "failure", 3)])
-    workspace = tmp_path / "w.code-workspace"
     failures, notes = fd.collect(
-        workspace, ["ibkr_trader", "absent"], NOW, gh_for=lambda d: gh if d == checkout else None
+        tmp_path, ["ibkr_trader", "absent"], NOW, gh_for=lambda d: gh if d == checkout else None
     )
     assert [f.project for f in failures] == ["ibkr_trader"] and notes == []
 

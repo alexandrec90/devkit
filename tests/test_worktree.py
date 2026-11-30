@@ -279,11 +279,9 @@ def test_find_session_box_matches_a_lease_recorded_with_an_abbreviated_id():
 
 
 def _claim_root(tmp_path, session="old-session"):
-    ws = tmp_path / "alex-projects.code-workspace"
-    ws.write_text("{}", encoding="utf-8")
     (tmp_path / ".worktrees" / "carameli--x-0806").mkdir(parents=True)
     worktree.write_leases(tmp_path, {"carameli--x-0806": box("carameli--x-0806", session=session)})
-    return ws
+    return tmp_path
 
 
 def test_claim_re_leases_the_box_to_the_new_session(tmp_path):
@@ -398,7 +396,7 @@ def test_the_claim_cli_carries_force_through(tmp_path, monkeypatch, argv_force, 
             "--session",
             "new-session",
             "--yes",
-            "--workspace",
+            "--root",
             str(ws),
             *argv_force,
         ]
@@ -1365,18 +1363,18 @@ def test_destroying_a_box_writes_the_ledger(tmp_path, monkeypatch):
     """The wiring, not the writer. Drop the `record_reap` call from `apply_reap` and
     every test above still passes while no destruction is recorded again -- which is
     exactly the state this whole section exists to end."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    projects = tmp_path / "ws"
+    projects.mkdir()
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     monkeypatch.setattr(worktree, "read_leases", lambda root: {})
     monkeypatch.setattr(worktree, "write_leases", lambda root, boxes: None)
 
-    ok, notes = worktree.apply_reap(reaped_plan(box="demo--x-0806", project="demo"), workspace)
+    ok, notes = worktree.apply_reap(reaped_plan(box="demo--x-0806", project="demo"), projects)
 
     assert ok is True
-    # With the workspace being reaped, not with whichever devkit is running: this used to
+    # With the root being reaped, not with whichever devkit is running: this used to
     # default to `REPO_ROOT` and wrote fixture rows into the real machine's ledger.
-    written = (workspace.parent / worktree.REAP_LEDGER).read_text(encoding="utf-8")
+    written = (projects / worktree.REAP_LEDGER).read_text(encoding="utf-8")
     assert "box=demo--x-0806" in written
     assert any(worktree.REAP_LEDGER.split("/")[-1] in note for note in notes)
 
@@ -1663,18 +1661,15 @@ def test_a_failed_teardown_removes_the_box_but_does_not_report_success(tmp_path,
     """Leaking a container and volume set per task is what makes the VHDX the next
     bottleneck, so a stack that would not come down has to be visible -- while still
     not stranding the box over a daemon that happened to be off."""
-    # Any filename: `apply_reap` only reads `workspace.parent`. Deliberately not the
-    # live registry's name -- `test_self_hosting.py` flags a test carrying that literal,
-    # and a fixture that merely borrows the name is indistinguishable to it.
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    projects = tmp_path / "ws"
+    projects.mkdir()
     monkeypatch.setattr(worktree, "compose_down", lambda *a: (False, "docker is not on PATH"))
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     monkeypatch.setattr(worktree, "read_leases", lambda root: {})
     monkeypatch.setattr(worktree, "write_leases", lambda root, boxes: None)
 
     ok, notes = worktree.apply_reap(
-        worktree.ReapPlan(box="demo--x-0806", project="demo", stack_down=True), workspace
+        worktree.ReapPlan(box="demo--x-0806", project="demo", stack_down=True), projects
     )
     assert ok is False
     assert any("lease released" in note for note in notes)
@@ -1687,8 +1682,8 @@ def test_a_long_path_failure_falls_back_to_a_direct_delete(tmp_path, monkeypatch
     plan had every right to destroy. The half-deleted husk then classified as `skipped`
     and read as "holding work" forever. The reap finishes the delete itself and prunes
     the worktree record instead of stranding the box."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    projects = tmp_path / "ws"
+    projects.mkdir()
     box_dir = tmp_path / "ws" / ".worktrees" / "demo--x-0806"
     box_dir.mkdir(parents=True)
     stubborn = box_dir / "nested" / "artifact.txt"
@@ -1715,7 +1710,7 @@ def test_a_long_path_failure_falls_back_to_a_direct_delete(tmp_path, monkeypatch
         project="demo",
         steps=(("worktree", "remove", str(box_dir)), ("branch", "-d", "agent/x-0806")),
     )
-    ok, notes = worktree.apply_reap(plan, workspace)
+    ok, notes = worktree.apply_reap(plan, projects)
     assert ok is True, notes
     assert not box_dir.exists(), "the fallback did not finish the delete"
     assert ("worktree", "prune") in [steps[0] for steps in ran if steps]
@@ -1729,8 +1724,8 @@ def test_a_dirty_tree_refusal_is_not_finished_by_the_fallback(tmp_path, monkeypa
     """The narrow gate on the fallback is the safety property: git refusing a dirty
     tree without `--force` must stay a refusal, because the direct delete would destroy
     exactly the uncommitted work git just declined to."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    projects = tmp_path / "ws"
+    projects.mkdir()
     box_dir = tmp_path / "ws" / ".worktrees" / "demo--x-0806"
     box_dir.mkdir(parents=True)
     (box_dir / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
@@ -1752,7 +1747,7 @@ def test_a_dirty_tree_refusal_is_not_finished_by_the_fallback(tmp_path, monkeypa
         project="demo",
         steps=(("worktree", "remove", str(box_dir)),),
     )
-    ok, notes = worktree.apply_reap(plan, workspace)
+    ok, notes = worktree.apply_reap(plan, projects)
     assert ok is False
     assert (box_dir / "uncommitted.py").exists(), "the fallback destroyed a dirty tree"
     assert any("FAILED at" in note for note in notes)
@@ -1771,8 +1766,8 @@ def test_a_reap_blocked_by_a_live_process_evicts_it_and_finishes(tmp_path, monke
     fallback meets the same lock -- which is what turned every scheduled `reconcile`,
     and the machine-reclaim task that runs it, permanently red on 2026-08-30.
     """
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    projects = tmp_path / "ws"
+    projects.mkdir()
     box_dir = tmp_path / "ws" / ".worktrees" / "demo--x-0806"
     (box_dir / "nested").mkdir(parents=True)
     # A live `.git`, so the access-denied clause is what licenses the fallback here and
@@ -1811,7 +1806,7 @@ def test_a_reap_blocked_by_a_live_process_evicts_it_and_finishes(tmp_path, monke
         project="demo",
         steps=(("worktree", "remove", str(box_dir)),),
     )
-    ok, notes = worktree.apply_reap(plan, workspace)
+    ok, notes = worktree.apply_reap(plan, projects)
     assert ok is True, notes
     assert not box_dir.exists(), "the box survived the eviction that was meant to free it"
     assert any("killed 1 process(es)" in note for note in notes)
@@ -1847,29 +1842,35 @@ def test_flags_are_accepted_after_the_subcommand(args, tmp_path, monkeypatch):
     def parsed(*_args, **_kwargs):
         raise Parsed
 
-    monkeypatch.setattr(worktree.sweep.projects_root, "legacy_workspace", parsed)
+    monkeypatch.setattr(worktree, "root_from", parsed)
     with pytest.raises(Parsed):
         worktree.main([*args, "--root", str(tmp_path)])
 
 
-def test_workspace_from_takes_a_workspace_then_a_root_then_the_default(tmp_path, monkeypatch):
+def test_root_from_takes_the_root_then_the_default(tmp_path, monkeypatch):
     monkeypatch.setattr(worktree, "REPO_ROOT", tmp_path / "d" / "devkit")
-    given = tmp_path / "g" / "w.code-workspace"
-    assert worktree.workspace_from(tmp_path / "r", given) == given.resolve()
-    assert worktree.workspace_from(tmp_path / "r", None).parent == (tmp_path / "r").resolve()
-    assert worktree.workspace_from(None, None).parent == (tmp_path / "d").resolve()
+    assert worktree.root_from(tmp_path / "r") == (tmp_path / "r").resolve()
+    assert worktree.root_from(None) == (tmp_path / "d").resolve()
     assert not hasattr(worktree, "DEFAULT_WORKSPACE")
+    assert not hasattr(worktree, "workspace_from")
 
 
-def test_no_workspace_file_is_needed_and_a_deprecated_one_names_the_root(tmp_path, monkeypatch):
+def test_list_reads_the_root_it_is_handed(tmp_path, monkeypatch):
     seen = []
-    monkeypatch.setattr(worktree, "survey", lambda ws, **_k: seen.append(ws) or [])
-    monkeypatch.setattr(worktree, "load_registry", lambda _ws: {})
+    monkeypatch.setattr(worktree, "survey", lambda root, **_k: seen.append(root) or [])
+    monkeypatch.setattr(worktree, "load_registry", lambda _root: {})
     monkeypatch.setattr(worktree, "render_survey", lambda rows, registry: "")
-    missing = tmp_path / "nope.code-workspace"
-    assert worktree.main(["list", "--no-fetch", "--workspace", str(missing)]) == 0
     assert worktree.main(["list", "--no-fetch", "--root", str(tmp_path / "r")]) == 0
-    assert [ws.parent for ws in seen] == [tmp_path.resolve(), (tmp_path / "r").resolve()]
+    assert seen == [(tmp_path / "r").resolve()]
+
+
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path):
+    """`--workspace` named the projects root by a VS Code file beside the checkouts; that
+    file is retired and every scheduled task passes `--root`, so the old spelling is
+    refused rather than quietly read as a root."""
+    with pytest.raises(SystemExit) as exited:
+        worktree.main(["list", "--workspace", str(tmp_path / "w")])
+    assert exited.value.code == 2
 
 
 def test_reap_uses_the_same_classifier_as_the_sweep():
@@ -2618,7 +2619,7 @@ def test_git_refusal_names_why_git_will_not_read_the_checkout():
 
 
 def test_a_checkout_git_refuses_is_named_in_the_no_base_branch_error(tmp_path, monkeypatch):
-    workspace = tmp_path / "alex.code-workspace"
+    workspace = tmp_path
     register(monkeypatch, "social-scraper")
     (tmp_path / "social-scraper").mkdir()
     monkeypatch.setattr(worktree.sweep, "git_for", lambda path: _probe(128, DUBIOUS))
@@ -2713,8 +2714,8 @@ def test_apply_new_reads_and_writes_the_leases_under_the_lock(tmp_path, monkeypa
     """The reversion check for the lost-update race: the fresh read and the write
     happen inside one critical section, so a concurrent spawn's entry cannot be
     read-before and overwritten-after."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     locked_during: list[bool] = []
     real_read, real_write = worktree.read_leases, worktree.write_leases
@@ -2736,14 +2737,14 @@ def test_apply_new_reads_and_writes_the_leases_under_the_lock(tmp_path, monkeypa
 
     assert ok
     assert locked_during and all(locked_during)
-    assert "demo--x-0806" in real_read(workspace.parent)
+    assert "demo--x-0806" in real_read(workspace)
 
 
 def test_apply_reap_releases_the_lease_under_the_same_lock(tmp_path, monkeypatch):
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
-    worktree.write_leases(workspace.parent, {"demo--x-0806": box("demo--x-0806", project="demo")})
-    worktree.box_path(workspace.parent, "demo--x-0806").mkdir()  # live: the dir exists
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    worktree.write_leases(workspace, {"demo--x-0806": box("demo--x-0806", project="demo")})
+    worktree.box_path(workspace, "demo--x-0806").mkdir()  # live: the dir exists
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     locked_during: list[bool] = []
     real_write = worktree.write_leases
@@ -2760,26 +2761,26 @@ def test_apply_reap_releases_the_lease_under_the_same_lock(tmp_path, monkeypatch
 
     assert ok
     assert locked_during and all(locked_during)
-    assert "demo--x-0806" not in worktree.read_leases(workspace.parent)
+    assert "demo--x-0806" not in worktree.read_leases(workspace)
 
 
 def test_apply_new_re_leases_a_slot_taken_while_the_box_was_cut(tmp_path, monkeypatch):
     """The slot is chosen at plan time and the fetch + worktree-add between plan and
     lease write are seconds wide; a concurrent spawn recording the same slot first
     must not end with two stacks publishing the same host ports."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
     rival = box("demo--rival-0806", project="demo", slot=3)
-    worktree.boxes_root(workspace.parent).mkdir(parents=True)
-    worktree.box_path(workspace.parent, rival.name).mkdir()  # live: the dir exists
-    worktree.write_leases(workspace.parent, {rival.name: rival})
+    worktree.boxes_root(workspace).mkdir(parents=True)
+    worktree.box_path(workspace, rival.name).mkdir()  # live: the dir exists
+    worktree.write_leases(workspace, {rival.name: rival})
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     monkeypatch.setattr(worktree, "load_registry", lambda root: registry())
 
     ok, notes = worktree.apply_new(_spawn_plan(slot=3), workspace, provision=False)
 
     assert ok
-    recorded = worktree.read_leases(workspace.parent)
+    recorded = worktree.read_leases(workspace)
     assert recorded["demo--x-0806"].slot == 0
     assert recorded["demo--rival-0806"].slot == 3
     assert any("re-leased slot 0" in note for note in notes)
@@ -2850,15 +2851,15 @@ def test_an_adopted_box_without_an_env_spends_no_slot(tmp_path):
 def test_the_next_lease_write_persists_an_adopted_box(tmp_path, monkeypatch):
     """Adoption is passive on read; any apply that writes the file makes it durable,
     which is what puts the orphan back in reach of `reap --all` and `reconcile`."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
-    _orphan(workspace.parent)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _orphan(workspace)
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
 
     ok, _ = worktree.apply_new(_spawn_plan(), workspace, provision=False)
 
     assert ok
-    recorded = worktree.read_leases(workspace.parent)
+    recorded = worktree.read_leases(workspace)
     assert "carameli--lost-0806" in recorded
     assert recorded["carameli--lost-0806"].branch == "agent/lost-0806"
 
@@ -2965,25 +2966,23 @@ def docker_engine_up(monkeypatch):
 
 def register(monkeypatch, *names: str) -> None:
     """Make the project registry list `names`, as `projects.toml` would: the tool reads
-    its projects there, and a `--workspace` path only says where the checkouts sit."""
+    its projects there, and `--root` only says where the checkouts sit."""
     monkeypatch.setattr(project_registry, "all_projects", lambda *_args, **_kw: list(names))
 
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    """A workspace file whose parent holds the checkouts, as on a real workstation, and a
-    registry listing the one checkout there."""
+    """A projects root holding the checkouts, as on a real workstation, and a registry
+    listing the one checkout there."""
     root = tmp_path / "ws"
     (root / "demo").mkdir(parents=True)
-    path = root / "registry.code-workspace"
-    path.write_text(json.dumps({"folders": [{"path": "demo"}]}), encoding="utf-8")
     register(monkeypatch, "demo")
-    return path
+    return root
 
 
 def _spawned(workspace, **kwargs) -> worktree.SpawnPlan:
     """A plan whose worktree `apply_new` will find already on disk."""
-    root = workspace.parent
+    root = workspace
     name = "demo--x-0806"
     (root / worktree.BOXES_DIR_NAME / name).mkdir(parents=True)
     return worktree.SpawnPlan(
@@ -3112,7 +3111,7 @@ def test_a_box_cut_by_the_hook_names_the_install_it_skipped(workspace, monkeypat
 def test_creating_a_box_releases_the_leases_of_boxes_that_are_gone(workspace, monkeypatch):
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     monkeypatch.setattr(worktree, "has_stack", lambda path: False)
-    root = workspace.parent
+    root = workspace
     worktree.write_leases(root, {"demo--dead-0805": box("demo--dead-0805", project="demo")})
 
     ok, notes = worktree.apply_new(_spawned(workspace), workspace, provision=False)
@@ -3125,20 +3124,20 @@ def test_a_box_that_could_not_be_cut_leaves_no_lease_behind(workspace, monkeypat
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "git worktree add", "boom"))
     plan = worktree.SpawnPlan(
         box=worktree.Box(name="demo--x-0806", project="demo", branch="claude/x-0806"),
-        path=str(workspace.parent / worktree.BOXES_DIR_NAME / "demo--x-0806"),
+        path=str(workspace / worktree.BOXES_DIR_NAME / "demo--x-0806"),
         steps=(("worktree", "add"),),
     )
     ok, notes = worktree.apply_new(plan, workspace, provision=False)
     assert ok is False
     assert any("FAILED" in note for note in notes)
-    assert worktree.read_leases(workspace.parent) == {}
+    assert worktree.read_leases(workspace) == {}
 
 
 # --- reading what exists ------------------------------------------------------
 
 
 def test_a_lease_without_a_directory_is_not_a_live_box(workspace):
-    root = workspace.parent
+    root = workspace
     worktree.write_leases(
         root,
         {
@@ -3151,7 +3150,7 @@ def test_a_lease_without_a_directory_is_not_a_live_box(workspace):
 
 
 def test_the_survey_carries_what_the_status_line_needs(workspace, monkeypatch):
-    root = workspace.parent
+    root = workspace
     made = box("demo--here-0806", project="demo", created="2026-08-06T10:00:00+00:00")
     worktree.write_leases(root, {"demo--here-0806": made})
     (root / worktree.BOXES_DIR_NAME / "demo--here-0806").mkdir(parents=True)
@@ -3167,7 +3166,7 @@ def test_the_survey_carries_what_the_status_line_needs(workspace, monkeypatch):
 def test_a_worktree_with_no_lease_can_still_be_reaped(workspace, monkeypatch):
     """A box created by hand, or one whose lease file was lost. Refusing would leave
     `rm -rf` as the only way out."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo--orphan-0806").mkdir(parents=True)
     monkeypatch.setattr(
         worktree, "inspect_box", lambda *a, **k: (state(), sweep.SPENT, "no commits")
@@ -3184,7 +3183,7 @@ def test_only_the_caller_holding_a_pr_may_reap_a_pushed_box(workspace, monkeypat
     """The two audiences, asserted together. `reap` has no PR and no policy, so it is
     refused; `reconcile` passes the PR it already fetched and keeps its own -- which is
     what leaves its disk-pressure and `max_age_days` paths free to reap an open PR."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo--pushed-0806").mkdir(parents=True)
     worktree.write_leases(
         root,
@@ -3213,7 +3212,7 @@ def test_reap_asks_github_the_same_question_reconcile_does(workspace, monkeypatc
     """`reap` used to ask only "has anything merged?", so a closed PR was
     indistinguishable from no PR at all and the box refused forever. `pr_for` answers
     with the state instead, for the same single `gh` call."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo--closed-0806").mkdir(parents=True)
     worktree.write_leases(
         root,
@@ -3240,7 +3239,7 @@ def test_reap_asks_github_the_same_question_reconcile_does(workspace, monkeypatc
 
 def _unclaimed_box(workspace, monkeypatch, *, age_days: float, stderr: str):
     """A pushed, clean, PR-less box `age_days` old, with `gh` answering `stderr`."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo--nopr-0819").mkdir(parents=True)
     created = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=age_days)
     worktree.write_leases(
@@ -3313,7 +3312,7 @@ def test_reap_still_refuses_an_old_box_when_gh_could_not_answer(workspace, monke
 def test_no_fetch_learns_nothing_and_therefore_still_refuses(workspace, monkeypatch):
     """`--no-fetch` skips the lookup, so it sees neither a merge nor a close. The
     refusal it keeps is the cautious answer, which is the one it must fail to."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo--closed-0806").mkdir(parents=True)
     worktree.write_leases(
         root,
@@ -3340,7 +3339,7 @@ def test_the_survey_leaves_a_box_waiting_on_its_pr_out_of_the_reapable_count(
 ):
     """Straight through `survey`, because the boolean it writes is what the session
     banner counts -- not a constant a reader has to connect to it by hand."""
-    root = workspace.parent
+    root = workspace
     worktree.write_leases(root, {"demo--pushed-0806": box("demo--pushed-0806", project="demo")})
     (root / worktree.BOXES_DIR_NAME / "demo--pushed-0806").mkdir(parents=True)
     monkeypatch.setattr(
@@ -3355,7 +3354,7 @@ def test_the_survey_still_calls_a_clean_preview_reapable(workspace, monkeypatch)
     """The `AWAITS_A_MERGE` subtraction is layered on top of `reapable`, not instead of
     it. A preview holds nothing of its own and is in no verdict set, so subtracting a set
     must not be what decides it -- reverting to a plain membership test loses it."""
-    root = workspace.parent
+    root = workspace
     worktree.write_leases(
         root,
         {
@@ -3381,7 +3380,7 @@ def test_the_survey_says_whether_a_leased_box_is_somebody_working(workspace, mon
     picking a box to `claim` needs that second fact, because it is the one `claim_refusal`
     decides on -- and the report that produced this had an agent take over a box whose
     session was still editing in it."""
-    root = workspace.parent
+    root = workspace
     worktree.write_leases(
         root, {"demo--x-0806": box("demo--x-0806", project="demo", session="other-session")}
     )
@@ -3394,7 +3393,7 @@ def test_the_survey_says_whether_a_leased_box_is_somebody_working(workspace, mon
 
 
 def test_reaping_a_box_that_never_existed_names_the_ones_that_do(workspace):
-    worktree.write_leases(workspace.parent, {"demo--x-0806": box("demo--x-0806", project="demo")})
+    worktree.write_leases(workspace, {"demo--x-0806": box("demo--x-0806", project="demo")})
     with pytest.raises(worktree.WorktreeError, match="demo--x-0806"):
         worktree.plan_reap("demo--typo-0806", workspace, fetch=False)
 
@@ -3504,7 +3503,7 @@ def test_provisioning_a_project_with_nothing_to_install_says_so():
 def test_reap_all_steps_over_the_boxes_that_are_holding_work(workspace, monkeypatch, capsys):
     """The whole point of a sweep mode: one pass, the reapable ones gone, the rest named
     and left alone -- and an exit code that does not call that outcome a failure."""
-    root = workspace.parent
+    root = workspace
     for name in ("demo--busy-0806", "demo--done-0806"):
         (root / worktree.BOXES_DIR_NAME / name).mkdir(parents=True)
     worktree.write_leases(
@@ -3529,7 +3528,7 @@ def test_reap_all_steps_over_the_boxes_that_are_holding_work(workspace, monkeypa
         worktree, "apply_reap", lambda plan, ws: (reaped.append(plan.box), (True, []))[1]
     )
 
-    code = worktree.main(["reap", "--all", "--no-fetch", "--yes", "--workspace", str(workspace)])
+    code = worktree.main(["reap", "--all", "--no-fetch", "--yes", "--root", str(workspace)])
     out = capsys.readouterr().out
     assert code == 0
     assert reaped == ["demo--done-0806"]
@@ -3538,7 +3537,7 @@ def test_reap_all_steps_over_the_boxes_that_are_holding_work(workspace, monkeypa
 
 def test_reaping_one_box_by_name_still_fails_when_it_refuses(workspace, monkeypatch):
     """The other direction: the caller named THIS box, so being told no is a failure."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo--busy-0806").mkdir(parents=True)
     worktree.write_leases(root, {"demo--busy-0806": box("demo--busy-0806", project="demo")})
     monkeypatch.setattr(
@@ -3547,24 +3546,24 @@ def test_reaping_one_box_by_name_still_fails_when_it_refuses(workspace, monkeypa
     monkeypatch.setattr(worktree, "has_stack", lambda path: False)
 
     code = worktree.main(
-        ["reap", "demo--busy-0806", "--no-fetch", "--yes", "--workspace", str(workspace)]
+        ["reap", "demo--busy-0806", "--no-fetch", "--yes", "--root", str(workspace)]
     )
     assert code == 1
 
 
 def test_reap_refuses_an_argument_pair_it_cannot_honour(workspace):
-    assert worktree.main(["reap", "demo--x-0806", "--all", "--workspace", str(workspace)]) == 2
+    assert worktree.main(["reap", "demo--x-0806", "--all", "--root", str(workspace)]) == 2
 
 
 def test_provisioning_an_unknown_box_is_an_error_not_a_no_op(workspace):
-    assert worktree.main(["provision", "demo--ghost-0806", "--workspace", str(workspace)]) == 2
+    assert worktree.main(["provision", "demo--ghost-0806", "--root", str(workspace)]) == 2
 
 
 def test_provision_acts_by_default_and_plans_only_on_dry_run(workspace, monkeypatch, capsys):
     """A session told to "run the provisioning command" ran `provision <tree>`, read a
     plan, and went on with no `.venv`. Provisioning only installs into a tree that asked
     for it, so the bare verb acts; the destructive verbs keep planning first."""
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".git").mkdir(parents=True)
     step = worktree.ProvisionStep(label="uv sync", argv=("uv", "sync"))
     monkeypatch.setattr(worktree, "plan_provision", lambda path: (step,))
@@ -3573,12 +3572,12 @@ def test_provision_acts_by_default_and_plans_only_on_dry_run(workspace, monkeypa
         worktree, "run_provision", lambda path, steps: (ran.append(path), (True, []))[1]
     )
 
-    assert worktree.main(["provision", "demo", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["provision", "demo", "--root", str(workspace)]) == 0
     assert ran == [root / "demo"] and "Provisioned demo" in capsys.readouterr().out
 
-    assert worktree.main(["provision", "demo", "--dry-run", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["provision", "demo", "--dry-run", "--root", str(workspace)]) == 0
     assert ran == [root / "demo"] and "Dry run" in capsys.readouterr().out
-    assert worktree.main(["provision", "demo", "--yes", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["provision", "demo", "--yes", "--root", str(workspace)]) == 0
     assert len(ran) == 2
 
 
@@ -3586,7 +3585,7 @@ def test_provision_re_aims_path_source_siblings_before_the_sync(workspace, monke
     """916daf9b: ibkr's shared `../data-lake` stayed at the PR-gate pin the tree was cut
     at after a session moved that pin, so the prescribed relock read the old data-lake.
     Re-provisioning re-reads the pin, before the sync that resolves against the sibling."""
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".git").mkdir(parents=True)
     step = worktree.ProvisionStep(label="uv sync", argv=("uv", "sync"))
     monkeypatch.setattr(worktree, "plan_provision", lambda path: (step,))
@@ -3602,17 +3601,17 @@ def test_provision_re_aims_path_source_siblings_before_the_sync(workspace, monke
         worktree, "run_provision", lambda path, steps: (order.append("sync"), (True, []))[1]
     )
 
-    assert worktree.main(["provision", "demo", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["provision", "demo", "--root", str(workspace)]) == 0
     assert order == [f"link {worktree.worktree_env.SESSION_WAIT:.0f}", "sync"], "a session waits"
     assert "data-lake moved from c14c6be" in capsys.readouterr().out
 
-    assert worktree.main(["provision", "demo", "--dry-run", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["provision", "demo", "--dry-run", "--root", str(workspace)]) == 0
     assert len(order) == 2
 
 
 def test_provision_never_syncs_against_a_sibling_another_run_holds(workspace, monkeypatch, capsys):
     """d32ffcc2: a sync against another run's pin relocks `uv.lock` against it."""
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".git").mkdir(parents=True)
     step = worktree.ProvisionStep(label="uv sync", argv=("uv", "sync"))
     monkeypatch.setattr(worktree, "plan_provision", lambda path: (step,))
@@ -3620,7 +3619,7 @@ def test_provision_never_syncs_against_a_sibling_another_run_holds(workspace, mo
     monkeypatch.setattr(worktree, "link_siblings", lambda path, wait=0.0: [held])
     monkeypatch.setattr(worktree, "run_provision", lambda *a: pytest.fail("synced"))
 
-    assert worktree.main(["provision", "demo", "--workspace", str(workspace)]) == 1
+    assert worktree.main(["provision", "demo", "--root", str(workspace)]) == 1
     out = capsys.readouterr().out
     assert held in out and "not synced" in out
     [linked, note] = worktree.provision_new_box(root / "demo", "demo", (step,), True)
@@ -3646,14 +3645,14 @@ def test_link_siblings_leaves_a_static_checkout_alone(tmp_path, monkeypatch):
 def test_a_failed_provision_does_not_print_provisioned(workspace, monkeypatch, capsys):
     """carameli #395's tree: `npm ci` died with `[WinError 2]`, the command exited 1, and
     the headline still read "Provisioned" -- which is what hid a dead step for weeks."""
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".git").mkdir(parents=True)
     step = worktree.ProvisionStep(label="npm ci (frontend)", argv=("npm", "ci"))
     monkeypatch.setattr(worktree, "plan_provision", lambda path: (step,))
     note = "FAILED provision: npm ci (frontend) could not run ([WinError 2])"
     monkeypatch.setattr(worktree, "run_provision", lambda path, steps: (False, [note]))
 
-    assert worktree.main(["provision", "demo", "--workspace", str(workspace)]) == 1
+    assert worktree.main(["provision", "demo", "--root", str(workspace)]) == 1
     out = capsys.readouterr().out
     assert out.startswith("FAILED to provision demo")
     assert "Provisioned" not in out and "[WinError 2]" in out
@@ -3706,14 +3705,14 @@ def test_provision_resolves_a_static_checkout_as_well_as_a_box(workspace):
     because a checkout is provisioned once by hand. A freshly cloned project therefore
     had no verb at all -- `plan_provision` already took a plain path, and only the
     resolver insisted on a lease."""
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".git").mkdir(parents=True)
     assert worktree.provision_target(root, "demo") == ("demo", root / "demo")
 
 
 def test_a_box_wins_the_name_over_a_checkout_that_shares_it(workspace):
     """The verb was written for boxes and stays that way; the checkout is the fallback."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / "demo").mkdir(parents=True)
     (root / "demo" / ".git").mkdir(parents=True)
     worktree.write_leases(root, {"demo": box("demo", project="demo")})
@@ -3724,7 +3723,7 @@ def test_a_relative_path_is_read_from_where_the_session_stands(workspace, monkey
     """3f318a38: session-scope.md said `provision <this tree> --yes`, and `.` -- the most
     natural spelling of "this tree" -- was joined to the workspace root, which is no
     checkout, and refused."""
-    root = workspace.parent
+    root = workspace
     tree = root / "devkit" / ".claude" / "worktrees" / "fix-0926"
     (tree / ".git").mkdir(parents=True)
     monkeypatch.chdir(tree)
@@ -3740,7 +3739,7 @@ def test_a_relative_path_is_read_from_where_the_session_stands(workspace, monkey
 def test_a_directory_with_no_repository_in_it_is_refused(workspace):
     """A mistyped box name would otherwise read as "some empty folder", and the install
     ladder would run its whole length in a tree with nothing to install."""
-    root = workspace.parent
+    root = workspace
     (root / "not-a-repo").mkdir(parents=True)
     with pytest.raises(worktree.WorktreeError, match="no live box or checkout"):
         worktree.provision_target(root, "not-a-repo")
@@ -4274,7 +4273,7 @@ def test_human_bytes_reads_as_a_disk_label():
 
 def _reconcilable(workspace, monkeypatch, name, verdict, reason, pr_state):
     """Stand one box up on disk with its git and GitHub answers stubbed."""
-    root = workspace.parent
+    root = workspace
     (root / worktree.BOXES_DIR_NAME / name).mkdir(parents=True)
     worktree.write_leases(root, {name: box(name, project="demo")})
     monkeypatch.setattr(worktree, "inspect_box", lambda *a, **k: (state(), verdict, reason))
@@ -4593,11 +4592,11 @@ def test_reap_lock_is_one_directory_per_box_beside_the_boxes(tmp_path):
 
 
 def test_apply_reap_holds_the_box_reap_lock_for_the_teardown(tmp_path, monkeypatch):
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
-    worktree.write_leases(workspace.parent, {"demo--x-0806": box("demo--x-0806", project="demo")})
-    worktree.box_path(workspace.parent, "demo--x-0806").mkdir()
-    lock = worktree.boxes_root(workspace.parent) / worktree.reap_lock_name("demo--x-0806")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    worktree.write_leases(workspace, {"demo--x-0806": box("demo--x-0806", project="demo")})
+    worktree.box_path(workspace, "demo--x-0806").mkdir()
+    lock = worktree.boxes_root(workspace) / worktree.reap_lock_name("demo--x-0806")
     held: list[bool] = []
     monkeypatch.setattr(
         worktree, "run_steps", lambda *a, **k: held.append(lock.is_dir()) or ([], "", "")
@@ -4748,7 +4747,7 @@ def test_reconcile_dry_run_changes_nothing(workspace, monkeypatch):
 
 
 def test_reconcile_cli_reports_and_exits_zero_on_an_empty_workspace(workspace, capsys):
-    assert worktree.main(["reconcile", "--no-fetch", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["reconcile", "--no-fetch", "--root", str(workspace)]) == 0
     assert "Nothing to reconcile" in capsys.readouterr().out
 
 
@@ -4879,7 +4878,6 @@ def test_the_reference_checkout_is_never_swept(tmp_path, monkeypatch):
     test would pass whatever `sync_checkouts` did with the exclusion.
     """
     monkeypatch.setattr(sweep, "DEFAULT_EXCLUDE", frozenset({"reference-checkout"}))
-    registry = tmp_path / "registry.code-workspace"
     register(monkeypatch, "carameli", "reference-checkout")
     swept: list[list[str]] = []
     monkeypatch.setattr(
@@ -4887,7 +4885,7 @@ def test_the_reference_checkout_is_never_swept(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sweep, "run_mode", lambda *a, **k: ("", 0))
 
-    worktree.sync_checkouts(registry, apply=True)
+    worktree.sync_checkouts(tmp_path, apply=True)
 
     assert swept == [["carameli"]]
 
@@ -4900,15 +4898,14 @@ def test_sync_checkouts_reports_a_registry_it_could_not_read(tmp_path, monkeypat
         "all_projects",
         lambda *_a, **_k: project_registry.parse_registry("projects = ["),
     )
-    code, summary = worktree.sync_checkouts(tmp_path / "missing.code-workspace", apply=True)
+    code, summary = worktree.sync_checkouts(tmp_path, apply=True)
     assert code == 1
     assert summary["failed"] is True
     assert "cannot read the registry" in summary["report"]
 
 
-def test_sync_checkouts_needs_no_workspace_file(tmp_path, monkeypatch):
-    """The checkouts come off the project registry: the `workspace` argument only says
-    where they sit, so the file it names need not exist."""
+def test_sync_checkouts_sweeps_the_registry_under_the_root(tmp_path, monkeypatch):
+    """The checkouts come off the project registry: the root only says where they sit."""
     register(monkeypatch, "carameli")
     swept: list[tuple[Path, list[str]]] = []
     monkeypatch.setattr(
@@ -4916,15 +4913,14 @@ def test_sync_checkouts_needs_no_workspace_file(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sweep, "run_mode", lambda *a, **k: ("", 0))
 
-    code, _summary = worktree.sync_checkouts(tmp_path / "missing.code-workspace", apply=True)
+    code, _summary = worktree.sync_checkouts(tmp_path, apply=True)
 
     assert code == 0
     assert swept == [(tmp_path, ["carameli"])]
 
 
-def test_known_projects_reads_the_registry_not_the_workspace_file(tmp_path, monkeypatch):
+def test_known_projects_reads_the_registry(monkeypatch):
     register(monkeypatch, "carameli")
-    assert worktree.known_projects(tmp_path / "missing.code-workspace") == ["carameli"]
     assert worktree.known_projects() == ["carameli"]
 
 
@@ -5073,7 +5069,7 @@ def test_the_reconcile_cli_bounds_the_pass_by_its_budget(workspace, monkeypatch)
     monkeypatch.setattr(worktree, "reconcile", reconcile)
     monkeypatch.setattr(worktree, "write_reconcile_log", lambda *a, **k: None)
     before = worktree.time.monotonic()
-    argv = ["reconcile", "--no-fetch", "--workspace", str(workspace)]
+    argv = ["reconcile", "--no-fetch", "--root", str(workspace)]
     assert worktree.main([*argv, "--budget", "720"]) == 0
     assert worktree.main(argv) == 0
     assert seen[0] is not None and before + 720 <= seen[0] <= worktree.time.monotonic() + 720
@@ -5167,10 +5163,9 @@ def test_a_clean_pass_writes_no_failed_copy(tmp_path):
 def test_a_pass_that_raises_leaves_its_traceback_rather_than_the_last_exit_0(tmp_path, monkeypatch):
     """Under `pythonw.exe` an escaped exception reaches no console: the scheduler said
     exit 1 while `reconcile.log` still read the previous pass's `exit=0`."""
-    workspace = tmp_path / "ws" / "probe.code-workspace"
-    workspace.parent.mkdir()
-    workspace.write_text('{"folders": []}', encoding="utf-8")
-    log = workspace.parent / worktree.RECONCILE_LOG
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    log = workspace / worktree.RECONCILE_LOG
     log.parent.mkdir(parents=True)
     log.write_text("# devkit worktree reconcile\n# earlier  exit=0\n", encoding="utf-8")
 
@@ -5179,8 +5174,8 @@ def test_a_pass_that_raises_leaves_its_traceback_rather_than_the_last_exit_0(tmp
 
     monkeypatch.setattr(worktree, "reconcile", boom)
     with pytest.raises(RuntimeError):
-        worktree.main(["reconcile", "--yes", "--no-fetch", "--workspace", str(workspace)])
-    for path in (log, workspace.parent / worktree.RECONCILE_FAILED_LOG):
+        worktree.main(["reconcile", "--yes", "--no-fetch", "--root", str(workspace)])
+    for path in (log, workspace / worktree.RECONCILE_FAILED_LOG):
         body = path.read_text(encoding="utf-8")
         assert "exit=1" in body and "RuntimeError: worktree vanished mid-pass" in body
 
@@ -5224,14 +5219,13 @@ def test_the_reconcile_cli_writes_the_log_of_the_workspace_it_acted_on(tmp_path,
     `--yes` is load-bearing rather than incidental: only an applying pass accounts for
     itself in the log, per the test below. The workspace is empty, so applying is the
     same no-op the dry run was, and this stays a test about *where* the file lands."""
-    workspace = tmp_path / "ws" / "probe.code-workspace"
-    workspace.parent.mkdir()
-    workspace.write_text('{"folders": []}', encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
     register(monkeypatch)
 
-    assert worktree.main(["reconcile", "--yes", "--no-fetch", "--workspace", str(workspace)]) == 0
+    assert worktree.main(["reconcile", "--yes", "--no-fetch", "--root", str(workspace)]) == 0
 
-    written = workspace.parent / worktree.RECONCILE_LOG
+    written = workspace / worktree.RECONCILE_LOG
     assert written.is_file() and "exit=0" in written.read_text(encoding="utf-8")
 
 
@@ -5253,38 +5247,36 @@ def test_a_dry_run_leaves_the_scheduled_passs_log_untouched(tmp_path, monkeypatc
     scheduled pass -- stamping `exit=0` over an `exit=1` and refreshing the mtime that
     `workspace-status.scheduler_line` reads as proof the job is alive. A dry run destroys
     nothing and reconciles nothing, so it has nothing to account for."""
-    workspace = tmp_path / "ws" / "probe.code-workspace"
-    workspace.parent.mkdir()
-    workspace.write_text('{"folders": []}', encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
     register(monkeypatch)
-    log = workspace.parent / worktree.RECONCILE_LOG
+    log = workspace / worktree.RECONCILE_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("# devkit worktree reconcile\n# 2026-09-03T00:30:00+00:00  exit=1\n", "utf-8")
     before = log.read_text(encoding="utf-8")
 
     assert (
-        worktree.main(["reconcile", "--dry-run", "--no-fetch", "--workspace", str(workspace)]) == 0
+        worktree.main(["reconcile", "--dry-run", "--no-fetch", "--root", str(workspace)]) == 0
     )
 
     assert log.read_text(encoding="utf-8") == before
-    assert not (workspace.parent / worktree.reconcile_journal.HISTORY).exists()
+    assert not (workspace / worktree.reconcile_journal.HISTORY).exists()
 
 
 def test_the_reconcile_cli_records_when_its_pass_started_and_its_steps(tmp_path, monkeypatch):
     """1f44005c: the log stamped only its end, and only the latest pass, so how long the
     overlapping 00:30 pass ran, and in which step, could not be read anywhere."""
-    workspace = tmp_path / "ws" / "probe.code-workspace"
-    workspace.parent.mkdir()
-    workspace.write_text('{"folders": []}', encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
 
     def reconcile(*_a, **_k):
         worktree.reconcile_journal.step("inspect demo--x-0806")
         return 0, {"boxes": [], "checkouts": {}, "deferred": []}
 
     monkeypatch.setattr(worktree, "reconcile", reconcile)
-    argv = ["reconcile", "--yes", "--no-fetch", "--workspace", str(workspace)]
+    argv = ["reconcile", "--yes", "--no-fetch", "--root", str(workspace)]
     assert worktree.main(argv) == 0
-    root = workspace.parent
+    root = workspace
     body = (root / worktree.RECONCILE_LOG).read_text(encoding="utf-8")
     assert "started=" in body and "took=" in body and "inspect demo--x-0806@" in body
     assert worktree.main(argv) == 0
@@ -6190,8 +6182,6 @@ def test_the_reap_reads_the_image_tags_before_it_tears_the_stack_down(tmp_path, 
     -- so the read must precede `down` and the delete must follow it. Getting this
     backwards leaves the images behind exactly as before, silently.
     """
-    workspace = tmp_path / "ws.jsonc"
-    workspace.write_text("{}", encoding="utf-8")
     (tmp_path / "demo").mkdir()
 
     calls: list[str] = []
@@ -6215,7 +6205,7 @@ def test_the_reap_reads_the_image_tags_before_it_tears_the_stack_down(tmp_path, 
     monkeypatch.setattr(worktree, "record_reap", lambda *a: None)
 
     ok, notes = worktree.apply_reap(
-        reaped_plan(box="demo--x-0806", project="demo", stack_down=True), workspace
+        reaped_plan(box="demo--x-0806", project="demo", stack_down=True), tmp_path
     )
     assert ok
     assert calls == ["config", "down", "rm:demo-app-demo--x-0806"]
@@ -6225,8 +6215,6 @@ def test_the_reap_reads_the_image_tags_before_it_tears_the_stack_down(tmp_path, 
 def test_a_failed_teardown_removes_no_images(tmp_path, monkeypatch):
     """An image whose container is still up cannot be deleted, and trying adds a second
     confusing failure to a reap that has already said the stack needs a look."""
-    workspace = tmp_path / "ws.jsonc"
-    workspace.write_text("{}", encoding="utf-8")
     (tmp_path / "demo").mkdir()
 
     monkeypatch.setattr(
@@ -6244,7 +6232,7 @@ def test_a_failed_teardown_removes_no_images(tmp_path, monkeypatch):
     monkeypatch.setattr(worktree, "record_reap", lambda *a: None)
 
     ok, _ = worktree.apply_reap(
-        reaped_plan(box="demo--x-0806", project="demo", stack_down=True), workspace
+        reaped_plan(box="demo--x-0806", project="demo", stack_down=True), tmp_path
     )
     # The box still went: a daemon that happened to be down must never pin a checkout.
     assert not ok
@@ -6570,12 +6558,12 @@ def test_a_re_leased_ui_box_keeps_its_two_slot_env(tmp_path, monkeypatch):
     """The race guard's UI half: when the slot chosen at plan time is taken by the
     time the lease is written, the recomputed env must move only the box's own
     services onto the new slot and keep borrowing the donor's for the rest."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
     rival = box("demo--rival-0806", project="demo", slot=1)
-    worktree.boxes_root(workspace.parent).mkdir(parents=True)
-    worktree.box_path(workspace.parent, rival.name).mkdir()  # live: the dir exists
-    worktree.write_leases(workspace.parent, {rival.name: rival})
+    worktree.boxes_root(workspace).mkdir(parents=True)
+    worktree.box_path(workspace, rival.name).mkdir()  # live: the dir exists
+    worktree.write_leases(workspace, {rival.name: rival})
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
     monkeypatch.setattr(worktree, "load_registry", lambda root: with_frontend(demo=0))
     monkeypatch.setattr(worktree, "has_stack", lambda path: True)
@@ -6595,7 +6583,7 @@ def test_a_re_leased_ui_box_keeps_its_two_slot_env(tmp_path, monkeypatch):
     )
     plan = worktree.SpawnPlan(
         box=ui,
-        path=str(worktree.box_path(workspace.parent, ui.name)),
+        path=str(worktree.box_path(workspace, ui.name)),
         steps=(),
         donor_slot=0,
         ui_env_templates={"VITE_PROXY_TARGET": "http://h:${APP_HOST_PORT}"},
@@ -6604,7 +6592,7 @@ def test_a_re_leased_ui_box_keeps_its_two_slot_env(tmp_path, monkeypatch):
     ok, notes = worktree.apply_new(plan, workspace, provision=False)
 
     assert ok
-    recorded = worktree.read_leases(workspace.parent)["demo--preview-ui--x"]
+    recorded = worktree.read_leases(workspace)["demo--preview-ui--x"]
     assert recorded.slot == 2
     assert recorded.services == ("frontend",)
     assert seeded["FRONTEND_HOST_PORT"] == "5175"  # the re-leased slot
@@ -6616,7 +6604,7 @@ def test_a_re_leased_ui_box_keeps_its_two_slot_env(tmp_path, monkeypatch):
 def test_a_new_box_seeds_its_db_url_onto_its_own_port(tmp_path, monkeypatch):
     """The spawn hands `seed_env` the source checkout's registry ports, so the box's
     `DATABASE_URL` names the box's db -- and says so in the notes."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
+    workspace = tmp_path / "ws"
     (tmp_path / "ws" / "ibkr_trader").mkdir(parents=True)
     (tmp_path / "ws" / "ibkr_trader" / ".env").write_text(IBKR_ENV, encoding="utf-8")
     monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
@@ -6624,7 +6612,7 @@ def test_a_new_box_seeds_its_db_url_onto_its_own_port(tmp_path, monkeypatch):
     monkeypatch.setattr(worktree, "has_stack", lambda path: True)
     monkeypatch.setattr(worktree, "is_tracked", lambda path, name: False)
     name = "ibkr_trader--x-1011"
-    path = worktree.box_path(workspace.parent, name)
+    path = worktree.box_path(workspace, name)
     path.mkdir(parents=True)
     plan = worktree.SpawnPlan(
         box=box(name, project="ibkr_trader", branch="agent/x-1011", slot=3),
@@ -6649,7 +6637,7 @@ def test_a_ui_preview_of_a_project_with_no_ui_tier_is_refused(workspace):
 def test_a_ui_preview_with_no_pinned_donor_slot_is_refused(workspace, monkeypatch):
     """No pinned slot means no known backend to borrow; a box cut anyway would render
     a frontend whose every API call lands on a port nothing serves."""
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".devkit.toml").write_text(
         '[worktree]\nui_services = ["frontend"]\n', encoding="utf-8"
     )
@@ -6660,7 +6648,7 @@ def test_a_ui_preview_with_no_pinned_donor_slot_is_refused(workspace, monkeypatc
 
 
 def test_plan_preview_reads_the_ui_tier_from_the_manifest(workspace, monkeypatch):
-    root = workspace.parent
+    root = workspace
     (root / "demo" / ".devkit.toml").write_text(
         "[worktree]\n"
         'ui_services = ["frontend"]\n'
@@ -7168,7 +7156,7 @@ def test_new_cuts_from_the_projects_default_branch_when_no_base_is_named(
     """The default stays the default for `spawn_plan`'s reason: a box starts empty, so
     anywhere but the tip of the default branch is a stale base for no benefit."""
     monkeypatch.setattr(worktree, "origin_has_branch", lambda *a, **k: True)
-    worktree.plan_new("devkit", Path("/ws/x.code-workspace"), slug="topic")
+    worktree.plan_new("devkit", Path("/ws"), slug="topic")
     assert new_without_git["default_branch"] == "main"
 
 
@@ -7176,7 +7164,7 @@ def test_new_cuts_from_a_named_base_instead(new_without_git, monkeypatch):
     """The one thing the hook tier never needs and a human sometimes does: stacking a
     second branch on a first whose PR is still open."""
     monkeypatch.setattr(worktree, "origin_has_branch", lambda *a, **k: True)
-    worktree.plan_new("devkit", Path("/ws/x.code-workspace"), slug="topic", base="agent/first")
+    worktree.plan_new("devkit", Path("/ws"), slug="topic", base="agent/first")
     assert new_without_git["default_branch"] == "agent/first"
 
 
@@ -7188,7 +7176,7 @@ def test_a_base_origin_does_not_carry_is_refused_before_the_box_is_named(
     neither the argument nor the branch it looked for."""
     monkeypatch.setattr(worktree, "origin_has_branch", lambda *a, **k: False)
     with pytest.raises(worktree.WorktreeError, match="origin/nope does not exist"):
-        worktree.plan_new("devkit", Path("/ws/x.code-workspace"), slug="topic", base="nope")
+        worktree.plan_new("devkit", Path("/ws"), slug="topic", base="nope")
     assert new_without_git == {}
 
 
@@ -7200,7 +7188,7 @@ def test_respawn_prefers_the_reaped_branch_and_otherwise_cuts_a_new_box(monkeypa
         worktree, "plan_resume", lambda *a, **k: calls.append(("resume", k)) or spawn()
     )
     monkeypatch.setattr(worktree, "plan_new", lambda *a, **k: calls.append(("new", k)) or spawn())
-    workspace = Path("/ws/x.code-workspace")
+    workspace = Path("/ws")
 
     monkeypatch.setattr(worktree, "resumable_branch", lambda *a: "agent/topic-0820")
     worktree.plan_respawn("devkit", workspace, slug="topic", session="mine")
@@ -7239,27 +7227,13 @@ def test_a_box_for_a_project_on_hold_is_stranded_at_any_age():
     assert not worktree.stranded(worktree.HOLD, pr_open=True, age_days=0.0, on_hold=True)
 
 
-def test_on_hold_projects_never_reads_the_workspace_file(tmp_path):
-    path = tmp_path / "ws.code-workspace"
-    assert worktree.on_hold_projects(path) == frozenset()
-    path.write_text(
-        json.dumps({"folders": [], "settings": {sweep.ON_HOLD_SETTING: ["ibkr_trader"]}}),
-        encoding="utf-8",
-    )
-    assert worktree.on_hold_projects(path) == frozenset()
-
-
 def test_on_hold_projects_reads_the_machine_file_and_a_broken_one_holds_nothing(tmp_path):
-    path = tmp_path / "ws.code-workspace"
-    path.write_text(
-        json.dumps({"folders": [], "settings": {sweep.ON_HOLD_SETTING: ["ibkr_trader"]}}),
-        encoding="utf-8",
-    )
+    assert worktree.on_hold_projects(tmp_path) == frozenset()
     machine = tmp_path / ".devkit-machine.json"
     machine.write_text(json.dumps({sweep.ON_HOLD_SETTING: ["radio"]}), encoding="utf-8")
-    assert worktree.on_hold_projects(path) == frozenset({"radio"})
+    assert worktree.on_hold_projects(tmp_path) == frozenset({"radio"})
     machine.write_text("{", encoding="utf-8")
-    assert worktree.on_hold_projects(path) == frozenset()
+    assert worktree.on_hold_projects(tmp_path) == frozenset()
 
 
 def test_reconcile_flags_a_stranded_hold_and_still_holds_it(workspace, monkeypatch):
@@ -7292,7 +7266,7 @@ def test_reconcile_does_not_strand_a_fresh_hold_or_one_with_an_open_pr(workspace
 
 def test_reconcile_strands_a_hold_for_a_project_on_hold_at_once(workspace, monkeypatch):
     _reconcilable(workspace, monkeypatch, "demo--fresh-0806", sweep.READY, "2 uncommitted", "")
-    (workspace.parent / ".devkit-machine.json").write_text(
+    (workspace / ".devkit-machine.json").write_text(
         json.dumps({sweep.ON_HOLD_SETTING: ["demo"]}), encoding="utf-8"
     )
     _, report = worktree.reconcile(workspace, apply=False)
@@ -7378,7 +7352,7 @@ def test_render_survey_lists_stranded_boxes_apart_from_the_held_ones():
 
 
 def test_survey_rows_carry_the_stranded_flag(workspace, monkeypatch):
-    root = workspace.parent
+    root = workspace
     old = box("demo--old-0806", project="demo", created="2026-08-01T00:00:00Z")
     (root / worktree.BOXES_DIR_NAME / old.name).mkdir(parents=True)
     worktree.write_leases(root, {old.name: old})
@@ -7411,10 +7385,10 @@ def test_steps_after_returns_what_follows_the_failed_step():
 def test_apply_reap_carries_on_when_the_branch_is_already_gone(tmp_path, monkeypatch):
     """Regression. The scheduled pass failed a whole reap on `git branch -D` reporting
     "branch not found" -- a step whose goal was already met -- and then held the box."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
-    worktree.write_leases(workspace.parent, {"demo--x-0806": box("demo--x-0806", project="demo")})
-    worktree.box_path(workspace.parent, "demo--x-0806").mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    worktree.write_leases(workspace, {"demo--x-0806": box("demo--x-0806", project="demo")})
+    worktree.box_path(workspace, "demo--x-0806").mkdir()
     seen: list[tuple[str, ...]] = []
 
     def fake_run_steps(cwd, steps, timeout=300.0):
@@ -7439,7 +7413,7 @@ def test_apply_reap_carries_on_when_the_branch_is_already_gone(tmp_path, monkeyp
     assert ok
     assert ("fetch", "--prune") in seen
     assert any("already deleted" in note for note in notes)
-    assert "demo--x-0806" not in worktree.read_leases(workspace.parent)
+    assert "demo--x-0806" not in worktree.read_leases(workspace)
 
 
 # --- rescue: the rebranch verb ----------------------------------------------
@@ -7564,20 +7538,19 @@ def test_rescue_plan_refuses_a_preview_and_a_husk():
 
 
 def _rescue_workspace(tmp_path) -> tuple[Path, worktree.Box]:
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
-    (workspace.parent / "demo").mkdir()
-    workspace.write_text(json.dumps({"folders": [{"path": "demo"}]}), encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "demo").mkdir()
     old = box("demo--x-0806", project="demo", branch="agent/x-0801")
-    worktree.write_leases(workspace.parent, {old.name: old})
-    worktree.box_path(workspace.parent, old.name).mkdir(parents=True)
+    worktree.write_leases(workspace, {old.name: old})
+    worktree.box_path(workspace, old.name).mkdir(parents=True)
     return workspace, old
 
 
 def _rescue_plan_for(workspace, old: worktree.Box) -> worktree.RescuePlan:
     return worktree.RescuePlan(
         box=old.name,
-        path=str(worktree.box_path(workspace.parent, old.name)),
+        path=str(worktree.box_path(workspace, old.name)),
         project=old.project,
         old_branch=old.branch,
         branch="agent/x-0806",
@@ -7605,8 +7578,8 @@ def test_apply_rescue_runs_in_the_box_and_rewrites_the_lease(tmp_path, monkeypat
     ok, notes = worktree.apply_rescue(_rescue_plan_for(workspace, old), workspace)
 
     assert ok
-    assert where == [worktree.box_path(workspace.parent, old.name)] * 2
-    assert worktree.read_leases(workspace.parent)[old.name].branch == "agent/x-0806"
+    assert where == [worktree.box_path(workspace, old.name)] * 2
+    assert worktree.read_leases(workspace)[old.name].branch == "agent/x-0806"
     assert any("lease now records agent/x-0806" in note for note in notes)
 
 
@@ -7631,7 +7604,7 @@ def test_apply_rescue_rolls_back_a_failed_rebase_and_keeps_the_lease(tmp_path, m
     assert ("rebase", "--abort") in seen
     assert ("checkout", "agent/x-0801") in seen
     assert ("branch", "-D", "agent/x-0806") in seen
-    assert worktree.read_leases(workspace.parent)[old.name].branch == "agent/x-0801"
+    assert worktree.read_leases(workspace)[old.name].branch == "agent/x-0801"
     assert any("FAILED at `git rebase" in note for note in notes)
     assert any("back on agent/x-0801" in note for note in notes)
 
@@ -7657,7 +7630,7 @@ def test_apply_rescue_stops_after_a_successful_rebase_that_left_conflict_markers
     ok, notes = worktree.apply_rescue(_rescue_plan_for(workspace, old), workspace)
 
     assert not ok
-    assert worktree.read_leases(workspace.parent)[old.name].branch == "agent/x-0806"
+    assert worktree.read_leases(workspace)[old.name].branch == "agent/x-0806"
     assert any("leftover conflict marker" in note for note in notes)
     assert any("stopped before shipping" in note for note in notes)
 
@@ -7763,7 +7736,7 @@ def test_rescue_end_to_end_moves_the_work_and_ships_it_through_the_sweep(tmp_pat
     assert reinspected == [old.name]
     assert shipped[0].pr_head == "agent/x-0806"
     assert shipped[0].pr_title == "feat: the real subject"
-    assert worktree.read_leases(workspace.parent)[old.name].branch == plan.branch
+    assert worktree.read_leases(workspace)[old.name].branch == plan.branch
     assert "opened: https://x/pull/7" in notes
 
 
@@ -7780,7 +7753,7 @@ def test_rescue_dry_run_plans_and_touches_nothing(tmp_path, monkeypatch):
     ok, plan, notes = worktree.rescue(workspace, old.name, apply=False, fetch=False)
 
     assert ok and plan.acts and notes == []
-    assert worktree.read_leases(workspace.parent)[old.name].branch == "agent/x-0801"
+    assert worktree.read_leases(workspace)[old.name].branch == "agent/x-0801"
     with pytest.raises(worktree.WorktreeError, match="no live box"):
         worktree.rescue(workspace, "demo--missing-0806", fetch=False)
 
@@ -7819,7 +7792,7 @@ def test_rescue_is_a_subcommand(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(worktree, "commits_landed", lambda *a, **k: False)
 
     code = worktree.main(
-        ["rescue", old.name, "--workspace", str(workspace), "--no-fetch", "--json"]
+        ["rescue", old.name, "--root", str(workspace), "--no-fetch", "--json"]
     )
 
     payload = json.loads(capsys.readouterr().out)

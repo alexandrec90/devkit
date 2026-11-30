@@ -402,9 +402,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
-    parser.add_argument(
         "--devkit",
         type=Path,
         default=REPO_ROOT,
@@ -416,10 +413,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = args.devkit.expanduser().resolve()
-    # `session_trees` and `elevated_writes` still take a workspace path and read only
-    # its directory; no file need be there.
-    workspace = sweep.projects_root.legacy_workspace(args.root, args.workspace, root)
-    checkouts = workspace.parent
+    checkouts = sweep.projects_root.from_flags(args.root, root)
     now = _dt.datetime.now()
     report = Pass()
 
@@ -444,10 +438,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         stopped = act(plan, findings, report, reap_machine.stop_tree, root / HISTORY, now)
         report.say(f"stopped {stopped} process tree(s)")
-    report.failures += session_trees.sweep_workspace(workspace, apply, report.say)
+    report.failures += session_trees.sweep_root(checkouts, apply, report.say)
     # Filed on the ledger once each, not counted: an administrator clears it, and a
     # failure every run would send a fixer at it every run.
-    elevated_writes.check(workspace, root, apply, report.say)
+    elevated_writes.check(checkouts, root, apply, report.say)
     return finish(2 if report.failures else 0)
 
 

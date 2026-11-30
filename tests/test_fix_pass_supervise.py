@@ -126,11 +126,11 @@ def test_a_record_that_is_not_this_iterations_pass_is_a_violation():
 
 
 def test_an_elevated_dispatch_is_refused_before_the_first_iteration(tmp_path, monkeypatch, capsys):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     monkeypatch.setattr(supervise.agent_tabs, "is_elevated", lambda: True)
     monkeypatch.setattr(supervise, "iterate", lambda *a: pytest.fail("an elevated run iterated"))
     monkeypatch.setattr(supervise, "REPO_ROOT", tmp_path)
-    assert supervise.main(["--workspace", str(workspace)]) == supervise.EXIT_REFUSED
+    assert supervise.main(["--root", str(root)]) == supervise.EXIT_REFUSED
     assert "elevated" in capsys.readouterr().err
     ran = []
     monkeypatch.setattr(
@@ -140,7 +140,7 @@ def test_an_elevated_dispatch_is_refused_before_the_first_iteration(tmp_path, mo
             ran.append(mode) or supervise.Iteration(n, clock().isoformat(), 0, "")
         ),
     )
-    argv = ["--mode", "plan", "--iterations", "1", "--workspace", str(workspace)]
+    argv = ["--mode", "plan", "--iterations", "1", "--root", str(root)]
     assert supervise.main(argv) == supervise.EXIT_CLEAN
     assert ran == ["plan"], "a rehearsal launches nothing, so it may run elevated"
 
@@ -151,11 +151,11 @@ def test_a_dispatch_from_a_tree_behind_origin_is_refused_before_the_first_iterat
     """Supervision 2026-11-08: origin moved seven scripts/ commits after the rehearsal,
     `fix_send.dispatch_mode` ran each dispatch as a plan, and three iterations spent 24
     minutes reporting only `mode=plan`, the reason left on a stderr nothing read."""
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     monkeypatch.setattr(supervise.fix_send, "stale_tree", lambda root: "abc..def")
     monkeypatch.setattr(supervise, "iterate", lambda *a: pytest.fail("a stale run iterated"))
     monkeypatch.setattr(supervise, "REPO_ROOT", tmp_path)
-    assert supervise.main(["--workspace", str(workspace)]) == supervise.EXIT_REFUSED
+    assert supervise.main(["--root", str(root)]) == supervise.EXIT_REFUSED
     err = capsys.readouterr().err
     assert "abc..def" in err and "merge the default branch" in err
     ran = []
@@ -166,7 +166,7 @@ def test_a_dispatch_from_a_tree_behind_origin_is_refused_before_the_first_iterat
             ran.append(mode) or supervise.Iteration(n, clock().isoformat(), 0, "")
         ),
     )
-    argv = ["--mode", "plan", "--iterations", "1", "--workspace", str(workspace)]
+    argv = ["--mode", "plan", "--iterations", "1", "--root", str(root)]
     assert supervise.main(argv) == supervise.EXIT_CLEAN
     assert ran == ["plan"], "a plan is what a stale tree runs anyway"
 
@@ -184,7 +184,7 @@ def test_stale_dispatch_names_the_lag_only_for_a_dispatch(tmp_path, monkeypatch)
 
 
 def test_origin_moving_mid_run_stops_the_run_with_the_reason(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     lags = iter(["", "abc..def"])  # fresh at the start, behind before iteration 2
     monkeypatch.setattr(supervise.fix_send, "stale_tree", lambda root: next(lags))
     runs = []
@@ -195,7 +195,7 @@ def test_origin_moving_mid_run_stops_the_run_with_the_reason(tmp_path, monkeypat
 
     monkeypatch.setattr(supervise, "iterate", fake_iterate)
     monkeypatch.setattr(supervise, "REPO_ROOT", tmp_path)
-    argv = ["--iterations", "3", "--min-gap", "0", "--workspace", str(workspace)]
+    argv = ["--iterations", "3", "--min-gap", "0", "--root", str(root)]
     assert supervise.main(argv) == supervise.EXIT_VIOLATED
     assert runs == [1]
     [report] = json.loads((tmp_path / supervise.REPORT).read_text(encoding="utf-8"))
@@ -385,7 +385,7 @@ def test_a_tree_stamped_again_is_held_once_at_its_newer_dispatch(tmp_path):
 def test_each_iteration_audits_what_was_stamped_since_the_last_one_ended(tmp_path, monkeypatch):
     """A session sent between two iterations -- after one's wait, before the next pass --
     belongs to the next iteration's audit, not to neither."""
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     monkeypatch.setattr(supervise, "RECORD", tmp_path / "fix-pass.log")
     monkeypatch.setattr(supervise, "run_pass", lambda ws, mode: (0, ""))
     asked = []
@@ -396,10 +396,10 @@ def test_each_iteration_audits_what_was_stamped_since_the_last_one_ended(tmp_pat
 
     monkeypatch.setattr(supervise, "dispatched_since", since)
     ended = NOW - _dt.timedelta(minutes=20)
-    supervise.iterate(workspace, 2, "dispatch", lambda: NOW, ended)
+    supervise.iterate(root, 2, "dispatch", lambda: NOW, ended)
     assert asked and set(asked) == {ended}
     asked.clear()
-    supervise.iterate(workspace, 1, "dispatch", lambda: NOW)
+    supervise.iterate(root, 1, "dispatch", lambda: NOW)
     assert set(asked) == {NOW}
 
 
@@ -448,15 +448,14 @@ def test_the_skill_drives_this_script_and_says_not_to_poll_it():
 # --- the loop -------------------------------------------------------------------------------
 
 
-def _workspace(tmp_path: Path) -> Path:
+def _root(tmp_path: Path) -> Path:
+    """A projects root holding a devkit checkout."""
     (tmp_path / "devkit").mkdir()
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"folders": [{"path": "devkit"}], "settings": {}}', encoding="utf-8")
-    return workspace
+    return tmp_path
 
 
 def test_an_iteration_runs_the_pass_reads_its_record_and_what_it_filed(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     record = tmp_path / "fix-pass.log"
     monkeypatch.setattr(supervise, "RECORD", record)
     # Every ledger row a second after the last, as on a loaded machine: a row is
@@ -482,17 +481,17 @@ def test_an_iteration_runs_the_pass_reads_its_record_and_what_it_filed(tmp_path,
 
     monkeypatch.setattr(supervise, "run_pass", fake_pass)
     monkeypatch.setattr(supervise, "dispatched_since", lambda root, projects, since: [])
-    one = supervise.iterate(workspace, 1, "dispatch", lambda: NOW)
+    one = supervise.iterate(root, 1, "dispatch", lambda: NOW)
     assert one.filed == ["fix-pass-finding carameli: ship-failed: x"] and one.backlog == 1
     assert any("a person is named" in v for v in one.violations)
-    plan = supervise.iterate(workspace, 2, "plan", lambda: NOW)
+    plan = supervise.iterate(root, 2, "plan", lambda: NOW)
     assert plan.sessions == [] and plan.filed == []
 
 
 def test_main_runs_each_iteration_and_exits_on_whether_any_broke_the_contract(
     tmp_path, monkeypatch
 ):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     runs = []
 
     def fake_iterate(ws, number, mode, clock, since=None):
@@ -503,13 +502,13 @@ def test_main_runs_each_iteration_and_exits_on_whether_any_broke_the_contract(
 
     monkeypatch.setattr(supervise, "iterate", fake_iterate)
     monkeypatch.setattr(supervise, "REPO_ROOT", tmp_path)
-    argv = ["--iterations", "2", "--min-gap", "0", "--workspace", str(workspace)]
+    argv = ["--iterations", "2", "--min-gap", "0", "--root", str(root)]
     assert supervise.main(argv) == supervise.EXIT_VIOLATED
     # The second iteration is handed when the first ended; the first, nothing.
     assert runs == [(1, "dispatch", True), (2, "dispatch", False)]
     assert (
         supervise.main(
-            [*argv[:1], "1", "--min-gap", "0", "--mode", "plan", "--workspace", str(workspace)]
+            [*argv[:1], "1", "--min-gap", "0", "--mode", "plan", "--root", str(root)]
         )
         == 0
     )
@@ -523,7 +522,7 @@ def test_the_pass_is_run_through_the_watchdog(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setattr(supervise, "WATCHDOG", script)
-    code, output = supervise.run_pass(tmp_path / "w", "plan")
+    code, output = supervise.run_pass(tmp_path, "plan")
     assert code == 0 and output.startswith(f"--mode plan --root {tmp_path}")
     assert output.rstrip().endswith(" 1 \u201d"), "UTF-8 end to end, as the pass runs"
     assert supervise.utc_now().tzinfo is not None
@@ -587,7 +586,7 @@ def test_a_session_or_an_iteration_past_the_watch_is_a_violation():
 
 
 def test_the_brake_stops_the_run_past_its_token_total(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     runs = []
 
     def costly(ws, number, mode, clock, since=None):
@@ -604,8 +603,8 @@ def test_the_brake_stops_the_run_past_its_token_total(tmp_path, monkeypatch):
         "0",
         "--brake-tokens",
         "1000",
-        "--workspace",
-        str(workspace),
+        "--root",
+        str(root),
     ]
     assert supervise.main(argv) == supervise.EXIT_VIOLATED
     assert runs == [1, 2], "the second iteration crossed 1000 and nothing after it started"

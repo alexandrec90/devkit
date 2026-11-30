@@ -520,12 +520,9 @@ def test_the_remediation_block_says_where_the_work_went_only_when_it_went_somewh
 # --- the entrypoint ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("flag", ["--root", "--workspace"])
-def test_main_runs_against_the_checkout_it_was_given(tmp_path, monkeypatch, flag):
-    """`--root` names the projects root; the deprecated `--workspace` names it by a file
-    in it, never read -- a scheduled task registered before `--root` may still pass it."""
+def test_main_runs_against_the_checkout_it_was_given(tmp_path, monkeypatch):
+    """`--root` names the projects root the checkout is resolved under."""
     register(monkeypatch, *REGISTRY)
-    where = tmp_path if flag == "--root" else tmp_path / "registry.code-workspace"
     (tmp_path / "reference-checkout").mkdir()
     seen = {}
 
@@ -533,7 +530,7 @@ def test_main_runs_against_the_checkout_it_was_given(tmp_path, monkeypatch, flag
         seen["repo"] = repo
         return FakeGit()
 
-    code = main(["--checkout", "reference-checkout", flag, str(where)], run_factory=factory)
+    code = main(["--checkout", "reference-checkout", "--root", str(tmp_path)], run_factory=factory)
     assert code == 0
     assert seen["repo"] == tmp_path / "reference-checkout"
 

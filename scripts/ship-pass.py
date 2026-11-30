@@ -131,13 +131,11 @@ def ship(root: Path, intents: list[ship_intent.Intent], mode: str) -> tuple[list
     return lines + shipped, bool(journal.crashed)
 
 
-def run(workspace: Path) -> int:
-    """One fire. Exits quietly when another fire holds the lock or there is nothing to do.
-
-    Only `workspace`'s directory, the projects root, is read; no file need be there."""
-    root = workspace.parent
+def run(root: Path) -> int:
+    """One fire over the projects root `root`. Exits quietly when another fire holds the
+    lock or there is nothing to do."""
     mode = fix_cycle.mode_here(root)
-    projects = devkit_project.known_projects()  # the registry, not the workspace file
+    projects = devkit_project.known_projects()
     lock = ship_step.SHIP_LOCK_NAME
     with worktree.named_lock(root, lock, 0.0, ship_step.SHIP_LOCK_STALE) as held:
         if not held:
@@ -158,20 +156,17 @@ def run(workspace: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
-    parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    workspace = projects_root.legacy_workspace(args.root, args.workspace, REPO_ROOT).resolve()
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
     # In this process only, before any git call: a tree an elevated session made is one
     # git otherwise refuses. Writing git's global config stays the dispatching pass's.
-    git_trust.adopt(workspace.parent, write=False)
+    git_trust.adopt(root, write=False)
     try:
-        return run(workspace)
+        return run(root)
     except Exception as exc:
         write_artifact(f"ship-pass: CRASHED -- {type(exc).__name__}: {exc}")
         raise

@@ -11,15 +11,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import machine_role as mr
 
-LIVE = """{
-\t"folders": [{"path": "devkit"}],
-\t// "devkit.machineRole": "worker" in a comment is not the setting
-\t"settings": {
-\t\t"devkit.fixPass": "dispatch"
-\t}
-}
-"""
-
 
 def _machine_file(tmp_path: Path) -> Path:
     return tmp_path / mr.project_registry.MACHINE_FILE_NAME
@@ -42,11 +33,8 @@ def test_the_role_is_read_off_the_machine_file_and_anything_else_is_unset(tmp_pa
     assert mr.role_here(tmp_path) == role
 
 
-def test_a_root_with_no_machine_file_has_no_role_whatever_the_workspace_file_says(tmp_path):
+def test_a_root_with_no_machine_file_has_no_role(tmp_path):
     assert mr.role_here(tmp_path / "missing") == mr.UNSET
-    (tmp_path / mr.projects_root.WORKSPACE_FILE_NAME).write_text(
-        '{"settings": {"devkit.machineRole": "worker"}}', encoding="utf-8"
-    )
     assert mr.role_here(tmp_path) == mr.UNSET
 
 
@@ -63,14 +51,11 @@ def test_a_stored_value_that_is_not_a_role_is_unset(value):
 
 
 def test_the_cli_shows_and_sets_this_machine_s_role_in_the_machine_file(tmp_path, capsys):
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text(LIVE, encoding="utf-8")
-    assert mr.main(["--workspace", str(workspace)]) == mr.EXIT_OK
+    assert mr.main(["--root", str(tmp_path)]) == mr.EXIT_OK
     assert "machine role: unset" in capsys.readouterr().out
-    assert mr.main(["--workspace", str(workspace), "--set", "worker"]) == mr.EXIT_OK
+    assert mr.main(["--root", str(tmp_path), "--set", "worker"]) == mr.EXIT_OK
     assert "machine role: worker" in capsys.readouterr().out
     assert mr.role_here(tmp_path) == mr.WORKER
-    assert workspace.read_text(encoding="utf-8") == LIVE, "the workspace file is not edited"
     assert json.loads(_machine_file(tmp_path).read_text(encoding="utf-8")) == {
         mr.SETTING: mr.WORKER
     }
@@ -78,17 +63,21 @@ def test_the_cli_shows_and_sets_this_machine_s_role_in_the_machine_file(tmp_path
     assert mr.role_here(tmp_path) == mr.UNSET
 
 
-def test_the_cli_needs_no_workspace_file(tmp_path, capsys):
-    assert mr.main(["--root", str(tmp_path), "--set", "worker"]) == mr.EXIT_OK
-    assert "machine role: worker" in capsys.readouterr().out
-    assert mr.main(["--root", str(tmp_path), "--migrate"]) == mr.EXIT_OK
-    assert "copied nothing" in capsys.readouterr().out
+@pytest.mark.parametrize("flag", ["--workspace", "--migrate"])
+def test_the_retired_workspace_flags_are_usage_errors(tmp_path, flag, capsys):
+    """`--workspace` and `--migrate` served the retired VS Code workspace file; both PCs
+    have migrated, so naming either is a mistake to report, not a request to honour."""
+    argv = [flag, str(tmp_path / "w")] if flag == "--workspace" else [flag]
+    with pytest.raises(SystemExit) as stopped:
+        mr.main(["--root", str(tmp_path), *argv])
+    assert stopped.value.code == 2
+    assert flag in capsys.readouterr().err
+    assert not _machine_file(tmp_path).exists()
 
 
 def test_setting_a_role_keeps_the_machine_file_s_other_settings(tmp_path):
-    workspace = tmp_path / "w.code-workspace"
     _machine_file(tmp_path).write_text('{"devkit.fixPass": "dispatch"}', encoding="utf-8")
-    assert mr.main(["--workspace", str(workspace), "--set", "workstation"]) == mr.EXIT_OK
+    assert mr.main(["--root", str(tmp_path), "--set", "workstation"]) == mr.EXIT_OK
     assert json.loads(_machine_file(tmp_path).read_text(encoding="utf-8")) == {
         "devkit.fixPass": "dispatch",
         mr.SETTING: mr.WORKSTATION,
@@ -104,41 +93,7 @@ def test_each_role_says_what_it_does_and_where_it_is_set(tmp_path):
 
 
 def test_the_cli_refuses_a_malformed_machine_file_and_leaves_it(tmp_path, capsys):
-    workspace = tmp_path / "w.code-workspace"
     _machine_file(tmp_path).write_text("{", encoding="utf-8")
-    assert mr.main(["--workspace", str(workspace), "--set", "worker"]) == mr.EXIT_USAGE
+    assert mr.main(["--root", str(tmp_path), "--set", "worker"]) == mr.EXIT_USAGE
     assert "cannot write" in capsys.readouterr().err
     assert _machine_file(tmp_path).read_text(encoding="utf-8") == "{"
-
-
-def test_migrate_copies_the_machine_settings_out_of_the_workspace_file(tmp_path, capsys):
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text(
-        '{"settings": {"devkit.machineRole": "worker", "devkit.fixPass": "plan",'
-        ' "devkit.collectors": {}}}',
-        encoding="utf-8",
-    )
-    assert mr.main(["--workspace", str(workspace), "--migrate"]) == mr.EXIT_OK
-    assert "copied devkit.fixPass, devkit.machineRole" in capsys.readouterr().out
-    assert json.loads(_machine_file(tmp_path).read_text(encoding="utf-8")) == {
-        "devkit.fixPass": "plan",
-        mr.SETTING: mr.WORKER,
-    }
-
-
-def test_the_daily_line_is_silent_with_nothing_to_copy_and_never_raises(tmp_path):
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"settings": {"devkit.onHold": ["x"]}}', encoding="utf-8")
-    assert mr.migrate_line(workspace).startswith("moved devkit.onHold into")
-    assert mr.migrate_line(workspace) == ""
-    _machine_file(tmp_path).write_text("[]", encoding="utf-8")
-    assert mr.migrate_line(workspace).startswith("machine settings not migrated")
-
-
-def test_migrate_and_say_prints_only_a_move(tmp_path, capsys):
-    workspace = tmp_path / "w.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "off"}}', encoding="utf-8")
-    mr.migrate_and_say(workspace, "[x] ")
-    assert capsys.readouterr().out.startswith("[x] moved devkit.fixPass into")
-    mr.migrate_and_say(workspace, "[x] ")
-    assert capsys.readouterr().out == ""

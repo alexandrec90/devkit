@@ -105,7 +105,7 @@ REGISTERED: list[str] = []
 
 @pytest.fixture(autouse=True)
 def _registry(monkeypatch):
-    """The project registry, as `_workspace` last set it: the pass reads its projects
+    """The project registry, as `_checkouts` last set it: the pass reads its projects
     there, and the machine file at the root only for `devkit.fixPass`."""
     REGISTERED.clear()
     monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
@@ -117,14 +117,13 @@ def _switch(root: Path, mode: str) -> None:
     (root / project_registry.MACHINE_FILE_NAME).write_text(json.dumps(values), encoding="utf-8")
 
 
-def _workspace(tmp_path: Path, names: list[str], mode: str = "dispatch") -> Path:
-    """A projects root at `tmp_path` registering `names`; the returned path is the
-    workspace the pass still threads, whose directory alone is read -- no file is there."""
+def _checkouts(tmp_path: Path, names: list[str], mode: str = "dispatch") -> Path:
+    """A projects root at `tmp_path` registering `names`; the root."""
     REGISTERED[:] = names
     _switch(tmp_path, mode)
     for name in names:
         (tmp_path / name / ".git").mkdir(parents=True)
-    return tmp_path / "w.code-workspace"
+    return tmp_path
 
 
 def _args(**fields) -> argparse.Namespace:
@@ -599,18 +598,18 @@ def test_held_for_worker_reads_the_role_beside_the_devkit_checkout(tmp_path, mon
 
 
 def test_not_applicable_is_not_asked_again_until_the_tip_moves(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     seams = _seams(tmp_path, git_for=lambda _p: fake_git(toml="[db]\nenabled = true\n"))
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
-    assert tier_pass.unjudged(workspace, ["a"], seams) == []
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
+    assert tier_pass.unjudged(checkouts, ["a"], seams) == []
 
 
 def test_not_applicable_is_decided_before_memory_so_a_short_pc_can_say_it(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     seams = _seams(
         tmp_path, git_for=lambda _p: fake_git(toml="[db]\nenabled = true\n"), room=lambda: 100
     )
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     last = results.read("a", seams.root, TIER)
     assert last is not None
     assert last.status == results.SKIPPED
@@ -621,9 +620,8 @@ def test_not_applicable_is_decided_before_memory_so_a_short_pc_can_say_it(tmp_pa
 
 
 def test_the_registered_projects_are_the_registry_s(tmp_path):
-    workspace = _workspace(tmp_path, ["a", "b"])
-    workspace.write_text('{"folders": [{"path": "not-the-registry"}]}', encoding="utf-8")
-    assert tier_pass.registered(workspace) == ["a", "b"], "the workspace file's folders were read"
+    _checkouts(tmp_path, ["a", "b"])
+    assert tier_pass.registered() == ["a", "b"]
 
 
 def test_origin_is_fetched_before_its_tip_is_read(monkeypatch):
@@ -639,17 +637,17 @@ def test_nothing_to_judge_is_a_quiet_pass(tmp_path, capsys):
 
 
 def test_only_what_origin_has_moved_past_is_listed_never_judged_then_longest_waiting(tmp_path):
-    workspace = _workspace(tmp_path, ["atlas", "busy", "quiet", "same"])
+    checkouts = _checkouts(tmp_path, ["atlas", "busy", "quiet", "same"])
     seams = _seams(tmp_path)
     _stored(seams.root, "busy", finished="2026-11-06T13:00:00")
     _stored(seams.root, "quiet", finished="2026-11-05T09:00:00")
     _stored(seams.root, "same", sha=TIP, finished="2026-11-04T09:00:00")
-    listed = tier_pass.unjudged(workspace, ["atlas", "busy", "quiet", "same"], seams)
+    listed = tier_pass.unjudged(checkouts, ["atlas", "busy", "quiet", "same"], seams)
     assert [target.name for target in listed] == ["atlas", "quiet", "busy"]
 
 
 def test_a_red_at_the_tip_is_judged_and_not_run_again_every_fire(tmp_path):
-    workspace = _workspace(tmp_path, ["carameli"])
+    checkouts = _checkouts(tmp_path, ["carameli"])
     seams = _seams(tmp_path, now=lambda: NOW)
     finished = (NOW - _dt.timedelta(minutes=30)).isoformat(timespec="seconds")
     _stored(
@@ -660,33 +658,33 @@ def test_a_red_at_the_tip_is_judged_and_not_run_again_every_fire(tmp_path):
         signature=("t",),
         finished=finished,
     )
-    assert tier_pass.unjudged(workspace, ["carameli"], seams) == []
+    assert tier_pass.unjudged(checkouts, ["carameli"], seams) == []
 
 
 def test_a_red_at_an_unmoved_tip_is_re_tested_once_after_the_delay(tmp_path):
     """A flake would otherwise stay red until someone merged, and a fixer who found
     nothing could not clear it."""
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     runs = FakeRuns(code=1)
     seams = _seams(tmp_path, runs, now=lambda: NOW)
     finished = (NOW - results.RETEST_AFTER).isoformat(timespec="seconds")
     _stored(seams.root, "a", sha=TIP, status=results.FAILED, signature=("t",), finished=finished)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert len(runs.suites) == 1
     last = results.read("a", seams.root, TIER)
     assert last is not None
     assert last.retested
     later = _seams(tmp_path, runs, now=lambda: NOW + _dt.timedelta(days=30))
-    assert tier_pass.run_pass(workspace, [], _args(), later) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), later) == 0
     assert len(runs.suites) == 1, "once, and after that only when the tip moves"
 
 
 def test_a_flake_that_passes_its_re_test_clears_the_red(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     seams = _seams(tmp_path, FakeRuns(), now=lambda: NOW)
     finished = (NOW - results.RETEST_AFTER).isoformat(timespec="seconds")
     _stored(seams.root, "a", sha=TIP, status=results.FAILED, signature=("t",), finished=finished)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     last = results.read("a", seams.root, TIER)
     assert last is not None
     assert last.status == results.PASSED
@@ -695,7 +693,7 @@ def test_a_flake_that_passes_its_re_test_clears_the_red(tmp_path):
 def test_by_hand_a_project_always_runs(tmp_path):
     """A person named it: a judged tip, a backoff, a claim and low memory are none of
     them a reason to refuse."""
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     runs = FakeRuns()
     seams = _seams(
         tmp_path,
@@ -706,44 +704,44 @@ def test_by_hand_a_project_always_runs(tmp_path):
     )
     _stored(seams.root, "a", sha=TIP, finished=NOW.isoformat(timespec="seconds"))
     state.write("a", state.could_not_judge(state.State(), NOW, "no network", False), seams.root)
-    assert tier_pass.run_pass(workspace, ["a"], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, ["a"], _args(), seams) == 0
     assert len(runs.suites) == 1
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert len(runs.suites) == 1, "the schedule still respects what it found"
 
 
 def test_by_hand_a_project_that_cannot_run_is_still_not_run(tmp_path):
     """Forcing it would only record a false red and send a fixer at it."""
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     runs = FakeRuns()
     seams = _seams(tmp_path, runs, git_for=lambda _p: fake_git(toml="[db]\nenabled = true\n"))
-    assert tier_pass.run_pass(workspace, ["a"], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, ["a"], _args(), seams) == 0
     assert runs.suites == []
 
 
 def test_a_project_this_pc_does_not_hold_and_one_it_cannot_read_are_said(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["here"])
+    checkouts = _checkouts(tmp_path, ["here"])
     seams = _seams(tmp_path, git_for=lambda _p: fake_git(fetch=1))
-    assert tier_pass.unjudged(workspace, ["here", "elsewhere"], seams) == []
+    assert tier_pass.unjudged(checkouts, ["here", "elsewhere"], seams) == []
     out = capsys.readouterr().out
     assert "elsewhere: no checkout on this machine" in out
     assert "here: skipped -- cannot read origin's default branch" in out
 
 
 def test_one_pass_works_through_every_project_one_after_another(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a", "b"])
+    checkouts = _checkouts(tmp_path, ["a", "b"])
     runs = FakeRuns()
     seams = _seams(tmp_path, runs)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert [Path(cwd).parts[-4] for _argv, cwd in runs.suites] == ["a", "b"]
     assert f"a: passed at {TIP[:9]}" in capsys.readouterr().out
 
 
 def test_low_memory_runs_nothing_and_counts_each_skip_in_the_pass_s_record(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a", "b"])
+    checkouts = _checkouts(tmp_path, ["a", "b"])
     runs = FakeRuns()
     seams = _seams(tmp_path, runs, room=lambda: 1000)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert runs.suites == []
     out = capsys.readouterr().out
     assert "a: skipped -- 1000 MB free" in out
@@ -755,39 +753,39 @@ def test_low_memory_runs_nothing_and_counts_each_skip_in_the_pass_s_record(tmp_p
 def test_a_day_unjudged_for_memory_is_said_and_files_nothing(tmp_path, capsys):
     """It is not a finding, because no session can fix it. The job's exit code stays 0,
     and `schedule_health` reading healthy is why the line has to be here instead."""
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     day_ago = NOW - state.STARVED_AFTER
     seams = _seams(tmp_path, room=lambda: 1000, now=lambda: NOW)
     state.write("a", state.skipped_for_memory(state.State(), day_ago), seams.root)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     out = capsys.readouterr().out
     assert "a: unjudged for 24 hours: short of memory" in out
-    assert tier_pass.status(workspace, seams.root, lambda: NOW) == 0
+    assert tier_pass.status(seams.root, lambda: NOW) == 0
     assert "a: unjudged for 24 hours: short of memory" in capsys.readouterr().out
 
 
 def test_a_verdict_ends_the_wait_for_memory(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     seams = _seams(tmp_path, now=lambda: NOW)
     state.write("a", state.skipped_for_memory(state.State(), NOW), seams.root)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert state.read("a", seams.root) == state.State()
 
 
 def test_memory_is_asked_again_before_each_run(tmp_path):
-    workspace = _workspace(tmp_path, ["a", "b"])
+    checkouts = _checkouts(tmp_path, ["a", "b"])
     runs = FakeRuns()
     answers = iter([64000, 1000])
     seams = _seams(tmp_path, runs, room=lambda: next(answers))
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert len(runs.suites) == 1
 
 
 def test_a_pass_out_of_time_leaves_the_rest_for_the_next_fire(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a", "b"])
+    checkouts = _checkouts(tmp_path, ["a", "b"])
     runs = FakeRuns()
     seams = _seams(tmp_path, runs, now=Clock(step=60.0))
-    assert tier_pass.run_pass(workspace, [], _args(pass_minutes=1.0), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(pass_minutes=1.0), seams) == 0
     assert runs.suites == []
     assert "out of time; next fire picks up: a, b" in capsys.readouterr().out
 
@@ -806,10 +804,10 @@ def test_a_run_that_could_not_start_files_nothing_and_does_not_stop_the_next_pro
 ):
     """A network blip is no reason to bill the devkit session: `log-wrap.py` files any
     non-zero exit, and every ledger row goes there."""
-    workspace = _workspace(tmp_path, ["a", "b"])
+    checkouts = _checkouts(tmp_path, ["a", "b"])
     runs = OneRefused()
     seams = _seams(tmp_path, runs, now=lambda: NOW)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert len(runs.suites) == 1
     said = capsys.readouterr()
     assert "a: could not judge -- cannot cut a tree" in said.out
@@ -819,42 +817,42 @@ def test_a_run_that_could_not_start_files_nothing_and_does_not_stop_the_next_pro
 
 def test_a_project_that_could_not_be_judged_waits_out_its_backoff(tmp_path):
     """It retried every fire at up to 25 minutes each."""
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     runs = OneRefused()
     seams = _seams(tmp_path, runs, now=lambda: NOW)
-    tier_pass.run_pass(workspace, [], _args(), seams)
-    assert tier_pass.unjudged(workspace, ["a"], seams) == []
+    tier_pass.run_pass(checkouts, [], _args(), seams)
+    assert tier_pass.unjudged(checkouts, ["a"], seams) == []
     later = _seams(tmp_path, runs, now=lambda: NOW + _dt.timedelta(hours=1))
-    assert [target.name for target in tier_pass.unjudged(workspace, ["a"], later)] == ["a"]
+    assert [target.name for target in tier_pass.unjudged(checkouts, ["a"], later)] == ["a"]
 
 
 def test_a_day_of_could_not_judge_is_filed_once(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     runs = OneRefused()
     start = NOW - state.FILE_AFTER
     seams = _seams(tmp_path, runs, now=lambda: NOW)
     state.write("a", state.could_not_judge(state.State(), start, "fatal: no", False), seams.root)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 1
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 1
     assert capsys.readouterr().err.strip() == tier_pass.BROKE
     again = _seams(tmp_path, runs, now=lambda: NOW + _dt.timedelta(days=2))
-    assert tier_pass.run_pass(workspace, [], _args(), again) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), again) == 0
 
 
 def test_a_project_s_own_broken_lock_is_never_filed_on_devkit(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     said = "error: No solution found when resolving dependencies:"
     start = NOW - state.FILE_AFTER
     seams = _seams(tmp_path, now=lambda: NOW, provision=lambda _tree: said)
     state.write("a", state.could_not_judge(state.State(), start, said, True), seams.root)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert state.read("a", seams.root).own
 
 
 def test_a_verdict_clears_the_backoff(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     seams = _seams(tmp_path, now=lambda: NOW + _dt.timedelta(hours=1))
     state.write("a", state.could_not_judge(state.State(), NOW, "no", False), seams.root)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert state.read("a", seams.root) == state.State()
 
 
@@ -875,8 +873,8 @@ def test_a_project_in_its_backoff_says_so_and_waits(tmp_path, capsys):
 
 
 def test_the_pass_s_record_counts_what_became_of_each_project(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a", "b"])
-    assert tier_pass.run_pass(workspace, [], _args(), _seams(tmp_path, OneRefused())) == 0
+    checkouts = _checkouts(tmp_path, ["a", "b"])
+    assert tier_pass.run_pass(checkouts, [], _args(), _seams(tmp_path, OneRefused())) == 0
     assert (
         "tier-pass: judged 1, claimed elsewhere 0, not applicable 0, could not judge 1, "
         "skipped for memory 0"
@@ -884,9 +882,9 @@ def test_the_pass_s_record_counts_what_became_of_each_project(tmp_path, capsys):
 
 
 def test_a_red_is_a_result_and_the_pass_exits_zero(tmp_path):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     seams = _seams(tmp_path, FakeRuns(code=1))
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     last = results.read("a", seams.root, TIER)
     assert last is not None
     assert last.status == results.FAILED
@@ -903,9 +901,9 @@ def test_a_machine_that_cannot_dispatch_runs_nothing_and_says_why_once(
     def no_git(_path):
         raise AssertionError("a machine that cannot dispatch fetched")
 
-    workspace = _workspace(tmp_path, ["a"], mode)
+    checkouts = _checkouts(tmp_path, ["a"], mode)
     seams = _seams(tmp_path, git_for=no_git)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     said = capsys.readouterr()
     assert said.out == (
         f"tier-pass: devkit.fixPass is {named} here, so a red would reach no fixer; not run\n"
@@ -915,35 +913,35 @@ def test_a_machine_that_cannot_dispatch_runs_nothing_and_says_why_once(
 
 
 def test_a_machine_that_dispatches_runs_the_pass(tmp_path):
-    workspace = _workspace(tmp_path, ["a"], "dispatch")
+    checkouts = _checkouts(tmp_path, ["a"], "dispatch")
     runs = FakeRuns()
     seams = _seams(tmp_path, runs)
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert len(runs.suites) == 1
     assert results.read("a", seams.root, TIER) is not None
 
 
 def test_a_second_pass_on_this_machine_runs_nothing(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a"])
+    checkouts = _checkouts(tmp_path, ["a"])
     runs = FakeRuns()
     seams = _seams(tmp_path, runs)
     lock = seams.root / TIER.results_dir / tier_pass.LOCK_FILE
     with tier_pass.machine_lock(lock):
-        assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+        assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
     assert runs.suites == []
     assert "another pass holds this machine" in capsys.readouterr().out
 
 
 def test_an_unregistered_project_is_refused_before_anything_runs(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a"])
-    assert tier_pass.run_pass(workspace, ["typo"], _args(), _seams(tmp_path)) == 2
+    checkouts = _checkouts(tmp_path, ["a"])
+    assert tier_pass.run_pass(checkouts, ["typo"], _args(), _seams(tmp_path)) == 2
     assert "not in the project registry: typo" in capsys.readouterr().err
 
 
 def test_status_lists_each_last_result(tmp_path, capsys):
-    workspace = _workspace(tmp_path, ["a", "b"])
+    _checkouts(tmp_path, ["a", "b"])
     _stored(tmp_path, "a", finished="2026-11-06T13:00:00")
-    assert tier_pass.status(workspace, tmp_path) == 0
+    assert tier_pass.status(tmp_path) == 0
     assert capsys.readouterr().out == "a: passed at aaaaaaaaa (2026-11-06T13:00:00)\n"
 
 
@@ -953,19 +951,17 @@ def test_the_cli_takes_the_pass_s_bounds():
     assert args.pass_minutes == tier_pass.DEFAULT_PASS_MINUTES
 
 
-def test_main_runs_on_a_machine_with_no_workspace_file(tmp_path, monkeypatch, capsys):
-    REGISTERED[:] = []
-    absent = tmp_path / "absent" / "w.code-workspace"
-    monkeypatch.setattr(tier_pass.sweep, "default_workspace", lambda _r: absent)
-    assert tier_pass.main(["status"]) == 0
-    assert "no workspace file" not in capsys.readouterr().err
-
-
-def test_main_dispatches_each_verb(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path, [])
-    monkeypatch.setattr(tier_pass.sweep, "default_workspace", lambda _r: workspace)
-    monkeypatch.setattr(tier_pass, "run_pass", lambda _w, only, _a: 7 if only == ["x"] else 8)
+def test_main_dispatches_each_verb_over_this_checkouts_projects_root(tmp_path, monkeypatch):
+    _checkouts(tmp_path, [])
+    seen = []
+    monkeypatch.setattr(tier_pass.low_priority, "lower", lambda: None)
+    monkeypatch.setattr(
+        tier_pass,
+        "run_pass",
+        lambda root, only, _a: seen.append(root) or (7 if only == ["x"] else 8),
+    )
     assert tier_pass.main(["run", "x"]) == 7
+    assert seen == [tier_pass.sweep.projects_root.projects_root(tier_pass.REPO_ROOT)]
     assert tier_pass.main(["status"]) == 0
 
 
@@ -1012,7 +1008,6 @@ def _project(tmp_path: Path, name: str, suite: str) -> tuple[Path, str]:
 def test_a_real_run_at_origin_s_tip_leaves_the_static_checkout_as_it_was(tmp_path):
     suite = 'import sys\nprint("FAILED tests/test_a.py::test_x - no")\nsys.exit(1)\n'
     checkout, tip = _project(tmp_path, "carameli", suite)
-    workspace = tmp_path / "w.code-workspace"
     _switch(tmp_path, "dispatch")
     REGISTERED[:] = ["carameli"]
     head_before = _git(checkout, "rev-parse", "HEAD")
@@ -1022,7 +1017,7 @@ def test_a_real_run_at_origin_s_tip_leaves_the_static_checkout_as_it_was(tmp_pat
         claim=lambda _c, _j: True,
         provision=lambda _tree: "",
     )
-    assert tier_pass.run_pass(workspace, [], _args(), seams) == 0
+    assert tier_pass.run_pass(tmp_path, [], _args(), seams) == 0
     result = results.read("carameli", seams.root, TIER)
     assert result is not None
     assert (result.status, result.sha) == (results.FAILED, tip)

@@ -159,21 +159,10 @@ REAP_LOCK_STALE = 900.0
 # `sweep.source_checkout` parses a box name and this module imports that one.
 NAME_SEP = sweep.NAME_SEP
 
-# `--workspace` survives as a deprecated spelling of the projects root: the registry is
-# `project_registry`'s, and installed scheduled tasks still pass the flag. `--root` is
-# the spelling new registrations carry.
-WORKSPACE_HELP = (
-    "deprecated: names the projects root (this file's directory); the project list "
-    "comes from projects.toml, and the file is never read"
-)
-
-
-def workspace_from(root: Path | None, workspace: Path | None) -> Path:
-    """The workspace path a CLI handed `--root` and/or the deprecated `--workspace`
-    threads, resolved: `--workspace` as given, else a path in `--root`, else one in
-    this checkout's projects root. The code here and the CLIs beside it still thread a
-    `workspace` and read only its `.parent`; no file need be there."""
-    return sweep.projects_root.legacy_workspace(root, workspace, REPO_ROOT).resolve()
+def root_from(root: Path | None) -> Path:
+    """The projects root a CLI was handed with `--root`, resolved; this checkout's own
+    projects root when it was not. No directory has to exist for this to answer."""
+    return sweep.projects_root.from_flags(root, REPO_ROOT).resolve()
 
 
 # Verdicts that mean the work has left the box, so the box is free to destroy.
@@ -518,11 +507,11 @@ def stranded(
     return on_hold or age_days > stranded_age_days
 
 
-def on_hold_projects(workspace: Path) -> frozenset[str]:
-    """`devkit.onHold` for the machine whose projects root is `workspace`'s directory --
-    its machine file, and nothing else -- or nothing when that cannot be read."""
+def on_hold_projects(root: Path) -> frozenset[str]:
+    """`devkit.onHold` for the machine whose projects root is `root` -- its machine file,
+    and nothing else -- or nothing when that cannot be read."""
     try:
-        return sweep.held(project_registry.setting(sweep.ON_HOLD_SETTING, root=workspace.parent))
+        return sweep.held(project_registry.setting(sweep.ON_HOLD_SETTING, root=root))
     except (project_registry.RegistryError, OSError):
         return frozenset()
 
@@ -996,7 +985,7 @@ def claim_refusal(box: Box, session: str, dirty: bool) -> str:
 
 
 def claim_box(
-    workspace: Path, name: str, session: str, apply: bool = True, force: bool = False
+    root: Path, name: str, session: str, apply: bool = True, force: bool = False
 ) -> Box:
     """Re-lease a live box to `session` — the sanctioned takeover.
 
@@ -1013,7 +1002,6 @@ def claim_box(
             "claim needs a session id; an empty one would leave the box unowned "
             "and turn the ownership gate off for it"
         )
-    root = workspace.parent
     with lease_lock(root):
         boxes = live_boxes(root)
         box = boxes.get(name)
@@ -3320,13 +3308,8 @@ def load_registry(root: Path) -> devkit_ports.Registry | None:
     return None
 
 
-def known_projects(workspace: Path | None = None) -> list[str]:
-    """Registered projects, off `project_registry` as the dispatcher reads them.
-
-    `workspace` is **deprecated** and not read: the registry is `projects.toml`. It stays
-    in the signature until the callers that still pass it are rewritten.
-    """
-    del workspace
+def known_projects() -> list[str]:
+    """Registered projects, off `project_registry` as the dispatcher reads them."""
     try:
         return devkit_project.known_projects()
     except project_registry.RegistryError as exc:
@@ -3865,7 +3848,7 @@ def retired_branch_probe(source: Path) -> Callable[[str], bool] | None:
 
 def plan_new(
     project: str,
-    workspace: Path,
+    root: Path,
     slug: str,
     session: str = "",
     fetch: bool = True,
@@ -3887,8 +3870,7 @@ def plan_new(
     already chosen, in a message that names neither the argument nor the branch it looked
     for.
     """
-    root = workspace.parent
-    projects = known_projects(workspace)
+    projects = known_projects()
     source = devkit_project.resolve_project(project, projects, root)
 
     git = sweep.git_for(source)
@@ -3948,7 +3930,7 @@ def origin_has_branch(git: sweep.Git, branch: str, network: bool = True) -> bool
 
 def plan_resume(
     project: str,
-    workspace: Path,
+    root: Path,
     branch: str = "",
     pr: int = 0,
     session: str = "",
@@ -3956,8 +3938,7 @@ def plan_resume(
     quiet: bool = False,
 ) -> SpawnPlan:
     """Resolve everything `resume` needs from disk and, for `--pr`, from GitHub."""
-    root = workspace.parent
-    projects = known_projects(workspace)
+    projects = known_projects()
     source = devkit_project.resolve_project(project, projects, root)
     project = source.name
 
@@ -3999,7 +3980,7 @@ def plan_resume(
 
 def plan_respawn(
     project: str,
-    workspace: Path,
+    root: Path,
     slug: str,
     session: str = "",
     fetch: bool = True,
@@ -4024,12 +4005,12 @@ def plan_respawn(
     over a recovery that is a convenience.
     """
     with contextlib.suppress(Exception):
-        branch = resumable_branch(workspace.parent, project, session)
+        branch = resumable_branch(root, project, session)
         if branch:
             return plan_resume(
-                project, workspace, branch=branch, session=session, fetch=fetch, quiet=quiet
+                project, root, branch=branch, session=session, fetch=fetch, quiet=quiet
             )
-    return plan_new(project, workspace, slug=slug, session=session, fetch=fetch, quiet=quiet)
+    return plan_new(project, root, slug=slug, session=session, fetch=fetch, quiet=quiet)
 
 
 def cut_worktree(
@@ -4065,7 +4046,7 @@ def cut_worktree(
 
 
 def apply_new(
-    plan: SpawnPlan, workspace: Path, timeout: float = 300.0, provision: bool = True
+    plan: SpawnPlan, root: Path, timeout: float = 300.0, provision: bool = True
 ) -> tuple[bool, list[str]]:
     """Create the box. `(ok, notes)`; nothing is recorded unless the worktree exists.
 
@@ -4078,7 +4059,6 @@ def apply_new(
     guard cuts the box and *names* the provision command instead of running it, and this
     stays the default everywhere a human is the one waiting.
     """
-    root = workspace.parent
     source = root / plan.box.project
     boxes_root(root).mkdir(parents=True, exist_ok=True)
 
@@ -4246,7 +4226,7 @@ def serve_preview(
 
 def plan_preview(
     target: str,
-    workspace: Path,
+    root: Path,
     *,
     branch: str = "",
     pr: int = 0,
@@ -4272,7 +4252,6 @@ def plan_preview(
     `target` is served as whatever it already is, because the services it runs are on
     its lease, not in this flag.
     """
-    root = workspace.parent
     boxes = live_boxes(root)
 
     if not branch and not pr:
@@ -4286,7 +4265,7 @@ def plan_preview(
             )
         return serve_preview(existing, root, up=up, down=down, force=force, fetch=fetch)
 
-    projects = known_projects(workspace)
+    projects = known_projects()
     source = devkit_project.resolve_project(target, projects, root)
     project = source.name
     ref = branch
@@ -4352,7 +4331,7 @@ def plan_preview(
 
 
 def apply_preview(
-    plan: PreviewPlan, workspace: Path, timeout: float = 300.0
+    plan: PreviewPlan, root: Path, timeout: float = 300.0
 ) -> tuple[bool, list[str]]:
     """Cut or refresh the preview box, then start (or stop) its stack. `(ok, notes)`."""
     if plan.refusal:
@@ -4362,7 +4341,7 @@ def apply_preview(
 
     if plan.spawn is not None:
         ok, spawn_notes = apply_new(
-            plan.spawn, workspace, timeout=timeout, provision=bool(plan.spawn.provision)
+            plan.spawn, root, timeout=timeout, provision=bool(plan.spawn.provision)
         )
         notes.extend(spawn_notes)
         if not ok:
@@ -4438,7 +4417,7 @@ def inspect_box(
 
 def plan_reap(
     name: str,
-    workspace: Path,
+    root: Path,
     force: bool = False,
     keep_stack: bool = False,
     fetch: bool = True,
@@ -4462,7 +4441,6 @@ def plan_reap(
     whether whoever called this had a PR in hand, and answering it from a lookup made
     here would turn the flag off for every caller and delete the refusal.
     """
-    root = workspace.parent
     boxes = read_leases(root)
     box = boxes.get(name)
     path = box_path(root, name)
@@ -4859,7 +4837,7 @@ def rescue_plan(
     )
 
 
-def apply_rescue(plan: RescuePlan, workspace: Path) -> tuple[bool, list[str]]:
+def apply_rescue(plan: RescuePlan, root: Path) -> tuple[bool, list[str]]:
     """Run the rescue in the box; on success, record the new branch in the lease.
 
     The lease must follow the checked-out branch: `reconcile` keys lifecycle decisions
@@ -4867,7 +4845,6 @@ def apply_rescue(plan: RescuePlan, workspace: Path) -> tuple[bool, list[str]]:
     exception: rebase reports success after leaving markers, so the new branch and lease
     stay aligned while shipping stops for manual resolution.
     """
-    root = workspace.parent
     cwd = Path(plan.path)
     ran, failed, error = run_steps(cwd, plan.steps)
     notes = list(ran)
@@ -4968,7 +4945,7 @@ def rescue_ship_plan(plan: RescuePlan, state: sweep.State, message: str = "") ->
 
 
 def rescue(
-    workspace: Path,
+    root: Path,
     name: str,
     *,
     apply: bool = False,
@@ -4982,7 +4959,6 @@ def rescue(
     reporting into `notes`. A dry run stops after the plan, so the fresh branch name and
     the rebase shape are printed before anything moves.
     """
-    root = workspace.parent
     boxes = live_boxes(root)
     box = boxes.get(name)
     if box is None:
@@ -5003,7 +4979,7 @@ def rescue(
     if not apply:
         return True, plan, notes
     if plan.acts:
-        ok, notes = apply_rescue(plan, workspace)
+        ok, notes = apply_rescue(plan, root)
         if not ok:
             return False, plan, notes
     if not ship:
@@ -5153,7 +5129,7 @@ def _remove_box_by_hand(
     return failed, error
 
 
-def apply_reap(plan: ReapPlan, workspace: Path) -> tuple[bool, list[str]]:
+def apply_reap(plan: ReapPlan, root: Path) -> tuple[bool, list[str]]:
     """Destroy the box. `(ok, notes)`. The lease is released only once it is gone.
 
     A failed stack teardown does **not** stop the git cleanup, and does not report
@@ -5178,8 +5154,8 @@ def apply_reap(plan: ReapPlan, workspace: Path) -> tuple[bool, list[str]]:
     **The whole teardown holds the box's `reap_lock`**, so a second reaper of the same
     box waits it out (`reaped_elsewhere`) instead of reading the tree half removed.
     """
-    with reap_lock(workspace.parent, plan.box):
-        return _teardown(plan, workspace)
+    with reap_lock(root, plan.box):
+        return _teardown(plan, root)
 
 
 def _down_stack(plan: ReapPlan, notes: list[str]) -> bool:
@@ -5201,9 +5177,8 @@ def _down_stack(plan: ReapPlan, notes: list[str]) -> bool:
     return images_ok
 
 
-def _teardown(plan: ReapPlan, workspace: Path) -> tuple[bool, list[str]]:
+def _teardown(plan: ReapPlan, root: Path) -> tuple[bool, list[str]]:
     """`apply_reap`'s body, run under the box's reap lock."""
-    root = workspace.parent
     notes: list[str] = []
     stack_ok = _down_stack(plan, notes) if plan.stack_down else True
 
@@ -5241,16 +5216,15 @@ def _teardown(plan: ReapPlan, workspace: Path) -> tuple[bool, list[str]]:
     return stack_ok, notes
 
 
-def survey(workspace: Path, fetch: bool = False, sizes: bool = False) -> list[dict]:
+def survey(root: Path, fetch: bool = False, sizes: bool = False) -> list[dict]:
     """Every live box with its verdict and whether it can be reaped.
 
     `sizes` adds the on-disk cost per box, behind a flag because it is the expensive
     walk `free_gb` exists to avoid — see `dir_size_bytes`. Off by default so
     `workspace-status.py` can keep calling this on every scheduled pass.
     """
-    root = workspace.parent
     registry = load_registry(root)
-    paused = on_hold_projects(workspace)
+    paused = on_hold_projects(root)
     rows: list[dict] = []
     for name, box in sorted(live_boxes(root).items()):
         state, verdict, reason = inspect_box(box, root, fetch=fetch)
@@ -5347,7 +5321,7 @@ def checkout_sync_summary(results: list[sweep.Result], code: int) -> dict:
 
 
 def sync_checkouts(
-    workspace: Path,
+    root: Path,
     *,
     apply: bool = False,
     fetch: bool = True,
@@ -5396,8 +5370,7 @@ def sync_checkouts(
     It was retired once this pass had been syncing every checkout unattended for
     long enough to prove it; `sweep.py --sync` remains reachable on the CLI.
 
-    The checkouts are `project_registry.all_projects()`; `workspace` is a deprecated
-    alias for where they sit, and only its directory is read.
+    The checkouts are `project_registry.all_projects()`, found under `root`.
     """
     try:
         names = sweep.managed(project_registry.all_projects())
@@ -5409,8 +5382,8 @@ def sync_checkouts(
     if not names:
         return 0, {"rows": [], "failed": False, "report": ""}
 
-    results = sweep.sweep(workspace.parent, names, fetch=fetch)
-    report, code = sweep.run_mode(workspace.parent, results, "sync", apply=apply, fetch=fetch)
+    results = sweep.sweep(root, names, fetch=fetch)
+    report, code = sweep.run_mode(root, results, "sync", apply=apply, fetch=fetch)
     summary = checkout_sync_summary(results, code)
     summary["report"] = report
     return (1 if summary["failed"] else 0), summary
@@ -5450,7 +5423,7 @@ def inspect_boxes(
 
 
 def sync_in_time(
-    workspace: Path, checkouts: bool, apply: bool, fetch: bool, deferred: list[str]
+    root: Path, checkouts: bool, apply: bool, fetch: bool, deferred: list[str]
 ) -> tuple[int, dict]:
     """`sync_checkouts` for `reconcile`, unless `checkouts` is off -- or a caller's
     `sweep.until` deadline has passed, which names the sync in `deferred` instead.
@@ -5464,7 +5437,7 @@ def sync_in_time(
         deferred.append("the checkout sync")
         return 0, {}
     reconcile_journal.step("sync checkouts")
-    code, summary = sync_checkouts(workspace, apply=apply, fetch=fetch)
+    code, summary = sync_checkouts(root, apply=apply, fetch=fetch)
     if sweep.past_until():
         deferred.append("the checkout sync")
         return 0, {}
@@ -5496,7 +5469,7 @@ def agent_sessions() -> list[dict] | None:
 
 def reap_decided(
     box: str,
-    workspace: Path,
+    root: Path,
     pr: PullRequest,
     settle: Callable[[ReapPlan], tuple[str, bool, list[str]]],
     *,
@@ -5508,9 +5481,9 @@ def reap_decided(
     another reaper destroyed the box meanwhile (`unless_reaped_elsewhere`)."""
     reconcile_journal.step(f"reap {box}")
     try:
-        doomed = plan_reap(box, workspace, keep_stack=keep_stack, fetch=fetch, pr=pr)
+        doomed = plan_reap(box, root, keep_stack=keep_stack, fetch=fetch, pr=pr)
     except WorktreeError as exc:
-        return unless_reaped_elsewhere(workspace.parent, box, (REAP, False, [f"[warn] {exc}"]))
+        return unless_reaped_elsewhere(root, box, (REAP, False, [f"[warn] {exc}"]))
     return settle(doomed)
 
 
@@ -5546,7 +5519,7 @@ def unless_reaped_elsewhere(
 
 def settle_reap(
     doomed: ReapPlan,
-    workspace: Path,
+    root: Path,
     sessions: Callable[[], list[dict] | None],
     *,
     apply: bool,
@@ -5563,15 +5536,15 @@ def settle_reap(
         # classifiers disagreeing — report it, never force past it. Or a second reaper
         # was mid-teardown and this one read the half-removed tree.
         refused = (HOLD, False, [f"[warn] reap refused: {doomed.refusal}"])
-        return unless_reaped_elsewhere(workspace.parent, doomed.box, refused)
+        return unless_reaped_elsewhere(root, doomed.box, refused)
     if not apply:
         return REAP, True, []
-    return reap_vacated(doomed, workspace, sessions(), engine_down)
+    return reap_vacated(doomed, root, sessions(), engine_down)
 
 
 def reap_vacated(
     doomed: ReapPlan,
-    workspace: Path,
+    root: Path,
     sessions: list[dict] | None,
     engine_down: Callable[[], str] | None = None,
 ) -> tuple[str, bool, list[str]]:
@@ -5614,12 +5587,12 @@ def reap_vacated(
     # Its own journal step, so a pass that stalls here is told apart from one stalled in
     # the probes above: a7efb9b3's journal said only "reap <box>", then 45 minutes.
     reconcile_journal.step(f"tear down {doomed.box}")
-    ok, reap_notes = apply_reap(doomed, workspace)
+    ok, reap_notes = apply_reap(doomed, root)
     return REAP, ok, notes + reap_notes
 
 
 def reconcile(
-    workspace: Path,
+    root: Path,
     *,
     apply: bool = False,
     automerge: bool = False,
@@ -5665,9 +5638,8 @@ def reconcile(
     would be a runner whose alerts nobody reads. The same is true of a checkout the
     sync stepped over.
     """
-    root = workspace.parent
     boxes = live_boxes(root)
-    paused = on_hold_projects(workspace)
+    paused = on_hold_projects(root)
     free = free_gb(boxes_root(root) if boxes_root(root).is_dir() else root)
     pressure = under_pressure(free, min_free_gb)
 
@@ -5684,7 +5656,7 @@ def reconcile(
     # Each asked once, and only by a pass that reaps (the engine: only one reaping a stack).
     settle = functools.partial(
         settle_reap,
-        workspace=workspace,
+        root=root,
         sessions=functools.cache(lambda: agent_sessions()),
         apply=apply,
         engine_down=functools.cache(lambda: docker_engine_down()),
@@ -5718,7 +5690,7 @@ def reconcile(
 
         if action == REAP:
             action, ok, reap_notes = reap_decided(
-                decision.box, workspace, pr, settle, keep_stack=keep_stack, fetch=fetch
+                decision.box, root, pr, settle, keep_stack=keep_stack, fetch=fetch
             )
             notes.extend(reap_notes)
             worst = worst if ok else 1
@@ -5729,7 +5701,7 @@ def reconcile(
 
     # Last, and after the reaps: a reap deletes its box's branch in the source
     # checkout, so the sync reads a checkout this pass has finished with.
-    code, synced = sync_in_time(workspace, checkouts, apply, fetch, deferred)
+    code, synced = sync_in_time(root, checkouts, apply, fetch, deferred)
     worst = max(worst, code)
 
     report = {
@@ -6015,13 +5987,13 @@ def _run_reconcile(args: argparse.Namespace) -> int:
     pass is journaled (`reconcile_journal`) so its start, duration and steps outlive the
     next pass's log; a dry run journals nothing, as it logs nothing.
     """
-    root = artifact_root(args.workspace.parent)
+    root = artifact_root(args.root)
     deadline = time.monotonic() + args.budget if args.budget else None
     journal: reconcile_journal.Journal | None = None
     try:
         with sweep.until(deadline), reconcile_journal.journaled(root, not args.dry_run) as journal:
             code, report = reconcile(
-                args.workspace,
+                args.root,
                 apply=not args.dry_run,
                 automerge=args.automerge,
                 merge_label=args.merge_label,
@@ -6323,7 +6295,6 @@ def add_common_args(parser: argparse.ArgumentParser, dry_run: bool = True) -> No
     One function called per subparser is the version with neither failure mode.
     """
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
-    parser.add_argument("--workspace", type=Path, default=None, help=WORKSPACE_HELP)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     apply_mode = parser.add_mutually_exclusive_group()
     apply_mode.add_argument(
@@ -6365,7 +6336,7 @@ def _add_rescue_parser(sub: argparse._SubParsersAction) -> None:
 
 def _run_rescue(args: argparse.Namespace) -> int:
     ok, rescued, notes = rescue(
-        args.workspace,
+        args.root,
         args.box,
         apply=not args.dry_run,
         ship=args.ship,
@@ -6451,7 +6422,7 @@ def seed_tree_env(path: Path) -> list[str]:
 
 
 def _run_provision(args: argparse.Namespace) -> int:
-    root = args.workspace.parent
+    root = args.root
     name, path = provision_target(root, args.box)
     steps = plan_provision(path)
     # Before the sync, which resolves the path source against wherever the sibling sits.
@@ -6699,16 +6670,16 @@ def main(argv: list[str] | None = None) -> int:
     # Every path this tool prints is derived from the projects root, and most of them are
     # paths someone else has to act on -- an agent re-issuing an edit, a `cd` before
     # /ship. A relative root made all of them relative to a cwd the reader does not
-    # necessarily share. No workspace file need exist: only its directory is read.
-    args.workspace = workspace_from(args.root, args.workspace)
+    # necessarily share.
+    args.root = root_from(args.root)
 
     try:
         if args.mode == "list":
-            rows = survey(args.workspace, fetch=args.fetch, sizes=args.sizes)
+            rows = survey(args.root, fetch=args.fetch, sizes=args.sizes)
             print(
                 json.dumps(rows, indent=2)
                 if args.json
-                else render_survey(rows, load_registry(args.workspace))
+                else render_survey(rows, load_registry(args.root))
             )
             return 0
 
@@ -6718,7 +6689,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "new":
             plan = plan_new(
                 args.project,
-                args.workspace,
+                args.root,
                 slug=args.slug or args.project,
                 session=args.session,
                 fetch=args.fetch,
@@ -6728,7 +6699,7 @@ def main(argv: list[str] | None = None) -> int:
             notes: list[str] = []
             ok = True
             if not args.dry_run:
-                ok, notes = apply_new(plan, args.workspace, provision=args.provision)
+                ok, notes = apply_new(plan, args.root, provision=args.provision)
             if args.json:
                 print(
                     json.dumps(
@@ -6750,7 +6721,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "resume":
             plan = plan_resume(
                 args.project,
-                args.workspace,
+                args.root,
                 branch=args.branch,
                 pr=args.pr,
                 session=args.session,
@@ -6759,7 +6730,7 @@ def main(argv: list[str] | None = None) -> int:
             notes = []
             ok = True
             if not args.dry_run:
-                ok, notes = apply_new(plan, args.workspace, provision=args.provision)
+                ok, notes = apply_new(plan, args.root, provision=args.provision)
             if args.json:
                 print(
                     json.dumps(
@@ -6782,7 +6753,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "preview":
             pv = plan_preview(
                 args.target,
-                args.workspace,
+                args.root,
                 branch=args.branch,
                 pr=args.pr,
                 fetch=args.fetch,
@@ -6795,7 +6766,7 @@ def main(argv: list[str] | None = None) -> int:
             notes = []
             ok = not pv.refusal
             if ok and not args.dry_run:
-                ok, notes = apply_preview(pv, args.workspace)
+                ok, notes = apply_preview(pv, args.root)
             applied = not args.dry_run and not pv.refusal
             if args.json:
                 print(
@@ -6819,7 +6790,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.mode == "claim":
             claimed = claim_box(
-                args.workspace,
+                args.root,
                 args.box,
                 args.session,
                 apply=not args.dry_run,
@@ -6843,13 +6814,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"worktree: {problem}", file=sys.stderr)
             return 2
 
-        targets = sorted(live_boxes(args.workspace.parent)) if args.every else [args.box]
+        targets = sorted(live_boxes(args.root)) if args.every else [args.box]
         results = []
         worst = 0
         for name in targets:
             doomed = plan_reap(
                 name,
-                args.workspace,
+                args.root,
                 force=args.force,
                 keep_stack=args.keep_stack,
                 fetch=args.fetch,
@@ -6857,7 +6828,7 @@ def main(argv: list[str] | None = None) -> int:
             notes = []
             ok = not doomed.refusal
             if ok and not args.dry_run:
-                ok, notes = apply_reap(doomed, args.workspace)
+                ok, notes = apply_reap(doomed, args.root)
             applied = not args.dry_run and not doomed.refusal
             # A box that is holding work is the tool working, not failing. Naming one box
             # exits 1 on a refusal because the caller asked for that box specifically;

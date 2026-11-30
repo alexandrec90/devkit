@@ -4,7 +4,7 @@
 `ship-pass.py` explains what the job ships and when. This registers it: a task named
 `devkit-ship`, firing every two minutes, invoking
 
-    <python> -X utf8 scripts/ship-pass.py --workspace <workspace>
+    <python> -X utf8 scripts/ship-pass.py --root <projects-root>
 
 **In UTF-8 mode because it reads git's output as text**, and a `”` in a commit subject is a
 byte cp1252 cannot decode (`fix-pass.in_utf8_mode` has the whole of it). A job that fires

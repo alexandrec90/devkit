@@ -12,7 +12,6 @@ Two properties this suite is here to pin:
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import os
 import subprocess
 import time
@@ -115,12 +114,9 @@ def test_only_a_bare_false_switches_dev_servers_off():
     assert not reap.settings_of({"devServers": False}).dev_servers
 
 
-def test_read_settings_reads_projects_toml_and_never_the_workspace_file(tmp_path):
+def test_read_settings_reads_projects_toml(tmp_path):
     root = tmp_path / "devkit"
     root.mkdir()
-    (tmp_path / reap.sweep.WORKSPACE_FILE_NAME).write_text(
-        json.dumps({"settings": {reap.SETTING: {"sessionIdleMinutes": 45}}}), encoding="utf-8"
-    )
     assert reap.read_settings(root) == reap.Settings(), "no projects.toml: the defaults"
     (root / "projects.toml").write_text(
         '[settings."devkit.reapStale"]\nsessionIdleMinutes = 30\n', encoding="utf-8"
@@ -441,7 +437,7 @@ def test_the_artifact_lands_under_logs_in_the_named_root(tmp_path):
 def write_settings(tmp_path, serving=("carameli",), idle: int | None = None) -> Path:
     """`tmp_path` as both devkit checkout and projects root: its `projects.toml` serves
     `serving` and sets the idle window when `idle` is given. The root, which is what the
-    pass is handed; no workspace file is written."""
+    pass is handed."""
     names = ", ".join(f'"{name}"' for name in serving)
     text = f'[settings]\n"{rc_config.RC_SETTING}" = [{names}]\n'
     if idle is not None:
@@ -505,14 +501,12 @@ def test_status_reports_and_never_stops(tmp_path, store, monkeypatch, capsys):
 
 
 def test_maintain_stops_what_status_would_and_records_it(tmp_path, store, monkeypatch, capsys):
-    """Handed a deprecated `--workspace` that names no file: only its directory is read."""
     write_settings(tmp_path)
-    workspace = tmp_path / reap.sweep.WORKSPACE_FILE_NAME
     monkeypatch.setattr(reap_machine, "read_table", lambda: (table(), ""))
     monkeypatch.setattr(rc_machine, "sessions_store", lambda: store)
     stopped = []
     monkeypatch.setattr(reap_machine, "stop_tree", lambda pid: stopped.append(pid) or "")
-    code = reap.main(["maintain", "--workspace", str(workspace), "--devkit", str(tmp_path)])
+    code = reap.main(["maintain", "--root", str(tmp_path), "--devkit", str(tmp_path)])
     assert code == 0
     # Only carameli is served here, so devkit's and roguelike's servers are by-hand and
     # kept -- but an idle session is idle whoever's server spawned it.

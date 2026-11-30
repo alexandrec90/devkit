@@ -144,7 +144,7 @@ def write_seen(path: Path, paths: Iterable[str]) -> None:
 
 
 def check(
-    workspace: Path,
+    root: Path,
     devkit: Path,
     apply: bool,
     say: Callable[[str], None],
@@ -156,12 +156,12 @@ def check(
     A path stays in `SEEN` while it exists, so a tree cleared and cut again under the
     same name is flagged afresh.
     """
-    # The registry names the checkouts; `workspace` (deprecated) only says where they sit.
+    # The registry names the checkouts; `root` says where they sit.
     try:
         names = sweep.managed(project_registry.all_projects())
     except project_registry.RegistryError:
         return 0
-    found = scan(trees(workspace.parent, names))
+    found = scan(trees(root, names))
     seen_path = devkit / SEEN
     seen = {item for item in read_seen(seen_path) if Path(item).exists()}
     new = [one for one in found if str(one.path) not in seen]

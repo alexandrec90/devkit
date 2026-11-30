@@ -237,7 +237,7 @@ def measure(transcript: Path | None, tree: str = "") -> tuple[int, int, list[str
     """`(tool calls, failed calls, friction the detectors see, output tokens)`, read as
     the ledger's harvest reads it for a session in `tree` (`session_friction.judged`): a
     bare run of a targeted runner is not a whole suite. A supervisor that judged it
-    otherwise reported violations the pass had rightly not filed. The workspace is the
+    otherwise reported violations the pass had rightly not filed. The projects root is the
     parent of the tree's checkout."""
     if transcript is None or not transcript.is_file():
         return 0, 0, [], 0
@@ -375,8 +375,8 @@ def _render(transcript: Path | None, out: Path | None, tree: Path) -> str:
 # --- the loop -----------------------------------------------------------------------------
 
 
-def run_pass(workspace: Path, mode: str) -> tuple[int | None, str]:
-    argv = [sys.executable, str(WATCHDOG), "--mode", mode, "--root", str(workspace.parent)]
+def run_pass(root: Path, mode: str) -> tuple[int | None, str]:
+    argv = [sys.executable, str(WATCHDOG), "--mode", mode, "--root", str(root)]
     done = subprocess.run(
         argv,
         capture_output=True,
@@ -425,7 +425,7 @@ def open_kinds(devkit_dir: Path) -> set[tuple[str, str]]:
 
 
 def iterate(
-    workspace: Path,
+    root: Path,
     number: int,
     mode: str,
     clock: Callable[[], _dt.datetime],
@@ -434,12 +434,11 @@ def iterate(
     """One pass and the sessions stamped since `since` -- the end of the last
     iteration's wait, so a session another pass sent between two iterations is in the
     next one's audit rather than in neither -- or since this pass started."""
-    root = workspace.parent
     devkit_dir = root / "devkit"
     before = {i.id for i in triage.open_items(triage.load(devkit_dir))}
     started = clock()
     code, record = pass_that_ran(
-        lambda: run_pass(workspace, mode),
+        lambda: run_pass(root, mode),
         lambda: RECORD.read_text(encoding="utf-8") if RECORD.is_file() else "",
     )
     items = triage.open_items(triage.load(devkit_dir))
@@ -495,9 +494,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("plan", "dispatch"), default="dispatch")
     parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
-        "--workspace", type=Path, default=None, help="deprecated: its directory is the root"
-    )
-    parser.add_argument(
         "--min-gap", type=float, default=MIN_GAP.total_seconds() / 60, help="minutes"
     )
     parser.add_argument(
@@ -516,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     if why := stale_dispatch(args.mode, REPO_ROOT):
         print(f"fix-pass-supervise: {why}", file=sys.stderr)
         return EXIT_REFUSED
-    workspace = projects_root.legacy_workspace(args.root, args.workspace, REPO_ROOT).resolve()
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
     iterations: list[Iteration] = []
     since: _dt.datetime | None = None
     for number in range(1, args.iterations + 1):
@@ -524,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             # Origin moved during the run: every iteration from here would be a plan.
             iterations[-1].violations.append(f"stopped before iteration {number}: {why}")
             break
-        iteration = iterate(workspace, number, args.mode, utc_now, since)
+        iteration = iterate(root, number, args.mode, utc_now, since)
         since = utc_now()
         iterations.append(iteration)
         iteration.violations += check_progress(iterations)

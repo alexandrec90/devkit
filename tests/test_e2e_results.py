@@ -131,14 +131,13 @@ def _git(tip: str, code: int = 0):
 
 
 def test_collect_reads_every_red_project_at_its_bases_current_tip(tmp_path):
-    workspace = tmp_path / "w.code-workspace"
     devkit = tmp_path / "devkit"
     for name in ("carameli", "roguelike", "devkit"):
         (tmp_path / name).mkdir(exist_ok=True)
     e2e_results.write(red(), devkit)
     e2e_results.write(red(project="roguelike", status=e2e_results.PASSED, signature=()), devkit)
     found = e2e_results.collect(
-        workspace, ["carameli", "roguelike", "devkit"], lambda _p: _git("b31b60c")
+        tmp_path, ["carameli", "roguelike", "devkit"], lambda _p: _git("b31b60c")
     )
     assert [(f.project, f.tip) for f in found] == [("carameli", "b31b60c")]
 
@@ -250,10 +249,9 @@ def test_collect_reads_the_tier_it_is_asked_for(tmp_path):
     (tmp_path / "carameli").mkdir()
     devkit = tmp_path / "devkit"
     e2e_results.write(red(), devkit, e2e_results.MEDIUM)
-    workspace = tmp_path / "w"
-    assert e2e_results.collect(workspace, ["carameli"], lambda _p: _git("b31b60c"), devkit) == []
+    assert e2e_results.collect(tmp_path, ["carameli"], lambda _p: _git("b31b60c"), devkit) == []
     found = e2e_results.collect(
-        workspace, ["carameli"], lambda _p: _git("b31b60c"), devkit, e2e_results.MEDIUM
+        tmp_path, ["carameli"], lambda _p: _git("b31b60c"), devkit, e2e_results.MEDIUM
     )
     assert [failure.workflow for failure in found] == [fix_plan.MEDIUM_TIER]
 

@@ -292,7 +292,7 @@ def broken_prs(project_dir: Path, limit: int = PR_LIMIT) -> list[dict]:
     return [entry for entry in entries if entry.get("state", OPEN) == OPEN and broken_reason(entry)]
 
 
-def scan(workspace: Path, projects: list[str] | None = None) -> dict[str, list[dict]]:
+def scan(root: Path, projects: list[str] | None = None) -> dict[str, list[dict]]:
     """Every checkout in the registry, and the broken PRs it has.
 
     Concurrent because a person is watching: this runs at the click rather than on a
@@ -300,11 +300,9 @@ def scan(workspace: Path, projects: list[str] | None = None) -> dict[str, list[d
     calls share nothing and `broken_prs` is total, so a pool of them cannot fail
     differently from the loop it replaced -- only sooner.
 
-    The checkouts are the project registry's; `workspace` is a deprecated alias for the
-    directory they sit in, and the file it names is not read.
+    The checkouts are the project registry's, found under the projects root `root`.
     """
     names = devkit_project.known_projects() if projects is None else projects
-    root = workspace.parent
     if not names:
         return {}
     with futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(names))) as pool:

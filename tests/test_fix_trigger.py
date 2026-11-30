@@ -425,9 +425,11 @@ def test_the_names_spelled_here_are_their_owners():
     assert trigger.SHIP_STATE == fix_pass.ship_intent.STATE_FILE.name
 
 
-def test_main_needs_no_workspace_file_and_takes_a_deprecated_one_as_its_root(tmp_path, monkeypatch):
+def test_main_takes_the_root_and_refuses_the_retired_workspace_flag(tmp_path, monkeypatch):
     fired = []
     monkeypatch.setattr(trigger, "run_once", lambda root: fired.append(root) or 0)
     assert trigger.main(["--root", str(tmp_path)]) == 0
-    assert trigger.main(["--workspace", str(tmp_path / "none" / "w.code-workspace")]) == 0
-    assert fired == [tmp_path.resolve(), (tmp_path / "none").resolve()]
+    assert fired == [tmp_path.resolve()]
+    with pytest.raises(SystemExit) as refused:
+        trigger.main(["--workspace", str(tmp_path / "w.code-workspace")])
+    assert refused.value.code == 2 and fired == [tmp_path.resolve()]

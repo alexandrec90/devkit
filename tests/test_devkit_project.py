@@ -66,8 +66,8 @@ def ledger_dir(tmp_path_factory, monkeypatch):
 def registry_lists(monkeypatch, *names: str) -> None:
     """Make the project registry list `names`, as `projects.toml` would.
 
-    The dispatcher reads its projects off `project_registry`; the deprecated
-    `--workspace` a test hands it only says where the checkouts sit.
+    The dispatcher reads its projects off `project_registry`; the `--root` a test hands
+    it only says where the checkouts sit.
     """
     monkeypatch.setattr(project_registry, "all_projects", lambda *_args, **_kw: list(names))
 
@@ -124,7 +124,6 @@ def test_duplicate_and_empty_multi_pick_values_are_ignored():
 
 
 def test_main_runs_every_selected_project_in_order(tmp_path, monkeypatch):
-    workspace = tmp_path / "projects.code-workspace"
     registry_lists(monkeypatch, "alpha", "beta")
     for name in ("alpha", "beta"):
         scripts = tmp_path / name / "scripts"
@@ -138,15 +137,15 @@ def test_main_runs_every_selected_project_in_order(tmp_path, monkeypatch):
         return type("Result", (), {"returncode": 0})()
 
     monkeypatch.setattr(devkit_project.subprocess, "run", fake_run)
-    result = devkit_project.main(["--workspace", str(workspace), "--project", "beta,alpha", "test"])
+    result = devkit_project.main(["--root", str(tmp_path), "--project", "beta,alpha", "test"])
 
     assert result == 0
     assert [cwd.name for _, cwd, _ in calls] == ["beta", "alpha"]
     assert all(env["PYTHONUTF8"] == "1" for _, _, env in calls)
 
 
-def test_without_workspace_the_checkouts_sit_under_the_registrys_root(tmp_path, monkeypatch):
-    """`--workspace` is optional now: absent, the root is `project_registry.projects_root`."""
+def test_without_root_the_checkouts_sit_under_the_registrys_root(tmp_path, monkeypatch):
+    """`--root` is optional: absent, the root is `project_registry.projects_root`."""
     registry_lists(monkeypatch, "alpha")
     (tmp_path / "alpha" / "scripts").mkdir(parents=True)
     (tmp_path / "alpha" / "scripts" / "run-tests.py").write_text("")
@@ -162,12 +161,14 @@ def test_without_workspace_the_checkouts_sit_under_the_registrys_root(tmp_path, 
     assert calls == [tmp_path / "alpha"]
 
 
-def test_the_deprecated_workspace_flag_names_the_root_by_its_directory(tmp_path, monkeypatch):
-    """Scheduled-task XML on a PC may still pass `--workspace`: only its directory counts,
-    and the file it names need not exist."""
-    monkeypatch.setattr(project_registry, "projects_root", lambda *_a, **_kw: Path("/nowhere"))
-    assert devkit_project.dispatch_root(tmp_path / "gone.code-workspace") == tmp_path
-    assert devkit_project.dispatch_root(None) == Path("/nowhere")
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
+    registry_lists(monkeypatch, "alpha")
+    monkeypatch.setattr(devkit_project.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
+    with pytest.raises(SystemExit) as stopped:
+        devkit_project.main(["--workspace", str(tmp_path / "w"), "--project", "alpha", "test"])
+    assert stopped.value.code == 2
+    assert "--workspace" in capsys.readouterr().err
 
 
 def test_a_dispatched_task_runs_in_utf8_mode_down_to_its_grandchildren(tmp_path, monkeypatch):
@@ -175,7 +176,6 @@ def test_a_dispatched_task_runs_in_utf8_mode_down_to_its_grandchildren(tmp_path,
     can't decode byte 0x9d` from a reader thread: the pass's runners use `text=True` with
     no encoding, and only the watchdog's path ran it in UTF-8 mode. Asserted through the
     real wrappers, since the variable has to survive log-wrap to reach the script."""
-    workspace = tmp_path / "projects.code-workspace"
     registry_lists(monkeypatch, "alpha")
     (tmp_path / "alpha" / "scripts").mkdir(parents=True)
     (tmp_path / "alpha" / "scripts" / "run-tests.py").write_text(
@@ -186,7 +186,7 @@ def test_a_dispatched_task_runs_in_utf8_mode_down_to_its_grandchildren(tmp_path,
         encoding="utf-8",
     )
 
-    assert devkit_project.main(["--workspace", str(workspace), "--project", "alpha", "test"]) == 0
+    assert devkit_project.main(["--root", str(tmp_path), "--project", "alpha", "test"]) == 0
     assert (tmp_path / "alpha" / "seen.txt").read_text() == "1 '\\u201d'"
 
 
@@ -856,8 +856,7 @@ def test_a_pair_the_checkout_cannot_run_is_skipped_by_name_not_refused():
 
 
 def menu_run(tmp_path, monkeypatch, kinds, projects=("alpha",), scripts=("run-tests.py",)):
-    """Dispatch the test menu over a throwaway workspace, recording what it ran."""
-    workspace = tmp_path / "projects.code-workspace"
+    """Dispatch the test menu over a throwaway root, recording what it ran."""
     registry_lists(monkeypatch, *projects)
     for name in projects:
         (tmp_path / name / "scripts").mkdir(parents=True)
@@ -872,7 +871,7 @@ def menu_run(tmp_path, monkeypatch, kinds, projects=("alpha",), scripts=("run-te
 
     monkeypatch.setattr(devkit_project.subprocess, "run", fake_run)
     code = devkit_project.main(
-        ["--workspace", str(workspace), "--project", ",".join(projects), TESTS_VERB, kinds]
+        ["--root", str(tmp_path), "--project", ",".join(projects), TESTS_VERB, kinds]
     )
     return code, calls
 
@@ -917,13 +916,10 @@ def test_a_selection_with_nothing_in_scope_is_a_refusal_not_a_green_run(
         raise AssertionError("something ran although every pair was out of scope")
 
     monkeypatch.setattr(devkit_project.subprocess, "run", boom)
-    workspace = tmp_path / "projects.code-workspace"
     registry_lists(monkeypatch, "alpha")
     (tmp_path / "alpha" / "scripts").mkdir(parents=True)
 
-    code = devkit_project.main(
-        ["--workspace", str(workspace), "--project", "alpha", TESTS_VERB, "e2e"]
-    )
+    code = devkit_project.main(["--root", str(tmp_path), "--project", "alpha", TESTS_VERB, "e2e"])
 
     assert code == 2
     assert "nothing to run" in capsys.readouterr().err
@@ -966,12 +962,11 @@ def test_conformance_ignores_devkit_owned_actions(checkouts):
     assert not (reported & devkit_owned)
 
 
-def test_list_answers_on_a_machine_with_no_workspace_file(tmp_path, monkeypatch, capsys):
-    """The dispatcher's verbs read the project registry, never the workspace file, so
-    `--list` answers where there is none at all."""
+def test_list_answers_from_the_registry_alone(tmp_path, monkeypatch, capsys):
+    """The dispatcher's verbs read the project registry, so `--list` answers under a root
+    holding nothing at all."""
     registry_lists(monkeypatch, "alpha", "beta")
-    missing = tmp_path / "absent.code-workspace"
-    assert devkit_project.main(["--workspace", str(missing), "--list"]) == 0
+    assert devkit_project.main(["--root", str(tmp_path / "absent"), "--list"]) == 0
     assert capsys.readouterr().out.split() == ["alpha", "beta"]
     assert devkit_project.main(["--list"]) == 0
     assert capsys.readouterr().out.split() == ["alpha", "beta"]
@@ -988,7 +983,7 @@ def test_an_unsubstituted_task_input_is_an_unknown_project_not_a_cancel(
         raise AssertionError("a refused dispatch must not spawn anything")
 
     monkeypatch.setattr(devkit_project.subprocess, "run", refuse)
-    argv = ["--workspace", str(tmp_path / "x"), "--project", "${input:project}", "test"]
+    argv = ["--root", str(tmp_path / "x"), "--project", "${input:project}", "test"]
     assert devkit_project.main(argv) == 2
     assert "unknown project" in capsys.readouterr().err
 
@@ -1168,7 +1163,6 @@ def test_generated_actions_get_distinct_branches_and_only_codex_opts_into_autome
 
 def autofix_run(tmp_path, monkeypatch, argv, dirty=("app/main.py",), returncode=0):
     """Dispatch a lint action over one checkout, recording every command it runs."""
-    workspace = tmp_path / "projects.code-workspace"
     registry_lists(monkeypatch, "alpha")
     scripts = tmp_path / "alpha" / "scripts"
     scripts.mkdir(parents=True)
@@ -1185,7 +1179,7 @@ def autofix_run(tmp_path, monkeypatch, argv, dirty=("app/main.py",), returncode=
         return type("Result", (), {"returncode": returncode if len(calls) == 1 else 0})()
 
     monkeypatch.setattr(devkit_project.subprocess, "run", fake_run)
-    code = devkit_project.main(["--workspace", str(workspace), *argv])
+    code = devkit_project.main(["--root", str(tmp_path), *argv])
     return code, calls
 
 
@@ -1226,7 +1220,6 @@ def test_no_ship_fixes_leaves_the_churn_in_the_working_tree(tmp_path, monkeypatc
 
 def test_a_non_autofix_action_is_never_snapshotted(tmp_path, monkeypatch):
     """`autofix_state` shells out to git; a `test` run must not pay for that."""
-    workspace = tmp_path / "projects.code-workspace"
     registry_lists(monkeypatch, "alpha")
     scripts = tmp_path / "alpha" / "scripts"
     scripts.mkdir(parents=True)
@@ -1241,12 +1234,11 @@ def test_a_non_autofix_action_is_never_snapshotted(tmp_path, monkeypatch):
         "run",
         lambda command, *, cwd, check, env: type("Result", (), {"returncode": 0})(),
     )
-    assert devkit_project.main(["--workspace", str(workspace), "--project", "alpha", "test"]) == 0
+    assert devkit_project.main(["--root", str(tmp_path), "--project", "alpha", "test"]) == 0
 
 
 def failed_sweep_step(tmp_path, monkeypatch):
     """Dispatch `lint` over one checkout whose run passes and whose `--branch` step fails."""
-    workspace = tmp_path / "projects.code-workspace"
     registry_lists(monkeypatch, "alpha")
     scripts = tmp_path / "alpha" / "scripts"
     scripts.mkdir(parents=True)
@@ -1262,7 +1254,7 @@ def failed_sweep_step(tmp_path, monkeypatch):
         return type("Result", (), {"returncode": 0 if len(calls) == 1 else 3})()
 
     monkeypatch.setattr(devkit_project.subprocess, "run", fake_run)
-    code = devkit_project.main(["--workspace", str(workspace), "--project", "alpha", "lint"])
+    code = devkit_project.main(["--root", str(tmp_path), "--project", "alpha", "lint"])
     return code, calls
 
 
@@ -1293,8 +1285,7 @@ def failing_dispatch(tmp_path, monkeypatch, *argv, registry_text='projects = ["a
         "all_projects",
         lambda *_args, **_kw: project_registry.parse_registry(registry_text),
     )
-    workspace = tmp_path / "projects.code-workspace"
-    return devkit_project.main(["--workspace", str(workspace), *argv])
+    return devkit_project.main(["--root", str(tmp_path), *argv])
 
 
 def test_a_dispatch_that_cannot_start_is_filed_on_the_ledger(
@@ -1330,9 +1321,8 @@ def test_an_unreadable_registry_is_filed_under_the_task_it_stopped(
     assert said in row["cause"]
 
 
-def test_a_dispatch_reads_no_workspace_file(tmp_path, monkeypatch):
-    """`--workspace` only says where the checkouts sit: the file it names need not
-    exist, which is what lets the dispatcher outlive the VS Code workspace."""
+def test_a_dispatch_needs_only_the_root(tmp_path, monkeypatch):
+    """`--root` only says where the checkouts sit; nothing else there is read."""
     (tmp_path / "alpha" / "scripts").mkdir(parents=True)
     (tmp_path / "alpha" / "scripts" / "run-tests.py").write_text("")
     monkeypatch.setattr(
@@ -1341,7 +1331,6 @@ def test_a_dispatch_reads_no_workspace_file(tmp_path, monkeypatch):
         lambda command, *, cwd, check, env: type("Result", (), {"returncode": 0})(),
     )
     assert failing_dispatch(tmp_path, monkeypatch, "--project", "alpha", "test") == 0
-    assert not (tmp_path / "projects.code-workspace").exists()
 
 
 def test_the_message_names_the_task_and_nothing_that_varies(tmp_path, monkeypatch, ledger_dir):

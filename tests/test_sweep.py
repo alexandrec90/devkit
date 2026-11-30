@@ -122,20 +122,17 @@ def test_main_sweeps_the_registry_under_the_root_with_no_workspace_file(
         return []
 
     monkeypatch.setattr(sweep, "sweep", fake)
-    assert not (tmp_path / sweep.WORKSPACE_FILE_NAME).exists()
     assert sweep.main(["--root", str(tmp_path), "--no-fetch", "--json"]) == 0
     assert seen == {"root": tmp_path, "names": ["devkit", "radio"]}
 
 
-def test_main_takes_a_deprecated_workspace_as_its_directory(tmp_path, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(sweep.project_registry, "all_projects", lambda: ["devkit"])
-    monkeypatch.setattr(
-        sweep, "sweep", lambda root, names, fetch=True: seen.update(root=root) or []
-    )
-    gone = tmp_path / "ws" / sweep.WORKSPACE_FILE_NAME
-    assert sweep.main(["--workspace", str(gone), "--no-fetch", "--json"]) == 0
-    assert seen["root"] == tmp_path / "ws"
+def test_main_refuses_the_retired_workspace_flag(tmp_path, monkeypatch, capsys):
+    """`--workspace` named the root by a retired VS Code file; it is a usage error now."""
+    monkeypatch.setattr(sweep, "sweep", lambda *a, **k: pytest.fail("swept"))
+    with pytest.raises(SystemExit) as stopped:
+        sweep.main(["--workspace", str(tmp_path / "w"), "--no-fetch", "--json"])
+    assert stopped.value.code == 2
+    assert "--workspace" in capsys.readouterr().err
 
 
 def test_main_stops_on_an_unreadable_or_empty_registry(tmp_path, monkeypatch, capsys):
@@ -2317,38 +2314,35 @@ def test_inspect_skips_the_open_pr_probe_when_the_network_is_off(tmp_path):
     assert not gh.calls
 
 
-# --- resolving the workspace registry from wherever a script is run ----------
+# --- resolving the projects root from wherever a script is run ---------------
 
 
-def test_the_registry_sits_beside_a_static_checkout(tmp_path):
-    assert sweep.default_workspace(tmp_path / "devkit") == tmp_path / sweep.WORKSPACE_FILE_NAME
+def test_the_root_sits_above_a_static_checkout(tmp_path):
+    assert sweep.projects_root.projects_root(tmp_path / "devkit") == tmp_path
 
 
-def test_the_registry_is_found_from_inside_a_box(tmp_path):
+def test_the_root_is_found_from_inside_a_box(tmp_path):
     """A box sits one level deeper, and a box is where an agent runs these scripts.
 
-    Regression: every workspace-aware script but `worktree.py` had its own naive
-    `REPO_ROOT.parent` copy, so from a box they resolved
-    `<workspace>/.worktrees/alex-projects.code-workspace` -- a path nobody wrote.
-    `devkit_project.py --adopt-tasks` exited 2 naming it; `workspace-status.py` just
-    went quiet.
+    Regression: every script but `worktree.py` had its own naive `REPO_ROOT.parent`
+    copy, so from a box they resolved `<root>/.worktrees` -- a directory holding no
+    checkouts. One script exited 2 naming it; `workspace-status.py` just went quiet.
     """
     box = tmp_path / sweep.BOXES_DIR_NAME / "devkit--topic-0810"
-    assert sweep.default_workspace(box) == tmp_path / sweep.WORKSPACE_FILE_NAME
+    assert sweep.projects_root.projects_root(box) == tmp_path
 
 
-def test_the_registry_is_found_from_inside_a_claude_worktree(tmp_path):
+def test_the_root_is_found_from_inside_a_claude_worktree(tmp_path):
     """The same failure one directory deeper, and it arrived by a different route.
 
     `.claude/worktrees/<name>` is where `claude --worktree` and a remote Claude session
     put a worktree, and `scripts/agent-worktree.py` puts one there on purpose so the
     machine has one convention rather than two. Nothing here cut the first of them, so
-    every workspace-aware script resolved its registry to
-    `<checkout>/.claude/worktrees/alex-projects.code-workspace` -- and that directory is
-    exactly the one an agent handed such a worktree is running in.
+    every script resolved its root to `<checkout>/.claude/worktrees` -- and that
+    directory is exactly the one an agent handed such a worktree is running in.
     """
     inside = tmp_path / "devkit" / ".claude" / "worktrees" / "snoopy-sauteeing-gray"
-    assert sweep.default_workspace(inside) == tmp_path / sweep.WORKSPACE_FILE_NAME
+    assert sweep.projects_root.projects_root(inside) == tmp_path
 
 
 def test_a_claude_worktree_resolves_to_the_checkout_it_sits_in(tmp_path):
@@ -2360,12 +2354,9 @@ def test_a_claude_worktree_resolves_to_the_checkout_it_sits_in(tmp_path):
 
 def test_the_worktrees_directory_only_counts_under_dot_claude(tmp_path):
     """Both names have to match, or any directory called `worktrees` two levels down
-    would start rewriting where a script thinks its registry is."""
+    would start rewriting where a script thinks its root is."""
     elsewhere = tmp_path / "devkit" / "docs" / "worktrees" / "topic"
-    assert (
-        sweep.default_workspace(elsewhere)
-        == tmp_path / "devkit" / "docs" / "worktrees" / sweep.WORKSPACE_FILE_NAME
-    )
+    assert sweep.projects_root.projects_root(elsewhere) == elsewhere.parent
     assert sweep.source_checkout(elsewhere) == elsewhere
 
 
@@ -2386,18 +2377,17 @@ def _codex_worktree(home, checkout, name="carameli", digest="2e51"):
     return tree
 
 
-def test_the_registry_is_found_from_inside_a_codex_worktree(tmp_path, monkeypatch):
+def test_the_root_is_found_from_inside_a_codex_worktree(tmp_path, monkeypatch):
     """`codex --worktree` cuts under its OWN home rather than inside the checkout, so the
     naive answer is not one directory too deep -- it is on the wrong side of the machine
-    entirely, at `~/.codex/worktrees/<digest>/alex-projects.code-workspace`. Nothing
-    reports that: `workspace-status.py` degrades to silence and `devkit_project.py
-    --adopt-tasks` exits 2 naming a path nobody ever wrote.
+    entirely, at `~/.codex/worktrees/<digest>`. Nothing reports that:
+    `workspace-status.py` degrades to silence.
     """
     home = tmp_path / ".codex"
     monkeypatch.setenv("CODEX_HOME", str(home))
     checkout = tmp_path / "ws" / "carameli"
     tree = _codex_worktree(home, checkout)
-    assert sweep.default_workspace(tree) == tmp_path / "ws" / sweep.WORKSPACE_FILE_NAME
+    assert sweep.projects_root.projects_root(tree) == tmp_path / "ws"
     assert sweep.source_checkout(tree) == checkout
 
 
@@ -2434,25 +2424,6 @@ def test_the_project_name_is_read_off_the_box_not_assumed(tmp_path):
     """Project names contain hyphens, which is why the separator is two of them."""
     box = tmp_path / sweep.BOXES_DIR_NAME / f"apt-finder{sweep.NAME_SEP}fix-thing-0810"
     assert sweep.source_checkout(box) == tmp_path / "apt-finder"
-
-
-def test_every_workspace_aware_script_resolves_it_the_same_way():
-    """The guard on the fix: a sixth naive copy must not be written.
-
-    Scanning the source rather than importing each module, because the naive form is
-    *correct* when the script runs from the static checkout — importing it there would
-    produce the right answer and prove nothing.
-    """
-    scripts = (Path(sweep.__file__).resolve().parent).glob("*.py")
-    offenders = [
-        path.name
-        for path in scripts
-        if f'REPO_ROOT.parent / "{sweep.WORKSPACE_FILE_NAME}"' in path.read_text(encoding="utf-8")
-    ]
-    assert not offenders, (
-        f"{offenders} resolve the workspace registry naively; they break inside a box. "
-        "Use sweep.default_workspace(REPO_ROOT)."
-    )
 
 
 def test_shared_remotes_are_called_out():

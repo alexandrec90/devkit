@@ -465,15 +465,14 @@ def test_a_deferred_cycle_does_not_record_the_day(monkeypatch, tmp_path):
     assert plan.state.last_update == ""
 
 
-def test_main_needs_no_workspace_file_and_reads_a_deprecated_one_as_the_root(monkeypatch, tmp_path):
-    """A task registered before `--root` passes `--workspace`; only its directory is
-    used, and a live file that is gone stops nothing."""
+def test_main_refuses_the_retired_workspace_flag(monkeypatch, tmp_path, capsys):
+    """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
     monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: False)
     root = opted(tmp_path, ["devkit"])
-    gone = tmp_path / rc.sweep.WORKSPACE_FILE_NAME
-    code = rc.main(["status", "--workspace", str(gone), "--devkit", str(root)])
-    assert code == 0
-    assert "no workspace file" not in (tmp_path / rc.ARTIFACT).read_text(encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        rc.main(["status", "--workspace", str(tmp_path / "w"), "--devkit", str(root)])
+    assert stopped.value.code == 2
+    assert "--workspace" in capsys.readouterr().err
 
 
 def test_main_is_a_no_op_on_a_registry_that_opted_nothing_in(tmp_path):

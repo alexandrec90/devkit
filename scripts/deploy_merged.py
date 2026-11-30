@@ -184,11 +184,11 @@ class Seams(Protocol):
     def now(self) -> Callable[[], _dt.datetime]: ...
 
 
-def deploy_all(workspace: Path, names: Iterable[str], seams: Seams) -> list[Deployed]:
+def deploy_all(root: Path, names: Iterable[str], seams: Seams) -> list[Deployed]:
     """Every project in `names` owed a deploy, deployed; what ran, each line printed."""
     ran: list[Deployed] = []
     for name in names:
-        checkout = workspace.parent / name
+        checkout = root / name
         if not checkout.is_dir():
             continue
         result = deploy_project(

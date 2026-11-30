@@ -16,6 +16,8 @@ from __future__ import annotations
 import types
 from pathlib import Path
 
+import pytest
+
 from support import load_script
 
 follow = load_script("scripts/preview-ui-follow.py")
@@ -250,7 +252,7 @@ def test_the_parser_defaults_the_interval_to_the_follow_period():
     would be the thing that disagrees with it."""
     args = follow.build_parser().parse_args([])
     assert args.interval == follow.FOLLOW_SECONDS
-    assert args.workspace is None
+    assert args.root is None
     assert args.once is False
 
 
@@ -261,18 +263,22 @@ def test_the_parser_accepts_a_single_pass_and_a_faster_interval():
 
 
 def test_main_refuses_a_projects_root_that_is_not_there(tmp_path, capsys):
-    assert follow.main(["--workspace", str(tmp_path / "gone" / "nope.code-workspace")]) == 2
-    assert "no projects root" in capsys.readouterr().out
     assert follow.main(["--root", str(tmp_path / "gone")]) == 2
     assert "no projects root" in capsys.readouterr().out
 
 
-def test_main_needs_only_the_directory_a_workspace_file_would_sit_in(tmp_path, monkeypatch):
-    """The projects come off the registry, so the file `--workspace` names need not exist:
-    only its directory, the projects root, is read."""
+def test_main_follows_the_root_it_was_handed(tmp_path, monkeypatch):
+    """The projects come off the registry; only the projects root is read."""
     seen = []
     monkeypatch.setattr(follow, "copies", lambda root, registry: [])
     monkeypatch.setattr(follow.host, "read_registry", lambda: {})
     monkeypatch.setattr(follow, "follow", lambda root, interval, once: seen.append(root) or 0)
-    assert follow.main(["--once", "--workspace", str(tmp_path / "nope.code-workspace")]) == 0
+    assert follow.main(["--once", "--root", str(tmp_path)]) == 0
     assert seen == [tmp_path]
+
+
+def test_workspace_is_no_longer_a_flag():
+    """The retired workspace file's flag is a usage error, not a silent alias."""
+    with pytest.raises(SystemExit) as exc:
+        follow.build_parser().parse_args(["--workspace", "x.code-workspace"])
+    assert exc.value.code == 2
