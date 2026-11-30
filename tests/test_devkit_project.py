@@ -356,9 +356,7 @@ def test_stack_actions_are_devkit_owned_with_a_project_override(checkouts, tmp_p
 
 def dispatched_scripts_section() -> str:
     """The generated `CLAUDE.md`'s "Scripts devkit dispatches", whitespace-collapsed."""
-    text = (support.REPO_ROOT / "templates" / "core" / "CLAUDE.md.tmpl").read_text(
-        encoding="utf-8"
-    )
+    text = (support.REPO_ROOT / "templates" / "core" / "CLAUDE.md.tmpl").read_text(encoding="utf-8")
     start = text.index("### Scripts devkit dispatches")
     return " ".join(text[start : text.index("###", start + 3)].split())
 
