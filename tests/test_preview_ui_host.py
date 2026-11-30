@@ -919,13 +919,11 @@ def test_main_dispatches_clean(root, monkeypatch):
     assert host.main(["--root", str(root), "--clean"]) == 5
 
 
-def test_a_picker_literal_is_no_longer_read_as_a_cancel(root,quiet_scan, monkeypatch, capsys):
+def test_a_picker_literal_is_no_longer_read_as_a_cancel(root, quiet_scan, monkeypatch, capsys):
     """With the task layer gone, `${input:...}` is a pick like any other, so the run goes
     on to its ordinary checks -- here the first of them -- instead of exiting 0."""
     monkeypatch.setattr(host.shutil, "which", lambda name: None)
-    code = host.main(
-        ["--root", str(root), "--no-fetch", "--picks", "${input:previewRow}"]
-    )
+    code = host.main(["--root", str(root), "--no-fetch", "--picks", "${input:previewRow}"])
     assert code == 2
     out = capsys.readouterr().out
     assert "npm is not on PATH" in out and "cancelled" not in out
@@ -938,14 +936,14 @@ def test_the_dropdown_flags_are_gone():
         assert exc.value.code == 2
 
 
-def test_main_refuses_to_serve_without_npm(root,quiet_scan, monkeypatch, capsys):
+def test_main_refuses_to_serve_without_npm(root, quiet_scan, monkeypatch, capsys):
     monkeypatch.setattr(host.shutil, "which", lambda name: None)
     code = host.main(["--root", str(root), "--no-fetch", "--picks", "demo:agent/x"])
     assert code == 2
     assert "npm is not on PATH" in capsys.readouterr().out
 
 
-def test_main_scans_only_the_checkouts_it_can_serve(root,quiet_scan, monkeypatch):
+def test_main_scans_only_the_checkouts_it_can_serve(root, quiet_scan, monkeypatch):
     """The narrowing is on the scan rather than on its rows: a backend-only checkout costs
     a `git fetch` and a `gh pr list`, and this runs while somebody waits."""
     seen: dict[str, list[str]] = {}
@@ -961,17 +959,17 @@ def test_main_scans_only_the_checkouts_it_can_serve(root,quiet_scan, monkeypatch
     assert seen == {"scanned": ["carameli"]}
 
 
-def test_main_with_no_picks_serves_nothing(root,quiet_scan, capsys):
+def test_main_with_no_picks_serves_nothing(root, quiet_scan, capsys):
     assert host.main(["--root", str(root), "--no-fetch"]) == 0
     assert "Nothing picked" in capsys.readouterr().out
 
 
-def test_main_fails_loudly_on_an_unservable_token(root,quiet_scan, capsys):
+def test_main_fails_loudly_on_an_unservable_token(root, quiet_scan, capsys):
     assert host.main(["--root", str(root), "--no-fetch", "--picks", "bareref"]) == 2
     assert "matches no row" in capsys.readouterr().out
 
 
-def test_main_stops_every_recorded_server_and_names_them(root,monkeypatch, capsys):
+def test_main_stops_every_recorded_server_and_names_them(root, monkeypatch, capsys):
     """`--stop` is the fourth net, and the only one a person can reach on purpose."""
     entry = {"pid": 4242, "owner": 1, "port": 5300, "project": "demo", "ref": "agent/x"}
     monkeypatch.setattr(host, "stop_recorded", lambda: [entry])
@@ -981,7 +979,7 @@ def test_main_stops_every_recorded_server_and_names_them(root,monkeypatch, capsy
     assert "1 host preview server(s) stopped" in out
 
 
-def test_main_stop_runs_before_the_scan(root,monkeypatch):
+def test_main_stop_runs_before_the_scan(root, monkeypatch):
     """No fetch, no menu, no npm check: stopping must work on a machine mid-anything.
 
     `quiet_scan` is deliberately absent here -- if `--stop` ever grew a dependency on the
@@ -991,7 +989,7 @@ def test_main_stop_runs_before_the_scan(root,monkeypatch):
     assert host.main(["--root", str(root), "--stop"]) == 0
 
 
-def test_main_counts_a_refused_plan_as_a_failure(root,quiet_scan, monkeypatch, capsys):
+def test_main_counts_a_refused_plan_as_a_failure(root, quiet_scan, monkeypatch, capsys):
     quiet_scan.append(candidate())
     monkeypatch.setattr(host, "donor_target", lambda *a: host.DEAD_PROXY)
     refusal = host.HostPlan(project="demo", ref="agent/x", refusal="no dice")
@@ -1001,7 +999,7 @@ def test_main_counts_a_refused_plan_as_a_failure(root,quiet_scan, monkeypatch, c
     assert "no dice" in capsys.readouterr().out
 
 
-def test_main_gives_the_started_stub_to_every_proxy_decision(root,quiet_scan, monkeypatch):
+def test_main_gives_the_started_stub_to_every_proxy_decision(root, quiet_scan, monkeypatch):
     """The wiring that IS the noise fix: what the stub bound is what a stackless project
     proxies to, so its API calls are answered 502 rather than refused."""
     quiet_scan.append(candidate())
@@ -1019,7 +1017,7 @@ def test_main_gives_the_started_stub_to_every_proxy_decision(root,quiet_scan, mo
     assert seen == ["http://127.0.0.1:57231"]
 
 
-def test_main_serves_opens_and_watches(root,quiet_scan, monkeypatch, capsys):
+def test_main_serves_opens_and_watches(root, quiet_scan, monkeypatch, capsys):
     quiet_scan.append(candidate())
     monkeypatch.setattr(host, "donor_target", lambda *a: "http://b:1")
     plan = host.HostPlan(project="demo", ref="agent/x", serve_dir="d", frontend="f", port=5300)
@@ -1038,7 +1036,7 @@ def test_main_serves_opens_and_watches(root,quiet_scan, monkeypatch, capsys):
     assert "http://127.0.0.1:5300/" in capsys.readouterr().out
 
 
-def test_main_counts_a_server_that_died_before_answering(root,quiet_scan, monkeypatch):
+def test_main_counts_a_server_that_died_before_answering(root, quiet_scan, monkeypatch):
     quiet_scan.append(candidate())
     monkeypatch.setattr(host, "donor_target", lambda *a: host.DEAD_PROXY)
     plan = host.HostPlan(project="demo", ref="agent/x", serve_dir="d", frontend="f", port=5300)
@@ -1113,9 +1111,7 @@ def test_summary_lines_of_nothing_is_nothing():
     assert host.summary_lines([]) == []
 
 
-def test_main_names_the_pr_and_title_in_the_closing_block(
-    root, quiet_scan, monkeypatch, capsys
-):
+def test_main_names_the_pr_and_title_in_the_closing_block(root, quiet_scan, monkeypatch, capsys):
     """The whole path, end to end: a picked row's PR number and title reach the block a
     reviewer clicks out of, and the rule is drawn wide enough to frame them."""
     quiet_scan.append(candidate())

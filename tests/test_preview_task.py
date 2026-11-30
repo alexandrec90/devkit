@@ -1212,9 +1212,7 @@ def test_list_and_pick_number_the_same_rows(stub, capsys):
     assert preview_task.main(["--root", str(stub.root), "--list", "--limit", "3"]) == 0
     listed = [line for line in capsys.readouterr().out.splitlines() if line.strip()[:1].isdigit()]
     assert len(listed) == 3
-    assert (
-        preview_task.main(["--root", str(stub.root), "--pick", "3", "--limit", "3"]) == 0
-    )
+    assert preview_task.main(["--root", str(stub.root), "--pick", "3", "--limit", "3"]) == 0
     assert stub.served == [listed[2].split()[2]]
 
 
@@ -1337,10 +1335,7 @@ def test_pick_ref_reaches_a_row_the_terminal_menu_would_have_trimmed(stub):
     rows = [_branch(f"agent/{n}") for n in range(preview_task.MENU_LIMIT + 3)]
     _menu(stub, rows)
     last = rows[-1].ref
-    assert (
-        preview_task.main(["--root", str(stub.root), "--pick-ref", f"carameli:{last}"])
-        == 0
-    )
+    assert preview_task.main(["--root", str(stub.root), "--pick-ref", f"carameli:{last}"]) == 0
     assert stub.served == [last]
 
 
@@ -1740,18 +1735,14 @@ def test_a_ui_preview_warns_when_the_backend_it_borrows_is_not_listening(monkeyp
     """The whole failure mode of `--ui`: the dev server is fine, the page loads, and
     every request in it fails -- which reads as the branch being broken."""
     monkeypatch.setattr(preview_task.worktree, "load_registry", lambda root: _registry({"c": 0}))
-    warning = preview_task.donor_warning(
-        "c", tmp_path, listening=lambda p: False
-    )
+    warning = preview_task.donor_warning("c", tmp_path, listening=lambda p: False)
     assert "8000" in warning and "--ui" in warning
 
 
 def test_no_warning_when_the_backend_answers(monkeypatch, tmp_path):
     monkeypatch.setattr(preview_task.worktree, "load_registry", lambda root: _registry({"c": 0}))
     ports = []
-    warning = preview_task.donor_warning(
-        "c", tmp_path, listening=lambda p: ports.append(p) or True
-    )
+    warning = preview_task.donor_warning("c", tmp_path, listening=lambda p: ports.append(p) or True)
     assert warning == "" and ports == [8000]
 
 
@@ -1769,9 +1760,7 @@ def test_a_warning_that_cannot_be_told_is_not_printed(monkeypatch, tmp_path, reg
     def listening(port):
         pytest.fail("nothing to probe when there is no port")
 
-    assert (
-        preview_task.donor_warning("c", tmp_path, listening=listening) == ""
-    )
+    assert preview_task.donor_warning("c", tmp_path, listening=listening) == ""
 
 
 def test_an_unreadable_registry_is_not_this_tool_s_news(monkeypatch, tmp_path):

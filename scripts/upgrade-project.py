@@ -1302,9 +1302,7 @@ def main(argv: list[str] | None = None) -> int:
     # it is materialised only once something is actually going to be pulled.
     try:
         with source_at_tag(args.devkit, tag) as source:
-            outcomes = [
-                upgrade_one(name, root / name, tag, source, root, tags) for name in todo
-            ]
+            outcomes = [upgrade_one(name, root / name, tag, source, root, tags) for name in todo]
     except RuntimeError as exc:
         return stopped(2, f"upgrade: could not check devkit out at {tag}: {exc}", tag)
     return _finish(tag, args.dry_run, preflight + outcomes, args.every)

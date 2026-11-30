@@ -159,6 +159,7 @@ REAP_LOCK_STALE = 900.0
 # `sweep.source_checkout` parses a box name and this module imports that one.
 NAME_SEP = sweep.NAME_SEP
 
+
 def root_from(root: Path | None) -> Path:
     """The projects root a CLI was handed with `--root`, resolved; this checkout's own
     projects root when it was not. No directory has to exist for this to answer."""
@@ -984,9 +985,7 @@ def claim_refusal(box: Box, session: str, dirty: bool) -> str:
     )
 
 
-def claim_box(
-    root: Path, name: str, session: str, apply: bool = True, force: bool = False
-) -> Box:
+def claim_box(root: Path, name: str, session: str, apply: bool = True, force: bool = False) -> Box:
     """Re-lease a live box to `session` — the sanctioned takeover.
 
     The guard blocks an edit into a box leased to a different session and names this
@@ -4330,9 +4329,7 @@ def plan_preview(
     )
 
 
-def apply_preview(
-    plan: PreviewPlan, root: Path, timeout: float = 300.0
-) -> tuple[bool, list[str]]:
+def apply_preview(plan: PreviewPlan, root: Path, timeout: float = 300.0) -> tuple[bool, list[str]]:
     """Cut or refresh the preview box, then start (or stop) its stack. `(ok, notes)`."""
     if plan.refusal:
         return False, [plan.refusal]

@@ -507,9 +507,7 @@ def test_main_runs_each_iteration_and_exits_on_whether_any_broke_the_contract(
     # The second iteration is handed when the first ended; the first, nothing.
     assert runs == [(1, "dispatch", True), (2, "dispatch", False)]
     assert (
-        supervise.main(
-            [*argv[:1], "1", "--min-gap", "0", "--mode", "plan", "--root", str(root)]
-        )
+        supervise.main([*argv[:1], "1", "--min-gap", "0", "--mode", "plan", "--root", str(root)])
         == 0
     )
     assert (tmp_path / supervise.REPORT).is_file()

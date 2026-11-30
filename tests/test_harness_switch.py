@@ -300,9 +300,7 @@ def test_a_job_absent_at_switch_time_is_still_recorded_by_name(tmp_path, monkeyp
     def runner(argv, **_kwargs):
         return subprocess.CompletedProcess(argv, 1, "", "ERROR: cannot find the file")
 
-    lines = switch.apply(
-        [], True, tmp_path, runner=runner, jobs=("devkit-tray",)
-    )
+    lines = switch.apply([], True, tmp_path, runner=runner, jobs=("devkit-tray",))
     assert "devkit-tray" in harness_state.stood_down()
     assert any("not registered here, skipped" in line for line in lines)
 
@@ -397,14 +395,12 @@ def test_workspace_is_no_longer_a_flag(root):
     assert exc.value.code == 2
 
 
-def test_an_unknown_group_is_a_usage_error(root,capsys):
-    assert switch.main(["--off", "--group", "hookz", "--root", str(root)]) == (
-        switch.EXIT_USAGE
-    )
+def test_an_unknown_group_is_a_usage_error(root, capsys):
+    assert switch.main(["--off", "--group", "hookz", "--root", str(root)]) == (switch.EXIT_USAGE)
     assert "unknown group" in capsys.readouterr().err
 
 
-def test_an_unsubstituted_picker_literal_is_no_longer_a_cancel(root,monkeypatch, capsys):
+def test_an_unsubstituted_picker_literal_is_no_longer_a_cancel(root, monkeypatch, capsys):
     """The VS Code task that could pass `${input:harnessGroups}` is gone, so the literal
     is an unknown group like any other -- refused, and nothing applied."""
     monkeypatch.setattr(switch, "apply", _never)
@@ -413,7 +409,7 @@ def test_an_unsubstituted_picker_literal_is_no_longer_a_cancel(root,monkeypatch,
     assert "unknown group" in capsys.readouterr().err
 
 
-def test_no_verb_reports_rather_than_acts(root,monkeypatch, capsys):
+def test_no_verb_reports_rather_than_acts(root, monkeypatch, capsys):
     """Read-only by default, the same shape as `global-tools.py` and `upgrade-project.py`:
     the destructive spelling is the one you have to type."""
     monkeypatch.setattr(switch, "apply", _never)
@@ -421,7 +417,7 @@ def test_no_verb_reports_rather_than_acts(root,monkeypatch, capsys):
     assert "instructions:" in capsys.readouterr().out
 
 
-def test_an_explicit_status_reports_and_acts_on_nothing(root,monkeypatch, capsys):
+def test_an_explicit_status_reports_and_acts_on_nothing(root, monkeypatch, capsys):
     """The picker offers three literal flags, so `--status` has to mean what no verb does
     rather than being rejected as an unknown argument."""
     monkeypatch.setattr(switch, "apply", _never)
@@ -434,7 +430,7 @@ def test_the_report_names_every_group_whether_or_not_it_is_off(root):
     assert [line.split(":")[0] for line in lines[:3]] == ["hooks", "instructions", "jobs"]
 
 
-def test_a_job_named_on_the_command_line_switches_that_job_alone(root,monkeypatch):
+def test_a_job_named_on_the_command_line_switches_that_job_alone(root, monkeypatch):
     """`--job` with no `--group` must not mean `--group all` as well, or standing one job
     down would take the hooks and every instruction file with it."""
     seen = {}
@@ -457,7 +453,7 @@ def test_a_job_named_on_the_command_line_switches_that_job_alone(root,monkeypatc
     assert seen == {"groups": [], "off": True, "jobs": ("devkit-tray", "devkit-release")}
 
 
-def test_a_group_and_a_job_together_switch_both(root,monkeypatch):
+def test_a_group_and_a_job_together_switch_both(root, monkeypatch):
     seen = {}
     monkeypatch.setattr(
         switch, "apply", lambda groups, off, ws, jobs=(): seen.update(g=list(groups), j=jobs) or []
@@ -466,9 +462,7 @@ def test_a_group_and_a_job_together_switch_both(root,monkeypatch):
     assert seen == {"g": ["hooks"], "j": ("devkit-tray",)}
 
 
-def test_a_job_that_is_not_a_devkit_job_is_a_usage_error(root,monkeypatch, capsys):
+def test_a_job_that_is_not_a_devkit_job_is_a_usage_error(root, monkeypatch, capsys):
     monkeypatch.setattr(switch, "apply", _never)
-    assert (
-        switch.main(["--off", "--job", "tray", "--root", str(root)]) == switch.EXIT_USAGE
-    )
+    assert switch.main(["--off", "--job", "tray", "--root", str(root)]) == switch.EXIT_USAGE
     assert "devkit-" in capsys.readouterr().err

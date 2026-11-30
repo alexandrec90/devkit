@@ -5255,9 +5255,7 @@ def test_a_dry_run_leaves_the_scheduled_passs_log_untouched(tmp_path, monkeypatc
     log.write_text("# devkit worktree reconcile\n# 2026-09-03T00:30:00+00:00  exit=1\n", "utf-8")
     before = log.read_text(encoding="utf-8")
 
-    assert (
-        worktree.main(["reconcile", "--dry-run", "--no-fetch", "--root", str(workspace)]) == 0
-    )
+    assert worktree.main(["reconcile", "--dry-run", "--no-fetch", "--root", str(workspace)]) == 0
 
     assert log.read_text(encoding="utf-8") == before
     assert not (workspace / worktree.reconcile_journal.HISTORY).exists()
@@ -7791,9 +7789,7 @@ def test_rescue_is_a_subcommand(tmp_path, monkeypatch, capsys):
     )
     monkeypatch.setattr(worktree, "commits_landed", lambda *a, **k: False)
 
-    code = worktree.main(
-        ["rescue", old.name, "--root", str(workspace), "--no-fetch", "--json"]
-    )
+    code = worktree.main(["rescue", old.name, "--root", str(workspace), "--no-fetch", "--json"])
 
     payload = json.loads(capsys.readouterr().out)
     assert code == 0

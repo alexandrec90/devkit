@@ -1487,8 +1487,7 @@ def serve(
     against -- there is nothing here for a second box to change.
     """
     return (
-        serve_all([candidate], root, down=down, fetch=fetch, open_it=open_it, ui=ui, wait=wait)
-        == 0
+        serve_all([candidate], root, down=down, fetch=fetch, open_it=open_it, ui=ui, wait=wait) == 0
     )
 
 

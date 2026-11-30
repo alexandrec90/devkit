@@ -484,9 +484,7 @@ def run_due(
     tests nothing.
     """
     seams = seams or Seams()
-    names = tested_here(
-        registered(), seams.host, seams.root, seams.alive(seams.root, seams.host)
-    )
+    names = tested_here(registered(), seams.host, seams.root, seams.alive(seams.root, seams.host))
     deploy(checkouts, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")

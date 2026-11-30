@@ -38,9 +38,7 @@ def test_the_root_is_named_not_inferred_and_no_workspace_file_is():
     assert "--workspace" not in command and "code-workspace" not in command
 
 
-def test_the_root_flag_names_the_root_and_the_retired_one_is_refused(
-    tmp_path, monkeypatch, capsys
-):
+def test_the_root_flag_names_the_root_and_the_retired_one_is_refused(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(installer, "WINDOWS", True)
     assert installer.main(["--root", str(tmp_path / "r")]) == 0
     assert f'--root "{(tmp_path / "r").resolve()}"' in capsys.readouterr().out
@@ -125,9 +123,7 @@ def _the_document_main_would_register(retired_flag: bool = False) -> str:
     return installer.task_document(python, arguments, installer.DEFAULT_INTERVAL_MINUTES)
 
 
-def test_check_is_red_for_a_task_registered_with_the_retired_workspace_flag(
-    monkeypatch, capsys
-):
+def test_check_is_red_for_a_task_registered_with_the_retired_workspace_flag(monkeypatch, capsys):
     """A PC whose task still names `--workspace` is stale, and `installers.py` re-runs
     `--yes` over it: the check reads it as drift, never as current and never as a crash."""
     monkeypatch.setattr(installer, "WINDOWS", True)

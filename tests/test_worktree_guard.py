@@ -1911,9 +1911,7 @@ def test_spawn_and_route_blocks_on_its_own_when_no_box_can_be_cut(root, monkeypa
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (False, ["boom"]))
     call = json.loads(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
-    code = guard.spawn_and_route(
-        "carameli", "a.py", _register(root), "s1", call, locked=False
-    )
+    code = guard.spawn_and_route("carameli", "a.py", _register(root), "s1", call, locked=False)
     assert code == guard.EXIT_BLOCK
     assert "boom" in guidance(capsys)
 

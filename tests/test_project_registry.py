@@ -100,7 +100,6 @@ def test_a_malformed_machine_file_raises(text):
         pr.parse_machine(text)
 
 
-
 # --- the registry ----------------------------------------------------------------------
 
 

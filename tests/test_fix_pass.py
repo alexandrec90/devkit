@@ -1138,9 +1138,7 @@ def test_a_session_that_failed_to_open_is_the_exit_code_not_recorded_and_filed(w
     monkeypatch.setattr(fix_pass.fix_send, "dispatch", lambda *a, **k: 1)
     assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 1
     assert (
-        fix_ledger.read_ledger(
-            fix_pass.worktree.boxes_root(world["root"]) / fix_ledger.LEDGER_NAME
-        )
+        fix_ledger.read_ledger(fix_pass.worktree.boxes_root(world["root"]) / fix_ledger.LEDGER_NAME)
         == {}
     )
     text = artifact(world)
@@ -2547,9 +2545,7 @@ def test_a_step_that_raises_is_filed_and_the_devkit_session_still_goes(
         raise RuntimeError("gh answered garbage")
 
     monkeypatch.setattr(fix_pass.fix_red, "collect_red", boom)
-    assert (
-        fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
-    )
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
     assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude")]
     text = artifact(world)
     assert "filed    devkit pass-step-crashed: fix-pass step 'collect' raised RuntimeError" in text
@@ -2674,9 +2670,7 @@ def test_a_failed_ship_is_the_exit_code(world, monkeypatch):
         "ship_one",
         lambda intent, python, base: ship_intent.Outcome(intent, ship_intent.FAILED, "push: no"),
     )
-    assert (
-        fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
-    )
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
     assert "shipped  carameli agent/i-0919 -- failed: push: no" in artifact(world)
     assert "filed    carameli ship-failed: carameli agent/i-0919: push: no" in artifact(world)
 
@@ -2691,9 +2685,7 @@ def test_a_ship_github_failed_is_deferred_and_filed_nowhere(world, monkeypatch):
         "ship_one",
         lambda intent, python, base: ship_intent.Outcome(intent, ship_intent.DEFERRED, said),
     )
-    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) != (
-        fix_pass.EXIT_FAILED
-    )
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) != (fix_pass.EXIT_FAILED)
     assert f"shipped  carameli agent/i-0919 -- deferred: {said}" in artifact(world)
     assert "ship-failed" not in artifact(world)
 

@@ -140,9 +140,7 @@ def _retire(ctx: fix_loop.Context, items: list, note: str) -> list[str]:
     return [f"{verb} [{item.id}] -- {note}" for item in items]
 
 
-def backlog_failure(
-    root: Path, in_flight: dict[str, str] | None = None
-) -> fix_plan.Failure | None:
+def backlog_failure(root: Path, in_flight: dict[str, str] | None = None) -> fix_plan.Failure | None:
     """The harness-defect ledger's open backlog as one failure; None when it is empty.
     `in_flight` is `fix_loop.in_flight`'s: groups waiting on a merge send nothing."""
     devkit_dir = root / fix_cycle.DEVKIT
