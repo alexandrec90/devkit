@@ -291,6 +291,13 @@ def test_the_global_tools_pass_writes_the_file_its_installer_advertises():
     assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
 
 
+def test_the_machine_apps_pass_writes_the_file_its_installer_advertises():
+    """Its own artifact for `global-tools.py`'s reason: the rollback line per move."""
+    installer = load_script("scripts/install-machine-apps.py")
+    runner = load_script("scripts/machine-apps.py")
+    assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
+
+
 # --- an unattended job puts no window on the desktop ----------------------------
 #
 # `pythonw.exe` is what keeps the job itself from opening a console. What it does not do
@@ -332,6 +339,7 @@ UNATTENDED: dict[str, str] = {
     # next console-less caller needs no fix.
     "scripts/git-merge-default.py": "no caller today; kept window-less for the next one",
     "scripts/global-tools.py": "devkit-global-tools runs it nightly",
+    "scripts/machine-apps.py": "devkit-machine-apps runs it nightly; it spawns winget and docker",
     "scripts/rc-servers.py": "devkit-rc-servers runs it every 15 minutes",
     "scripts/rc_machine.py": "the tasklist, taskkill and server launch that pass makes",
     "scripts/reap-stale.py": "devkit-reap-stale runs it every 15 minutes",

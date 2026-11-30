@@ -34,12 +34,26 @@ def ask(verb, spool, copy, checkout=Path("C:/devkit")):
 
 
 def test_the_verb_list_is_defined_once_and_the_workers_copy_matches():
-    assert request.VERBS == (VERB, request.FLEET_AUTHORIZE)
+    assert request.VERBS == (VERB, request.FLEET_AUTHORIZE, request.UPGRADE_MACHINE_APPS)
     assert set(request.VERBS) == set(worker.VERBS)
 
 
 def test_the_fleet_receipt_is_where_the_worker_writes_it():
     assert request.FLEET_SEEN == worker.HOME + "\\" + worker.FLEET_SEEN_NAME
+
+
+def test_the_log_machine_apps_waits_on_is_the_one_the_worker_writes():
+    assert request.LOG == worker.HOME + "\\" + worker.LOG_NAME
+
+
+def test_an_installed_copy_without_the_apps_verb_is_told_apart(installed, tmp_path):
+    """A worker installed before this verb deletes its request as junk; `knows` is what
+    turns that into the one person's step instead."""
+    spool, copy = installed
+    copy.write_text('VERBS = {"restart-wsl-service": None}\n', encoding="utf-8")
+    said = ask(request.UPGRADE_MACHINE_APPS, spool, copy, tmp_path)
+    assert "predates upgrade-machine-apps" in said
+    assert list(spool.iterdir()) == []
 
 
 def test_a_request_is_an_empty_file_of_the_exact_name(installed):

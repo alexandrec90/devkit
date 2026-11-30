@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one thing devkit runs as an administrator: two verbs, taking no input.
+"""The one thing devkit runs as an administrator: three verbs, taking no input.
 
 Merged code here is unreviewed, so a dispatcher that ran tasks as admin would hand one bad
 merge the machine. This is the opposite shape. Task Scheduler runs a *copy* of this file
@@ -25,8 +25,9 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
 - **Everything this file writes is under `ROOT`**, with one exception, appended to and
   never rewritten: sshd's `administrators_authorized_keys` (`fleet-authorize`). No tree of
   the user's is touched, which is what keeps this out of `elevated_writes.py`'s findings.
-  `wsl --update` installs WSL itself, as `docker-maint.py recover-wsl` does, with `TEMP`
-  inside `ROOT` so the installer it downloads is never in a folder the user can write.
+  `wsl --update` installs WSL itself, as `docker-maint.py recover-wsl` does, and winget
+  each of `MACHINE_APPS`, both with `TEMP` inside `ROOT` so an installer downloaded is
+  never in a folder the user can write.
 - **A healthy service is left alone.** Ending `WSLService` ends every distro and Docker's
   VM, so a request is not an instruction: `unhealthy` has to find the service stuck, with
   queries that need no elevation and a bound on each.
@@ -83,6 +84,35 @@ Either alone cannot: a ref from someone off the tailnet names a host Tailscale d
 list or an address it does not give that host, and a tailnet peer without push rights has
 no record to publish. Both are the operator's own accounts today; a collaborator with push
 access, or a shared tailnet, makes this the line to revisit.
+
+## The third verb, `upgrade-machine-apps`, and what it trusts
+
+Docker Desktop, Git, the GitHub CLI, Node and the VC++ runtimes install per machine, so
+moving them takes an administrator, and nothing was: the nightly `machine-apps.py` found
+Docker two releases behind and WSL a major behind. That job asks for this verb by name.
+
+- **Only `MACHINE_APPS`, each by exact id, from the `winget` source.** The ids and every
+  flag are literals here. The one value not a literal is the version, read from winget's
+  own listing run by this process and held to `VERSION_SHAPE`; it pins the upgrade to the
+  release the listing named, so a release landing between the two calls is not installed.
+- **Never a new major version** (`same_major`): that is a migration, not an update. WSL is
+  the exception, updated by its own `wsl --update` like the first verb, not by winget.
+- **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
+  the system can write, never through the user's `%LOCALAPPDATA%` alias or `PATH`.
+  Installers are downloaded into `SCRATCH` and checked against the manifest's hash by winget.
+- **Docker Desktop is never upgraded, and WSL never updated, while Docker's backend runs**
+  (`docker_running`, asked of `tasklist`). An upgrade stops Docker and so every container,
+  and this cannot count containers: Docker's CLI loads plugins from the user's `~/.docker`,
+  so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
+  asks and starts it again after; a request made while Docker runs updates everything else.
+- **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
+  left waits for the next request.
+
+**The trade-off, which this cannot close: winget reads its settings from its package's
+per-user folder, which the user can write.** Adding a source needs an administrator, and
+`--source winget` names the one used, so what a user-level process can change there is
+winget's behaviour rather than what it installs. The trust is the winget community
+repository and each publisher's signed installer.
 
 Windows-only by nature; on any other platform `main` says so and exits 0.
 
@@ -212,6 +242,53 @@ ED25519_BLOB_BYTES = len(ED25519_BLOB) + 32
 HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 KEY_COMMENT = re.compile(r"^[\x21-\x7e]{1,128}$")
 
+# `upgrade-machine-apps` (see the module docstring). `machine-apps.py` imports these, so
+# the job and the worker read one list.
+WINDOWS_APPS = PROGRAM_FILES + r"\WindowsApps"
+WINGET_PACKAGE = "Microsoft.DesktopAppInstaller_"
+WINGET_PUBLISHER = "_x64__8wekyb3d8bbwe"
+WINGET_NAME = "winget.exe"
+TASKLIST = SYSTEM32 + r"\tasklist.exe"
+DOCKER_APP = "Docker.DockerDesktop"
+WSL_APP = "Microsoft.WSL"
+# Per-machine installs, so an administrator's. Node by every id winget gives a line of it;
+# `same_major` keeps each on its major.
+MACHINE_APPS = (
+    "Git.Git",
+    "GitHub.cli",
+    "OpenJS.NodeJS.LTS",
+    "OpenJS.NodeJS.18",
+    "OpenJS.NodeJS.20",
+    "OpenJS.NodeJS.22",
+    "Microsoft.VCRedist.2015+.x64",
+    "Microsoft.VCRedist.2015+.x86",
+    DOCKER_APP,
+)
+# Per-user installs: elevated, winget would put them in the wrong profile, so the
+# unelevated job upgrades these itself.
+USER_APPS = ("astral-sh.uv",)
+WINGET_SOURCE = ("--source", "winget")
+WINGET_QUIET = ("--disable-interactivity", "--accept-source-agreements")
+WINGET_INSTALL = ("--silent", "--accept-package-agreements")
+# What winget's own listing may put in an argv: a version and nothing shaped like a flag.
+VERSION_SHAPE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,63}$")
+# The process Docker Desktop's engine runs as. Not Desktop's own image: this file never
+# names a Docker program it could start (`tests/test_elevated_worker.py`).
+DOCKER_BACKEND = "com.docker.backend.exe"
+DOCKER_RUNNING = (TASKLIST, "/FI", f"IMAGENAME eq {DOCKER_BACKEND}", "/FO", "CSV", "/NH")
+# winget's exit codes that are not failures, as the unsigned value Windows returns: no
+# newer version after all, and installed but finishing at the next reboot.
+WINGET_NO_UPDATE = 0x8A15002B
+WINGET_REBOOT_TO_FINISH = 0x8A150109
+WINGET_FINE = frozenset({0, WINGET_NO_UPDATE, WINGET_REBOOT_TO_FINISH})
+APPS_EVERY = 12 * 60 * 60
+LISTING_TIMEOUT = 120
+UPGRADE_TIMEOUT = 600
+# No step starts past this. Two listings, one late step and its timeout stay inside the
+# task's 25 minutes (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
+# mid-install.
+APPS_BUDGET = 8 * 60
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -258,6 +335,9 @@ class Machine:
     # git under `GIT_ENV`: its stdout, None when it failed. None here is no git at all,
     # which fails `fleet-authorize` closed.
     git: Callable[[Sequence[str], int], str | None] | None = None
+    # The path of winget, "" when there is none. None here is no winget at all, which
+    # fails `upgrade-machine-apps` closed.
+    winget: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -551,6 +631,193 @@ def fleet_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
     return secured, lines
 
 
+# --- the third verb: per-machine apps ----------------------------------------------
+
+
+def winget_version(name: str) -> tuple[int, ...] | None:
+    """The version in an App Installer package folder's name, or None when it is not one."""
+    if not (name.startswith(WINGET_PACKAGE) and name.endswith(WINGET_PUBLISHER)):
+        return None
+    middle = name[len(WINGET_PACKAGE) : -len(WINGET_PUBLISHER)]
+    parts = middle.split(".")
+    if not middle or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def find_winget(apps: str = WINDOWS_APPS) -> str:
+    """The newest App Installer's `winget.exe` under `apps`, "" when there is none. A
+    folder or file that is a link does not count: nothing here is followed."""
+    try:
+        names = os.listdir(apps)
+    except OSError:
+        return ""
+    found = []
+    for name in names:
+        version = winget_version(name)
+        folder = os.path.join(apps, name)
+        if version is None or not plain_directory(folder):
+            continue
+        exe = os.path.join(folder, WINGET_NAME)
+        try:
+            info = os.lstat(exe)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and not is_reparse(info):
+            found.append((version, exe))
+    return max(found)[1] if found else ""
+
+
+def listing_argv(winget: str) -> tuple[str, ...]:
+    return (winget, "upgrade", *WINGET_SOURCE, *WINGET_QUIET)
+
+
+def upgrade_argv(winget: str, app: str, version: str) -> tuple[str, ...]:
+    """One app to one version. `app` is a literal of `MACHINE_APPS` or `USER_APPS`, and
+    `version` passed `VERSION_SHAPE`; both are checked again here, since this is the argv."""
+    if app not in MACHINE_APPS + USER_APPS or not VERSION_SHAPE.match(version):
+        raise ValueError(f"not an upgrade this may run: {app!r} {version!r}")
+    return (
+        winget,
+        "upgrade",
+        "--id",
+        app,
+        "--exact",
+        "--version",
+        version,
+        *WINGET_SOURCE,
+        *WINGET_INSTALL,
+        *WINGET_QUIET,
+    )
+
+
+def parse_upgrades(listing: str, apps: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """`{app: (installed, available)}` for each of `apps` on a line of `winget upgrade`'s
+    table. Found by the exact id among a line's words rather than by column: a name may be
+    any width. An installed version winget spells as a range (`< 3.14.7`) is kept whole;
+    an available one not shaped like a version is no line of ours."""
+    found: dict[str, tuple[str, str]] = {}
+    for line in re.split(r"[\r\n]+", listing or ""):
+        words = line.split()
+        for app in apps:
+            if app in found or app not in words:
+                continue
+            rest = words[words.index(app) + 1 :]
+            if len(rest) >= 3 and rest[0] in ("<", ">"):
+                rest = [rest[0] + rest[1], *rest[2:]]
+            if len(rest) >= 2 and VERSION_SHAPE.match(rest[1]):
+                found[app] = (rest[0], rest[1])
+    return found
+
+
+def major(version: str) -> str:
+    """The leading number of a version, "" when it does not start with one."""
+    found = re.match(r"\d+", version)
+    return found.group(0) if found else ""
+
+
+def same_major(installed: str, available: str) -> bool:
+    """Whether moving `installed` to `available` stays on its major. An installed version
+    that is unknown or a range says nothing, so it is not."""
+    return bool(major(installed)) and major(installed) == major(available)
+
+
+@dataclass(frozen=True)
+class AppsPlan:
+    """What `upgrade-machine-apps` would do: `(app, installed, available)` to upgrade,
+    the same with why for each held back, whether WSL is behind, and what stopped it."""
+
+    winget: str = ""
+    upgrades: tuple[tuple[str, str, str], ...] = ()
+    held: tuple[tuple[str, str, str, str], ...] = ()
+    wsl_behind: bool = False
+    error: str = ""
+
+
+def plan_apps(listing: str, apps: Sequence[str], winget: str = "") -> AppsPlan:
+    """The plan for `apps` from a listing. Shared with `machine-apps.py`, which plans its
+    `USER_APPS` and reports the whole machine from the same words."""
+    behind = parse_upgrades(listing, [*apps, WSL_APP])
+    upgrades, held = [], []
+    for app in apps:
+        if app not in behind:
+            continue
+        installed, available = behind[app]
+        if installed == available:
+            continue
+        if same_major(installed, available):
+            upgrades.append((app, installed, available))
+        else:
+            held.append((app, installed, available, "a new major version"))
+    return AppsPlan(winget, tuple(upgrades), tuple(held), WSL_APP in behind)
+
+
+def apps_plan(machine: Machine) -> AppsPlan:
+    """Find winget and read its listing: `plan_apps` for `MACHINE_APPS`. Writes nothing."""
+    winget = machine.winget() if machine.winget is not None else ""
+    if not winget:
+        return AppsPlan(error="no winget under the system's WindowsApps folder")
+    listing = machine.query(listing_argv(winget), LISTING_TIMEOUT)
+    if not listing.strip():
+        return AppsPlan(winget, error="winget's listing came back empty")
+    return plan_apps(listing, MACHINE_APPS, winget)
+
+
+def docker_running(machine: Machine) -> bool:
+    """Whether Docker's engine is up. A `tasklist` that does not answer reads as running:
+    not knowing is the one state where stopping it is a guess."""
+    listing = machine.query(DOCKER_RUNNING, QUERY_TIMEOUT)
+    return not listing.strip() or DOCKER_BACKEND.lower() in listing.lower()
+
+
+def apps_unhealthy(machine: Machine, _layout: Layout) -> str:
+    """Why apps need upgrading, or "" when none of ours is behind on its major and WSL is
+    current. Stable words: the pass files a failure by them."""
+    plan = apps_plan(machine)
+    if plan.error:
+        return f"the machine's apps could not be checked: {plan.error}"
+    if plan.upgrades or plan.wsl_behind:
+        return "a listed machine app is behind"
+    return ""
+
+
+def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
+    """Upgrade each app the plan names, then WSL, inside `APPS_BUDGET`; `(none failed,
+    lines)`. Held back is not failed: a busy Docker, a new major and an exhausted budget
+    are each waiting for another night."""
+    started = machine.now()
+    plan = apps_plan(machine)
+    if plan.error:
+        return False, [plan.error]
+    lines = [f"held {app} {old} -> {new}: {why}" for app, old, new, why in plan.held]
+    docker_apps = any(app == DOCKER_APP for app, _old, _new in plan.upgrades)
+    busy = docker_running(machine) if docker_apps or plan.wsl_behind else False
+    ok = True
+    for app, old, new in plan.upgrades:
+        if app == DOCKER_APP and busy:
+            lines.append(f"held {app} {old} -> {new}: Docker is running")
+        elif machine.now() - started > APPS_BUDGET:
+            lines.append(f"held {app} {old} -> {new}: out of time, left for the next request")
+        else:
+            code = machine.run(upgrade_argv(plan.winget, app, new), UPGRADE_TIMEOUT)
+            # Masked: Windows hands back a DWORD, which some Pythons read as signed.
+            exit_code = code & 0xFFFFFFFF
+            fine = exit_code in WINGET_FINE
+            ok = ok and fine
+            said = "upgraded" if fine else f"FAILED (exit {exit_code:#x})"
+            lines.append(f"{said} {app} {old} -> {new}")
+    if plan.wsl_behind:
+        if busy:
+            lines.append(f"held {WSL_APP}: Docker is running")
+        elif machine.now() - started > APPS_BUDGET:
+            lines.append(f"held {WSL_APP}: out of time, left for the next request")
+        else:
+            code = machine.run(WSL_UPDATE, WSL_UPDATE_TIMEOUT)
+            ok = ok and code == 0
+            lines.append(f"wsl --update exited {code}")
+    return ok, lines
+
+
 @dataclass(frozen=True)
 class Verb:
     unhealthy: Callable[[Machine, Layout], str]
@@ -573,6 +840,13 @@ VERBS: dict[str, Verb] = {
         FLEET_EVERY,
         fixed="every admitted peer's key is there",
         unfixed="not every key could be added; worker.log says which and why",
+    ),
+    "upgrade-machine-apps": Verb(
+        apps_unhealthy,
+        apps_recover,
+        APPS_EVERY,
+        fixed="every listed app it could reach is upgraded; worker.log says what was held",
+        unfixed="an upgrade failed; worker.log says which",
     ),
 }
 
@@ -907,7 +1181,7 @@ def main() -> int:
     if os.name != "nt":
         print("elevated_worker: Windows-only; nothing to do here.")
         return 0
-    return guarded(Layout(), Machine(run_step, query_step, git=git_step))
+    return guarded(Layout(), Machine(run_step, query_step, git=git_step, winget=find_winget))
 
 
 if __name__ == "__main__":
