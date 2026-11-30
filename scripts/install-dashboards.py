@@ -10,7 +10,8 @@ logon, each day.
 mid-session. While one runs, `MultipleInstancesPolicy` `IgnoreNew` turns each fire into
 nothing (`schedule_health.OVERLAP_EXPECTED` knows to read the refusal as the gateway
 working). Without it, a gateway that crashed would leave every dashboard port closed until
-the next logon.
+the next logon. It is also how the gateway redeploys itself: it stops once merged code
+replaces its own (`dashboards.OwnCode`), and the next fire starts that code.
 
 Not run under `log-wrap.py`, as no resident job is: the wrapper would hold everything a
 resident process prints for the whole session. The gateway writes `logs/dashboards.log`
