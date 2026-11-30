@@ -42,6 +42,23 @@ def test_the_fleet_receipt_is_where_the_worker_writes_it():
     assert request.FLEET_SEEN == worker.HOME + "\\" + worker.FLEET_SEEN_NAME
 
 
+def test_the_module_loads_in_a_fresh_isolated_interpreter():
+    """How the elevated installer reaches it: `python -I -S`, nothing cached. A constant
+    defined above the one it is built from merged once (#904), unrun, and broke that
+    install and the fix pass's `fix_elevated` with it. This names that failure as a test
+    rather than as a collection error of the whole file."""
+    import sys
+
+    path = REPO_ROOT / "scripts" / "elevated_request.py"
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", f"import runpy; runpy.run_path({str(path)!r})"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_the_log_machine_apps_waits_on_is_the_one_the_worker_writes():
     assert request.LOG == worker.HOME + "\\" + worker.LOG_NAME
 

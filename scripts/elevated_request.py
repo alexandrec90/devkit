@@ -39,7 +39,6 @@ TASK_NAME = "devkit-elevated"
 VERBS = ("restart-wsl-service", "fleet-authorize", "upgrade-machine-apps")
 FLEET_AUTHORIZE = "fleet-authorize"
 UPGRADE_MACHINE_APPS = "upgrade-machine-apps"
-LOG = HOME + r"\worker.log"
 
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"
@@ -47,6 +46,8 @@ HOME = ROOT + r"\elevated"
 WORKER_NAME = "elevated_worker.py"
 WORKER = HOME + "\\" + WORKER_NAME
 RESULTS = HOME + r"\results.json"
+# The worker's log, which `machine-apps.py` waits on for its answer.
+LOG = HOME + r"\worker.log"
 # What `fleet-authorize` last saw in sshd's administrators file, which the user cannot
 # read: `elevated_worker.FLEET_SEEN_NAME`.
 FLEET_SEEN = HOME + r"\fleet-authorized.json"
