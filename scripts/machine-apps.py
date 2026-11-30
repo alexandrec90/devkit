@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Keep this machine's development apps current, unattended: Docker, WSL, Git and the rest.
+
+**The third thing nothing was moving.** Dependabot moves each repository's dependencies,
+`global-tools.py` the global npm tools and the agent CLIs. The apps under all of them --
+Docker Desktop, WSL, Git, the GitHub CLI, Node, uv, the VC++ runtimes -- were installed
+once by `winget` or by hand and moved by nothing: on 2026-11-30 `winget upgrade` listed
+Docker two releases behind, WSL a major behind and the GitHub CLI five releases behind.
+
+**A list, not the machine.** `elevated_worker.MACHINE_APPS` and `USER_APPS` are the apps a
+development session stands on. Everything else winget can see -- games, chat clients, a
+Java 8 runtime -- is the person's, and an unattended job updating it is a surprise rather
+than maintenance. Within a list, only the same major version (`elevated_worker.same_major`):
+a new major is a migration, so it is reported as held and left to a person.
+
+**Most of the list needs an administrator, and this job is not one.** Per-machine installs
+go through the elevated worker's `upgrade-machine-apps` verb, which runs only the literal
+upgrades its own file names (`elevated_worker.py` has the threat model). `USER_APPS` are
+per-user installs, which the worker would put in the wrong profile, so they are upgraded
+here.
+
+**Docker is stopped for its upgrade, and only when nobody is using it.** An upgrade of
+Docker Desktop or WSL stops every container. The worker cannot count containers -- Docker's
+CLI is never run elevated -- so it holds both while Docker's engine runs, and this job is
+what makes the engine not run: when the PC has been idle `IDLE_FOR` and no container is up,
+it stops Docker Desktop, asks, waits for the worker's answer, and starts Docker again.
+`devkit-docker-stop-idle` stops idle stacks at 03:30, so most nights at 05:00 there is
+nothing running to wait for. A night that is busy holds Docker and WSL for the next one.
+
+**Being offline is not a failure**, for `global-tools.py`'s reason. Neither is a held app,
+nor a worker that is not installed: `elevated_request` notes that request, and
+`fix_elevated.py` makes it the one person's step. A worker's failed upgrade reaches the
+pass through the worker's own results, so this exits 1 only for what it did itself.
+
+The artifact keeps `RUNS_KEPT` runs with a `roll back with:` line per move, as
+`global-tools.py`'s does and for its reason. Read-only by default; `--yes` upgrades.
+`scripts/install-machine-apps.py` registers exactly `machine-apps.py --yes`.
+
+Stdlib only, every decision an importable function, tested in `tests/test_machine_apps.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
+import elevated_request
+import elevated_worker as worker
+import harness_events
+import rc_machine
+from _loader import load_by_path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# `install-machine-apps.ARTIFACT` and `schedule_health.ARTIFACTS` name the same file;
+# `tests/test_scheduled_jobs.py` checks the three against each other.
+ARTIFACT = Path("logs") / "machine-apps.log"
+
+# The history and its trimming are `global-tools.py`'s, so the two artifacts read alike.
+_global_tools = load_by_path("global_tools", Path(__file__).resolve().parent / "global-tools.py")
+RUNS_KEPT = _global_tools.RUNS_KEPT
+RUN_MARKER = _global_tools.RUN_MARKER
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+WINDOWS = os.name == "nt"
+
+VERB = elevated_request.UPGRADE_MACHINE_APPS
+# How long nobody may have touched the PC before Docker is stopped under them.
+IDLE_FOR = 30 * 60
+# The worker fires every five minutes and a run is bounded by its 25-minute task limit.
+WAIT_FOR = 40 * 60
+POLL = 30
+DOCKER_TIMEOUT = 300
+QUICK_TIMEOUT = 60
+
+Runner = Callable[[Sequence[str], int], "subprocess.CompletedProcess[str]"]
+
+
+def run_command(argv: Sequence[str], timeout: int = QUICK_TIMEOUT) -> subprocess.CompletedProcess[str]:
+    """Spawn `argv` with no window and a closed stdin; a timeout or a missing program is a
+    returncode, since an unattended job's traceback goes nowhere."""
+    try:
+        return subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(list(argv), 1, "", f"timed out after {timeout}s")
+    except OSError as exc:
+        return subprocess.CompletedProcess(list(argv), 1, "", str(exc))
+
+
+def read_worker_log(path: str = elevated_request.LOG) -> str:
+    """The worker's log, which the user may read; "" when there is none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+@dataclass
+class Host:
+    """What the pass does to the machine, passed in so a test can do none of it."""
+
+    run: Runner = run_command
+    which: Callable[[str], str | None] = shutil.which
+    idle: Callable[[], float | None] = rc_machine.user_idle_seconds
+    ask: Callable[[str], str] = elevated_request.request
+    read_log: Callable[[], str] = read_worker_log
+    clock: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
+    online: Callable[[], bool] = harness_events.resolves
+
+
+@dataclass
+class Report:
+    lines: list[str] = field(default_factory=list)
+    failed: bool = False
+
+    def say(self, line: str, failed: bool = False) -> None:
+        self.lines.append(line)
+        self.failed = self.failed or failed
+
+
+def rollback(app: str, version: str) -> str:
+    return f"winget install --id {app} --exact --version {version} --force"
+
+
+def moved(line: str) -> tuple[str, str] | None:
+    """`(app, previous version)` of an `upgraded <app> <old> -> <new>` line, else None."""
+    words = line.split()
+    if len(words) == 5 and words[0] == "upgraded" and words[3] == "->":
+        return words[1], words[2]
+    return None
+
+
+def describe_plan(plan: worker.AppsPlan, verb: str = "would upgrade") -> list[str]:
+    lines = [f"  {verb} {app} {old} -> {new}" for app, old, new in plan.upgrades]
+    return lines + [f"  held {app} {old} -> {new}: {why}" for app, old, new, why in plan.held]
+
+
+# --- Docker ---------------------------------------------------------------------
+
+
+def engine_running(run: Runner) -> bool:
+    """Whether Docker's engine process is up, asked the way the worker asks it."""
+    done = run(worker.DOCKER_RUNNING, QUICK_TIMEOUT)
+    return worker.DOCKER_BACKEND.lower() in (done.stdout or "").lower()
+
+
+def containers(docker: str, run: Runner) -> int | None:
+    """How many containers are running, or None when Docker does not answer."""
+    done = run([docker, "ps", "--quiet"], QUICK_TIMEOUT)
+    if done.returncode != 0:
+        return None
+    return sum(1 for line in (done.stdout or "").splitlines() if line.strip())
+
+
+def docker_busy(docker: str | None, host: Host) -> str:
+    """Why Docker may not be stopped now, or "" when it may. Only asked of a running engine."""
+    if not docker:
+        return "Docker's CLI is not on PATH"
+    idle = host.idle()
+    if idle is None or idle < IDLE_FOR:
+        return "someone is using this PC"
+    count = containers(docker, host.run)
+    if count is None:
+        return "Docker does not answer"
+    if count:
+        return f"{count} container{'s' if count != 1 else ''} running"
+    return ""
+
+
+# --- the worker -------------------------------------------------------------------
+
+
+def stamp(when: float) -> str:
+    """A moment as the worker's log spells it (`elevated_worker.append_log`)."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when))
+
+
+def worker_lines(log: str, since: str, verb: str = VERB) -> list[str]:
+    """The worker's lines about `verb` logged at or after `since`, stamps stripped."""
+    found = []
+    for line in log.splitlines():
+        when, _, said = line.partition("Z ")
+        if when >= since and said.startswith(f"{verb}: "):
+            found.append(said.removeprefix(f"{verb}: "))
+    return found
+
+
+def wait_for_worker(since: str, host: Host, wait: int = WAIT_FOR) -> list[str]:
+    """The worker's answer to a request made at `since`, or [] when it gave none in time."""
+    deadline = host.clock() + wait
+    while True:
+        said = worker_lines(host.read_log(), since)
+        if said or host.clock() >= deadline:
+            return said
+        host.sleep(POLL)
+
+
+def asked(said: str) -> bool:
+    """Whether `elevated_request.request` left a request the worker will take."""
+    return said.startswith(f"{VERB} requested") or said.startswith(f"{VERB} is already waiting")
+
+
+def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
+    """Ask the worker for the per-machine upgrades, stopping and restarting an idle Docker
+    around it when Docker or WSL is among them."""
+    docker = host.which("docker")
+    stopped = False
+    wants_docker = plan.wsl_behind or any(app == worker.DOCKER_APP for app, *_ in plan.upgrades)
+    if wants_docker and engine_running(host.run):
+        busy = docker_busy(docker, host)
+        if busy:
+            report.say(f"  held Docker and WSL for another night: {busy}")
+        elif docker:
+            done = host.run([docker, "desktop", "stop"], DOCKER_TIMEOUT)
+            stopped = done.returncode == 0
+            report.say(
+                "  stopped Docker Desktop for its upgrade"
+                if stopped
+                else "  Docker Desktop would not stop, so it and WSL wait for another night"
+            )
+    since = stamp(host.clock())
+    said = host.ask(VERB)
+    report.say(f"  elevated: {said}")
+    answer = wait_for_worker(since, host) if asked(said) else []
+    if asked(said) and not answer:
+        report.say(f"  the worker did not answer within {WAIT_FOR // 60} minutes")
+    for line in answer:
+        report.say(f"  {line}")
+        previous = moved(line)
+        if previous:
+            report.say(f"    roll back with: {rollback(*previous)}")
+    if stopped and docker:
+        if asked(said) and not answer:
+            report.say("  Docker Desktop left stopped: the worker may still be upgrading it", True)
+            return
+        done = host.run([docker, "desktop", "start"], DOCKER_TIMEOUT)
+        report.say(
+            "  started Docker Desktop again"
+            if done.returncode == 0
+            else f"  Docker Desktop did not start again: {last_line(done)}",
+            failed=done.returncode != 0,
+        )
+
+
+# --- the pass ---------------------------------------------------------------------
+
+
+def last_line(done: subprocess.CompletedProcess[str]) -> str:
+    lines = [line.strip() for line in f"{done.stdout}\n{done.stderr}".splitlines() if line.strip()]
+    return lines[-1] if lines else f"exit {done.returncode}"
+
+
+def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: Host) -> None:
+    for app, old, new in plan.upgrades:
+        done = host.run(worker.upgrade_argv(winget, app, new), worker.UPGRADE_TIMEOUT)
+        if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
+            report.say(f"  upgraded {app} {old} -> {new}")
+            report.say(f"    roll back with: {rollback(app, old)}")
+        else:
+            report.say(f"  FAILED {app} {old} -> {new}: {last_line(done)}", failed=True)
+
+
+def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
+    report = Report()
+    if not windows:
+        report.say("  Windows-only; nothing to do here")
+        return report
+    winget = host.which("winget")
+    if not winget:
+        report.say("  winget is not on PATH: install App Installer from the Microsoft Store", True)
+        return report
+    done = host.run(worker.listing_argv(winget), worker.LISTING_TIMEOUT)
+    if done.returncode != 0 or not (done.stdout or "").strip():
+        offline = not host.online()
+        report.say(
+            f"  {'offline' if offline else 'FAILED'}: winget's listing: {last_line(done)}",
+            failed=not offline,
+        )
+        return report
+    users = worker.plan_apps(done.stdout, worker.USER_APPS, winget)
+    machines = worker.plan_apps(done.stdout, worker.MACHINE_APPS, winget)
+    if not yes:
+        report.lines += describe_plan(users) + describe_plan(machines)
+        if machines.wsl_behind:
+            report.say("  would update WSL")
+        report.say("  dry run -- pass --yes to upgrade")
+        return report
+    report.lines += [line for line in describe_plan(users) if line.startswith("  held")]
+    report.lines += [line for line in describe_plan(machines) if line.startswith("  held")]
+    upgrade_user_apps(winget, users, report, host)
+    if machines.upgrades or machines.wsl_behind:
+        elevated_stage(machines, report, host)
+    if not report.lines:
+        report.say("  every listed app is current")
+    return report
+
+
+def write_artifact(block: str, root: Path | None = None) -> Path:
+    path = (root or REPO_ROOT) / ARTIFACT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    previous = path.read_text(encoding="utf-8") if path.exists() else ""
+    path.write_text(block + _global_tools.trim(previous, RUNS_KEPT), encoding="utf-8")
+    return path
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    host: Host | None = None,
+    root: Path | None = None,
+    now: Callable[[], _dt.datetime] = _dt.datetime.now,
+    windows: bool = WINDOWS,
+) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--yes", action="store_true", help="upgrade (default: report only)")
+    options = parser.parse_args(list(argv) if argv is not None else None)
+    report = run_pass(options.yes, host or Host(), windows)
+    block = "\n".join([f"{RUN_MARKER}{now().strftime('%Y-%m-%d %H:%M')}", *report.lines]) + "\n"
+    path = write_artifact(block, root)
+    print(f"machine-apps: {'FAILED' if report.failed else 'done'}; see {path}")
+    return 1 if report.failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

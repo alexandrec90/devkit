@@ -969,6 +969,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-docker-stop-idle` | `scripts/install-docker-stop-idle.py` | daily 03:30 | `logs/scheduled-docker-stop-idle.log` |
 | `devkit-docker-prune` | `scripts/install-docker-prune.py` | daily 04:00 | `logs/scheduled-docker-prune.log` |
 | `devkit-global-tools` | `scripts/install-global-tools.py` | daily 04:30 | `logs/global-tools.log` |
+| `devkit-machine-apps` | `scripts/install-machine-apps.py` | daily 05:00; Docker and WSL only while the PC is idle and no container runs, the per-machine apps through `devkit-elevated` | `logs/machine-apps.log` |
 | `devkit-rc-servers` | `scripts/install-rc-schedule.py` | every 15 min | `logs/rc-servers.log` |
 | `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min | `logs/reap-stale.log` |
 | `devkit-installers` | `scripts/install-installers-schedule.py` | daily 08:45, and at logon | `logs/installers.log` |
@@ -1124,16 +1125,22 @@ Every job above runs unelevated, and one recovery cannot: the DACL on `WSLServic
 an unelevated token neither start nor stop, and a service stuck in `STOP_PENDING` hangs
 every `wsl` call until an administrator ends it. A dispatcher running tasks as admin would
 run merged, unreviewed code as admin, so there is no dispatcher. Each PC gets
-`devkit-elevated`, a worker with two verbs, neither taking arguments:
+`devkit-elevated`, a worker with three verbs, none taking arguments:
 
 ```bash
 python scripts/elevated_request.py restart-wsl-service   # from any unelevated process
 python scripts/elevated_request.py fleet-authorize       # peers' SSH keys, see fleet.py
+python scripts/elevated_request.py upgrade-machine-apps  # see machine-apps.py
 ```
 
 `fleet-authorize` adds fleet peers' ed25519 keys to sshd's administrators file. It
 appends and never removes, and it trusts only what it fetches from devkit's origin and
 what Tailscale says; `elevated_worker.py`'s docstring has the trade-off.
+
+`upgrade-machine-apps` runs winget, from its admin-only install folder, for each
+per-machine app in `elevated_worker.MACHINE_APPS` that is behind on its major version,
+and `wsl --update`. It holds Docker Desktop and WSL while Docker's engine runs, and runs
+at most once in twelve hours.
 
 Or `elevated_request.request(verb)` from Python. Either way the only thing crossing to the
 elevated side is the name of an empty file in `C:\ProgramData\devkit\requests\`: the worker
@@ -1618,6 +1625,23 @@ python scripts/install-global-tools.py --yes      # daily 04:30
 python scripts/global-tools.py                    # what is behind, installing nothing
 python scripts/agent_clis.py --yes                # the agent CLIs alone
 python scripts/agent_clis.py --agent codex --doctor
+```
+
+**The apps under both move at 05:00, in `devkit-machine-apps`.** Docker Desktop, WSL,
+Git, the GitHub CLI, Node, uv and the VC++ runtimes were installed once and moved by
+nothing. `scripts/machine-apps.py` reads `winget upgrade` and moves only the apps on
+`elevated_worker`'s lists, and only within their major version; a new major is reported as
+held. uv is a per-user install and is upgraded in the job itself. The rest install per
+machine, so the job asks the [elevated worker](#the-elevated-worker-one-admin-action-per-pc)
+to upgrade them. **Docker is stopped for its upgrade only when the PC has been idle half an
+hour and no container runs**: the job stops Docker Desktop, waits for the worker's answer
+and starts it again. A busy night holds Docker and WSL for the next one, and the rest
+still move. Each move is recorded in `logs/machine-apps.log` with the `winget install
+--version` that undoes it.
+
+```bash
+python scripts/install-machine-apps.py --yes      # daily 05:00
+python scripts/machine-apps.py                    # what is behind, upgrading nothing
 ```
 
 On a desk where an agent window is nearly always open, that nightly pass skips nearly

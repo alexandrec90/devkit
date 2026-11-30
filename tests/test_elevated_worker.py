@@ -28,6 +28,7 @@ TREE = ast.parse(SOURCE)
 NOW = 1_800_000_000.0
 RESTART = "restart-wsl-service"
 FLEET = "fleet-authorize"
+APPS = "upgrade-machine-apps"
 RECOVERY = [worker.WSL_KILL, worker.WSL_UPDATE, worker.WSL_LIST]
 # Real NTFS and Win32: the local tier, which CI deselects and `scripts/e2e.py` runs nightly.
 windows_only = pytest.mark.local
@@ -102,8 +103,8 @@ def rig(tmp_path):
     return Rig(tmp_path)
 
 
-def test_there_are_two_verbs_and_they_are_the_request_modules():
-    assert list(worker.VERBS) == [RESTART, FLEET]
+def test_there_are_three_verbs_and_they_are_the_request_modules():
+    assert list(worker.VERBS) == [RESTART, FLEET, APPS]
     assert worker.VERBS.keys() == set(request.VERBS)
 
 
@@ -1394,3 +1395,299 @@ def test_shown_line_is_one_bounded_log_line():
 def test_a_window_is_said_in_hours_or_minutes():
     assert worker.window(worker.RESTART_EVERY) == "6-hour"
     assert worker.window(worker.FLEET_EVERY) == "15-minute"
+
+
+# --- the third verb: per-machine apps ----------------------------------------------
+
+WINGET = (
+    r"C:\Program Files\WindowsApps"
+    r"\Microsoft.DesktopAppInstaller_1.29.380.0_x64__8wekyb3d8bbwe\winget.exe"
+)
+# Real `winget upgrade` output from 2026-11-30, trimmed: a wide name, a range for an
+# installed version, apps of ours on the same major, and WSL a major behind.
+APPS_LISTING = (
+    "   - \r   \\ \r\r\n"
+    "Name                     Id                            Version       Available     Source\r\n"
+    "-----------------------------------------------------------------------------------------\r\n"
+    "7-Zip 22.01 (x64)        7zip.7zip                     22.01         26.06         winget\r\n"
+    "Docker Desktop           Docker.DockerDesktop          4.98.0        4.100.1       winget\r\n"
+    "GitHub CLI               GitHub.cli                    2.101.0       2.106.0       winget\r\n"
+    "Node.js                  OpenJS.NodeJS.18              18.15.0       18.20.8       winget\r\n"
+    "Python Launcher          Python.Launcher               < 3.14.7      3.15.2        winget\r\n"
+    "uv                       astral-sh.uv                  0.12.18       0.13.10       winget\r\n"
+    "Windows Subsystem for Linux Microsoft.WSL              2.6.3.0       3.0.5         winget\r\n"
+    "23 upgrades available.\r\n"
+)
+DOCKER_UP = '"com.docker.backend.exe","4242","Console","1","80,000 K"\r\n'
+DOCKER_DOWN = "INFO: No tasks are running which match the specified criteria.\r\n"
+
+
+class AppsRig(Rig):
+    """A machine whose winget lists `APPS_LISTING` and whose Docker is up or down."""
+
+    def __init__(self, tmp_path: Path, listing: str = APPS_LISTING, docker: str = DOCKER_DOWN):
+        super().__init__(tmp_path)
+        self.listing = listing
+        self.docker = docker
+        self.codes: dict[str, int] = {}
+        self.step = 0.0
+
+    def run(self, argv, timeout):
+        self.ran.append(tuple(argv))
+        self.timeouts.append(timeout)
+        self.clock += self.step
+        app = argv[argv.index("--id") + 1] if "--id" in argv else ""
+        return self.codes.get(app, 0)
+
+    def query(self, argv, timeout):
+        self.timeouts.append(timeout)
+        if tuple(argv) == worker.DOCKER_RUNNING:
+            return self.docker
+        assert tuple(argv) == worker.listing_argv(WINGET)
+        return self.listing
+
+    @property
+    def machine(self):
+        return worker.Machine(
+            self.run, self.query, lambda: self.clock, lambda _s: None, winget=lambda: WINGET
+        )
+
+    @property
+    def upgraded(self) -> list[str]:
+        return [argv[argv.index("--id") + 1] for argv in self.ran if "--id" in argv]
+
+    @property
+    def log(self) -> str:
+        return (self.home / worker.LOG_NAME).read_text(encoding="utf-8")
+
+
+def test_the_listing_is_read_by_exact_id_whatever_the_names_width():
+    found = worker.parse_upgrades(APPS_LISTING, [*worker.MACHINE_APPS, *worker.USER_APPS])
+    assert found == {
+        "Docker.DockerDesktop": ("4.98.0", "4.100.1"),
+        "GitHub.cli": ("2.101.0", "2.106.0"),
+        "OpenJS.NodeJS.18": ("18.15.0", "18.20.8"),
+        "astral-sh.uv": ("0.12.18", "0.13.10"),
+    }
+
+
+def test_an_installed_range_is_kept_whole_and_is_no_major():
+    found = worker.parse_upgrades(APPS_LISTING, ["Python.Launcher"])
+    assert found == {"Python.Launcher": ("<3.14.7", "3.15.2")}
+    assert not worker.same_major("<3.14.7", "3.15.2")
+
+
+def test_an_id_is_matched_whole_never_as_a_prefix():
+    assert worker.parse_upgrades(APPS_LISTING, ["OpenJS.NodeJS", "Docker"]) == {}
+
+
+@pytest.mark.parametrize("available", ["--override", "x", "", "4.1&&calc"])
+def test_an_available_version_not_shaped_like_one_is_no_line_of_ours(available):
+    line = f"Docker Desktop  Docker.DockerDesktop  4.98.0  {available}  winget\n"
+    assert worker.parse_upgrades(line, [worker.DOCKER_APP]) == {}
+
+
+@pytest.mark.parametrize(
+    ("installed", "available", "same"),
+    [
+        ("2.101.0", "2.106.0", True),
+        ("18.15.0", "18.20.8", True),
+        ("0.12.18", "0.13.10", True),
+        ("2.6.3.0", "3.0.5", False),
+        ("Unknown", "2.0", False),
+        ("9.9", "10.0", False),
+    ],
+)
+def test_only_the_same_major_moves(installed, available, same):
+    assert worker.same_major(installed, available) is same
+
+
+def test_the_plan_holds_a_new_major_and_sees_wsl_behind():
+    plan = worker.plan_apps(APPS_LISTING.replace("2.101.0", "1.9.0"), worker.MACHINE_APPS, WINGET)
+    assert [app for app, *_ in plan.upgrades] == ["OpenJS.NodeJS.18", "Docker.DockerDesktop"]
+    assert plan.held == (("GitHub.cli", "1.9.0", "2.106.0", "a new major version"),)
+    assert plan.wsl_behind
+
+
+@pytest.mark.parametrize(
+    ("app", "version"),
+    [("7zip.7zip", "26.06"), ("Docker.DockerDesktop", "--override"), ("GitHub.cli", "")],
+)
+def test_an_upgrade_argv_takes_only_our_apps_and_a_version(app, version):
+    with pytest.raises(ValueError):
+        worker.upgrade_argv(WINGET, app, version)
+
+
+def test_an_upgrade_argv_is_exact_pinned_and_silent():
+    argv = worker.upgrade_argv(WINGET, "GitHub.cli", "2.106.0")
+    assert argv[:7] == (WINGET, "upgrade", "--id", "GitHub.cli", "--exact", "--version", "2.106.0")
+    assert {"--silent", "--disable-interactivity", "--accept-package-agreements"} <= set(argv)
+    assert argv[argv.index("--source") + 1] == "winget"
+
+
+def test_an_idle_docker_is_upgraded_and_wsl_updated_after_the_apps(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.upgraded == ["GitHub.cli", "OpenJS.NodeJS.18", "Docker.DockerDesktop"]
+    assert rig.ran[-1] == worker.WSL_UPDATE
+    assert rig.results[APPS]["result"] == worker.RECOVERED
+    assert "upgrade-machine-apps: upgraded Docker.DockerDesktop 4.98.0 -> 4.100.1" in rig.log
+
+
+def test_a_running_docker_holds_docker_and_wsl_and_upgrades_the_rest(tmp_path):
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.upgraded == ["GitHub.cli", "OpenJS.NodeJS.18"]
+    assert worker.WSL_UPDATE not in rig.ran
+    assert "held Docker.DockerDesktop 4.98.0 -> 4.100.1: Docker is running" in rig.log
+    assert "held Microsoft.WSL: Docker is running" in rig.log
+
+
+def test_a_tasklist_that_does_not_answer_reads_as_docker_running(tmp_path):
+    rig = AppsRig(tmp_path, docker="")
+    rig.ask(APPS)
+    rig.fire()
+    assert worker.DOCKER_APP not in rig.upgraded
+    assert worker.WSL_UPDATE not in rig.ran
+
+
+def test_no_step_starts_past_the_budget(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.step = worker.APPS_BUDGET + 1
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.upgraded == ["GitHub.cli"]
+    assert worker.WSL_UPDATE not in rig.ran
+    assert "out of time, left for the next request" in rig.log
+
+
+def test_the_worst_run_fits_inside_the_tasks_time_limit():
+    """Past `TIME_LIMIT` the scheduler kills the run, perhaps mid-install."""
+    installer = load_script("scripts/install-elevated-worker.py")
+    minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
+    assert minutes is not None
+    longest = max(worker.UPGRADE_TIMEOUT, worker.WSL_UPDATE_TIMEOUT)
+    assert 2 * worker.LISTING_TIMEOUT + worker.APPS_BUDGET + longest < int(minutes[1]) * 60
+
+
+@pytest.mark.parametrize(
+    ("code", "fine"),
+    [
+        (0, True),
+        (worker.WINGET_NO_UPDATE, True),
+        (worker.WINGET_REBOOT_TO_FINISH, True),
+        (worker.WINGET_NO_UPDATE - (1 << 32), True),
+        (1, False),
+        (worker.TIMED_OUT, False),
+        (worker.SPAWN_FAILED, False),
+    ],
+)
+def test_what_reads_as_a_failed_upgrade(tmp_path, code, fine):
+    rig = AppsRig(tmp_path)
+    rig.codes["GitHub.cli"] = code
+    rig.ask(APPS)
+    assert rig.fire() == (0 if fine else 1)
+    assert rig.results[APPS]["result"] == (worker.RECOVERED if fine else worker.FAILED)
+    assert rig.upgraded[-1] == worker.DOCKER_APP, "one failure does not stop the rest"
+
+
+def test_nothing_behind_is_healthy_and_spends_no_window(tmp_path):
+    rig = AppsRig(tmp_path, listing="Name  Id  Version  Available  Source\r\nNo upgrades.\r\n")
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.ran == []
+    assert rig.results[APPS]["result"] == worker.HEALTHY
+    assert not (rig.home / worker.LIMITS_NAME).exists()
+
+
+def test_a_new_major_alone_is_nothing_to_do(tmp_path):
+    held = "GitHub CLI   GitHub.cli   1.9.0   2.106.0   winget\r\n"
+    rig = AppsRig(tmp_path, listing=held)
+    rig.ask(APPS)
+    rig.fire()
+    assert rig.ran == []
+    assert rig.results[APPS]["result"] == worker.HEALTHY
+
+
+@pytest.mark.parametrize(
+    ("winget", "listing"), [(None, APPS_LISTING), ("", APPS_LISTING), (WINGET, "")]
+)
+def test_no_winget_or_no_listing_fails_closed(tmp_path, winget, listing):
+    rig = AppsRig(tmp_path, listing=listing)
+    machine = worker.Machine(
+        rig.run,
+        rig.query,
+        lambda: rig.clock,
+        lambda _s: None,
+        winget=None if winget is None else (lambda: winget),
+    )
+    rig.ask(APPS)
+    assert worker.guarded(rig.layout, machine) == 1
+    assert rig.ran == []
+    assert rig.results[APPS]["result"] == worker.FAILED
+
+
+def test_the_apps_verb_runs_at_most_twice_a_day(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.ask(APPS)
+    rig.fire()
+    rig.ask(APPS)
+    rig.clock += worker.APPS_EVERY - 1
+    rig.fire()
+    assert rig.upgraded.count("GitHub.cli") == 1
+    assert rig.results[APPS]["result"] == worker.REFUSED
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [
+        ("Microsoft.DesktopAppInstaller_1.29.380.0_x64__8wekyb3d8bbwe", (1, 29, 380, 0)),
+        ("Microsoft.DesktopAppInstaller_1.29.380.0_arm64__8wekyb3d8bbwe", None),
+        ("Microsoft.DesktopAppInstaller_x_x64__8wekyb3d8bbwe", None),
+        ("Microsoft.DesktopAppInstaller__x64__8wekyb3d8bbwe", None),
+        ("Evil.DesktopAppInstaller_1.0_x64__8wekyb3d8bbwe", None),
+    ],
+)
+def test_an_app_installer_folder_is_named_exactly(name, version):
+    assert worker.winget_version(name) == version
+
+
+def test_the_newest_app_installer_is_the_winget_used(tmp_path):
+    for version in ("1.28.1.0", "1.29.380.0", "1.3.0.0"):
+        folder = tmp_path / f"Microsoft.DesktopAppInstaller_{version}_x64__8wekyb3d8bbwe"
+        folder.mkdir()
+        (folder / worker.WINGET_NAME).touch()
+    (tmp_path / "Microsoft.DesktopAppInstaller_9.0.0.0_x64__8wekyb3d8bbwe").mkdir()
+    found = worker.find_winget(str(tmp_path))
+    assert Path(found).parent.name == "Microsoft.DesktopAppInstaller_1.29.380.0_x64__8wekyb3d8bbwe"
+    assert worker.find_winget(str(tmp_path / "missing")) == ""
+
+
+def test_winget_is_looked_for_only_where_the_system_installs_it():
+    assert worker.WINDOWS_APPS == r"C:\Program Files\WindowsApps"
+    assert worker.DOCKER_RUNNING[0] == r"C:\Windows\System32\tasklist.exe"
+
+
+def test_the_plan_helpers_answer_directly(tmp_path):
+    rig = AppsRig(tmp_path)
+    plan = worker.apps_plan(rig.machine)
+    assert plan.winget == WINGET and plan.wsl_behind and not plan.error
+    assert worker.major("18.20.8") == "18" and worker.major("Unknown") == ""
+    assert worker.apps_unhealthy(rig.machine, rig.layout) == "a listed machine app is behind"
+    ok, lines = worker.apps_recover(rig.machine, rig.layout)
+    assert ok and lines[-1] == "wsl --update exited 0"
+    assert not worker.docker_running(rig.machine)
+    rig.docker = DOCKER_UP
+    assert worker.docker_running(rig.machine)
+
+
+def test_an_app_listed_at_its_installed_version_is_not_upgraded():
+    line = "GitHub CLI  GitHub.cli  2.106.0  2.106.0  winget\n"
+    assert worker.plan_apps(line, worker.MACHINE_APPS).upgrades == ()
+
+
+def test_the_apps_lists_are_disjoint_and_wsl_is_in_neither():
+    assert not set(worker.MACHINE_APPS) & set(worker.USER_APPS)
+    assert worker.WSL_APP not in worker.MACHINE_APPS + worker.USER_APPS
