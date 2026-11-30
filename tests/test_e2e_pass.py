@@ -385,9 +385,10 @@ def _last(status, sha="old", hours=5.0) -> object:
         ("carameli", _last(results.PASSED, hours=1), False),
         ("carameli", _last(results.FAILED, hours=1.5), True),
         ("carameli", _last(results.SKIPPED, sha=""), True),
-        ("devkit", _last(results.PASSED), False),
-        ("devkit", _last(results.PASSED, hours=21), True),
-        ("devkit", _last(results.FAILED), True),
+        ("radio", _last(results.PASSED), False),
+        ("radio", _last(results.PASSED, hours=21), True),
+        ("radio", _last(results.FAILED), True),
+        ("devkit", _last(results.PASSED), True),
         ("carameli", results.Result("carameli", results.PASSED, sha="old"), True),
     ],
 )
@@ -428,11 +429,18 @@ def test_the_deploy_is_the_real_one_by_default():
 
 
 def test_a_tier_that_opens_windows_waits_for_a_pc_that_was_left(tmp_path):
-    assert "devkit" in e2e_pass.OPENS_WINDOWS
-    assert _due_run(tmp_path / "a", ["carameli", "devkit"], idle=15)[1] == ["carameli"]
-    assert _due_run(tmp_path / "b", ["carameli", "devkit"], idle=90)[1] == ["carameli", "devkit"]
+    assert "radio" in e2e_pass.OPENS_WINDOWS
+    assert _due_run(tmp_path / "a", ["carameli", "radio"], idle=15)[1] == ["carameli"]
+    assert _due_run(tmp_path / "b", ["carameli", "radio"], idle=90)[1] == ["carameli", "radio"]
     assert e2e_pass.idle_minutes_for("carameli", 10) == 10
-    assert e2e_pass.idle_minutes_for("devkit", 10) == e2e_pass.WINDOWED_IDLE_MINUTES
+    assert e2e_pass.idle_minutes_for("radio", 10) == e2e_pass.WINDOWED_IDLE_MINUTES
+
+
+def test_devkit_waits_like_any_project_now_its_tier_opens_no_window():
+    """devkit's tier drove VS Code's windows; with VS Code retired it opens none, so it
+    runs on the ordinary idle wait and gap rather than once a day."""
+    assert "devkit" not in e2e_pass.OPENS_WINDOWS
+    assert e2e_pass.idle_minutes_for("devkit", 10) == 10
 
 
 def test_a_judged_tip_is_not_run_again(tmp_path):

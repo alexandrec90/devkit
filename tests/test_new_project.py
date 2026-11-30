@@ -1028,75 +1028,27 @@ def test_a_generated_project_wires_no_agent_hook(tmp_path, features):
 def test_generated_json_parses(tmp_path, features):
     root = generate(tmp_path, features)
     json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    # tasks.json is JSONC — strip the line comments the way VS Code does.
-    tasks = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in tasks.splitlines() if not line.lstrip().startswith("//"))
-    parsed = json.loads(stripped)
-    assert parsed["version"] == "2.0.0"
-    # NOT `assert parsed["tasks"]`. An empty task list is the template's intended
-    # state now: every generic action lives once in the workspace and takes
-    # `--project`, so a preset with no alembic tier legitimately emits none. The file
-    # is still worth rendering for the policy comment that stops the next author
-    # re-adding them. What replaces this assertion is the pair below — nothing
-    # hoisted may come back, and the scripts the workspace calls must still exist.
-    assert isinstance(parsed["tasks"], list)
 
 
 @pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_every_task_has_a_label_and_a_detail(tmp_path, features):
-    # The convention CLAUDE.md states: `detail` is the second line of the quick-pick
-    # and the only place a one-click action can declare its cost or blast radius.
+def test_a_generated_project_ships_nothing_of_vs_code(tmp_path, features):
+    """VS Code is retired. A generated project got an empty `.vscode/tasks.json` kept for
+    its policy comment, and `scripts/notify-wrap.py` + `notify.py` for a clicked task's
+    completion toast; nothing reads any of them now, under any preset."""
     root = generate(tmp_path, features)
-    tasks = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in tasks.splitlines() if not line.lstrip().startswith("//"))
-    for task in json.loads(stripped)["tasks"]:
-        assert task.get("label"), task
-        assert task.get("detail"), f"{task['label']} has no detail"
-        assert re.match(r"^[A-Z][A-Za-z]*: [A-Z]", task["label"]), (
-            f"{task['label']} breaks the 'Domain: Title Case Action' convention"
-        )
-
-
-@pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_every_task_input_referenced_is_defined(tmp_path, features):
-    # A `${input:foo}` with no matching entry makes VS Code fail the task at click
-    # time with an opaque error — and only for the feature combination that emits it.
-    root = generate(tmp_path, features)
-    text = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
-    parsed = json.loads(stripped)
-    defined = {i["id"] for i in parsed.get("inputs", [])}
-    referenced = set(re.findall(r"\$\{input:([A-Za-z_][A-Za-z0-9_]*)\}", json.dumps(parsed)))
-    assert referenced <= defined, f"undefined inputs: {referenced - defined}"
-
-
-@pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_generated_projects_ship_no_tasks_at_all(tmp_path, features):
-    """The template is empty now, for EVERY preset — including alembic ones.
-
-    "DB: New Migration" was the last entry here and went up once carameli
-    and ibkr_trader grew their `scripts/db-revision.py` entrypoints.
-
-    The reason to keep this file empty rather than merely tidy is that a task defined in
-    a repo is rendered once per WORKTREE, and the workspace holds an ephemeral box per
-    agent task in flight — so one entry here becomes N indistinguishable quick-pick rows,
-    one of them the checkout and the rest boxes nobody meant to aim a task at. A
-    generated project that needs a one-click migration joins `DB_PROJECTS` and the
-    `dbCheckout` picker instead.
-    """
-    root = generate(tmp_path, features)
-    text = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
-    parsed = json.loads(stripped)
-    assert parsed["tasks"] == [], f"the template grew a task back: {parsed['tasks']}"
-    assert parsed["inputs"] == [], f"the template grew an input back: {parsed['inputs']}"
+    assert not (root / ".vscode").exists()
+    for name in ("notify-wrap.py", "notify.py"):
+        assert not (root / "scripts" / name).exists(), name
+    for name in ("CLAUDE.md", "README.md", ".gitignore", ".pre-commit-config.yaml"):
+        text = (root / name).read_text(encoding="utf-8")
+        for stale in ("VS Code", ".vscode", "tasks.json", "notify-wrap"):
+            assert stale not in text, f"{name} still says {stale!r}"
 
 
 @pytest.mark.parametrize("features", FEATURE_MATRIX)
 def test_generated_projects_still_satisfy_the_shared_task_contract(tmp_path, features):
-    """The other half: the workspace tasks call these paths, so they must exist.
+    """The dispatcher calls these paths, so they must exist.
 
-    Dropping the task shims is only safe while the scripts behind them stay put —
     `devkit_project.ACTIONS` addresses them by path with the checkout as cwd.
 
     A project gets each one through one of devkit's two channels: rendered from
@@ -1106,7 +1058,7 @@ def test_generated_projects_still_satisfy_the_shared_task_contract(tmp_path, fea
 
     Project-SCOPED actions (`Action.projects`) are exempt, and that exemption is the
     point of the field. They are the tasks hoisted out of carameli's and ibkr_trader's
-    own `.vscode/tasks.json` — a Playwright suite, an IBKR backtest — which a freshly
+    own editor task files — a Playwright suite, an IBKR backtest — which a freshly
     generated project has no business shipping a script for. Without the exemption,
     consolidating those tasks would have made the generator's own contract
     unsatisfiable by every preset it can emit.
@@ -1123,12 +1075,8 @@ def test_generated_projects_still_satisfy_the_shared_task_contract(tmp_path, fea
 
 
 def test_the_generator_writes_no_per_project_workspace_file(tmp_path):
-    """It registers in the shared workspace instead.
-
-    A per-project `.code-workspace` was invisible to `sweep.py`, which reads only
-    `alex-projects.code-workspace` — so a scaffolded project could strand work with
-    nothing reporting it.
-    """
+    """It registers in devkit's `projects.toml` instead, the registry `sweep.py` reads;
+    an editor workspace file of its own would be read by nothing."""
     generate(tmp_path, {})
     assert not list(tmp_path.glob("**/*.code-workspace"))
 
@@ -1577,7 +1525,7 @@ def test_the_generator_names_the_trust_step_the_fix_pass_needs(tmp_path, capsys)
 def test_the_generated_diagnostic_scripts_actually_run_and_pass(tmp_path, features):
     """`lint-all.py` and `run-tests.py` must be green in a fresh project.
 
-    These are what `tasks.json` and the PR gate invoke, so a failure here is a red
+    These are what devkit's dispatcher and the PR gate invoke, so a failure here is a red
     gate on a project's first PR. Asserting `ruff`/`pytest` pass directly is not
     enough — it misses everything about how these wrappers *call* them. It did:
     `lint-all.py` ran `mypy .`, which type-checked the vendored harness (upstream

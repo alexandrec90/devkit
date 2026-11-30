@@ -300,7 +300,7 @@ jobs:
               --preset "$preset" --parent /tmp/gen --no-remote --yes
             cd "/tmp/gen/$name"
             python -m pytest scripts/hooks/tests/ -q
-            # The wrappers tasks.json and the generated PR gate actually invoke.
+            # The wrappers devkit's dispatcher and the generated PR gate actually invoke.
             # Running pytest/ruff directly misses how these call them.
             python scripts/run-tests.py
             # BEFORE lint-all.py, which auto-fixes: a generated project must arrive

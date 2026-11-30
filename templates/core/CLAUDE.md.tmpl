@@ -176,12 +176,19 @@ authority; this file does not repeat it.
 
 ### Scripts devkit dispatches
 
-A task lives in the workspace file and dispatches through devkit's `devkit_project.py`,
-never in `.vscode/tasks.json`. What it starts is `python <script>` under the machine's
-`python`, not this project's `.venv`, with no console. Such a script imports only the
-standard library until it has handed itself to the `.venv`, as `scripts/run-tests.py`
-does, and it cannot rely on Ctrl+C: one that serves until stopped has to watch for its
-parent going.
+devkit runs this project's scripts in two ways: its dispatcher,
+`devkit_project.py --project <this project> <action>`, and its scheduled jobs (the
+test tiers, `scripts/e2e.py`, `scripts/deploy.py`). The contract they rely on is
+`scripts/run-tests.py`, `scripts/lint-all.py` and `scripts/sync-codex-context.py` at
+those paths, accepting their usual arguments; `devkit_project.py --check` reports a
+checkout that has stopped satisfying it. A one-off task is a script under `scripts/`,
+never an editor task file.
+
+What the dispatcher starts, like `scripts/deploy.py` under the scheduler, is
+`python <script>` under the machine's `python`, not this project's `.venv`, with no
+console. Such a script imports only the standard library
+until it has handed itself to the `.venv`, as `scripts/run-tests.py` does, and it
+cannot rely on Ctrl+C: one that serves until stopped has to watch for its parent going.
 
 ### Failure artifacts (fix from a file, not from the terminal)
 

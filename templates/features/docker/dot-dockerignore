@@ -29,7 +29,6 @@ node_modules
 frontend/dist
 frontend/.vite
 
-.vscode
 .claude
 .agents
 docs

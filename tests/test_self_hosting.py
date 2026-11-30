@@ -281,20 +281,16 @@ def test_no_test_reads_the_retired_live_workspace_file():
 # --- copies that must not drift -----------------------------------------------
 
 
-def test_notify_is_byte_identical_to_the_template_copy():
-    """devkit's `notify.py` is a copy, not a fork — nothing renders it.
-
-    It carries no placeholders, so there is no reason for the two to differ, and a silent
-    divergence means the fix you made locally never reaches a generated project.
-
-    `notify-wrap.py` was the other half of this pair. It wrapped a VS Code task for its
-    completion toast, and devkit's copy went with the task layer; the template's stays
-    until the consumer cleanup retires it.
-    """
-    ours = (REPO_ROOT / "scripts" / "notify.py").read_bytes()
-    theirs = (TEMPLATES / "core" / "scripts" / "notify.py").read_bytes()
-    assert ours == theirs, "scripts/notify.py has drifted from templates/core/scripts/notify.py"
+def test_the_toast_is_devkits_alone_and_no_template_ships_it():
+    """`notify.py` was held byte-identical to a template copy while a generated project's
+    `notify-wrap.py` imported it for a VS Code task's completion toast. Both templates
+    went with VS Code -- `template_refresh.RETIRED` deletes a consumer's untouched copies
+    -- and devkit's own copy stays for `workspace-status.py`'s toast alone."""
+    assert (REPO_ROOT / "scripts" / "notify.py").is_file()
+    for name in ("notify.py", "notify-wrap.py"):
+        assert not (TEMPLATES / "core" / "scripts" / name).exists(), name
     assert not (REPO_ROOT / "scripts" / "notify-wrap.py").exists()
+    assert not (TEMPLATES / "core" / "dot-vscode").exists()
 
 
 def test_setup_action_template_matches_devkits():
@@ -308,9 +304,9 @@ def test_setup_action_template_matches_devkits():
     `uv sync --all-extras --all-groups` cannot do — there is no `uv.lock` to sync from.
 
     What varies between projects is *how a project installs*, not which interpreter it
-    installs. So this file went back to `templates/`, and is held to devkit's own copy
-    the same way `notify.py` is: nothing renders either, so a divergence is a fix that
-    silently never reaches a generated project.
+    installs. So this file went back to `templates/`, and is held to devkit's own copy:
+    nothing renders it, so a divergence is a fix that silently never reaches a generated
+    project.
     """
     ours = (REPO_ROOT / ".github" / "actions" / "setup-python-env" / "action.yml").read_bytes()
     theirs = (

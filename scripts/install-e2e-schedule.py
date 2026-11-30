@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Install the local end-to-end pass (`scripts/e2e-pass.py`) as a Scheduled Task.
 
-The tests no hosted runner can run -- the live workspace file, VS Code itself, a Docker
-stack, a browser -- run on this workstation, and a red one reaches the fix pass as that
+The tests no hosted runner can run -- real Win32, a Docker stack, a browser, the
+checkouts on this machine -- run on this workstation, and a red one reaches the fix pass as that
 project's red default branch (`e2e_results.py`). Without this job they ran only when a
 person ran the suite by hand on `main`.
 

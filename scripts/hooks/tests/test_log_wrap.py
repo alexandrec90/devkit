@@ -37,8 +37,8 @@ def test_the_title_and_command_split_on_the_separator():
 
 
 def test_an_unquoted_title_is_rejoined():
-    """`notify-wrap.py` accepts a bare multi-word title; parsing it differently here
-    would be one more thing to get right at a call site that names both."""
+    """A bare multi-word title is the title, not a stray argument: a caller need not
+    quote it to keep it whole."""
     title, command = lw.split_argv(["Ship:", "Sweep", "Workspace", "--", "python", "x.py"])
     assert title == "Ship: Sweep Workspace"
     assert command == ["python", "x.py"]

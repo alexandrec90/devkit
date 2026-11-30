@@ -222,12 +222,98 @@ def test_a_copy_with_no_line_to_keep_is_never_written_with_a_bare_substitution(t
     assert (root / LINT_TARGET).read_bytes() == bare.encode()
 
 
-def test_the_task_file_every_project_holds_untouched_is_refreshed(tmp_path):
-    """d02a3ddd: `.vscode/tasks.json` carries nothing per-project, and all eight consumers
-    hold an earlier version, so a stale comment in it stays until this reaches them."""
-    target = ".vscode/tasks.json"
-    assert refresh.REFRESHED[target] == "templates/core/dot-vscode/tasks.json.tmpl"
-    assert refresh.without_rendered(target, "any\ntext\n") == "any\ntext\n"
+TASKS = ".vscode/tasks.json"
+WRAP = "scripts/notify-wrap.py"
+TOAST = "scripts/notify.py"
+TASKS_V1 = '{\n  // tasks live in the workspace file\n  "tasks": []\n}\n'
+TASKS_V2 = '{\n  // tasks live in the workspace file, hoisted\n  "tasks": []\n}\n'
+WRAP_V1 = "from notify import notify\nnotify('t', 'm')\n"
+TOAST_V1 = "def notify(title, message):\n    return False\n"
+
+
+def retired_devkit(tmp_path: Path) -> Path:
+    """A devkit that shipped the VS Code templates, edited one, then deleted all three."""
+    root = tmp_path / "devkit"
+    for target in (TASKS, WRAP, TOAST):
+        (root / refresh.RETIRED[target]).parent.mkdir(parents=True, exist_ok=True)
+    git(root, "init", "-q")
+    history = ((TASKS, TASKS_V1), (WRAP, WRAP_V1), (TOAST, TOAST_V1), (TASKS, TASKS_V2))
+    for target, text in history:
+        (root / refresh.RETIRED[target]).write_text(text, encoding="utf-8", newline="\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", target)
+    git(root, "rm", "-q", *(refresh.RETIRED[t] for t in (TASKS, WRAP, TOAST)))
+    git(root, "commit", "-q", "-m", "retire VS Code")
+    return root
+
+
+def consumer(tmp_path: Path, files: dict[str, str]) -> Path:
+    root = project(tmp_path, None)
+    for target, text in files.items():
+        (root / target).parent.mkdir(parents=True, exist_ok=True)
+        (root / target).write_bytes(text.encode())
+    return root
+
+
+def test_untouched_copies_of_the_retired_vs_code_templates_are_deleted(tmp_path):
+    """VS Code is retired: every consumer held a `.vscode/tasks.json` of comments and empty
+    lists, and a `notify-wrap.py` toasting tasks nothing clicks. Any committed version
+    counts, an earlier one or a CRLF checkout included."""
+    source = retired_devkit(tmp_path)
+    root = consumer(
+        tmp_path,
+        {TASKS: TASKS_V1.replace("\n", "\r\n"), WRAP: WRAP_V1, TOAST: TOAST_V1},
+    )
+    seen: list[tuple[str, ...]] = []
+
+    def reconcile(project: Path, rewritten: tuple[str, ...]) -> tuple[int, int]:
+        seen.append(rewritten)
+        return 1, 0
+
+    lines = refresh.refresh(root, source, reconcile=reconcile)
+
+    for target in (TASKS, WRAP, TOAST):
+        assert not (root / target).exists(), target
+        assert f"{target}: {refresh.REMOVED_LINE}" in lines
+    assert seen == [(TASKS, WRAP, TOAST)], "a deleted file's baseline lines are reconciled"
+    assert lines[-1] == refresh.ratchet_line((1, 0))
+
+
+def test_a_retired_copy_the_project_edited_is_kept_and_named(tmp_path):
+    source = retired_devkit(tmp_path)
+    edited = TASKS_V2.replace('"tasks": []', '"tasks": [{"label": "npm: build"}]')
+    root = consumer(tmp_path, {TASKS: edited})
+    line = refresh.retire_one(root, TASKS, source)
+    assert line is not None and "the project's own" in line and "by hand" in line
+    assert (root / TASKS).read_bytes() == edited.encode()
+
+
+def test_a_retired_module_the_project_still_imports_is_kept(tmp_path):
+    """The project's own wrapper still imports `notify`, so deleting it breaks that wrapper;
+    the untouched `notify-wrap.py` beside it goes, and is not counted as an importer."""
+    source = retired_devkit(tmp_path)
+    own = "import notify\nnotify.notify('done', 'ok')\n"
+    root = consumer(tmp_path, {WRAP: WRAP_V1, TOAST: TOAST_V1, "scripts/album.py": own})
+    lines = refresh.refresh(root, source, reconcile=lambda p, r: (0, 0))
+    assert not (root / WRAP).exists()
+    assert (root / TOAST).is_file()
+    assert any("still imported by scripts/album.py" in line for line in lines)
+
+
+def test_a_project_holding_no_retired_copy_hears_nothing_about_them(tmp_path):
+    source = retired_devkit(tmp_path)
+    root = consumer(tmp_path, {})
+    assert refresh.retire_one(root, TASKS, source) is None
+    assert refresh.refresh(root, source, reconcile=no_reconcile) == [
+        f"{target}: not there, or no {template} to compare it with"
+        for target, template in refresh.REFRESHED.items()
+    ]
+
+
+def test_the_retired_templates_are_gone_from_devkit_and_refreshed_no_more():
+    for target, template in refresh.RETIRED.items():
+        assert not (REPO_ROOT / template).exists(), template
+        assert target not in refresh.REFRESHED
 
 
 def test_the_cli_refreshes_the_named_project(tmp_path, capsys):

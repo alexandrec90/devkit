@@ -103,7 +103,8 @@ PROFILE: dict[str, Any] = {
 ELEVATION_NOTE = (
     '\n  note: Windows Terminal opens elevated windows here ("elevate" on the default'
     "\n  profile) and this process is not elevated, so the tab gets a window of its own --"
-    "\n  -w 0 cannot cross that split. Run VS Code elevated, or unelevate the profile."
+    "\n  -w 0 cannot cross that split. Launch from an elevated terminal, or unelevate the"
+    " profile."
 )
 
 SETTINGS_RELATIVE = (

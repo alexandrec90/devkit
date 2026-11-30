@@ -40,7 +40,7 @@ import { basename, sep } from 'node:path'
  * | --- | --- | --- |
  * | `claude --worktree <topic>` | Claude Code | no |
  * | `codex --worktree` | Codex | no |
- * | devkit's `worktree.py` box (the VS Code task) | devkit | yes |
+ * | devkit's `worktree.py` box | devkit | yes |
  * | Claude Remote Control with `"spawn": "worktree"` | Claude Code | no |
  *
  * So nothing done when a worktree is cut — seeding `.env`, taking a lease — reaches

@@ -906,8 +906,8 @@ def test_the_task_itself_still_runs_windowless(name, module, two_interpreters):
 
 IMPORTED_NOT_ENTERED: dict[str, str] = {
     "scripts/devkit_project.py": (
-        "imported for known_projects and the action table; its only spawn is the VS "
-        "Code task dispatcher inside main(), which no job calls"
+        "imported for known_projects and the action table; its only spawn is the "
+        "`--project` dispatcher inside main(), which no job calls"
     ),
 }
 

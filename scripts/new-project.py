@@ -2,8 +2,7 @@
 """Create a new project wired to devkit, Docker, and a GitHub repo.
 
 Everything the existing projects were assembled by hand — the harness seam, the
-port allocation, the VS Code tasks, the PR gate with a
-drift check that actually gates — is rendered from `templates/` instead of copied
+port allocation, the PR gate with a drift check that actually gates — is rendered from `templates/` instead of copied
 from whichever repo was nearest. What differs per project lives in flags; what does
 not is identical by construction.
 
@@ -101,9 +100,8 @@ DESKTOP_FEATURES = ("desktop", "updater")
 ELECTRON_FEATURES = ("electron",)
 FEATURES = STACK_FEATURES + DESKTOP_FEATURES + ELECTRON_FEATURES
 
-# Named feature bundles. These exist for the VS Code task: a task picker passes one
-# string, and VS Code cannot build a variable-length argument list from it. They are
-# also the honest answer to "what shapes do we actually build here" — the two
+# Named feature bundles: one word a caller (agent-terminal, a person) can pass instead
+# of a list of flags. They are also the honest answer to "what shapes do we actually build here" — the two
 # existing projects are `fullstack` (carameli) and `data` (ibkr_trader). The two desktop
 # shapes differ only in the updater, which is why that choice is a preset rather than a
 # second prompt every other shape would be asked too.

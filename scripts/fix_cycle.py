@@ -290,8 +290,9 @@ def harness_state(
     event anywhere was holding every project fixer.
 
     devkit's local end-to-end red (`fix_plan.LOCAL`) gets its devkit session and holds
-    no one either: that tier judges this workstation's tooling -- a picker over budget,
-    a task VS Code cannot resolve -- not the harness a project fixer runs under.
+    no one either: that tier judges this workstation's tooling -- the elevated worker on
+    real Win32, the projects' state on origin -- not the harness a project fixer runs
+    under.
     """
     reasons = []
     unholding = (fix_plan.LEDGER, fix_plan.LOCAL)

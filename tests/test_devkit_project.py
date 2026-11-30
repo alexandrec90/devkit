@@ -8,6 +8,7 @@ from a missing file in an unexpected cwd is the outcome this script exists to pr
 import re
 from pathlib import Path
 
+import devkit_manifest
 import project_registry
 import pytest
 import support
@@ -353,13 +354,24 @@ def test_stack_actions_are_devkit_owned_with_a_project_override(checkouts, tmp_p
         plan_command(ACTIONS[key], checkouts / "beta", [], devkit_root)
 
 
+def dispatched_scripts_section() -> str:
+    """The generated `CLAUDE.md`'s "Scripts devkit dispatches", whitespace-collapsed."""
+    text = (support.REPO_ROOT / "templates" / "core" / "CLAUDE.md.tmpl").read_text(
+        encoding="utf-8"
+    )
+    start = text.index("### Scripts devkit dispatches")
+    return " ".join(text[start : text.index("###", start + 3)].split())
+
+
 def test_the_template_names_the_cli_contract_the_dispatcher_demands():
     """d02a3ddd: the template still owed `docker-up.py` and `docker-down.py`, which are
-    DEVKIT-owned now and which photolab, correctly, has neither of. The comment is the
-    only place a generated project reads its contract, so it is held to `ACTIONS`."""
-    template = support.REPO_ROOT / "templates" / "core" / "dot-vscode" / "tasks.json.tmpl"
-    text = template.read_text(encoding="utf-8")
-    contract = text[text.index("the CLI CONTRACT") : text.index("`devkit_project.py --check`")]
+    DEVKIT-owned now and which photolab, correctly, has neither of. With the retired
+    `.vscode/tasks.json` template gone, the generated `CLAUDE.md` is the only place a
+    project reads its contract, so it is held to `ACTIONS`."""
+    section = dispatched_scripts_section()
+    contract = section[
+        section.index("The contract they rely on") : section.index("`devkit_project.py --check`")
+    ]
     owed = {
         action.script
         for action in ACTIONS.values()
@@ -380,13 +392,12 @@ def test_the_generated_instructions_say_how_a_task_runs_a_script(checkouts, tmp_
     log_wrap = (support.REPO_ROOT / "scripts" / "log-wrap.py").read_text(encoding="utf-8")
     assert "creationflags=NO_WINDOW" in log_wrap
 
-    core = support.REPO_ROOT / "templates" / "core"
-    for name in ("CLAUDE.md.tmpl", "dot-vscode/tasks.json.tmpl"):
-        said = " ".join((core / name).read_text(encoding="utf-8").replace("//", " ").split())
-        assert "under the machine's `python`, not" in said, name
-        assert "no console" in said and "Ctrl+C" in said, name
-    claude = (core / "CLAUDE.md.tmpl").read_text(encoding="utf-8")
-    assert "A task lives in the workspace file" in claude
+    said = dispatched_scripts_section()
+    assert "under the machine's `python`, not" in said
+    assert "no console" in said and "Ctrl+C" in said
+    assert "devkit_project.py --project" in said, "not what dispatches any more"
+    for gone in ("workspace file", ".vscode", "tasks.json"):
+        assert gone not in said, gone
 
 
 def test_the_generated_instructions_carry_no_vs_code_ui_conventions():
@@ -901,8 +912,8 @@ def test_a_skipped_pair_is_printed_in_the_run_it_was_skipped_from(tmp_path, monk
 def test_a_selection_with_nothing_in_scope_is_a_refusal_not_a_green_run(
     tmp_path, monkeypatch, capsys
 ):
-    """Exiting 0 having run nothing would hand `notify-wrap.py` a pass and leave
-    `log-wrap.py` an empty artifact -- the exact shape of a suite that passed."""
+    """Exiting 0 having run nothing would hand the caller a pass and leave `log-wrap.py`
+    an empty artifact -- the exact shape of a suite that passed."""
 
     def boom(*_args, **_kwargs):
         raise AssertionError("something ran although every pair was out of scope")
@@ -1424,23 +1435,12 @@ def test_a_kept_failure_never_overwrites_the_one_log_wrap_keeps(tmp_path, ledger
     assert (tmp_path / artifact).is_file()
 
 
-def test_every_project_is_told_what_a_task_script_starts_as(checkouts, tmp_path):
-    """983bc6e6: "instruction budget: hot 5547/5550 tok" left `engineering.md` no room for
-    this, so the fact reached only projects generated after the fix. A path-scoped rule in
-    the `MANIFEST` reaches every project at its next pull and costs the hot tier nothing.
-    The words are held to the argv that is their whole basis, and to the windowless spawn."""
-    devkit_root = tmp_path / "devkit"
-    (devkit_root / "scripts").mkdir(parents=True)
-    command = plan_command(ACTIONS["test"], checkouts / "alpha", [], devkit_root)
-    assert command[-2:] == ["python", "scripts/run-tests.py"], "not the machine's `python`"
-    log_wrap = (support.REPO_ROOT / "scripts" / "log-wrap.py").read_text(encoding="utf-8")
-    assert "creationflags=NO_WINDOW" in log_wrap
-
+def test_the_vs_code_task_rule_is_retired_in_every_project():
+    """`.claude/rules/task-scripts.md` was "a script a VS Code task runs"; VS Code is
+    retired, so its premise is false. Retired rather than just dropped from `MANIFEST`,
+    so `--pull` deletes each consumer's copy instead of leaving it unowned; what a
+    dispatched script still needs to know is the generated `CLAUDE.md`'s, held above."""
     rel = ".claude/rules/task-scripts.md"
-    manifest = (support.REPO_ROOT / "scripts" / "devkit_manifest.py").read_text(encoding="utf-8")
-    assert f'"{rel}"' in manifest, "not vendored, so no existing project ever reads it"
-    text = (support.REPO_ROOT / rel).read_text(encoding="utf-8")
-    assert re.search(r"^paths:$", text, re.M), "unscoped, so it is back on the hot budget"
-    said = " ".join(text.split())
-    assert "under the machine's `python`, not this project's `.venv`" in said
-    assert "no console" in said and "Ctrl+C" in said
+    assert rel not in devkit_manifest.MANIFEST
+    assert rel in devkit_manifest.RETIRED_PATHS
+    assert not (support.REPO_ROOT / rel).exists()

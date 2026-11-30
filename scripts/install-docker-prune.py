@@ -124,7 +124,7 @@ def prune_arguments(python: str, root: Path = REPO_ROOT) -> str:
     """The arguments the scheduled task runs, as one string -- interpreter excluded.
 
     Nested `log-wrap.py --always <label> -- <python> docker-maint.py ...`, which is the
-    same nesting a dispatched VS Code task gets from `devkit_project.plan_command`. The
+    same nesting a dispatched action gets from `devkit_project.plan_command`. The
     inner interpreter is the **console** one (`console`, not `windowless`): the wrapper
     spawns it with `CREATE_NO_WINDOW`, a flag Windows ignores for a GUI-subsystem child,
     so a `pythonw.exe` here would be console-less and every `docker` under it would open

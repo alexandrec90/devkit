@@ -43,11 +43,13 @@ def test_commit_tooling_is_missing_only_without_uv_and_pre_commit(monkeypatch, p
 
 
 def test_the_missing_tooling_message_names_the_stale_path_case(monkeypatch):
-    """uv installed after VS Code started is invisible to its tasks: the reported case."""
+    """uv installed after the terminal started is invisible to it: the reported case, then
+    in VS Code, which is retired and no longer named."""
     monkeypatch.setattr(project_env.shutil, "which", _which())
     message = project_env.missing_commit_tooling()
     assert "uv" in message and "pre-commit" in message
-    assert "Restart VS Code" in message
+    assert "Restart the terminal" in message
+    assert "VS Code" not in message
 
 
 def test_provisioning_syncs_every_extra_and_group_in_the_new_root(tmp_path, capsys, monkeypatch):
