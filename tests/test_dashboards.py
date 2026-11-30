@@ -822,6 +822,130 @@ def test_the_gateway_run_ticks_until_closed(tmp_path):
     assert state.is_file()
 
 
+# --- the gateway redeploying itself -----------------------------------------------------
+
+
+class Loaded:
+    def __init__(self, path):
+        self.__file__ = str(path)
+
+
+def test_own_sources_are_the_loaded_modules_under_scripts_only(tmp_path):
+    scripts = tmp_path / "scripts"
+    (scripts / "hooks").mkdir(parents=True)
+    mine, nested, foreign = scripts / "a.py", scripts / "hooks" / "b.py", tmp_path / "c.py"
+    modules = {
+        "a": Loaded(mine),
+        "b": Loaded(nested),
+        "c": Loaded(foreign),
+        "builtin": object(),
+        "namespace": type("M", (), {"__file__": None})(),
+    }
+    found = dashboards.own_sources(modules, scripts)
+    assert found == tuple(sorted({mine.resolve(), nested.resolve()}))
+
+
+def test_fingerprint_follows_content_and_survives_a_missing_file(tmp_path):
+    path = tmp_path / "a.py"
+    path.write_text("one", encoding="utf-8")
+    first = dashboards.fingerprint([path])
+    assert dashboards.fingerprint([path]) == first
+    path.write_text("two", encoding="utf-8")
+    assert dashboards.fingerprint([path]) != first
+    missing = dashboards.fingerprint([tmp_path / "gone.py"])
+    assert missing and missing != dashboards.fingerprint([path])
+
+
+def own_code(tmp_path, machine):
+    source = tmp_path / "dashboards.py"
+    source.write_text("old", encoding="utf-8")
+    return source, dashboards.OwnCode.now(tmp_path, [source], machine.run)
+
+
+def test_own_code_is_fresh_while_its_files_read_the_same_and_asks_git_nothing(tmp_path):
+    machine = Machine()
+    _source, own = own_code(tmp_path, machine)
+    assert own.head == "c1"
+    machine.commands.clear()
+    machine.head = Head("main", "c2")
+    assert not own.stale()
+    assert machine.commands == []
+
+
+def test_own_code_is_stale_once_merged_code_changed_a_file_it_loaded(tmp_path):
+    machine = Machine()
+    source, own = own_code(tmp_path, machine)
+    source.write_text("new", encoding="utf-8")
+    assert not own.stale()  # an edit with HEAD where it was is someone working there
+    machine.head = Head("feature", "c2")
+    assert not own.stale()  # a feature branch is never deployed
+    machine.head = Head("main", "c2")
+    assert own.stale()
+
+
+def test_own_code_with_an_unreadable_head_never_goes_stale(tmp_path):
+    source = tmp_path / "dashboards.py"
+    source.write_text("old", encoding="utf-8")
+
+    def broken(argv, **_kwargs):
+        return completed(argv, 128)
+
+    own = dashboards.OwnCode.now(tmp_path, [source], broken)
+    assert own.head == ""
+    source.write_text("new", encoding="utf-8")
+    assert not own.stale()
+
+
+def quiet_gateway(backend, stale, lines=None):
+    return dashboards.Gateway(
+        [backend],
+        log=(lines if lines is not None else []).append,
+        bind=lambda _p: dashboards.listen(0),
+        stale=stale,
+    )
+
+
+def test_the_gateway_stops_for_merged_code_once_nothing_is_awake(tmp_path):
+    lines: list[str] = []
+    backend = Machine().backend(HOST_DASHBOARD, tmp_path)
+    gateway = quiet_gateway(backend, lambda: True, lines)
+    try:
+        gateway.run(tick_seconds=0)  # returns rather than looping: that is the assertion
+    finally:
+        gateway.close()
+    assert any("stopping for the scheduled restart" in line for line in lines)
+
+
+def test_the_gateway_never_retires_while_a_dashboard_is_awake(tmp_path):
+    backend = Machine().backend(HOST_DASHBOARD, tmp_path)
+    asked: list[int] = []
+    gateway = quiet_gateway(backend, lambda: asked.append(1) or True)
+    try:
+        backend.awake = True
+        assert not gateway.retiring()
+        assert asked == []
+        backend.awake = False
+        assert gateway.retiring()
+    finally:
+        gateway.close()
+
+
+def test_a_gateway_with_no_staleness_check_or_a_failing_one_keeps_serving(tmp_path):
+    lines: list[str] = []
+    backend = Machine().backend(HOST_DASHBOARD, tmp_path)
+    assert not quiet_gateway(backend, None).retiring()
+
+    def broken():
+        raise OSError("git vanished")
+
+    gateway = quiet_gateway(backend, broken, lines)
+    try:
+        assert not gateway.retiring()
+    finally:
+        gateway.close()
+    assert any("git vanished" in line for line in lines)
+
+
 def workspace_with(tmp_path, entries) -> Path:
     """A devkit checkout under `tmp_path` whose `projects.toml` declares `entries`, each
     a command dashboard on an explicit port -- never the live registry: these run in CI."""

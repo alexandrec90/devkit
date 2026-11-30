@@ -41,6 +41,14 @@ A host command runs under the Node its checkout's frontend asks for
 (`node_toolchain.ensure`): PATH's when it satisfies the pin or `engines.node`, else a
 per-user copy, fetched once. When none can be had the 503 says `node <have> < <need>`.
 
+**The gateway redeploys itself too** (`OwnCode`). It is resident from logon, so a fix to
+it or to `projects.toml` would otherwise wait for the next sign-in: the Node provisioning
+above merged at noon on 2026-11-27 and a gateway started at 09:00 went on building
+ibkr_trader under Node 18 all evening. Once devkit's HEAD has moved on its default branch
+and a file the gateway loaded from `scripts/`, or the registry, reads differently, it
+stops as soon as no dashboard is awake, so nobody's page is cut off, and the task's
+15-minute repetition (`install-dashboards.py`) starts the merged code.
+
 On Windows the gateway puts itself in a job object that kills its children when it ends,
 so a dashboard never outlives its gateway holding memory on a port nothing forwards to.
 
@@ -56,6 +64,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as _dt
+import hashlib
 import http.client
 import json
 import os
@@ -78,6 +87,7 @@ import project_registry
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
 
 SETTING = "devkit.dashboards"
 
@@ -325,6 +335,64 @@ def should_redeploy(started_at: str, now: Head | None, default_branch: str) -> b
     return bool(
         started_at and now is not None and now.sha != started_at and now.branch == default_branch
     )
+
+
+def own_sources(
+    modules: Mapping[str, object] | None = None, scripts: Path = SCRIPTS_DIR
+) -> tuple[Path, ...]:
+    """Every file under `scripts` a loaded module came from: the gateway's own code."""
+    base = scripts.resolve()
+    found: set[Path] = set()
+    for module in (sys.modules if modules is None else modules).values():
+        name = getattr(module, "__file__", None)
+        if not isinstance(name, str):
+            continue
+        path = Path(name).resolve()
+        if base in path.parents:
+            found.add(path)
+    return tuple(sorted(found))
+
+
+def fingerprint(paths: Iterable[Path]) -> str:
+    """One digest of the bytes of `paths`; a missing file counts as its own content."""
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(str(path).encode() + b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"\0missing")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class OwnCode:
+    """What the gateway ran from when it started, to tell when merged code replaced it.
+
+    The same rule `should_redeploy` holds a host dashboard to, applied to devkit's own
+    checkout, plus a content check: most devkit merges touch nothing the gateway loads,
+    and each stop costs up to the task's repetition interval of closed ports.
+    """
+
+    root: Path
+    paths: tuple[Path, ...]
+    started: str
+    head: str
+    run: Run
+
+    @classmethod
+    def now(cls, root: Path, paths: Sequence[Path], run: Run | None = None) -> OwnCode:
+        run = run or run_quiet
+        head = read_head(root, run)
+        return cls(root, tuple(paths), fingerprint(paths), head.sha if head else "", run)
+
+    def stale(self) -> bool:
+        if fingerprint(self.paths) == self.started:
+            return False
+        return should_redeploy(
+            self.head, read_head(self.root, self.run), default_branch(self.root, self.run)
+        )
 
 
 def unavailable(message: str) -> bytes:
@@ -884,12 +952,14 @@ class Gateway:
         state_path: Path | None = None,
         bind: Callable[[int], socket.socket] = listen,
         dial: Callable[[int], socket.socket] = connect,
+        stale: Callable[[], bool] | None = None,
     ):
         self.backends = list(backends)
         self.log = log
         self.state_path = state_path
         self.bind = bind
         self.dial = dial
+        self.stale = stale
         self.listeners: dict[str, socket.socket] = {}
         self.bind_errors: dict[str, str] = {}
         self.closing = threading.Event()
@@ -948,12 +1018,26 @@ class Gateway:
         with contextlib.suppress(OSError):
             self.state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
+    def retiring(self) -> bool:
+        """Whether to stop for merged gateway code: never while a dashboard is awake,
+        since stopping would cut off whoever is using it (module docstring)."""
+        if self.stale is None or any(backend.awake for backend in self.backends):
+            return False
+        try:
+            return self.stale()
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.log(f"could not read the gateway's own code: {exc!r}")
+            return False
+
     def run(self, tick_seconds: float = TICK_SECONDS) -> None:
         for backend in self.backends:
             backend.adopt()
         self.tick()
         while not self.closing.wait(tick_seconds):
             self.tick()
+            if self.retiring():
+                self.log("gateway code merged; stopping for the scheduled restart")
+                return
 
     def close(self) -> None:
         self.closing.set()
@@ -1036,7 +1120,8 @@ def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> 
     if not backends:
         log("nothing to serve on this PC")
         return 0
-    gateway = Gateway(backends, log=log, state_path=root / STATE)
+    own = OwnCode.now(REPO_ROOT, [*own_sources(), project_registry.registry_path(root)])
+    gateway = Gateway(backends, log=log, state_path=root / STATE, stale=own.stale)
     try:
         gateway.run()
     except KeyboardInterrupt:
