@@ -1429,6 +1429,7 @@ class AppsRig(Rig):
         super().__init__(tmp_path)
         self.listing = listing
         self.docker = docker
+        self.processes = '"explorer.exe","1","Console","1","1 K"\r\n'
         self.codes: dict[str, int] = {}
         self.step = 0.0
 
@@ -1443,6 +1444,8 @@ class AppsRig(Rig):
         self.timeouts.append(timeout)
         if tuple(argv) == worker.DOCKER_RUNNING:
             return self.docker
+        if tuple(argv) == worker.PROCESSES:
+            return self.processes
         assert tuple(argv) == worker.listing_argv(WINGET)
         return self.listing
 
@@ -1686,6 +1689,41 @@ def test_the_plan_helpers_answer_directly(tmp_path):
 def test_an_app_listed_at_its_installed_version_is_not_upgraded():
     line = "GitHub CLI  GitHub.cli  2.106.0  2.106.0  winget\n"
     assert worker.plan_apps(line, worker.MACHINE_APPS).upgrades == ()
+
+
+GIT_LISTING = "Git  Git.Git  2.56.1  2.57.0  winget\r\n"
+
+
+@pytest.mark.parametrize(
+    ("processes", "held"),
+    [
+        ('"explorer.exe","1","Console","1","1 K"\r\n', False),
+        ('"bash.exe","2","Console","1","1 K"\r\n', True),
+        ('"MINTTY.EXE","3","Console","1","1 K"\r\n', True),
+        ('"git.exe","4","Console","1","1 K"\r\n', True),
+        ('"bashful.exe","5","Console","1","1 K"\r\n', False),
+        ("", True),
+    ],
+)
+def test_git_is_held_while_anything_of_gits_runs(tmp_path, processes, held):
+    """Its installer aborts then, so upgrading anyway would fail every such night."""
+    rig = AppsRig(tmp_path, listing=GIT_LISTING)
+    rig.processes = processes
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.upgraded == ([] if held else ["Git.Git"])
+    assert ("a Git Bash or git process is running" in rig.log) is held
+    assert worker.git_running(rig.machine) is held
+
+
+def test_the_process_list_is_not_asked_when_git_is_current(tmp_path):
+    rig = AppsRig(tmp_path)
+    asked = []
+    query = rig.query
+    rig.query = lambda argv, timeout: asked.append(tuple(argv)) or query(argv, timeout)
+    rig.ask(APPS)
+    rig.fire()
+    assert worker.PROCESSES not in asked
 
 
 def test_the_apps_lists_are_disjoint_and_wsl_is_in_neither():

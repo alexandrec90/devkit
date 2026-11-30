@@ -105,6 +105,8 @@ Docker two releases behind and WSL a major behind. That job asks for this verb b
   and this cannot count containers: Docker's CLI loads plugins from the user's `~/.docker`,
   so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
   asks and starts it again after; a request made while Docker runs updates everything else.
+- **Git is held while anything of Git's runs** (`git_running`): its installer aborts then,
+  so upgrading anyway would fail every night an agent's Git Bash is open.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
   left waits for the next request.
 
@@ -276,6 +278,13 @@ VERSION_SHAPE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,63}$")
 # names a Docker program it could start (`tests/test_elevated_worker.py`).
 DOCKER_BACKEND = "com.docker.backend.exe"
 DOCKER_RUNNING = (TASKLIST, "/FI", f"IMAGENAME eq {DOCKER_BACKEND}", "/FO", "CSV", "/NH")
+# Git for Windows' installer aborts while anything of its own runs, and on this workspace
+# a Git Bash is nearly always open under an agent (2026-11-23: the upgrade failed until
+# orphaned Git Bash loops were ended). Upgrading anyway fails every night; holding is a
+# line in the log, and the upgrade lands on the first night nothing of Git's runs.
+GIT_APP = "Git.Git"
+GIT_IMAGES = frozenset({"bash.exe", "sh.exe", "mintty.exe", "git.exe", "git-bash.exe"})
+PROCESSES = (TASKLIST, "/FO", "CSV", "/NH")
 # winget's exit codes that are not failures, as the unsigned value Windows returns: no
 # newer version after all, and installed but finishing at the next reboot.
 WINGET_NO_UPDATE = 0x8A15002B
@@ -763,6 +772,20 @@ def apps_plan(machine: Machine) -> AppsPlan:
     return plan_apps(listing, MACHINE_APPS, winget)
 
 
+def git_running(machine: Machine) -> bool:
+    """Whether a process Git's installer would abort on is up: an image in `GIT_IMAGES`,
+    whoever's it is (WSL's `bash.exe` too, which costs a night, not a failure). A
+    `tasklist` that does not answer reads as running."""
+    listing = machine.query(PROCESSES, QUERY_TIMEOUT)
+    if not listing.strip():
+        return True
+    for line in listing.splitlines():
+        image = line.split(",", 1)[0].strip().strip('"').lower()
+        if image in GIT_IMAGES:
+            return True
+    return False
+
+
 def docker_running(machine: Machine) -> bool:
     """Whether Docker's engine is up. A `tasklist` that does not answer reads as running:
     not knowing is the one state where stopping it is a guess."""
@@ -792,10 +815,14 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
     lines = [f"held {app} {old} -> {new}: {why}" for app, old, new, why in plan.held]
     docker_apps = any(app == DOCKER_APP for app, _old, _new in plan.upgrades)
     busy = docker_running(machine) if docker_apps or plan.wsl_behind else False
+    git_apps = any(app == GIT_APP for app, _old, _new in plan.upgrades)
+    git_busy = git_running(machine) if git_apps else False
     ok = True
     for app, old, new in plan.upgrades:
         if app == DOCKER_APP and busy:
             lines.append(f"held {app} {old} -> {new}: Docker is running")
+        elif app == GIT_APP and git_busy:
+            lines.append(f"held {app} {old} -> {new}: a Git Bash or git process is running")
         elif machine.now() - started > APPS_BUDGET:
             lines.append(f"held {app} {old} -> {new}: out of time, left for the next request")
         else:
