@@ -12,8 +12,9 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
 - **Nothing unelevated reaches an elevated process.** A request's content is never opened.
   Only an exact name selects a verb, and anything else in the spool is deleted, logged and
   ignored. `main` takes no arguments, and this file reads neither `sys.argv` nor the
-  environment, because the task runs in the logged-on user's session and so with their
-  environment, which any unelevated process can set in `HKCU\\Environment`. That is why
+  environment: the task runs as SYSTEM now, but a worker registered before that runs in
+  the logged-on user's session, with an environment any unelevated process can set in
+  `HKCU\\Environment`. That is why
   every program below is a literal path rather than `%SystemRoot%`, and every child gets
   `CHILD_ENV` instead of inheriting.
 - **The spool is hostile.** The user can write in it, so nothing in it is followed.
