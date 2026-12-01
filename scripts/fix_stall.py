@@ -21,7 +21,8 @@ run read as red), every project's PRs and fixers held behind them, and the pass 
 nothing because every wait it made named an exempt blocker. So the blocker itself -- a
 project's unmerged adoption, the red harness gate -- is filed once it has lasted
 `BLOCKER_STALL_AFTER`, one finding per blocker however many holds sit behind it, and the
-devkit session that drains the ledger is sent at why it has not moved.
+devkit session that drains the ledger is sent at why it has not moved. That is judged by
+`blocking`, once the pass knows its own harness and adoptions, not off the line before.
 
 Tested in `tests/test_fix_stall.py`.
 """
@@ -170,7 +171,7 @@ def stalled(
     history: list[dict], now: _dt.datetime, after: _dt.timedelta | None = None
 ) -> list[fix_findings.Finding]:
     """A finding for each wait nothing else is tracking that is older than `after`, or
-    than its own `stall_after` when none is given."""
+    than its own `stall_after` when none is given. Blockers are `blocking`'s."""
     found = []
     for field in FIELDS:
         for name, (since, why) in sorted(streaks(history, field).items()):
@@ -179,7 +180,30 @@ def stalled(
             project = name.split(" ", 1)[0]
             detail = f"{field} since {since[:16]}: {name} -- {why}"
             found.append(fix_findings.Finding(KIND, project, detail))
-    for name, (since, why) in sorted(blocker_streaks(history).items()):
+    return found
+
+
+def blocking(
+    history: list[dict],
+    now: _dt.datetime,
+    harness: fix_cycle.Harness,
+    after: _dt.timedelta | None = None,
+) -> list[fix_findings.Finding]:
+    """A finding for each blocker this pass still sees (`harness`, its own verdict) whose
+    unbroken run is older than `after`, `BLOCKER_STALL_AFTER` by default.
+
+    Judged on this pass's own state, never on the newest history line alone: that line is
+    the pass before, up to ten minutes old. The 21:44 pass of 2026-12-01 filed
+    personal-website's adoption as unmerged in the pass that merged it, and the harness as
+    red with devkit's gate green since 21:37, both off the 21:32 line, and the devkit
+    session was sent at what had already ended."""
+    row = {
+        "when": now.isoformat(timespec="seconds"),
+        "adopting": list(harness.adopting),
+        "harness": "clean" if harness.clean else list(harness.reasons),
+    }
+    found = []
+    for name, (since, why) in sorted(blocker_streaks([*history, row]).items()):
         if not _older(since, now, after or BLOCKER_STALL_AFTER):
             continue
         project = name.split(" ", 1)[0]

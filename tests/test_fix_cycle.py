@@ -887,3 +887,20 @@ def test_project_hold_names_the_adoption_a_project_waits_on_and_never_holds_devk
     devkit = decision(fix_plan.DISPATCH, failure(project=fix_cycle.DEVKIT))
     red = fix_cycle.harness_state({"k": fix_cycle.HARNESS}, True, [fix_cycle.DEVKIT])
     assert fix_cycle.project_hold(devkit, {}, red, frozenset(), PREFIXES) == ""
+
+
+def test_a_red_default_branch_is_not_held_behind_the_adoption_its_red_holds():
+    """2026-12-01: data-lake's and ibkr_trader's main sat held "until the newest release
+    is adopted", while the plan held each adoption behind that red main -- all day."""
+    adopting = fix_cycle.harness_state({}, True, ["carameli"])
+    main = failure(kind=fix_plan.BRANCH, number=0, head="main")
+    assert (
+        fix_cycle.project_hold(
+            decision(fix_plan.DISPATCH, main), {}, adopting, frozenset(), PREFIXES
+        )
+        == ""
+    )
+    beside = decision(fix_plan.DISPATCH, main, failure())
+    assert fix_cycle.project_hold(beside, {}, adopting, frozenset(), PREFIXES) == (
+        f"{fix_cycle.HELD_FOR_ADOPTION} carameli"
+    ), "a PR of the project beside it still waits"

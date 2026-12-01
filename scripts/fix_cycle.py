@@ -369,7 +369,12 @@ def project_hold(
     explained = "" if harness.clean else harness_explains(d, classes, reds, named)
     if explained:
         return f"{HELD_FOR_HARNESS}: {explained}, and {'; '.join(harness.reasons)}"
-    adopting = sorted({f.project for f in d.failures} & set(harness.adopting))
+    # A red default branch is never held behind its adoption: the plan holds every PR
+    # against that base, the adoption among them, until the base's fixer has gone, so
+    # each waited on the other. data-lake and ibkr_trader sat so all of 2026-12-01.
+    adopting = sorted(
+        {f.project for f in d.failures if f.kind != fix_plan.BRANCH} & set(harness.adopting)
+    )
     if adopting and not fix_plan.is_adoption(d, named):
         return f"{HELD_FOR_ADOPTION} {', '.join(adopting)}"
     return ""

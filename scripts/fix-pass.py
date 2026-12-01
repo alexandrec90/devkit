@@ -87,6 +87,7 @@ import fix_release
 import fix_red
 import fix_revert
 import fix_send
+import fix_stall
 import fix_visibility
 import gate_evidence
 import git_trust
@@ -494,6 +495,13 @@ def release_and_plan(
     if "plan" in journal.late:
         # Not the step's fault: the record said it "raised", with nothing filed to match.
         return release, fix_cycle.only_the_harness(backlog, fix_cycle.PLAN_LATE)
+    if planned is not fallback:
+        # A blocker is judged on this pass's own harness, after its merges, and filed by
+        # the pass's last record: the next pass sends it, if it still stands then. A plan
+        # that raised knows neither the harness nor the adoptions, so judges nothing.
+        history = fix_stall.read_history(ctx.history_path)
+        harness = planned[0]
+        journal.add(*step("blocking", fix_stall.blocking, history, ctx.now, harness, default=[]))
     return release, planned
 
 
