@@ -169,11 +169,17 @@ def blocked(hours_ago: float, adopting=(), harness: object = "clean") -> dict:
     return row
 
 
+def state(adopting=(), reasons=()) -> fix_cycle.Harness:
+    """This pass's own verdict, as `fix_cycle.harness_state` returns it."""
+    return fix_cycle.Harness(not reasons, tuple(reasons), tuple(adopting))
+
+
 def test_an_adoption_unmerged_for_hours_is_filed_though_its_holds_are_exempt():
     """2026-12-01: ten green v0.11.111 adoptions sat unmerged from 08:00 into the night,
     every pass's waits naming the exempt adoption hold, and nothing was filed."""
-    history = [blocked(h, adopting=("roguelike", "tvshell")) for h in (4, 2, 0)]
-    found = fix_stall.stalled(history, NOW)
+    history = [blocked(h, adopting=("roguelike", "tvshell")) for h in (4, 2)]
+    found = fix_stall.blocking(history, NOW, state(("roguelike", "tvshell")))
+    assert fix_stall.stalled(history, NOW) == [], "the waits' check files no blocker"
     assert [(f.project, f.kind) for f in found] == [
         ("roguelike", "stalled"),
         ("tvshell", "stalled"),
@@ -197,8 +203,8 @@ def test_blockers_names_each_adoption_and_a_red_harness_and_nothing_for_junk():
 
 
 def test_a_blocker_younger_than_its_threshold_is_not_filed():
-    history = [blocked(h, adopting=("roguelike",)) for h in (2, 1, 0)]
-    assert fix_stall.stalled(history, NOW) == []
+    history = [blocked(h, adopting=("roguelike",)) for h in (2, 1)]
+    assert fix_stall.blocking(history, NOW, state(("roguelike",))) == []
 
 
 def test_a_blockers_run_starts_after_the_last_pass_without_it():
@@ -207,24 +213,35 @@ def test_a_blockers_run_starts_after_the_last_pass_without_it():
     assert fix_stall.blocker_streaks(history) == {
         "roguelike adoption": (history[2]["when"], fix_stall.ADOPTION_WHY)
     }
-    assert fix_stall.stalled(history, NOW) == []
+    assert fix_stall.blocking(history[:-1], NOW, state(("roguelike",))) == []
 
 
 def test_a_red_harness_held_for_hours_is_one_finding_on_devkit():
-    history = [blocked(h, harness=["1 harness failure(s) open"]) for h in (6, 3, 0)]
+    history = [blocked(h, harness=["1 harness failure(s) open"]) for h in (6, 3)]
     history[1]["harness"] = ["2 harness failure(s) open"]
-    [found] = fix_stall.stalled(history, NOW)
+    [found] = fix_stall.blocking(history, NOW, state(reasons=["1 harness failure(s) open"]))
     assert found.project == "devkit"
     assert found.detail == (
         f"{fix_stall.BLOCKING} since {history[0]['when'][:16]}: "
         f"{fix_stall.HARNESS_BLOCKER} -- {fix_stall.HARNESS_WHY}"
     ), "no count in the detail: a finding is deduped by it"
-    assert fix_stall.stalled([blocked(h, harness="clean") for h in (6, 0)], NOW) == []
+    assert fix_stall.blocking([blocked(6, harness="clean")], NOW, state()) == []
+
+
+def test_a_blocker_this_pass_no_longer_sees_is_not_filed_off_the_line_before():
+    """2026-12-01, 21:44: personal-website #10 merged and devkit's gate went green after
+    the 21:32 pass, whose line still carried both; the 21:44 pass filed both as stalled
+    off that line, and the devkit session was sent at blockers already gone."""
+    red = ["devkit's default-branch gate is red"]
+    history = [blocked(h, adopting=("personal-website",), harness=red) for h in (14, 7, 0.2)]
+    assert fix_stall.blocking(history, NOW, state()) == []
+    [found] = fix_stall.blocking(history, NOW, state(("personal-website",)))
+    assert found.project == "personal-website", "what this pass still sees is filed"
 
 
 def test_a_blocker_stall_reads_back_and_ends_when_the_blocker_is_gone():
     history = [blocked(h, adopting=("roguelike",)) for h in (4, 0)]
-    [found] = fix_stall.stalled(history, NOW)
+    [found] = fix_stall.blocking(history[:1], NOW, state(("roguelike",)))
     row = Row(f"{found.kind}: {found.detail}")
     assert fix_stall.waited_name(row.fields["detail"]) == "roguelike adoption"
     assert fix_stall.ended(history, [row]) == []

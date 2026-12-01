@@ -1743,6 +1743,25 @@ def test_release_and_plan_falls_back_to_the_harness_alone(monkeypatch, tmp_path)
     assert release == "released v10" and cut[0][:4] == (Path("ws"), "v9", True, True)
     assert planned == fix_cycle.only_the_harness(None)
     assert journal.crashed, "the plan's crash is the journal's"
+    assert all(f.kind != fix_stall.KIND for f in journal.findings), "it judges no blocker"
+
+
+def test_release_and_plan_files_a_blocker_on_this_passes_own_harness(monkeypatch, tmp_path):
+    """2026-12-01 21:44: blockers judged off the line before were filed in the pass that
+    had merged one and seen the other go green. Judged here, on this pass's own verdict."""
+    monkeypatch.setattr(fix_pass.gate_evidence, "newest_release", lambda devkit_dir: "v9")
+    monkeypatch.setattr(fix_pass.fix_release, "cut_release", lambda *a: "")
+    monkeypatch.setattr(fix_pass.fix_release, "pending_adoptions", lambda *a: [])
+    ctx = _ctx(tmp_path, fix_cycle.DISPATCH)
+    old = (NOW - _dt.timedelta(hours=5)).isoformat()
+    row = {"when": old, "adopting": ["carameli"], "harness": ["1 harness failure(s) open"]}
+    ctx.history_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    harness = fix_cycle.Harness(True, (), ("carameli",))
+    monkeypatch.setattr(fix_pass, "decide", lambda *a: (harness, [], [], []))
+    journal = fix_pass.Journal(tmp_path)
+    fix_pass.release_and_plan(Path("ws"), ctx, journal, [], True, None)
+    assert [(f.project, f.kind) for f in journal.findings] == [("carameli", fix_stall.KIND)]
+    assert "devkit harness" not in journal.findings[0].detail, "the harness is clean now"
 
 
 def test_the_release_reads_a_main_red_on_its_own_tag_alone_as_green(monkeypatch, tmp_path):
