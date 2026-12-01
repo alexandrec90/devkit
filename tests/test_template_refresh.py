@@ -340,8 +340,7 @@ def test_a_retired_module_the_project_still_imports_is_kept(tmp_path):
 
 
 WRAP_TEST = (
-    "from pathlib import Path\n"
-    'WRAP = Path(__file__).parents[1] / "scripts" / "notify-wrap.py"\n'
+    'from pathlib import Path\nWRAP = Path(__file__).parents[1] / "scripts" / "notify-wrap.py"\n'
 )
 
 
@@ -350,10 +349,14 @@ def test_a_retired_script_the_projects_own_tests_still_run_is_kept(tmp_path):
     `notify-wrap.py` from five projects whose own `tests/test_notify_wrap.py` still ran it
     by path, and every adoption PR went red on `FileNotFoundError`."""
     source = retired_devkit(tmp_path)
-    root = consumer(tmp_path, {WRAP: WRAP_V1, TOAST: TOAST_V1, "tests/test_notify_wrap.py": WRAP_TEST})
+    root = consumer(
+        tmp_path, {WRAP: WRAP_V1, TOAST: TOAST_V1, "tests/test_notify_wrap.py": WRAP_TEST}
+    )
     lines = refresh.refresh(root, source, reconcile=lambda p, r: (0, 0))
     assert (root / WRAP).is_file()
-    assert f"{WRAP}: retired, but still named by tests/test_notify_wrap.py -- left as it is" in lines
+    assert (
+        f"{WRAP}: retired, but still named by tests/test_notify_wrap.py -- left as it is" in lines
+    )
     assert (root / TOAST).is_file(), "the kept wrapper still imports it"
 
 
