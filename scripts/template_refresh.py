@@ -192,10 +192,13 @@ def namers(project: Path, target: str) -> list[str]:
 
     devkit's vendored files (`MANIFEST`) are not the project's and are passed over: a
     vendored test naming `scripts/notify.py` would otherwise keep it in every consumer.
+    So are the other `RETIRED` copies, devkit's old templates: they name each other, and
+    host-scripts' v0.11.108 adoption kept all three, each held by another (`import` still
+    holds `notify.py` while its wrapper stays, through `importers`).
     """
     name = Path(target).name
     found = re.compile(rf"(?<![\w.-]){re.escape(name)}\b")
-    vendored = set(devkit_manifest.MANIFEST)
+    vendored = set(devkit_manifest.MANIFEST) | set(RETIRED)
     hits = []
     for path in sorted(project.rglob("*.py")):
         rel = path.relative_to(project)
