@@ -300,6 +300,53 @@ def test_a_retired_module_the_project_still_imports_is_kept(tmp_path):
     assert any("still imported by scripts/album.py" in line for line in lines)
 
 
+WRAP_TEST = (
+    "from pathlib import Path\n"
+    'WRAP = Path(__file__).parents[1] / "scripts" / "notify-wrap.py"\n'
+)
+
+
+def test_a_retired_script_the_projects_own_tests_still_run_is_kept(tmp_path):
+    """**The regression test.** The v0.11.104 adoptions deleted an untouched
+    `notify-wrap.py` from five projects whose own `tests/test_notify_wrap.py` still ran it
+    by path, and every adoption PR went red on `FileNotFoundError`."""
+    source = retired_devkit(tmp_path)
+    root = consumer(tmp_path, {WRAP: WRAP_V1, TOAST: TOAST_V1, "tests/test_notify_wrap.py": WRAP_TEST})
+    lines = refresh.refresh(root, source, reconcile=lambda p, r: (0, 0))
+    assert (root / WRAP).is_file()
+    assert f"{WRAP}: retired, but still named by tests/test_notify_wrap.py -- left as it is" in lines
+    assert (root / TOAST).is_file(), "the kept wrapper still imports it"
+
+
+def test_a_vendored_file_naming_a_retired_path_does_not_keep_it(tmp_path):
+    """`test_sync_devkit.py` is vendored and names `scripts/notify.py`; counting it would
+    keep that file in every consumer."""
+    vendored = "scripts/hooks/tests/test_sync_devkit.py"
+    assert vendored in refresh.devkit_manifest.MANIFEST
+    source = retired_devkit(tmp_path)
+    root = consumer(tmp_path, {TOAST: TOAST_V1, vendored: 'X = "scripts/notify.py"\n'})
+    assert refresh.retire_one(root, TOAST, source) == f"{TOAST}: {refresh.REMOVED_LINE}"
+
+
+def test_namers_finds_the_name_at_any_depth_and_skips_lookalikes_and_installs(tmp_path):
+    files = {
+        "tests/test_wrap.py": 'P = "scripts/notify-wrap.py"\n',
+        "src/app/tests/test_deep.py": "run(['python', 'notify-wrap.py'])\n",
+        "tests/test_other.py": 'P = "scripts/my-notify-wrap.py"\nQ = "notify-wrap.pyc"\n',
+        "tests/notes.txt": "notify-wrap.py\n",
+        ".venv/lib/site.py": "notify-wrap.py\n",
+        "node_modules/x/y.py": "notify-wrap.py\n",
+        "scripts/notify-wrap.py": "# notify-wrap.py names itself\n",
+    }
+    root = consumer(tmp_path, files)
+    assert refresh.namers(root, WRAP) == ["src/app/tests/test_deep.py", "tests/test_wrap.py"]
+
+
+def test_namers_does_not_read_a_test_of_a_longer_name_as_the_module(tmp_path):
+    root = consumer(tmp_path, {"tests/test_notify.py": 'P = "scripts/test_notify.py"\n'})
+    assert refresh.namers(root, TOAST) == []
+
+
 def scripts_dir(tmp_path: Path, files: dict[str, str]) -> Path:
     root = tmp_path / "project"
     for name, text in files.items():

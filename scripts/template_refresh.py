@@ -28,7 +28,8 @@ only when it is byte for byte some committed version of that template, and a pro
 own edit keeps it, named. VS Code's retirement left every consumer holding a
 `.vscode/tasks.json` of comments and empty lists, and a `notify-wrap.py` toasting tasks
 nothing clicks. A retired module the project's own scripts still import stays
-(`IMPORTED_AS`).
+(`IMPORTED_AS`), and so does a retired file any of the project's own `.py` files names by
+path (`namers`): its tests, which deleting it would turn red on the adoption PR.
 
 **A refresh that rewrote a file re-reconciles the untested-symbol ratchet.** The pull's
 own reconcile ran before the refresh, so the functions the newer template added --
@@ -51,6 +52,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import devkit_manifest
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -172,6 +174,43 @@ def importers(project: Path, module: str) -> list[str]:
     return hits
 
 
+# Directories a project's own code never lives in: installs, caches and VCS state.
+NOT_THE_PROJECTS = frozenset(
+    {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
+)
+
+
+def namers(project: Path, target: str) -> list[str]:
+    """The project's `.py` files, at any depth, that name `target`'s file by its name.
+
+    A hyphenated script is never imported: its tests load or spawn it by path. The v0.11.104
+    adoptions deleted an untouched `notify-wrap.py` from five projects whose own
+    `tests/test_notify_wrap.py` (`tests/test_project_scripts.py` in one) still ran it,
+    and every one of those PRs went red on `FileNotFoundError`.
+
+    devkit's vendored files (`MANIFEST`) are not the project's and are passed over: a
+    vendored test naming `scripts/notify.py` would otherwise keep it in every consumer.
+    """
+    name = Path(target).name
+    found = re.compile(rf"(?<![\w.-]){re.escape(name)}\b")
+    vendored = set(devkit_manifest.MANIFEST)
+    hits = []
+    for path in sorted(project.rglob("*.py")):
+        rel = path.relative_to(project)
+        posix = rel.as_posix()
+        if posix == target or posix in vendored:
+            continue
+        if NOT_THE_PROJECTS.intersection(rel.parts[:-1]):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if found.search(text):
+            hits.append(posix)
+    return hits
+
+
 def retire_one(
     project: Path, target: str, devkit: Path, runner: Runner = sweep.run_windowless
 ) -> str | None:
@@ -185,6 +224,9 @@ def retire_one(
     still = importers(project, module) if module else []
     if still:
         return f"{target}: retired, but still imported by {', '.join(still)} -- left as it is"
+    named = namers(project, target)
+    if named:
+        return f"{target}: retired, but still named by {', '.join(named)} -- left as it is"
     try:
         text = _lf(path.read_bytes().decode("utf-8", errors="replace"))
     except OSError:

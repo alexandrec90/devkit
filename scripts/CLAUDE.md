@@ -54,7 +54,8 @@ labels an unlabelled money PR `automerge` and dispatches its gate (`request_gate
   fix made here after a project was generated stays here. The one exception is a copy the
   project never edited: `template_refresh.py`, run in every adoption box, replaces one
   byte-identical to an earlier version of a template it lists, a rendered line it names
-  (`RENDERED_LINES`) aside, and deletes one of a template devkit retired (`RETIRED`).
+  (`RENDERED_LINES`) aside, and deletes one of a template devkit retired (`RETIRED`)
+  unless the project's own code still imports or names it.
   A project's own edits
   keep it out of reach, so when a file stops having a per-project value, move it into
   `MANIFEST` rather than leaving it rendered.
