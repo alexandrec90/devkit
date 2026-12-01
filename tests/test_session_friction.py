@@ -938,6 +938,29 @@ def test_a_powershell_cmdlet_missing_from_another_shell_is_the_wrong_shell():
         assert classes([call(f"{tool} run", "1"), result(gap, "1")]) == ["environment"]
 
 
+def test_a_quoted_regex_another_shell_split_at_its_pipe_is_not_a_missing_tool():
+    """5b28b628: a `-match "docker|vmmem|wsl"` sent over ssh reached the laptop's cmd.exe,
+    which piped into `vmmem` and said it was not recognized."""
+    command = (
+        "ssh desktop-900mt6f 'powershell -NoProfile -Command \"Get-CimInstance "
+        'Win32_Process | Where-Object { $_.Name -match \\"docker|vmmem|wsl\\" }"\''
+    )
+    said = (
+        "Exit code 255\n'vmmem' is not recognized as an internal or external command,\r\n"
+        "operable program or batch file."
+    )
+    assert sf.split_alternative("vmmem", command)
+    assert sf.not_owed("vmmem", command) and not sf.not_owed("uv", "uv sync")
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    # A pipe the session meant, at its own shell's command position, is still a gap.
+    gap = "'uv' is not recognized as an internal or external command,"
+    assert not sf.split_alternative("uv", "echo x | uv sync")
+    assert classes([call("echo x | uv sync", "1"), result(gap, "1")]) == ["environment"]
+    # Spaced, it is a pipe in the remote shell, not an alternative.
+    assert not sf.split_alternative("uv", "ssh pc 'echo x | uv sync'")
+    assert not sf.split_alternative("vm", command), "the whole name, not a prefix"
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,

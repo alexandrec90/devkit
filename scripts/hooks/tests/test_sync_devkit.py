@@ -2087,6 +2087,7 @@ def test_devkits_own_paths_for_the_gated_tier_never_depend_on_a_consumer():
 
 DESKTOP_ON = '[desktop]\nenabled = true\nsolution = "App.slnx"\n'
 DESKTOP_FILES = ("scripts/desktop.py", "scripts/hooks/tests/test_desktop.py")
+NOTIFY_FILES = ("scripts/devkit_notify.py", "scripts/hooks/tests/test_devkit_notify.py")
 
 
 def test_the_desktop_gate_delivers_its_files_from_the_repo_root(tmp_path):
@@ -2222,7 +2223,10 @@ def test_the_on_disk_check_asks_a_flat_consumer_for_its_own_path(tmp_path):
     present, absent = _gated_expectations(flat, vendored=True)
 
     assert present == ("src/worktreePort.ts", "src/worktreePort.test.ts")
-    assert absent == DESKTOP_FILES, "only the tier it keeps off is looked for as a leak"
+    # Derived, not listed: a literal here went red the day a third gate (notify) landed.
+    off = tuple(p for p in sh.gated_source_paths() if not p.startswith("frontend/"))
+    assert absent == off, "only the tiers it keeps off are looked for as a leak"
+    assert set(DESKTOP_FILES + NOTIFY_FILES) <= set(absent)
     assert "frontend/src/worktreePort.ts" not in present
 
 
