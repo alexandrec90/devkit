@@ -28,19 +28,33 @@
 body { margin: 0; background: var(--surface-0); color: var(--text-primary);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; align-items: center; gap: 14px; padding: 18px 28px;
-  border-bottom: 1px solid var(--line); background: var(--surface-1); position: sticky; top: 0; z-index: 2; }
+  border-bottom: 1px solid var(--line); background: var(--surface-1); flex-wrap: wrap; }
+.top { position: sticky; top: 0; z-index: 2; }
 header h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 header .meta { color: var(--text-secondary); font-size: 13px; }
-header button { margin-left: auto; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px;
+header button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
+header button:disabled { cursor: progress; color: var(--text-secondary); }
+header .links { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+header .links a { text-decoration: none; }
+header .links a:hover .pill { background: var(--surface-1); }
+nav.views { display: flex; gap: 2px; padding: 0 28px; background: var(--surface-1); border-bottom: 1px solid var(--line);
+  overflow-x: auto; }
+nav.views button { font: inherit; font-size: 13px; padding: 10px 14px; border: none; border-bottom: 2px solid transparent;
+  background: none; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+nav.views button.on { color: var(--text-primary); border-bottom-color: var(--series-1); font-weight: 600; }
+nav.views .count { color: var(--text-tertiary); font-weight: 400; margin-left: 4px; }
 main { max-width: 1320px; margin: 0 auto; padding: 22px 28px 60px; }
-section { margin-top: 30px; }
+section { margin-top: 22px; }
+section[hidden] { display: none; }
+a { color: var(--series-1); }
 h2 { font-size: 15px; margin: 0 0 4px; font-weight: 650; }
 .sub { color: var(--text-secondary); font-size: 13px; margin: 0 0 12px; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: 999px;
   font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .ok .dot { background: var(--good); } .warn .dot { background: var(--warning); } .fail .dot { background: var(--critical); }
+.idle .dot { background: var(--text-tertiary); } .idle { color: var(--text-primary); }
 .ok { color: var(--good-ink); } .warn { color: var(--warning-ink); } .fail { color: var(--critical-ink); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .tile { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
@@ -89,17 +103,30 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
 </style>
 </head>
 <body>
+<div class="top">
 <header>
   <h1>devkit</h1>
   <span id="overall" class="pill"><span class="dot"></span>loading</span>
   <span class="meta" id="meta"></span>
+  <span class="links" id="links"></span>
   <button id="refresh" type="button">Refresh now</button>
 </header>
+<nav class="views" id="views">
+  <button type="button" data-view="overview">Overview</button>
+  <button type="button" data-view="fixers">Fixers</button>
+  <button type="button" data-view="passes">Fix passes</button>
+  <button type="button" data-view="issues">Issues<span class="count" id="count-issues"></span></button>
+  <button type="button" data-view="jobs">Scheduled jobs<span class="count" id="count-jobs"></span></button>
+  <button type="button" data-view="dashboards">Dashboards<span class="count" id="count-dashboards"></span></button>
+</nav>
+</div>
 <main>
-  <div class="tiles" id="tiles"></div>
-  <div class="alerts" id="alerts"></div>
+  <section data-view="overview">
+    <div class="tiles" id="tiles"></div>
+    <div class="alerts" id="alerts"></div>
+  </section>
 
-  <section>
+  <section data-view="fixers">
     <h2>Fixers</h2>
     <p class="sub">Sessions the fix pass dispatched, from their transcripts. Tokens are counted once per API response.</p>
     <div class="grid2">
@@ -113,7 +140,7 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
     <div class="tablewrap" style="margin-top:14px"><table id="fixers"></table></div>
   </section>
 
-  <section>
+  <section data-view="passes">
     <h2>Fix passes</h2>
     <p class="sub" id="passes-sub"></p>
     <div class="card" style="margin-bottom:14px"><h3>Passes and sends per day</h3>
@@ -122,17 +149,24 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
     <div class="tablewrap"><table id="passes"></table></div>
   </section>
 
-  <section>
+  <section data-view="issues">
     <h2>Issues</h2>
     <p class="sub">The harness-events ledger: what was registered, what was resolved, and what is open now.</p>
     <div class="tabs" id="issue-tabs"></div>
     <div class="tablewrap"><table id="issues"></table></div>
   </section>
 
-  <section>
+  <section data-view="jobs">
     <h2>Scheduled jobs</h2>
     <p class="sub">The scheduler's view of every devkit job and collector on this machine. Click a row for its runs.</p>
     <div class="tablewrap"><table id="jobs"></table></div>
+  </section>
+
+  <section data-view="dashboards">
+    <h2>Dashboards</h2>
+    <p class="sub">Every entry in <span class="mono">devkit.dashboards</span> (projects.toml), as the gateway serves it. An asleep one wakes when opened; the first wake after a merge may take a build.</p>
+    <div class="tablewrap"><table id="dashboards"></table></div>
+    <div id="dashboard-notes"></div>
   </section>
 </main>
 <div id="tip"></div>
@@ -338,23 +372,82 @@ function renderJobs(s) {
   });
 }
 
+// Every other dashboard the gateway serves: links in the header, details on their tab.
+function renderDashboards(s) {
+  const d = s.dashboards || {};
+  if (d.error) { $("dashboards").innerHTML = errorOf(d); $("links").innerHTML = ""; return; }
+  const rows = d.dashboards || [];
+  $("links").innerHTML = rows.filter((r) => !r.own).map((r) =>
+    `<a href="${esc(r.url)}" target="_blank" rel="noopener" title="${esc(r.url)} · ${esc(r.detail)}">${pill(r.state === "ok" && !r.awake ? "idle" : r.state, r.project)}</a>`).join("");
+  $("count-dashboards").textContent = rows.length ? `(${rows.length})` : "";
+  $("dashboards").innerHTML = `<thead><tr><th>Project</th><th>Address</th><th>State</th><th>Runs as</th></tr></thead><tbody>` +
+    (rows.length ? rows.map((r) => `<tr>
+      <td><b>${esc(r.project)}</b>${r.own ? ' <span class="muted">(this page)</span>' : ""}</td>
+      <td class="mono">${r.own ? esc(r.url) : `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a>`}</td>
+      <td>${pill(r.state, r.detail)}</td>
+      <td class="muted">${r.kind === "container" ? "compose service" : "host command"}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No dashboards declared.</td></tr>`) + "</tbody>";
+  $("dashboard-notes").innerHTML = (d.notes || []).map((note) => `<div class="error">${esc(note)}</div>`).join("");
+}
+
+function renderCounts(s) {
+  const open = s.ledger?.open_count;
+  $("count-issues").textContent = open ? `(${open})` : "";
+  const bad = Array.isArray(s.jobs) ? s.jobs.filter((j) => j.state !== "ok").length : 0;
+  $("count-jobs").textContent = bad ? `(${bad} need attention)` : "";
+}
+
+// One tab at a time, remembered in the address so a reload or a link keeps it.
+const VIEWS = [...document.querySelectorAll("nav.views button")].map((b) => b.dataset.view);
+let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+function show(name) {
+  view = name;
+  document.querySelectorAll("nav.views button").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
+  document.querySelectorAll("main section[data-view]").forEach((sec) => { sec.hidden = sec.dataset.view !== name; });
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
+  // A chart drawn while its tab was hidden had no width to fit; draw it again now.
+  if (last) render(last);
+}
+document.querySelectorAll("nav.views button").forEach((b) => b.onclick = () => show(b.dataset.view));
+window.addEventListener("hashchange", () => VIEWS.includes(location.hash.slice(1)) && show(location.hash.slice(1)));
+
 function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
+  renderDashboards(s); renderCounts(s);
 }
 
 async function load(fresh) {
-  try {
-    const res = await fetch("/api/state" + (fresh ? "?fresh=1" : ""), {cache: "no-store"});
-    render(await res.json());
-  } catch (e) {
-    $("meta").textContent = "could not reach the dashboard: " + e;
-  }
+  const res = await fetch("/api/state" + (fresh ? "?fresh=1" : ""), {cache: "no-store"});
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).trim()}`);
+  render(await res.json());
 }
-$("refresh").onclick = () => load(true);
+
+async function poll() {
+  try { await load(false); } catch (e) { $("meta").textContent = "could not reach the dashboard: " + e.message; }
+}
+
+// A fresh read takes the scheduler query, several seconds: say so while it runs, and
+// say when it is done, or the click looks like it did nothing.
+$("refresh").onclick = async () => {
+  const button = $("refresh");
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  try {
+    await load(true);
+    button.textContent = "Refreshed ✓";
+  } catch (e) {
+    $("meta").textContent = "refresh failed: " + e.message;
+    button.textContent = "Refresh failed";
+  } finally {
+    button.disabled = false;
+    setTimeout(() => { button.textContent = "Refresh now"; }, 2000);
+  }
+};
 window.addEventListener("resize", () => last && render(last));
-load(false);
-setInterval(() => load(false), 60000);
+show(view);
+poll();
+setInterval(poll, 60000);
 </script>
 </body>
 </html>

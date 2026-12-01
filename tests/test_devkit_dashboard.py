@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as _dt
 import http.client
 import json
+import re
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -534,6 +535,7 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     assert [j["name"] for j in state["jobs"]] == ["devkit-a"]
     assert state["passes"]["last"]["mode"] == "dispatch"
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
+    assert state["dashboards"]["dashboards"] == [], "no projects.toml here: none declared"
     json.dumps(state)  # what the page is handed must serialise
 
 
@@ -595,6 +597,90 @@ def test_the_parent_is_watched_only_where_no_job_object_ends_the_child(monkeypat
     monkeypatch.setattr(dash.os, "getppid", lambda: 1234, raising=False)
     dash.watch_parent()
     assert started == [True, "started"]
+
+
+def test_every_tab_has_its_section_and_every_section_its_tab():
+    """A tab with no section shows an empty page; a section with no tab is unreachable."""
+    text = dash.PAGE.read_text(encoding="utf-8")
+    nav = text.split('<nav class="views"', 1)[1].split("</nav>", 1)[0]
+    tabs = re.findall(r'data-view="([^"]+)"', nav)
+    sections = re.findall(r'<section data-view="([^"]+)"', text)
+    assert tabs and sorted(tabs) == sorted(sections)
+    assert "dashboards" in tabs
+
+
+def test_the_refresh_button_says_it_is_working_and_asks_for_a_fresh_read():
+    """A fresh read takes seconds; a button that showed nothing read as broken."""
+    text = dash.PAGE.read_text(encoding="utf-8")
+    handler = text.split('$("refresh").onclick', 1)[1].split("};", 1)[0]
+    assert "load(true)" in handler and "disabled = true" in handler
+    assert "Refreshing" in handler
+
+
+# --- the other dashboards -----------------------------------------------------------------
+
+
+def dashboard(project, **fields):
+    fields.setdefault("port", 9000 + len(project))
+    fields.setdefault("command", ("{python}", "x.py", "--port", "{port}"))
+    return dash.dashboards.Dashboard(project=project, **fields)
+
+
+def test_every_declared_dashboard_is_listed_with_what_the_gateway_says():
+    declared = [
+        dashboard("devkit", port=8790),
+        dashboard("alpha"),
+        dashboard("beta", command=(), service="app", backend_port=18010),
+        dashboard("gamma"),
+        dashboard("delta"),
+    ]
+    state = {
+        "dashboards": {
+            "devkit": {"awake": True, "listening": True, "error": ""},
+            "alpha": {"awake": False, "listening": True, "error": ""},
+            "beta": {"awake": False, "listening": True, "error": "port 8010 is taken"},
+            "gamma": {"awake": False, "listening": False, "error": ""},
+        }
+    }
+    view = dash.dashboards_view(declared, ["x: bad entry"], state)
+    rows = {r["project"]: r for r in view["dashboards"]}
+    assert [r["project"] for r in view["dashboards"]] == [d.project for d in declared]
+    assert rows["devkit"]["own"] and not rows["alpha"]["own"]
+    assert rows["devkit"]["url"] == "http://127.0.0.1:8790/" and rows["devkit"]["awake"]
+    assert (rows["alpha"]["state"], rows["alpha"]["awake"]) == (dash.OK, False)
+    assert rows["beta"]["state"] == dash.FAIL and "taken" in rows["beta"]["detail"]
+    assert rows["beta"]["kind"] == "container" and rows["alpha"]["kind"] == "host"
+    assert rows["gamma"]["state"] == dash.WARN
+    assert rows["delta"]["state"] == dash.WARN, "a dashboard no gateway has served"
+    assert view["notes"] == ["x: bad entry"]
+
+
+def test_a_state_file_of_the_wrong_shape_reads_as_no_gateway():
+    for state in ({}, {"dashboards": []}, {"dashboards": {"alpha": "up"}}):
+        row = dash.dashboards_view([dashboard("alpha")], [], state)["dashboards"][0]
+        assert row["state"] == dash.WARN and row["awake"] is False
+
+
+def test_the_dashboards_are_read_off_the_registry_the_gateway_serves(tmp_path):
+    """A new `devkit.dashboards` entry is on the page with nothing else edited."""
+    (tmp_path / "projects.toml").write_text(
+        '[settings."devkit.dashboards".newproj]\n'
+        'command = ["{python}", "serve.py", "--port", "{port}"]\nport = 8123\n',
+        encoding="utf-8",
+    )
+    state = tmp_path / dash.dashboards.STATE
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"dashboards": {"newproj": {"listening": True}}}), "utf-8")
+    view = dash._dashboards(tmp_path)
+    assert [(r["project"], r["url"], r["state"]) for r in view["dashboards"]] == [
+        ("newproj", "http://127.0.0.1:8123/", dash.OK)
+    ]
+
+
+def test_this_page_is_the_registry_entry_it_calls_its_own():
+    found, _notes = dash.dashboards.declared(dash.REPO_ROOT)
+    own = [d for d in found if d.project == dash.OWN_DASHBOARD]
+    assert own and any("devkit_dashboard.py" in part for part in own[0].command)
 
 
 def test_once_prints_the_state_as_json(monkeypatch, capsys):
