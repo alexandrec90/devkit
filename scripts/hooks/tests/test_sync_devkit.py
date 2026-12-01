@@ -2085,7 +2085,7 @@ def test_devkits_own_paths_for_the_gated_tier_never_depend_on_a_consumer():
     )
 
 
-DESKTOP_ON ='[desktop]\nenabled = true\nsolution = "App.slnx"\n'
+DESKTOP_ON = '[desktop]\nenabled = true\nsolution = "App.slnx"\n'
 DESKTOP_FILES = ("scripts/desktop.py", "scripts/hooks/tests/test_desktop.py")
 
 

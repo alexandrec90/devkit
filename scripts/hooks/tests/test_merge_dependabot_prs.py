@@ -275,10 +275,20 @@ def test_a_superseded_cancelled_gate_run_does_not_strand_a_green_pr():
     twice, the first run was cancelled, the second passed, and every sweep for a day
     logged "checks not all green: Lint (cancelled), Tests (cancelled)"."""
     checks = [
-        {"id": 2, "name": "Tests", "status": "completed", "conclusion": "success",
-         "started_at": "2026-11-30T17:49:25Z"},
-        {"id": 1, "name": "Tests", "status": "completed", "conclusion": "cancelled",
-         "started_at": "2026-11-30T17:49:15Z"},
+        {
+            "id": 2,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-11-30T17:49:25Z",
+        },
+        {
+            "id": 1,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "cancelled",
+            "started_at": "2026-11-30T17:49:15Z",
+        },
     ]
     run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
     assert merger.main(env(), run) == 0
@@ -288,10 +298,20 @@ def test_a_superseded_cancelled_gate_run_does_not_strand_a_green_pr():
 def test_a_newer_failed_run_still_blocks_over_an_older_pass():
     """The newest run decides in both directions: a re-run that failed is a failure."""
     checks = [
-        {"id": 1, "name": "Tests", "status": "completed", "conclusion": "success",
-         "started_at": "2026-11-30T17:49:15Z"},
-        {"id": 2, "name": "Tests", "status": "completed", "conclusion": "failure",
-         "started_at": "2026-11-30T17:49:25Z"},
+        {
+            "id": 1,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-11-30T17:49:15Z",
+        },
+        {
+            "id": 2,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": "2026-11-30T17:49:25Z",
+        },
     ]
     run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
     assert merger.main(env(), run) == 0
