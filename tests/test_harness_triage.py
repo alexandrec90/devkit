@@ -1128,6 +1128,45 @@ def test_a_session_friction_row_is_open_and_resolve_like_reaches_it(tmp_path, mo
     assert [i.event for i in triage.open_items(triage.load(tmp_path))] == ["fix-pass-finding"]
 
 
+def test_unmatched_says_why_a_resolve_like_id_reached_nothing():
+    """801ca260: `--resolve-like 2c8b77cd` printed `resolved 0 item(s): ` and no reason;
+    the group had been retired and refiled as f3cddf68, which only rereading the log
+    showed. Each id that matched nothing now names its state and the group to resolve."""
+    old = _line("session-friction", project="devkit", detail="reported: X")
+    retire = _line(
+        triage.RESOLVED_EVENT, project="devkit", stamp=_STAMPS[0], ref=triage.item_id(old)
+    )
+    gone = _line("session-friction", project="devkit", detail="reported: Y")
+    retire_gone = _line(
+        triage.RESOLVED_EVENT, project="devkit", stamp=_STAMPS[0], ref=triage.item_id(gone)
+    )
+    again = _line("session-friction", project="devkit", detail="reported: X", stamp=_STAMPS[1])
+    items = triage.read_items("\n".join((old, retire, gone, retire_gone, again)))
+    new_id = triage.item_id(again)
+
+    lines = triage.unmatched([triage.item_id(old), triage.item_id(gone), "deadbeef", new_id], items)
+
+    assert lines == [
+        f"{triage.item_id(old)}: already resolved at {_STAMPS[0]}; its group is open again"
+        f" as [{new_id}] -- resolve that",
+        f"{triage.item_id(gone)}: already resolved at {_STAMPS[0]}, and nothing with its"
+        " signature is open",
+        "deadbeef: no row on the ledger has this id",
+    ]
+
+
+def test_main_prints_why_a_resolve_like_reached_nothing(tmp_path, monkeypatch, capsys):
+    """The reason reaches the terminal, beside the count, where the session reads it."""
+    monkeypatch.setenv("DEVKIT_DIR", str(_ledger(tmp_path, _line("agent-report", message="x"))))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+
+    assert triage.main(["--resolve-like", "deadbeef", "--note", "fixed"]) == 0
+
+    out = capsys.readouterr().out
+    assert "resolved 0 item(s)" in out
+    assert "deadbeef: no row on the ledger has this id" in out
+
+
 def test_the_same_job_failing_nightly_stays_one_open_defect():
     """Three bad nights are one thing to fix. The exit code and artifact path are kept
     off the signature so a job whose failure mode shifts does not fork into two items
