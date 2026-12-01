@@ -242,6 +242,21 @@ def test_the_dashboard_gateway_is_never_given_an_execution_time_limit():
     assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml
 
 
+def test_the_alert_listener_writes_the_file_its_installer_advertises():
+    installer = load_script("scripts/install-notify.py")
+    runner = load_script("scripts/notify-listen.py")
+    assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
+
+
+def test_the_alert_listener_is_never_given_an_execution_time_limit():
+    """Resident, like the gateway: a limit would end the toasts that long after logon."""
+    installer = load_script("scripts/install-notify.py")
+    script = installer.listener_script(REPO_ROOT)
+    xml = installer.task_document("pythonw.exe", installer.listener_arguments(script), script)
+    assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml
+    assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml
+
+
 def test_the_status_pass_writes_the_file_its_installer_advertises():
     """Same shape as the prune: `workspace-status.py` writes no artifact of its own --
     it prints, and every other caller of it is a terminal. The wrapper is what gives the
@@ -378,6 +393,7 @@ UNATTENDED: dict[str, str] = {
     # reached from `workspace-status.py --notify`, the one script that imports it; see
     # that flag's docstring.
     "scripts/notify.py": "the Windows PowerShell the status pass raises its toast through",
+    "scripts/notify-listen.py": "devkit-notify runs it from logon; it toasts through notify.py",
     # reached from an entry point
     "scripts/sweep.py": "the git and gh IO for reconcile and upgrade",
     "scripts/sync-devkit.py": "upgrade-project.py spawns it per project, once per pass",
@@ -417,6 +433,7 @@ DELEGATES_ITS_SPAWNS: dict[str, str] = {
     "scripts/tier-pass.py": "scripts/sweep.py",
     "scripts/disposable_tree.py": "scripts/sweep.py",
     "scripts/fix_trigger.py": "scripts/sweep.py",
+    "scripts/notify-listen.py": "scripts/notify.py",
 }
 
 SPAWN_ATTRS = frozenset({"run", "Popen", "call", "check_call", "check_output"})

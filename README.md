@@ -979,6 +979,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-ship` | `scripts/install-ship-schedule.py` | every 2 min, on every PC; a fire with nothing to ship exits within seconds | `logs/ship-pass.log` |
 | `devkit-collectors` | `scripts/install-collectors.py` | every 15 min, and at logon; acts only where `run-here`/`stop-here` assigned | `logs/collectors.log` |
 | `devkit-dashboards` | `scripts/install-dashboards.py` | at logon, resident; its 15-min repetition restarts a gateway that died | `logs/dashboards.log` |
+| `devkit-notify` | `scripts/install-notify.py` | at logon, resident, on every PC; follows the alert topic only on the workstation | `logs/notify-listen.log` |
 | `devkit-elevated` | `scripts/install-elevated-worker.py` | every 5 min, elevated; installed once per PC by an administrator, never by a job | `C:\ProgramData\devkit\elevated\worker.log` |
 | `devkit-after-merge` | `scripts/install-after-merge-schedule.py` | every 5 min, on every PC | `logs/scheduled-after-merge.log`, each task under `logs/after-merge/` |
 
@@ -1352,6 +1353,30 @@ holder renews every pass. When the holder goes quiet for the claim's TTL, anothe
 it over, the one with most free memory first; a PC that comes back stands by. No data
 moves, so it suits only a collector whose copies can be merged afterwards. A PC on a devkit
 older than this ignores the claim.
+
+#### Alerts: one topic, the owner's phone and workstation
+
+Every app that alerts a person sends through one function, so every alert reaches the
+same two devices and no app configures a channel. A project turns it on with
+`[notify] enabled = true` in its `.devkit.toml`; the next `--pull` vendors
+`devkit_notify.py` into its `[paths] app` package, and the app calls
+`devkit_notify.notify(title, message, priority=..., click=..., tags=...)`.
+
+The alert goes to one ntfy topic. The phone's ntfy app subscribes to it; on the PC whose
+`devkit.machineRole` is `workstation`, the `devkit-notify` job (`scripts/notify-listen.py`)
+follows it and shows each alert as a Windows toast, catching up on what it missed while
+asleep. The topic is a **per-PC user environment variable**, never a repo's or an app's
+`.env`: devkit is public, and anyone who knows the topic can read it.
+
+```powershell
+setx DEVKIT_NTFY_TOPIC <topic>            # once per PC; DEVKIT_NTFY_SERVER defaults to ntfy.sh
+python scripts/install-notify.py --yes    # register the listener (installers.py does it daily)
+```
+
+An app in a container passes the variable through its compose file, as
+`DEVKIT_NTFY_TOPIC: ${DEVKIT_NTFY_TOPIC:-}` under `environment:`. A process started
+before `setx` reads it from the user's registry hive instead; a `docker compose up` from
+such a process does not, so restart it or sign out once.
 
 #### Dashboards that sleep when nobody is looking
 
