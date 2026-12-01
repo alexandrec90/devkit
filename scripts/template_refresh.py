@@ -82,6 +82,8 @@ RENDERED_LINES: dict[str, re.Pattern[str]] = {
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 # `(project, paths devkit wrote)` -> `(dropped, recorded)`, or None when not run.
 Reconciler = Callable[[Path, tuple[str, ...]], "tuple[int, int] | None"]
+# `project` -> `(dropped, lowered)` in its structure baseline, or None when not run.
+Tightener = Callable[[Path], "tuple[int, int] | None"]
 
 REFRESHED_LINE = "an untouched earlier template, refreshed to devkit's current one"
 
@@ -208,6 +210,32 @@ def reconcile_untested(project: Path, rewritten: tuple[str, ...]) -> tuple[int, 
     return sync.reconcile_untested_baseline(project, (*sync.MANIFEST, *rewritten))
 
 
+def tighten_structure(project: Path) -> tuple[int, int] | None:
+    """devkit's `sync-devkit.tighten_structure_baseline` on `project`, run again after a
+    refresh: the pull tightened before this rewrote or deleted anything, so a retired
+    `notify.py` left its `swallowed_errors` line behind and the vendored
+    `test_the_baseline_holds_only_what_the_code_still_earns` reddened every adoption."""
+    loader_dir = Path(__file__).resolve().parent / "precommit"
+    if str(loader_dir) not in sys.path:
+        sys.path.insert(0, str(loader_dir))
+    # Resolved by the insert above; `scripts/precommit/` is not an importable package.
+    from _loader import load_by_path
+
+    sync = load_by_path("_sync_devkit", loader_dir.parent / "sync-devkit.py")
+    return sync.tighten_structure_baseline(project)
+
+
+def structure_line(counts: tuple[int, int] | None) -> str:
+    """What the post-refresh tighten did, as one line."""
+    if counts is None:
+        return "structure ratchet: not tightened -- no baseline, or no checker to say"
+    dropped, lowered = counts
+    return (
+        f"structure ratchet: dropped {dropped} line(s) and lowered {lowered} "
+        "the refreshed templates no longer earn"
+    )
+
+
 def ratchet_line(counts: tuple[int, int] | None) -> str:
     """What the post-refresh reconcile did, as one line."""
     if counts is None:
@@ -224,9 +252,11 @@ def refresh(
     devkit: Path = REPO_ROOT,
     runner: Runner = sweep.run_windowless,
     reconcile: Reconciler = reconcile_untested,
+    tighten: Tightener = tighten_structure,
 ) -> list[str]:
     """`refresh_one` for every entry of `REFRESHED` and `retire_one` for every entry of
-    `RETIRED`, then the ratchet reconciled when any file was rewritten or deleted."""
+    `RETIRED`, then both ratchets carried when any file was rewritten or deleted: the
+    structure baseline tightened, and the untested-symbol baseline reconciled, last."""
     lines = [refresh_one(project, target, devkit, runner) for target in REFRESHED]
     done = zip(REFRESHED, lines, strict=True)
     rewritten = tuple(target for target, line in done if line.endswith(REFRESHED_LINE))
@@ -238,6 +268,7 @@ def refresh(
         if line.endswith(REMOVED_LINE):
             rewritten += (target,)
     if rewritten:
+        lines.append(structure_line(tighten(project)))
         lines.append(ratchet_line(reconcile(project, rewritten)))
     return lines
 

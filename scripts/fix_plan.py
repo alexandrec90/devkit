@@ -583,7 +583,11 @@ def skip_reason(failure: Failure, latest_tag: str, prefixes: tuple[str, ...]) ->
             "next pass reads it again rather than send one blind"
         )
     on_branch = failure.kind in (PR, COMMIT)
-    if on_branch and is_release(failure.head):
+    # Only the newest-tag test is the release's own red. #857 sat red for three days on
+    # `ruff format` and a second failing test, which `release-pipeline.gate_verdict`
+    # refuses to merge, while this skipped it as by construction: no fixer went, and
+    # every consumer's `adopted:` task waited on it (17060e27, c9d428c8, 4426677a).
+    if on_branch and is_release(failure.head) and is_release_red(failure.signature):
         return (
             "red by construction: a release PR fails the newest-tag test until the "
             "tag exists, and release-pipeline.py judges that red itself"

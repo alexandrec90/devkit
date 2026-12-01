@@ -231,13 +231,13 @@ WRAP_V1 = "from notify import notify\nnotify('t', 'm')\n"
 TOAST_V1 = "def notify(title, message):\n    return False\n"
 
 
-def retired_devkit(tmp_path: Path) -> Path:
+def retired_devkit(tmp_path: Path, toast: str = TOAST_V1) -> Path:
     """A devkit that shipped the VS Code templates, edited one, then deleted all three."""
     root = tmp_path / "devkit"
     for target in (TASKS, WRAP, TOAST):
         (root / refresh.RETIRED[target]).parent.mkdir(parents=True, exist_ok=True)
     git(root, "init", "-q")
-    history = ((TASKS, TASKS_V1), (WRAP, WRAP_V1), (TOAST, TOAST_V1), (TASKS, TASKS_V2))
+    history = ((TASKS, TASKS_V1), (WRAP, WRAP_V1), (TOAST, toast), (TASKS, TASKS_V2))
     for target, text in history:
         (root / refresh.RETIRED[target]).write_text(text, encoding="utf-8", newline="\n")
         git(root, "add", "-A")
@@ -265,18 +265,57 @@ def test_untouched_copies_of_the_retired_vs_code_templates_are_deleted(tmp_path)
         {TASKS: TASKS_V1.replace("\n", "\r\n"), WRAP: WRAP_V1, TOAST: TOAST_V1},
     )
     seen: list[tuple[str, ...]] = []
+    tightened: list[Path] = []
 
     def reconcile(project: Path, rewritten: tuple[str, ...]) -> tuple[int, int]:
         seen.append(rewritten)
         return 1, 0
 
-    lines = refresh.refresh(root, source, reconcile=reconcile)
+    def tighten(project: Path) -> tuple[int, int]:
+        tightened.append(project)
+        return 2, 0
+
+    lines = refresh.refresh(root, source, reconcile=reconcile, tighten=tighten)
 
     for target in (TASKS, WRAP, TOAST):
         assert not (root / target).exists(), target
         assert f"{target}: {refresh.REMOVED_LINE}" in lines
     assert seen == [(TASKS, WRAP, TOAST)], "a deleted file's baseline lines are reconciled"
-    assert lines[-1] == refresh.ratchet_line((1, 0))
+    assert tightened == [root], "and its structure baseline lines dropped"
+    assert lines[-2:] == [refresh.structure_line((2, 0)), refresh.ratchet_line((1, 0))]
+
+
+def test_the_structure_line_says_what_the_tighten_did(tmp_path):
+    assert "not tightened" in refresh.structure_line(None)
+    assert "dropped 2 line(s) and lowered 1" in refresh.structure_line((2, 1))
+    # A project with no baseline has adopted no structure ratchet: nothing to tighten.
+    assert refresh.tighten_structure(consumer(tmp_path, {})) is None
+
+
+def test_a_retired_template_s_structure_baseline_lines_go_with_it(tmp_path):
+    """homelab #39 and skinamp #27, adopting v0.11.104: the pull tightened the structure
+    baseline, then the refresh deleted `notify.py` and `notify-wrap.py`, and their
+    `swallowed_errors`/`suppressions` lines stayed behind to redden the vendored
+    `test_the_baseline_holds_only_what_the_code_still_earns` on the adoption PR."""
+    swallowing = "def notify(title, message):\n    try:\n        return show(title)\n"
+    swallowing += "    except Exception:\n        pass\n"
+    source = retired_devkit(tmp_path, toast=swallowing)
+    root = consumer(tmp_path, {WRAP: WRAP_V1, TOAST: swallowing})
+    hooks = root / "scripts" / "hooks"
+    hooks.mkdir()
+    for module in (REPO_ROOT / "scripts" / "hooks").glob("*.py"):
+        (hooks / module.name).write_bytes(module.read_bytes())
+    sc = load_script("scripts/hooks/structure_check.py")
+    sc.seed(root, sc.harness_config.load(root))
+    baseline = root / ".devkit-structure.txt"
+    key = f"swallowed_errors::{TOAST}"
+    assert key in baseline.read_text(encoding="utf-8"), "the fixture must seed the line"
+
+    lines = refresh.refresh(root, source, reconcile=lambda p, r: (0, 0))
+
+    assert not (root / TOAST).exists()
+    assert key not in baseline.read_text(encoding="utf-8")
+    assert refresh.structure_line((1, 0)) in lines
 
 
 def test_a_retired_copy_the_project_edited_is_kept_and_named(tmp_path):

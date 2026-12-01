@@ -444,8 +444,32 @@ def report(sections: str) -> int:
     if sections:
         print(f"\nlint-all: FAILED — details in {ARTIFACT.relative_to(REPO_ROOT)}")
         return 1
-    print(f"\nlint-all: clean (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
+    print(f"\nlint-all: {clean_word()} (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
+    if unchecked := unchecked_note():
+        print(unchecked)
     return 0
+
+
+def clean_word() -> str:
+    """`clean`, or `clean for what ran` when an optional linter was skipped over files."""
+    return "clean for what ran" if unchecked_note() else "clean"
+
+
+def unchecked_note() -> str:
+    """The line naming the optional linters skipped over files they had to check, else "".
+
+    An optional tool's absence is no reason to fail the run, but it is no `clean` either:
+    d2-trader's fixer read `lint-all: clean` over a `.env.example` the PR gate's
+    dotenv-linter refused, with `dotenv-linter: not installed — skipped` scrolled above it
+    (b1b1014b). `run_tool` is called only with files, so a name here had something to say.
+    """
+    skipped = [name for name in _SKIPPED if name not in REQUIRED_TOOLS]
+    if not skipped:
+        return ""
+    return (
+        f"lint-all: NOT CHECKED here — {', '.join(skipped)} is not installed on this "
+        f"machine, so only the PR gate judges the files it owns."
+    )
 
 
 def _write_artifact(sections: str) -> None:

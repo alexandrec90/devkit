@@ -444,6 +444,32 @@ def test_a_skipped_optional_tool_is_still_clean():
     assert lint_all.not_clean_reason() == ""
 
 
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_a_skipped_optional_tool_is_named_rather_than_called_clean(which, capsys):
+    """b1b1014b: d2-trader's fixer read `lint-all: clean` over a `.env.example` the PR
+    gate's dotenv-linter refused; the skip was a line scrolled above the verdict."""
+    module = lint_all if which == "devkit" else _template_lint_all()
+    module._SKIPPED.clear()
+    assert module.unchecked_note() == ""
+    assert module.clean_word() == "clean"
+    module._SKIPPED.extend(["ruff", "dotenv-linter"])
+    note = module.unchecked_note()
+    assert "NOT CHECKED" in note and "dotenv-linter" in note and "ruff" not in note
+    assert module.clean_word() == "clean for what ran"
+    module._SKIPPED.clear()
+
+
+def test_the_verdict_after_an_optional_skip_says_what_went_unchecked(monkeypatch, capsys):
+    monkeypatch.setattr(lint_all, "_write_artifact", lambda sections: None)
+    lint_all._SKIPPED.clear()
+    lint_all._SKIPPED.append("dotenv-linter")
+    assert lint_all.report("") == 0
+    out = capsys.readouterr().out
+    assert "lint-all: clean for what ran" in out
+    assert "NOT CHECKED here — dotenv-linter" in out
+    lint_all._SKIPPED.clear()
+
+
 def test_a_skipped_required_tool_names_itself_and_the_way_out():
     """The bug this whole seam exists for: `run_tool` returns "" both for "passed" and
     for "skipped", so a run where every linter was absent produced no sections and
