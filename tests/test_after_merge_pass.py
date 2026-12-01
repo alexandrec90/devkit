@@ -751,6 +751,19 @@ def test_a_refused_launch_takes_its_tree_and_branch_away(world, monkeypatch):
     assert "after-merge" not in out(world.checkout, "branch", "--list"), "and its branch"
 
 
+def test_stopping_a_trees_idle_session_is_the_fix_passs_own_stop(monkeypatch, tmp_path):
+    """One rule for whose session may be stopped: `bg_sessions` stops only an idle
+    background one, never an interactive or a working session."""
+    asked = []
+    monkeypatch.setattr(
+        after_merge_pass.bg_sessions,
+        "stop_finished",
+        lambda trees, runner: asked.append((list(trees), runner)) or ["id-1 in t"],
+    )
+    assert after_merge_pass.stop_idle_in(tmp_path) == ["id-1 in t"]
+    assert asked == [([str(tmp_path)], after_merge_pass.ship_intent.run_quiet)]
+
+
 def test_a_tree_with_no_stamp_has_no_session_left_to_wait_for(tmp_path):
     state = after_merge_pass.session_state(tmp_path, time.time())
     assert state == after_merge_pass.fix_reports.NO_OUTCOME

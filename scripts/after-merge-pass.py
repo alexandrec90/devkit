@@ -26,7 +26,8 @@ done, the fix pass's own `fix_reports.session_state` says whether a session is a
 and one that died offers the task again, up to `MAX_ATTEMPTS`, after which it is failed
 and filed. One that stopped on an open PR (`Waits on:`) is held until that closes
 (`_waits`). The worker's taking a request is done too. A PC gone quiet for days loses its
-handed task to another.
+handed task to another. Whatever the outcome, the session's idle process is stopped
+(`_let_go`): a background session does not exit on its own.
 
 **A claim says who, a done ref says it is over.** `job_claims` decides which PC takes a
 task, and a network failure there is "try next cycle". Having won, a machine asks the
@@ -69,6 +70,7 @@ import after_merge_tidy
 import agent_models
 import agent_tabs
 import agent_worktrees as aw
+import bg_sessions
 import devkit_project
 import fix_budget
 import fix_findings
@@ -200,6 +202,12 @@ def session_state(tree: Path, now: float) -> str:
     return state or fix_reports.NO_OUTCOME
 
 
+def stop_idle_in(tree: Path) -> list[str]:
+    """Stop the idle background session left in `tree`, as `fix_loop` does for a fixer's
+    (`bg_sessions.stop_finished`): `(id in tree)` for each one stopped."""
+    return bg_sessions.stop_finished([str(tree)], ship_intent.run_quiet)
+
+
 @dataclass(frozen=True)
 class Seams:
     """Everything the pass reaches outside itself, so a test replaces it in one argument."""
@@ -216,6 +224,7 @@ class Seams:
     docker: Callable[[], bool] = docker_works
     launch: Callable[[Task, Board, str], tuple] = launch_session
     session_of: Callable[[Path, float], str] = session_state
+    stop_in: Callable[[Path], list[str]] = stop_idle_in
     provision: Callable[[Path], list[str]] = fix_trees.provision_tree
     spool: Path = Path(after_merge.ELEVATED_SPOOL)
     disk: Callable[[], int | None] = job_claims.disk_here
@@ -635,16 +644,37 @@ def _read_back(task: Task, board: Board, cycle: Cycle) -> None:
     result = _read_result(task, cycle.seams)
     status = str(result.get("status", ""))
     outcome = status if status in FINAL else _outcome(result, held, board, cycle)
+    if not outcome:
+        return
+    _let_go(task, result, cycle)
     if after_merge.is_success(outcome):
         _write_result(task, cycle.seams, status=outcome)
         _finish(task, board, outcome, cycle)
-    elif outcome:
-        if outcome.endswith(fix_reports.UNTRUSTED):
-            _untrusted(task, board, cycle)
-        if _waits(task, held, result, board, cycle):
-            return
-        _spent_attempt(task, held, board, outcome, cycle)
-        _bury(result, outcome)
+        return
+    if outcome.endswith(fix_reports.UNTRUSTED):
+        _untrusted(task, board, cycle)
+    if _waits(task, held, result, board, cycle):
+        return
+    _spent_attempt(task, held, board, outcome, cycle)
+    _bury(result, outcome)
+
+
+def _let_go(task: Task, result: dict, cycle: Cycle) -> None:
+    """Stop the idle session in `task`'s tree once its attempt has an outcome.
+
+    A `claude --bg` session does not exit when it is done: it goes idle and stays a
+    process. `fix_loop` stops a fixer's (`bg_sessions.stop_finished`) and leaves these
+    trees to this pass, which never stopped one. Every attempt that shipped, waited or
+    died left its session resident, and each retry added another: a worker held 25 idle
+    sessions, 51 `claude` processes and 8.4 GB of its 16 a day after it could first launch
+    them (2026-12-01). Only an idle one is stopped, which keeps its conversation; a
+    session still working is never asked, and the next cycle reads it again.
+    """
+    tree = str(result.get("tree", ""))
+    if not tree:
+        return
+    for stopped in cycle.seams.stop_in(Path(tree)):
+        cycle.say(f"{task.project} {task.name}: stopped idle session {stopped}")
 
 
 def _waits(task: Task, held: after_merge.Handed, result: dict, board: Board, cycle: Cycle) -> bool:

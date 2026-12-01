@@ -56,6 +56,8 @@ class World:
         self.spool = base / "spool"
         self.mode = "dispatch"
         self.session = fix_reports.WORKING
+        # The trees the pass asked to stop an idle session in (`Seams.stop_in`).
+        self.stopped: list[Path] = []
         self.clock: float | None = None
         self.projects: list[str] = []
         # What the SSH join was handed and answers: the real one writes `~/.ssh`.
@@ -121,6 +123,11 @@ class World:
         self.trees.append(tree)
         return 0, "", str(tree), f"agent/after-merge-{task.name}-{len(self.trees)}"
 
+    def stop_in(self, tree: Path) -> list[str]:
+        """What stopping the idle session in `tree` would say: one stopped, by its tree."""
+        self.stopped.append(tree)
+        return [f"bg-{tree.name} in {tree}"]
+
     def ship_from(self, tree: Path) -> None:
         """What a session finishing does: an intent in its tree."""
         (tree / "logs" / "ship-intent.md").write_text("Subject\n\nBody\n", encoding="utf-8")
@@ -167,6 +174,7 @@ class World:
             docker=lambda: self.docker,
             launch=self.launch,
             session_of=lambda tree, now: self.session,
+            stop_in=self.stop_in,
             provision=lambda tree: [],
             spool=self.spool,
             fleet=self.join,
