@@ -181,6 +181,13 @@ JS_FAIL_LINE = re.compile(r"^\s*FAIL\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?(?: > .+
 # since every one of them is anchored at the line's start.
 LOG_PREFIX = re.compile(r"^([^\t]*)\t[^\t]*\t\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# pytest's `----- Captured stdout call -----` opens what a test printed, and the next
+# `_____ test_name _____` or `===== ... =====` banner closes it. A test that drives a
+# runner prints `FAILED <id>` lines on purpose -- agent-terminal's `fake_pytest` did, and
+# the dispatch named `tests/x.py::y`, no test at all (3320be4a) -- so those lines are
+# what the test said, not what failed.
+CAPTURED_OPEN = re.compile(r"^-{3,} Captured \w+(?: \w+)? -{3,}\s*$")
+CAPTURED_CLOSE = re.compile(r"^(?:_{3,} .+ _{3,}|={3,}.*={3,})\s*$")
 # What a job with no steps at all carries after its name in a signature.
 UNSTARTED = "(never started a step)"
 
@@ -299,9 +306,25 @@ class Decision:
 
 
 def signature_from_logs(texts: Iterable[str]) -> tuple[str, ...]:
-    """The failing test ids and lint findings across every artifact, sorted, deduped."""
-    found = {entry for text in texts for line in str(text).splitlines() if (entry := _entry(line))}
+    """The failing test ids and lint findings across every artifact, sorted, deduped,
+    leaving out what a test printed (`uncaptured`)."""
+    found = {entry for text in texts for line in uncaptured(str(text)) if (entry := _entry(line))}
     return tuple(sorted(found))
+
+
+def uncaptured(text: str) -> list[str]:
+    """The lines of `text` outside pytest's `Captured ...` sections."""
+    kept: list[str] = []
+    inside = False
+    for raw in text.splitlines():
+        line = ANSI.sub("", LOG_PREFIX.sub("", raw))
+        if CAPTURED_OPEN.match(line):
+            inside = True
+        elif CAPTURED_CLOSE.match(line):
+            inside = False
+        elif not inside:
+            kept.append(raw)
+    return kept
 
 
 def _entry(raw: str) -> str:

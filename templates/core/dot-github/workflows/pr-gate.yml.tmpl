@@ -80,13 +80,16 @@ jobs:
       - name: Install dotenv-linter
         # Fail loudly, no `|| true`: `lint-all.py` degrades a missing linter to a
         # terminal note by design, so a silently skipped install here would leave
-        # `.env.example` unchecked while the job still reported green for it. The same
-        # installer `.claude/hooks/session-start.sh` uses, so the gate and a local
-        # session check the same way. The workflow files are actionlint's, which runs
-        # from `.pre-commit-config.yaml` in the pre-commit job above.
+        # `.env.example` unchecked while the job still reported green for it. A pinned
+        # release, with retries: `install.sh` from `master` made one bare fetch of
+        # `latest`, and a transient answer from GitHub's asset host reddened the gate.
+        # `sync-devkit.DOTENV_INSTALL` is this step, which `--pull` writes over the old
+        # one. The workflow files are actionlint's, which runs from
+        # `.pre-commit-config.yaml` in the pre-commit job above.
         run: |
-          curl -sSfL https://raw.githubusercontent.com/dotenv-linter/dotenv-linter/master/install.sh \
-            | sh -s -- -b /usr/local/bin
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \
+            https://github.com/dotenv-linter/dotenv-linter/releases/download/v4.0.0/dotenv-linter-linux-x86_64.tar.gz
+          sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter
       - name: Lint
         run: uv run python scripts/lint-all.py
       - name: Upload lint artifact
