@@ -226,6 +226,58 @@ def test_the_signature_is_the_failed_ids_sorted_and_deduped():
     )
 
 
+CAPTURED_FAILED = "\n".join(
+    [
+        "=================================== FAILURES ===================================",
+        "_____________________________ test_the_runner _____________________________",
+        "E   AssertionError: the window never appeared",
+        "----------------------------- Captured stdout call -----------------------------",
+        "FAILED tests/x.py::y",
+        "scripts/x.py:1:1: E501 line too long",
+        "------------------------------ Captured log call -------------------------------",
+        "ERROR tests/z.py::w - logged by the driver",
+        "_____________________________ test_the_next _____________________________",
+        "----------------------------- Captured stderr call -----------------------------",
+        "FAILED tests/q.py::r",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_e2e.py::test_the_runner - AssertionError: the window never appeared",
+        "FAILED tests/test_e2e.py::test_the_next - assert 0",
+        "========================= 2 failed, 9 passed in 3.2s ==========================",
+    ]
+)
+
+
+def test_a_failed_line_a_test_printed_is_not_a_failure():
+    """3320be4a: agent-terminal's `fake_pytest` prints `FAILED tests/x.py::y` on purpose,
+    pytest showed it under `Captured stdout call`, and the dispatch named that as a red
+    test. Only what lies outside a captured section is pytest's own report."""
+    assert fix_plan.signature_from_logs([CAPTURED_FAILED]) == (
+        "tests/test_e2e.py::test_the_next",
+        "tests/test_e2e.py::test_the_runner",
+    )
+
+
+def test_a_captured_section_is_read_through_a_job_logs_prefix():
+    prefixed = "\n".join(
+        f"Tests\tRun tests\t2026-12-01T01:43:42.6787502Z {line}"
+        for line in CAPTURED_FAILED.splitlines()
+    )
+    assert fix_plan.signature_from_logs([prefixed]) == (
+        "tests/test_e2e.py::test_the_next",
+        "tests/test_e2e.py::test_the_runner",
+    )
+
+
+def test_uncaptured_keeps_every_line_outside_a_captured_section():
+    assert fix_plan.uncaptured("") == []
+    assert fix_plan.uncaptured("a\nFAILED t.py::x") == ["a", "FAILED t.py::x"]
+    kept = fix_plan.uncaptured(CAPTURED_FAILED)
+    assert "FAILED tests/x.py::y" not in kept and "FAILED tests/q.py::r" not in kept
+    assert "E   AssertionError: the window never appeared" in kept
+    # A captured section the log ends inside drops what follows: what a test printed.
+    assert fix_plan.uncaptured("---- Captured stdout call ----\nFAILED t.py::x") == []
+
+
 def test_a_lint_finding_is_keyed_by_file_not_by_line():
     """The line moves with every edit; the file is what two runs share."""
     assert fix_plan.signature_from_logs([LINT]) == (
