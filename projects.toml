@@ -124,6 +124,12 @@ startSeconds = 600
 command = ["uv", "run", "sports-betting", "overlay-serve", "--port", "{port}"]
 port = 8765
 
+# What the scraper has collected: posts per platform, trending symbols, newest posts and
+# the last scrape's report. Stdlib HTTP over the project's `db`; with that container down
+# the page says so instead of hanging. No `port`: its `app` slot in ports.toml (8002).
+[settings."devkit.dashboards".social-scraper]
+command = ["uv", "run", "social-scraper", "dashboard", "--port", "{port}"]
+
 # devkit's own: fix passes, fixers, the ledger and every scheduled job, in place of the
 # old taskbar tray (scripts/devkit_dashboard.py). Stackless, so no slot: the port is
 # pinned. A first wake after a while reads every new fixer transcript once.
