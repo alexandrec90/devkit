@@ -514,6 +514,23 @@ def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     assert classes([call(loop, "1")]) == ["poll"], "in the foreground it holds the turn"
 
 
+STARVED_NOTICE = (
+    "<task-notification>\n<task-id>b8vhnvo3r</task-id>\n<status>killed</status>\n"
+    '<summary>Background command "Wait for and watch main\'s gate on #901" was stopped '
+    "because the system is running low on memory</summary>\n</task-notification>"
+)
+
+
+def test_a_wait_after_claude_code_killed_the_backgrounded_one_for_memory_is_not_a_poll():
+    """9f04f2fa, the third: the session backgrounded its wait as the rule says, Claude
+    Code killed it for memory, and its next wait -- bounded, in the foreground -- was
+    filed as a poll. The backgrounded shape was the one call it could not make."""
+    loop = 'until [ -n "$(gh run list --limit 1)" ] || [ $SECONDS -gt 240 ]; do sleep 15; done'
+    assert classes([call(loop, "1")]) == ["poll"], "with memory to spare it is still one"
+    assert classes([user(STARVED_NOTICE), call(loop, "1")]) == []
+    assert sf.STARVED.search(STARVED_NOTICE)
+
+
 # 2d4d52ac: what Claude Code answers a foreground call it takes out of the foreground, and
 # the one wait a subagent then has, since a subagent that ends its turn has returned.
 MOVED = (

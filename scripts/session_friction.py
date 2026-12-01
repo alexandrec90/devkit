@@ -127,6 +127,12 @@ MOVED_TO_BACKGROUND = re.compile(
 # cannot reach a subagent either, so its one loop on that file is the same wait at the
 # same cost -- filed as the poll group's thirteenth recurrence (be233ab6).
 BACKGROUNDED = re.compile(r"\ACommand running in background with ID: (\w+)")
+# Claude Code stopping a session's background task for memory: the backgrounded wait the
+# rule prescribes is then the call it will kill again, and one foreground wait is what is
+# left. 9f04f2fa's third recurrence was a devkit session whose "Wait for and watch main's
+# gate" was "stopped because the system is running low on memory", and whose next wait,
+# bounded and in the foreground, was filed as a poll. The memory is the machine's.
+STARVED = re.compile(r"was stopped because the system is running low on memory")
 # A pause between the *different* runs of one experiment re-reads nothing: `for S in
 # "set a" "set b"; do restart; run "$S"; sleep 20; done` paces three measurements, each
 # its own work, where a poll asks one question again. A session comparing a database's
@@ -1071,6 +1077,7 @@ class _Session:
     rejected: tuple[str, str] | None = None
     started: dict[str, str] = field(default_factory=dict)  # call id -> when it was made
     settled: bool = False  # it spent the one `SETTLE` a session is excused
+    starved: bool = False  # Claude Code killed a background task of it for memory
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
     moved: set[str] = field(default_factory=set)
@@ -1089,6 +1096,8 @@ class _Session:
             self.at.get(noted.line, set()).discard(cls)
 
     def user(self, event: Event) -> None:
+        if STARVED.search(event.text):
+            self.starved = True
         if self.rejected and not event.text.lstrip().startswith(INTERRUPTED):
             if RESUMED.search(event.text):
                 self.retract("user-rejected", *self.rejected)
@@ -1143,6 +1152,8 @@ class _Session:
         call and its completion notice -- the shape the engineering rule asks a long wait
         to take, not a loop of turns."""
         if event.tool in WAIT_TOOLS or event.background or paced(event.command):
+            return True
+        if self.starved:  # the backgrounded shape is the one Claude Code just killed
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True

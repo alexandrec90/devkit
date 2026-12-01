@@ -9,6 +9,7 @@ that cries wolf is one that gets removed, and then the silence is back.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 
 import pytest
@@ -607,6 +608,57 @@ def test_a_fire_skipped_in_the_hour_after_the_machine_came_up_is_its_catch_up():
     assert health.problems([failed], NOW, awake=NOW), "a failure is no catch-up"
     assert health.catching_up(skipped, NOW - health.CATCH_UP)
     assert not health.catching_up(job(last_run=None), NOW)
+
+
+def reconcile_history(tmp_path, *runs):
+    """`logs/reconcile.history.jsonl` holding `(started, ended)` local-time runs."""
+    path = tmp_path / health.HISTORY["devkit-worktree-reconcile"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        json.dumps({"started": s.astimezone().isoformat(), "ended": e.astimezone().isoformat()})
+        for s, e in runs
+    ]
+    path.write_text("\n".join(["not json", *rows]) + "\n", encoding="utf-8")
+
+
+def reconcile_skip():
+    return job(
+        name="devkit-worktree-reconcile",
+        last_result=health.SCHED_REFUSED_ALREADY_RUNNING,
+        last_run=NOW,
+        next_run=NOW + dt.timedelta(minutes=15),
+    )
+
+
+def test_a_fire_meeting_a_run_started_on_demand_is_no_overrun(tmp_path):
+    """797a6aff: `fix_trigger` ran the reconcile at 22:14 when `green` moved; the 22:15
+    clock fire found it still going and was filed as "its runs are overlapping"."""
+    minute = dt.timedelta(minutes=1)
+    reconcile_history(
+        tmp_path, (NOW - 20 * minute, NOW - 18 * minute), (NOW - minute, NOW + 2 * minute)
+    )
+    skipped = reconcile_skip()
+    assert health.started_on_demand(skipped, tmp_path)
+    assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_a_run_that_outlives_its_own_interval_still_overlaps(tmp_path):
+    minute = dt.timedelta(minutes=1)
+    reconcile_history(tmp_path, (NOW - 15 * minute, NOW + minute))
+    skipped = reconcile_skip()
+    assert not health.started_on_demand(skipped, tmp_path)
+    assert "overlapping" in "".join(health.problems([skipped], NOW, root=tmp_path))
+
+
+def test_started_on_demand_needs_a_history_a_spanning_run_and_an_interval(tmp_path):
+    skipped = reconcile_skip()
+    assert not health.started_on_demand(skipped, tmp_path), "no history file"
+    minute = dt.timedelta(minutes=1)
+    reconcile_history(tmp_path, (NOW - 5 * minute, NOW - 3 * minute))
+    assert not health.started_on_demand(skipped, tmp_path), "no run spans the fire"
+    assert not health.started_on_demand(job(last_result=skipped.last_result), tmp_path)
+    no_interval = health.Job(**{**skipped.__dict__, "next_run": None})
+    assert not health.started_on_demand(no_interval, tmp_path)
 
 
 def test_awake_local_is_the_machines_own_answer_in_local_time(monkeypatch):

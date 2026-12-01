@@ -510,10 +510,27 @@ def test_a_shared_signature_that_is_not_vendored_is_still_one_per_project():
 def test_a_release_pr_is_skipped_and_says_why():
     """Red by construction: `test_fallback_devkit_ref_tracks_the_newest_tag` fails until
     the tag exists, and an agent sent at it can only fail or force."""
-    red = [failure(head="release/v0.11.22", signature=("tests/test_new_project.py::t",))]
+    expected = f"tests/test_new_project.py::{fix_plan.RELEASE_TEST}"
+    red = [failure(head="release/v0.11.22", signature=(expected,))]
     (decision,) = fix_plan.plan(red, "v0-11-21", PREFIXES)
     assert decision.action == fix_plan.SKIP
     assert "red by construction" in decision.note
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        (f"tests/test_new_project.py::{fix_plan.RELEASE_TEST}", "tests/test_x.py::other"),
+        (),  # a red `pre-commit` alone names no test: `ruff format` on #857
+    ],
+)
+def test_a_release_pr_red_beyond_the_newest_tag_test_gets_a_fixer(signature):
+    """17060e27, c9d428c8, 4426677a: #857 sat red three days on `ruff format` and a
+    second test, which `release-pipeline.gate_verdict` will not merge, while the plan
+    skipped it as red by construction -- and consumers' `adopted:` tasks waited on it."""
+    red = [failure(head="release/v0.11.103", number=857, signature=signature)]
+    (decision,) = fix_plan.plan(red, "v0-11-102", PREFIXES)
+    assert decision.action == fix_plan.DISPATCH
 
 
 def test_an_adoption_of_an_older_release_is_skipped_as_superseded():

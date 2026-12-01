@@ -56,6 +56,7 @@ from __future__ import annotations
 import csv
 import datetime as _dt
 import io
+import json
 import re
 import subprocess
 import sys
@@ -168,6 +169,51 @@ def catching_up(job: Job, awake: _dt.datetime | None) -> bool:
     if awake is None or job.last_run is None:
         return False
     return _dt.timedelta(0) <= job.last_run - awake <= CATCH_UP
+
+
+# A job something else also starts by hand keeps a per-run history, read to tell an
+# overrun from a collision. `fix_trigger.FOLLOWERS` runs `devkit-worktree-reconcile` with
+# `schtasks /Run` every time `green` moves, so a clock fire minutes later finds that run
+# still going: 797a6aff was the 22:14 follower run (165 s, on a 15-minute cadence) met by
+# the 22:15 fire, filed as "its runs are overlapping".
+HISTORY: dict[str, str] = {
+    "devkit-worktree-reconcile": "logs/reconcile.history.jsonl",
+}
+# How many of the last runs are searched for the one the skipped fire met.
+HISTORY_TAIL = 50
+
+
+def started_on_demand(
+    job: Job, root: Path | None = None, history: dict[str, str] | None = None
+) -> bool:
+    """Whether the run `job`'s skipped fire met started less than one interval before it.
+
+    The clock cannot have started that run -- its last fire was a whole interval earlier
+    -- so something started it on demand, and the fire skipped what that run was doing.
+    An overrun is a run that began at a clock fire and outlived the next one, which this
+    never excuses. No history, no run spanning the fire, or no interval reads as False.
+    """
+    path = (HISTORY if history is None else history).get(job.name, "")
+    interval = job.interval
+    if not path or job.last_run is None or interval is None:
+        return False
+    skipped = job.last_run.astimezone()  # the scheduler's naive local time, made aware
+    try:
+        text = ((REPO_ROOT if root is None else root) / path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for line in reversed(text.splitlines()[-HISTORY_TAIL:]):
+        try:
+            row = json.loads(line)
+            started = _dt.datetime.fromisoformat(row["started"])
+            ended = _dt.datetime.fromisoformat(row["ended"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if started.tzinfo is None or ended.tzinfo is None:
+            continue
+        if started <= skipped <= ended:
+            return skipped - started < interval
+    return False
 
 
 def awake_local(now: float | None = None) -> _dt.datetime | None:
@@ -589,7 +635,8 @@ def problems(
     moment = now or _dt.datetime.now()
     found = (
         None
-        if job.last_result in OVERLAPPING and catching_up(job, awake)
+        if job.last_result in OVERLAPPING
+        and (catching_up(job, awake) or started_on_demand(job, root))
         else job_problem(job, moment, deliberate, root, artifacts)
         for job in sorted(jobs, key=lambda item: item.name)
     )
