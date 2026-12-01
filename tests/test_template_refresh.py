@@ -370,6 +370,22 @@ def test_a_vendored_file_naming_a_retired_path_does_not_keep_it(tmp_path):
     assert refresh.retire_one(root, TOAST, source) == f"{TOAST}: {refresh.REMOVED_LINE}"
 
 
+def test_retired_copies_naming_each_other_do_not_hold_each_other(tmp_path):
+    """host-scripts' v0.11.108 adoption kept all three: `tasks.json` named by
+    `notify-wrap.py`, which was named by `notify.py`, which it imports. Old templates are
+    not the project's code; only `importers` still holds `notify.py` behind a kept wrapper."""
+    root = consumer(
+        tmp_path,
+        {
+            TASKS: TASKS_V1,
+            WRAP: '"""Wraps a .vscode/tasks.json task."""\n' + WRAP_V1,
+            TOAST: '"""Called by notify-wrap.py."""\n' + TOAST_V1,
+        },
+    )
+    assert refresh.namers(root, TASKS) == []
+    assert refresh.namers(root, WRAP) == []
+
+
 def test_namers_finds_the_name_at_any_depth_and_skips_lookalikes_and_installs(tmp_path):
     files = {
         "tests/test_wrap.py": 'P = "scripts/notify-wrap.py"\n',

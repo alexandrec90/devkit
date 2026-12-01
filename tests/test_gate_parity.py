@@ -215,6 +215,59 @@ def test_the_gate_lints_with_the_ruff_a_generated_project_pins():
     assert f"uvx ruff@{pinned[1]} check ." in runs
 
 
+OLD_DOTENV_STEP = (
+    "      - name: Install dotenv-linter\n"
+    "        run: |\n"
+    "          curl -sSfL https://raw.githubusercontent.com/dotenv-linter/dotenv-linter/master/install.sh \\\n"
+    "            | sh -s -- -b /usr/local/bin\n"
+    "      - name: Lint\n"
+)
+
+
+def test_the_generated_gate_installs_the_pinned_dotenv_linter_with_retries():
+    """photolab main and skinamp #29 went red within four minutes (2026-12-01) on one
+    `curl: (22) The requested URL returned error: 618` inside `install.sh` from `master`,
+    which fetches `releases/latest` once with no retry. The template's step is the one
+    `--pull` writes, line for line, so a new project and an adopted one install alike."""
+    template = TEMPLATE.read_text(encoding="utf-8")
+    assert "dotenv-linter/master/install.sh" not in template
+    block = "".join(f"          {line}\n" for line in sync.DOTENV_INSTALL)
+    assert block in template
+    assert "--retry 5 --retry-all-errors" in block
+    assert f"/download/v{sync.DOTENV_LINTER_VERSION}/" in block, "a pinned release, not latest"
+
+
+def test_pull_rewrites_an_adopted_gates_dotenv_install_once():
+    rewritten = sync.pin_dotenv_install(OLD_DOTENV_STEP)
+    assert "install.sh" not in rewritten
+    assert "".join(f"          {line}\n" for line in sync.DOTENV_INSTALL) in rewritten
+    assert rewritten.startswith("      - name: Install dotenv-linter\n        run: |\n")
+    assert rewritten.endswith("      - name: Lint\n")
+    assert sync.pin_dotenv_install(rewritten) == rewritten, "idempotent"
+
+
+def test_pull_leaves_a_gate_with_no_old_dotenv_install_alone():
+    assert sync.pin_dotenv_install("") == ""
+    own = "        run: cargo install dotenv-linter\n"
+    assert sync.pin_dotenv_install(own) == own
+    # The first line alone, its pipe elsewhere, is not the step this rewrites.
+    half = OLD_DOTENV_STEP.replace("            | sh -s -- -b /usr/local/bin\n", "")
+    assert sync.pin_dotenv_install(half) == half
+
+
+def test_wire_gate_runs_writes_the_pinned_install(tmp_path, capsys):
+    gate_file = tmp_path / sync.PR_GATE_FILE
+    gate_file.parent.mkdir(parents=True)
+    text = "on:\n  pull_request:\njobs:\n  lint:\n    steps:\n" + OLD_DOTENV_STEP
+    gate_file.write_text(text, encoding="utf-8")
+    sync._wire_gate_runs(tmp_path)
+    written = gate_file.read_text(encoding="utf-8")
+    assert "install.sh" not in written and sync.DOTENV_INSTALL[2] in written
+    assert f"dotenv-linter v{sync.DOTENV_LINTER_VERSION}" in capsys.readouterr().out
+    # Missing gate: nothing to do, nothing raised.
+    sync._wire_gate_runs(tmp_path / "absent")
+
+
 def test_the_skipped_check_check_is_not_vacuous():
     """Two tiers with no `if:` are what f07541c7 shipped, and a lint then a tier with no
     `if:` what f872ef7c did; the helper must name the second of each, and accept it once
