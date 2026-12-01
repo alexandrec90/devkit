@@ -317,6 +317,31 @@ def test_a_run_still_in_progress_is_read_from_each_failed_jobs_own_log(tmp_path)
     assert not any("108897638607" in " ".join(call) for call in gh.calls), "not failed"
 
 
+def test_a_run_read_by_hand_while_still_going_prints_the_failed_jobs_log(monkeypatch, capsys):
+    """a826d159: a session met `--log-failed`'s "still in progress" and then `gh api`'s
+    escape-sequence refusal reading a run by hand; `log` reads it as the pass does."""
+    jobs = [{"databaseId": 5, "name": "Lint", "conclusion": "failure", "steps": []}]
+    endpoint = "repos/{owner}/{repo}/actions/jobs/5/logs"
+    gh = still_running(
+        {
+            ("run", "view", "7"): {"jobs": jobs},
+            ("api", "--allow-escape-sequences", endpoint): "\x1b[31mE501\n",
+        }
+    )
+    assert ev.run_log(gh, "7") == "Lint\t\tE501\n", "colour codes stripped"
+    done = table({("run", "view", "7", "--log-failed"): "Lint\tstep\tE501\n"})
+    assert ev.run_log(done, "7") == "Lint\tstep\tE501\n"
+    assert len(done.calls) == 1, "a finished run is one fetch"
+
+    bound: list[Path] = []
+    monkeypatch.setattr(ev.sweep, "gh_for", lambda path: bound.append(path) or gh)
+    assert ev.main(["log", "7", "--repo-dir", "x"]) == 0
+    assert capsys.readouterr().out == "Lint\t\tE501\n" and bound == [Path("x")]
+    monkeypatch.setattr(ev.sweep, "gh_for", lambda _path: table({}))
+    assert ev.main(["log", "7"]) == 1
+    assert "no failed job with a log yet" in capsys.readouterr().err
+
+
 def test_only_a_failed_job_with_an_id_has_its_log_read():
     jobs = [
         {"databaseId": 1, "name": "A\tB", "conclusion": "failure"},

@@ -18,6 +18,7 @@ Stdlib plus this repo's modules. Tested in `tests/test_gate_evidence.py`.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import shutil
@@ -378,6 +379,16 @@ def failed_job_logs(gh: Gh, jobs: list[dict]) -> str:
         name = str(job.get("name", "")).replace("\t", " ")
         logs.extend(f"{name}\t\t{line}" for line in text.splitlines())
     return "".join(f"{line}\n" for line in logs)
+
+
+def run_log(gh: Gh, run_id: str) -> str:
+    """The run's failed jobs' log, colour codes stripped: `--log-failed`, else each failed
+    job's own once `--log-failed` refuses a run still going, which `log` prints for a
+    session reading a run by hand (a826d159 met both refusals doing it with `gh`)."""
+    text = _stdout(gh("run", "view", str(run_id), "--log-failed"))
+    if not text.strip():
+        text = failed_job_logs(gh, run_jobs(gh, run_id))
+    return fix_plan.ANSI.sub("", text)
 
 
 # --- scheduled failures ----------------------------------------------------------------
@@ -827,3 +838,22 @@ def place(failure: fix_plan.Failure, tree: Path, subdir: str = "") -> Path | Non
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(source, target)
     return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    log = sub.add_parser("log", help="print a run's failed jobs' log, even while it runs")
+    log.add_argument("run_id")
+    log.add_argument("--repo-dir", type=Path, default=Path.cwd(), help="checkout of the repo")
+    args = parser.parse_args(argv)
+    text = run_log(sweep.gh_for(args.repo_dir), args.run_id)
+    if not text.strip():
+        print(f"gate_evidence: run {args.run_id} has no failed job with a log yet", file=sys.stderr)
+        return 1
+    print(text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
