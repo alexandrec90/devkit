@@ -14,6 +14,15 @@ already tracking elsewhere -- an escalation the devkit session has, a back-off, 
 session in flight, a hold behind the red harness or an open adoption -- is not filed
 twice.
 
+**The blockers those holds wait on are not exempt** (`blocking`). A hold behind an
+adoption is tracked only while something is moving that adoption, and on 2026-12-01
+nothing was: ten green v0.11.111 adoptions sat unmerged all day (a superseded cancelled
+run read as red), every project's PRs and fixers held behind them, and the pass filed
+nothing because every wait it made named an exempt blocker. So the blocker itself -- a
+project's unmerged adoption, the red harness gate -- is filed once it has lasted
+`BLOCKER_STALL_AFTER`, one finding per blocker however many holds sit behind it, and the
+devkit session that drains the ledger is sent at why it has not moved.
+
 Tested in `tests/test_fix_stall.py`.
 """
 
@@ -39,6 +48,22 @@ STALL_AFTER = _dt.timedelta(hours=24)
 NIGHTLY_STALL_AFTER = _dt.timedelta(hours=48)
 KIND = "stalled"
 FIELDS = ("waiting", "skipped")
+# What the exempt holds wait on. An adoption's gate takes minutes and its merge is the
+# pass's own, and the harness gate has a devkit session at it every pass, so either one
+# still standing after a few hours is a loop that is not closing -- and every project
+# fixer waits on it meanwhile, so a day (`STALL_AFTER`) is far too long to notice.
+BLOCKING = "blocking"
+BLOCKER_STALL_AFTER = _dt.timedelta(hours=3)
+HARNESS_BLOCKER = "devkit harness"
+# Fixed text, no counts or shas: a finding is filed only when no open one shares its detail.
+ADOPTION_WHY = (
+    "the newest devkit release's adoption has not merged; every other PR and fixer in "
+    "the project is held behind it -- find why the pass is not merging or fixing it"
+)
+HARNESS_WHY = (
+    "the harness gate has stayed red; every project fixer is held behind it -- find why "
+    "the devkit session is not turning it green"
+)
 # Waits some other part of the loop already owns, by how the reason starts. A full
 # Dependabot cap frees itself within the day, and filing it as a stall would send the
 # devkit session the cap exists to save.
@@ -104,6 +129,36 @@ def streaks(history: list[dict], field: str) -> dict[str, tuple[str, str]]:
     return found
 
 
+def blockers(row: dict) -> dict[str, str]:
+    """`name -> why` for each blocker one pass recorded: a project still adopting the
+    newest release (`<project> adoption`), and the harness gate when it was red."""
+    found: dict[str, str] = {}
+    adopting = row.get("adopting")
+    if isinstance(adopting, list):
+        for project in adopting:
+            found[f"{project} adoption"] = ADOPTION_WHY
+    harness = row.get("harness")
+    if isinstance(harness, list) and harness:
+        found[HARNESS_BLOCKER] = HARNESS_WHY
+    return found
+
+
+def blocker_streaks(history: list[dict]) -> dict[str, tuple[str, str]]:
+    """`name -> (since, why)` for every blocker in the newest pass, `since` being the first
+    pass of its unbroken run. A pass that did not carry it ends the run."""
+    if not history:
+        return {}
+    found: dict[str, tuple[str, str]] = {}
+    for name, why in blockers(history[-1]).items():
+        since = str(history[-1].get("when", ""))
+        for row in reversed(history[:-1]):
+            if name not in blockers(row):
+                break
+            since = str(row.get("when", since))
+        found[name] = (since, why)
+    return found
+
+
 def stall_after(name: str) -> _dt.timedelta:
     """How long the wait `name` may last before it is a stall: `NIGHTLY_STALL_AFTER` for
     one on the nightly local tier, `STALL_AFTER` for every other."""
@@ -124,6 +179,12 @@ def stalled(
             project = name.split(" ", 1)[0]
             detail = f"{field} since {since[:16]}: {name} -- {why}"
             found.append(fix_findings.Finding(KIND, project, detail))
+    for name, (since, why) in sorted(blocker_streaks(history).items()):
+        if not _older(since, now, after or BLOCKER_STALL_AFTER):
+            continue
+        project = name.split(" ", 1)[0]
+        detail = f"{BLOCKING} since {since[:16]}: {name} -- {why}"
+        found.append(fix_findings.Finding(KIND, project, detail))
     return found
 
 
@@ -134,7 +195,7 @@ def waited_name(detail: str) -> str:
     if kind != KIND or not sep:
         return ""
     head, sep, rest = rest.partition(": ")
-    if not sep or not head.startswith(tuple(f"{field} since " for field in FIELDS)):
+    if not sep or not head.startswith(tuple(f"{field} since " for field in (*FIELDS, BLOCKING))):
         return ""
     name, sep, _ = rest.partition(" -- ")
     return name if sep else ""
@@ -154,6 +215,7 @@ def ended(history: list[dict], items: list) -> list:
         names = history[-1].get(field)
         if isinstance(names, dict):
             carried.update(names)
+    carried.update(blockers(history[-1]))
     gone = []
     for item in items:
         name = waited_name(item.fields.get("detail", ""))

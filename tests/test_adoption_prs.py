@@ -226,3 +226,66 @@ def test_only_a_green_labelled_adoption_is_mergeable_unattended():
     ]
     prefixes = ("agent/auto/devkit-upgrade-", "agent/devkit-upgrade-")
     assert [r["number"] for r in adoption_prs.green_adoptions(rows, prefixes, "automerge")] == [1]
+
+
+def _run(name, conclusion, started, workflow="PR Gate"):
+    return {
+        "__typename": "CheckRun",
+        "workflowName": workflow,
+        "name": name,
+        "conclusion": conclusion,
+        "startedAt": started,
+        "completedAt": started,
+    }
+
+
+def _adoption(rollup):
+    return {
+        "number": 183,
+        "headRefName": "agent/auto/devkit-upgrade-v0-11-111-1201",
+        "labels": [{"name": "automerge"}],
+        "statusCheckRollup": rollup,
+        "mergeable": "MERGEABLE",
+    }
+
+
+PREFIXES = ("agent/auto/devkit-upgrade-",)
+
+
+def test_a_cancelled_run_a_green_rerun_replaced_does_not_hold_an_adoption():
+    """roguelike #183 and nine more on 2026-12-01: each check's first run cancelled by
+    `cancel-in-progress`, its rerun green, and the adoption never merged."""
+    rollup = [
+        _run("Tests", "CANCELLED", "2026-12-01T07:50:00Z"),
+        _run("Lint", "CANCELLED", "2026-12-01T07:50:00Z"),
+        _run("Tests", "SUCCESS", "2026-12-01T07:51:00Z"),
+        _run("Lint", "SUCCESS", "2026-12-01T07:51:00Z"),
+        _run("E2E", "SKIPPED", "2026-12-01T07:51:00Z"),
+    ]
+    found = adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge")
+    assert [r["number"] for r in found] == [183]
+
+
+def test_a_newest_run_that_failed_still_holds_an_adoption():
+    rollup = [
+        _run("Tests", "SUCCESS", "2026-12-01T07:50:00Z"),
+        _run("Tests", "FAILURE", "2026-12-01T07:51:00Z"),
+    ]
+    assert adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge") == []
+
+
+def test_a_newest_run_that_was_cancelled_still_holds_an_adoption():
+    """Cancelled with nothing after it is no verdict, so not green."""
+    rollup = [
+        _run("Tests", "SUCCESS", "2026-12-01T07:50:00Z"),
+        _run("Tests", "CANCELLED", "2026-12-01T07:51:00Z"),
+    ]
+    assert adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge") == []
+
+
+def test_same_job_name_in_two_workflows_is_judged_separately():
+    rollup = [
+        _run("Tests", "SUCCESS", "2026-12-01T07:51:00Z", workflow="PR Gate"),
+        _run("Tests", "FAILURE", "2026-12-01T07:50:00Z", workflow="Nightly"),
+    ]
+    assert adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge") == []
