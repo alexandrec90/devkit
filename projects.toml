@@ -149,6 +149,14 @@ command = [
 port = 8791
 startSeconds = 300
 
+# The album: the API natively plus Vite, Postgres in compose. Its public port is the
+# frontend's (5173 + slot 7), not the `app` default, which is the API's own 8007.
+# A first wake can bring up the db, migrate and `npm install`.
+[settings."devkit.dashboards".photolab]
+command = ["{python}", "scripts/album.py", "--port", "{port}", "--no-open"]
+port = 5180
+startSeconds = 600
+
 # Options an installer should keep, keyed by installer file name. The daily
 # `devkit-installers` pass (`installers.py`) re-registers a scheduled job from what its
 # installer builds today, and an option chosen at install time is remembered by nothing

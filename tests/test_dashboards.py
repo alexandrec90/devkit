@@ -153,7 +153,7 @@ def test_the_setting_itself(value, notes):
     assert all(want in got for want, got in zip(notes, said, strict=True))
 
 
-def test_the_committed_registry_declares_the_six_dashboards_cleanly():
+def test_the_committed_registry_declares_the_seven_dashboards_cleanly():
     found, notes = dashboards.declared(REPO_ROOT)
     assert notes == []
     by_project = {d.project: d for d in found}
@@ -162,9 +162,15 @@ def test_the_committed_registry_declares_the_six_dashboards_cleanly():
         "data-lake",
         "devkit",
         "ibkr_trader",
+        "photolab",
         "social-scraper",
         "sports_betting",
     }
+    # The album's public port is its frontend's, not its `app` slot (8007), which
+    # album.py's own API server binds.
+    assert by_project["photolab"].port == 5180
+    assert by_project["photolab"].command[1] == "scripts/album.py"
+    assert by_project["photolab"].command[-3:] == ("--port", "{port}", "--no-open")
     assert by_project["data-lake"].port == 8791
     assert "scripts/lake-dashboard.py" in by_project["data-lake"].command
     assert by_project["d2-trader"].port == 8010 and by_project["d2-trader"].container
