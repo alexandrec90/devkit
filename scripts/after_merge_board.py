@@ -30,6 +30,8 @@ import task_branch as tb
 Task = after_merge.Task
 
 GREEN_REF = "refs/remotes/origin/green"
+# The subject `git revert` and the fix pass's reverts (`fix_revert.REVERT_SUBJECT`) open with.
+REVERT_SUBJECT = 'Revert "'
 FETCH = (
     "fetch",
     "--quiet",
@@ -51,6 +53,7 @@ class Board:
     tasks: tuple[Task, ...] = ()
     refs: tuple[job_claims.Ref, ...] = ()
     error: str = ""
+    relanded: frozenset[str] = frozenset()  # what each `Reland-of:` trailer on base names
 
     @property
     def done(self) -> frozenset[str]:
@@ -108,13 +111,33 @@ def said_by(done: object) -> str:
     return lines[-1] if lines else f"exit {getattr(done, 'returncode', '?')}"
 
 
+def adding_commit(log: str) -> tuple[str, str] | None:
+    """`(sha, commit time)` of the commit a task file counts as added by, from every commit
+    that added it, newest first, one `%H %ct %s` line each; None when there is none.
+
+    A revert that brings a deleted file back restores a task, it does not queue one: the
+    fix pass's `Revert "Remove finished after-merge tasks (#64)"` put agent-terminal's
+    `reland-d74c7ea.toml` back, and as a new id the queue sent a session at work landed
+    weeks before (02e32438). So a `Revert "` add counts as the add before it, if any."""
+    rows = []
+    for line in str(log).splitlines():
+        sha, _, rest = line.strip().partition(" ")
+        when, _, subject = rest.partition(" ")
+        if sha and when.isdigit():
+            rows.append((sha, when, subject))
+    index = 0
+    while index + 1 < len(rows) and rows[index][2].startswith(REVERT_SUBJECT):
+        index += 1
+    return rows[index][:2] if rows else None
+
+
 def read_task(git: sweep.Git, project: str, base: str, path: str, blob: str) -> Task | None:
     """The task at `path`, blob `blob`, of `origin/<base>`; None when either cannot be read,
     which is the next cycle's to read, so nothing is dropped."""
-    added = git("log", "--diff-filter=A", "-1", "--format=%H %ct", f"origin/{base}", "--", path)
-    parts = (added.stdout or "").split()
+    added = git("log", "--diff-filter=A", "--format=%H %ct %s", f"origin/{base}", "--", path)
+    parts = adding_commit(added.stdout or "")
     text = git("show", blob)
-    if added.returncode != 0 or len(parts) != 2 or not parts[1].isdigit() or text.returncode != 0:
+    if added.returncode != 0 or parts is None or text.returncode != 0:
         return None
     identity = after_merge.task_id(path, parts[0])
     task = after_merge.parse(project, path, identity, text.stdout or "")
@@ -164,6 +187,7 @@ def read_board(project: str, path: Path, git: sweep.Git) -> Board:
         return Board(project, path, error=f"fetch failed: {said_by(fetched)}")
     base = tb.detect_default_branch(git, fallback="main")
     toml = git("show", f"origin/{base}:.devkit.toml")
+    trailers = git("log", "--format=%B", f"--grep={after_merge.RELAND_OF}", f"origin/{base}")
     return Board(
         project,
         path,
@@ -171,6 +195,9 @@ def read_board(project: str, path: Path, git: sweep.Git) -> Board:
         after_merge.flow_of(toml.stdout or "" if toml.returncode == 0 else ""),
         tuple(read_tasks(git, project, base)),
         tuple(job_claims.read_refs(git)),
+        relanded=after_merge.relands_named(
+            trailers.stdout or "" if trailers.returncode == 0 else ""
+        ),
     )
 
 

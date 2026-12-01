@@ -517,6 +517,9 @@ def _perform_elevated(task: Task, cycle: Cycle) -> tuple[str, str]:
 
 
 def _perform(task: Task, board: Board, cycle: Cycle) -> tuple[str, str]:
+    if after_merge.relanded(task, board.relanded):
+        cycle.say(f"{task.project} {task.name}: its work is already re-landed; no session")
+        return after_merge.SHIPPED, ""
     if task.kind == after_merge.RUN:
         return _perform_run(task, board, cycle)
     if task.kind == after_merge.ELEVATED:

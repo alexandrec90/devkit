@@ -77,6 +77,32 @@ def test_a_task_is_identified_by_the_commit_that_added_it():
     assert any(args[0] == "log" and "--diff-filter=A" in args for args in asked)
 
 
+def test_a_revert_that_adds_a_task_file_back_counts_as_the_add_before_it():
+    """02e32438: a reverted cleanup must restore a finished task, not queue it again."""
+    log = 'c3 300 Revert "Remove finished after-merge tasks (#64)" (#82)\nc1 100 Queue it\n'
+    assert board_module.adding_commit(log) == ("c1", "100")
+
+
+def test_a_revert_is_the_add_when_nothing_added_the_file_before_it():
+    """A fix-pass revert writes its own `reland-<sha>.toml`: that is a new task."""
+    assert board_module.adding_commit('c2 200 Revert "Do a thing" (#5)\n') == ("c2", "200")
+
+
+def test_an_ordinary_re_add_is_a_new_task_and_no_add_is_none():
+    assert board_module.adding_commit("c2 200 Queue it again\nc1 100 Queue it\n") == ("c2", "200")
+    assert board_module.adding_commit("") is None
+    assert board_module.adding_commit("c1 notatime x\n") is None
+
+
+def test_the_board_reads_every_sha_a_reland_trailer_names():
+    def git(*args, env=None):
+        if args[0] == "log" and any(str(a).startswith("--grep=") for a in args):
+            return done(args, "Land it\n\nReland-of: ABC1234\n\nOther\n")
+        return done(args, "main\n" if args[0] == "symbolic-ref" else "")
+
+    assert board_module.read_board("carameli", Path("x"), git).relanded == {"abc1234"}
+
+
 def test_read_task_reads_one_file_or_says_it_could_not():
     git = origin({PATH: 'run = "x"'})
     blob = f"{PATH[-8]}{'0' * 39}"
