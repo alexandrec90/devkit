@@ -43,13 +43,12 @@ UPGRADE_MACHINE_APPS = "upgrade-machine-apps"
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"
 HOME = ROOT + r"\elevated"
-# The worker's own log: `elevated_worker.LOG_NAME`. After `HOME`, which it is built from.
+# The worker's own log (`elevated_worker.LOG_NAME`), which `machine-apps.py` waits on for
+# its answer. After `HOME`, which it is built from.
 LOG = HOME + r"\worker.log"
 WORKER_NAME = "elevated_worker.py"
 WORKER = HOME + "\\" + WORKER_NAME
 RESULTS = HOME + r"\results.json"
-# The worker's log, which `machine-apps.py` waits on for its answer.
-LOG = HOME + r"\worker.log"
 # What `fleet-authorize` last saw in sshd's administrators file, which the user cannot
 # read: `elevated_worker.FLEET_SEEN_NAME`.
 FLEET_SEEN = HOME + r"\fleet-authorized.json"

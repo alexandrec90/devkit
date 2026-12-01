@@ -87,6 +87,12 @@ def interpreter(root: Path = REPO_ROOT) -> str:
     return sys.executable
 
 
+# The interpreter for the task's own `<Command>`, by the name
+# `tests/test_scheduled_jobs.py` finds every job's resolver under:
+# `devkit_schtasks.windowless` owns why a `.venv`'s `pythonw.exe` is not the answer.
+windowless = devkit_schtasks.windowless
+
+
 @dataclass(frozen=True)
 class Schedule:
     name: str
@@ -103,7 +109,7 @@ class Schedule:
 def schedule_for(at: str = DEFAULT_TIME, root: Path = REPO_ROOT) -> Schedule:
     return Schedule(
         name=TASK_NAME,
-        python=devkit_schtasks.windowless(interpreter(root)),
+        python=windowless(interpreter(root)),
         script=str(runner_script(root).resolve()),
         at=at,
     )

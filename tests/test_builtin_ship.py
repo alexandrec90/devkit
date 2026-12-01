@@ -247,8 +247,10 @@ def test_the_example_is_a_task_the_queue_accepts():
 
 
 def test_the_section_names_the_elevated_verbs_the_queue_takes():
-    for verb in after_merge.ELEVATED_VERBS:
-        assert f"`{verb}`" in _section()
+    """By the tuple that owns them, not a copy of it: a copy went stale the day a third
+    verb was added."""
+    assert after_merge.ELEVATED_VERBS is after_merge.elevated_request.VERBS
+    assert "`elevated_request.VERBS`" in _section()
     assert f"{after_merge.QUEUE_DIR}/<name>.toml" in _section()
 
 

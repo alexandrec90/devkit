@@ -347,6 +347,27 @@ def test_the_elevated_stage_and_wait_answer_directly():
     assert machine.upgraded[-1] == "astral-sh.uv"
 
 
+def test_docker_is_stopped_only_when_the_plan_needs_it_and_nobody_uses_it():
+    machines = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    report = apps.Report()
+    assert apps.stop_docker(machines, DOCKER, report, Machine().host)
+    assert report.lines == ["  stopped Docker Desktop for its upgrade"]
+    users = worker.plan_apps(LISTING, worker.USER_APPS)
+    assert not apps.stop_docker(users, DOCKER, apps.Report(), Machine().host)
+    report = apps.Report()
+    assert not apps.stop_docker(machines, None, report, Machine().host)
+    assert report.lines == ["  held Docker and WSL for another night: Docker's CLI is not on PATH"]
+
+
+def test_a_listing_is_read_or_the_report_says_why_not():
+    report = apps.Report()
+    assert apps.read_listing(WINGET, report, Machine().host) == LISTING
+    assert report.lines == []
+    machine = Machine(listing="", listing_code=1, online=False)
+    assert apps.read_listing(WINGET, report, machine.host) == ""
+    assert report.lines[0].startswith("  offline: winget's listing:") and not report.failed
+
+
 def test_the_artifact_is_written_under_logs(tmp_path):
     path = apps.write_artifact("=== x\n", tmp_path)
     assert path == tmp_path / apps.ARTIFACT
