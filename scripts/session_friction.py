@@ -950,13 +950,7 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
             ):
                 continue
             missing = _missing_command(text, found)
-            named = missing or _cmd_missing(text, found)
-            if (
-                named in SHELL_OWN
-                or named in HOST_PROBES
-                or POWERSHELL_CMDLET.fullmatch(named)
-                or looked_up(named, command)
-            ):
+            if not_owed(missing or _cmd_missing(text, found), command):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"
@@ -986,6 +980,31 @@ def _cmd_missing(text: str, found: re.Match[str]) -> str:
         return ""
     named = CMD_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.start()])
     return named.group(1) if named else ""
+
+
+def not_owed(named: str, command: str) -> bool:
+    """A missing `named` that no tree is owed: the shell's own builtin, a host probe, a
+    cmdlet sent to the wrong shell, a regex split at its `|`, or a lookup's answer."""
+    return bool(
+        named in SHELL_OWN
+        or named in HOST_PROBES
+        or POWERSHELL_CMDLET.fullmatch(named)
+        or split_alternative(named, command)
+        or looked_up(named, command)
+    )
+
+
+def split_alternative(tool: str, command: str) -> bool:
+    """`command` spells `tool` as an unspaced alternative, `docker|vmmem`, inside quotes:
+    a regex another shell split at its `|` and then ran the half as a program.
+
+    `ssh laptop 'powershell -Command "... -match \\"docker|vmmem|wsl\\" ..."'` reached the
+    laptop's cmd.exe, which piped into `vmmem` and said it was not recognized; filed as an
+    environment gap (5b28b628) after `wmic` (fc17e901) and the cmdlet shape (73b98043)
+    had been exempted. A shell pipe a session meant has the name at a command position of
+    its own shell, unquoted, so a real gap is still filed."""
+    alternative = re.compile(rf"\w\|{re.escape(tool)}(?![\w.+-])")
+    return any(alternative.search(quoted.group()) for quoted in QUOTED_ARGUMENT.finditer(command))
 
 
 def looked_up(tool: str, command: str) -> bool:

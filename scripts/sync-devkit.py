@@ -295,7 +295,7 @@ def notify_app(root: Path) -> str:
     """The consumer's `[paths] app` as a prefix when its `[notify]` tier is on; "" when it
     is off, a typo, or the helper reading it predates the tier or is not there yet."""
     config = _consumer_config(root)
-    if not getattr(getattr(config, "notify", None), "enabled", False):
+    if config is None or not getattr(getattr(config, "notify", None), "enabled", False):
         return ""
     return str(config.app_dir).replace("\\", "/").rstrip("/") + "/"
 
