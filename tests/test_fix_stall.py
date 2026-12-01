@@ -184,6 +184,18 @@ def test_an_adoption_unmerged_for_hours_is_filed_though_its_holds_are_exempt():
     assert "#5" not in found[0].detail, "one finding per blocker, not per PR behind it"
 
 
+def test_blockers_names_each_adoption_and_a_red_harness_and_nothing_for_junk():
+    row = blocked(0, adopting=("roguelike", "tvshell"), harness=["1 harness failure(s) open"])
+    assert fix_stall.blockers(row) == {
+        "roguelike adoption": fix_stall.ADOPTION_WHY,
+        "tvshell adoption": fix_stall.ADOPTION_WHY,
+        fix_stall.HARNESS_BLOCKER: fix_stall.HARNESS_WHY,
+    }
+    assert fix_stall.blockers(blocked(0)) == {}, "a clean harness and no adoption"
+    assert fix_stall.blockers({"adopting": "roguelike", "harness": []}) == {}, "wrong shapes"
+    assert fix_stall.blockers({}) == {}
+
+
 def test_a_blocker_younger_than_its_threshold_is_not_filed():
     history = [blocked(h, adopting=("roguelike",)) for h in (2, 1, 0)]
     assert fix_stall.stalled(history, NOW) == []
