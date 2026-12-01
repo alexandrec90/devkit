@@ -46,8 +46,11 @@ for the devkit session: work that has failed twice needs more than a third try.
 
 **Never in a gated project**, and never on evidence that does not implicate a commit
 (`revertible`): a run no runner took, a bill, a release commit's red by construction, or
-what tidy still owns. A commit the revert conflicts on is left alone and filed: forcing one
-takes later work down with it, and the branch's fixer is still on the failure.
+what tidy still owns. A commit the revert conflicts on is left alone, said in the record
+and tried again by a later pass: forcing one takes later work down with it. It is **not**
+filed: the branch's fixer is still on the red, which escalates through the fixer ledger
+if it stays, and a finding would only send the devkit session at a project's red -- and,
+since each pass tries again, be filed again after every resolve while the conflict lasts.
 
 Tested in `tests/test_fix_revert.py`.
 """
@@ -93,6 +96,9 @@ REVERT_SUBJECT = 'Revert "'
 RELEASE_SUBJECT = re.compile(r"Release v\d+\.\d+\.\d+\b")
 # The line a re-land's commit carries (`reland_task`), which ends the cycle at one.
 RELAND_TRAILER = re.compile(r"^Reland-of:\s*(\S+)\s*$", re.M)
+# What `git revert` prints for each path whose content it could not apply. Other kinds
+# (modify/delete) word their lines differently and are not named.
+CONFLICT_PATH = re.compile(r"^CONFLICT \([^)]*\): Merge conflict in (\S+)\s*$", re.M)
 # Runs read to place the first red commit: past `RED_GRACE` at a busy project's rate.
 RUN_WINDOW = 100
 # More commits than this in one range is not a bad commit: something is wrong with `green`,
@@ -481,6 +487,13 @@ def discard(checkout: Path, tree: Path, branch: str) -> str:
     return f"; FAILED to discard {tree}: {(getattr(failed, 'stderr', '') or '').strip()}"
 
 
+def conflicted(said: str) -> str:
+    """The paths a failed `git revert` names as conflicting, as a record line's tail: ""
+    when it names none."""
+    paths = CONFLICT_PATH.findall(said)
+    return f" in {', '.join(dict.fromkeys(paths))}" if paths else ""
+
+
 def _write(tree: Path, relative: Path, text: str) -> None:
     (tree / relative).parent.mkdir(parents=True, exist_ok=True)
     (tree / relative).write_text(text, encoding="utf-8")
@@ -518,16 +531,12 @@ def revert_one(
     for step in (*tidied, commit):
         undone = ship_intent.run_quiet(revert_argv(step), cwd=tree)
         if undone.returncode != 0:
-            said = f"{step.sha} {step.subject}\n\n{undone.stdout or ''}{undone.stderr or ''}"
+            paths = conflicted(f"{undone.stdout or ''}{undone.stderr or ''}")
             left = discard(checkout, tree, branch)
-            fix_findings.file(
-                journal,
-                "revert-conflict",
-                project,
-                f"{project}: reverting a commit of a red range conflicts with {failure.base}",
-                fix_findings.evidence_file(said, journal.devkit_dir, "revert-conflict"),
+            return (
+                f"{where} -- conflicts with {failure.base}{paths}: aborted, left to its "
+                f"fixer; a later pass tries again{left}"
             )
-            return f"{where} -- conflicts with {failure.base}: aborted and filed{left}"
     nothing = ship_intent.run_quiet(["git", "diff", "--cached", "--quiet"], cwd=tree)
     if nothing.returncode == 0:
         return f"{where} -- already undone on {failure.base}{discard(checkout, tree, branch)}"

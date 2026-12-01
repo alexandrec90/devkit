@@ -786,7 +786,7 @@ with the failure fixed: the task names the commit, every failing id and the red 
 revert are never named; a tidy commit that touched the same files goes in the same revert,
 since it rewrote those lines. One revert per sha, ever, and a re-land (`Reland-of: <sha>`)
 that goes red is reverted without another re-land and filed. A revert that conflicts is
-aborted and filed, a range longer than `fix_revert.MOST_REVERTS` is filed rather than
+aborted and left to the red's fixer, tried again by a later pass but not filed, a range longer than `fix_revert.MOST_REVERTS` is filed rather than
 reverted, and a red that implicates no commit -- no runner, a bill, a release's own red, a
 run that did not conclude `failure` -- reverts nothing.
 

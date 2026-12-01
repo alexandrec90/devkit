@@ -740,19 +740,35 @@ def test_a_gh_that_cannot_say_reverts_nothing(world):
     assert world.tend() == []
 
 
-def test_a_revert_that_conflicts_is_aborted_and_filed_and_tried_again_later(world):
+def test_a_revert_that_conflicts_is_aborted_left_to_the_fixer_and_tried_again_later(world):
+    """Not filed: the red's fixer owns it, and a finding re-filed after every resolve
+    while the conflict lasts sent the devkit session at agent-terminal's red (9f56667d)."""
     bad = world.write("a.txt", "two\n", "Break a thing (#1)")
     tip = world.write("a.txt", "three\n", "Build on the thing (#2)")
     world.fail(bad)
     world.fail(tip)
     [line] = world.tend()
-    assert "aborted and filed" in line and "FAILED" not in line
-    assert [f.kind for f in world.journal.findings] == ["revert-conflict"]
-    assert bad in Path(world.journal.findings[0].evidence).read_text(encoding="utf-8")
+    assert "aborted, left to its fixer" in line and "FAILED" not in line
+    assert " in a.txt" in line, "the record names what conflicted"
+    assert world.journal.findings == []
     assert world.no_tree_was_cut(), "the tree went"
     branch = f"agent/revert-{bad[:7]}"
     assert _git(world.checkout, "branch", "--list", branch) == ""
-    assert "aborted and filed" in world.a_pass(4.0)[0], "no branch, so the next pass may try"
+    assert "left to its fixer" in world.a_pass(4.0)[0], "no branch, so the next pass may try"
+    assert world.journal.findings == []
+
+
+def test_conflicted_names_each_path_git_could_not_apply_once():
+    said = (
+        "Auto-merging pkg/a.py\n"
+        "CONFLICT (content): Merge conflict in pkg/a.py\n"
+        "CONFLICT (modify/delete): b.txt deleted in HEAD and modified in parent of x. "
+        "Version parent of x of b.txt left in tree.\n"
+        "CONFLICT (content): Merge conflict in c.txt\n"
+        "CONFLICT (content): Merge conflict in pkg/a.py\n"
+    )
+    assert fix_revert.conflicted(said) == " in pkg/a.py, c.txt"
+    assert fix_revert.conflicted("error: could not revert abc\n") == ""
 
 
 def test_a_commit_already_undone_on_the_branch_leaves_nothing_behind(world):
