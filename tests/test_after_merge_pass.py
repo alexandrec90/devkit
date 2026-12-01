@@ -222,6 +222,58 @@ def test_a_revert_removes_the_task_with_its_file(world):
     assert not (world.checkout / "ran.txt").exists()
 
 
+def _seed_push(world, *args: str) -> None:
+    """One git step in carameli's seed, pushed to `main` as a merged PR would be."""
+    seed = world.base / "carameli-seed"
+    git(seed, *args)
+    git(seed, "push", "-q", "--no-verify", "origin", "main")
+
+
+def test_a_revert_that_restores_a_finished_tasks_file_does_not_run_it_again(world):
+    """02e32438: the fix pass reverted agent-terminal's "Remove finished after-merge tasks",
+    which put a finished `reland-d74c7ea.toml` back, and the queue sent a session at it."""
+    task = world.queue(TOUCH)
+    world.run()
+    assert world.done(task)
+    world.remove("carameli", f"{am.QUEUE_DIR}/job.toml")
+    _seed_push(world, "revert", "--no-edit", "HEAD")
+    (world.checkout / "ran.txt").unlink()
+    world.run()
+    assert not (world.checkout / "ran.txt").exists()
+    assert world.launches == []
+
+
+def test_a_reland_task_whose_work_is_already_relanded_finishes_with_no_session(world):
+    """agent-terminal's `reland-894ba8c` was re-landed by #85, and a second session was
+    still sent at its task."""
+    sha = "894ba8c" + "0" * 33
+    task = world.queue('agent = "Land it again."\nwhen = "merged"\n', name="reland-894ba8c")
+    _seed_push(
+        world,
+        "commit",
+        "-q",
+        "--no-verify",
+        "--allow-empty",
+        "-m",
+        "Land it",
+        "-m",
+        f"Reland-of: {sha}",
+    )
+    world.run()
+    assert world.launches == []
+    assert world.done(task)
+
+
+def test_a_reland_task_nobody_relanded_still_gets_its_session(world):
+    world.queue('agent = "Land it again."\nwhen = "merged"\n', name="reland-894ba8c")
+    _seed_push(
+        world, "commit", "-q", "--no-verify", "--allow-empty", "-m", "x", "-m", "Reland-of: 1234567"
+    )
+    world.run()
+    [(name, _)] = world.launches
+    assert name == "reland-894ba8c"
+
+
 def test_green_waits_for_the_green_branch_in_a_direct_project(world):
     world.write("carameli", ".devkit.toml", '[delivery]\nflow = "direct"\n')
     task = world.queue('run = "echo x> ran.txt"\n')

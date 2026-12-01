@@ -44,6 +44,24 @@ def test_a_task_is_frozen():
         parsed('run = "x"').when = am.MERGED
 
 
+def test_relands_named_reads_each_trailer_on_a_line_of_its_own():
+    said = "Land\n\nReland-of: ABCDEF1\nnot Reland-of: 1234567\nReland-of: zzz\n"
+    assert am.relands_named(said) == {"abcdef1"}
+    assert am.relands_named("") == frozenset()
+
+
+def test_a_reland_task_is_relanded_once_a_trailer_names_its_sha():
+    task = am.parse("p", f"{am.QUEUE_DIR}/reland-894ba8c.toml", "id", 'agent = "x"')
+    assert am.relanded(task, {"894ba8c" + "0" * 33})
+    assert not am.relanded(task, {"1234567"})
+    assert not am.relanded(task, frozenset())
+
+
+def test_only_a_reland_named_task_is_ever_relanded():
+    task = am.parse("p", f"{am.QUEUE_DIR}/rebuild-894ba8c.toml", "id", 'agent = "x"')
+    assert not am.relanded(task, {"894ba8c"})
+
+
 def test_its_id_hashes_its_path_and_the_commit_that_added_it():
     first = am.task_id(PATH, "c1")
     assert len(first) == am.ID_LENGTH == 12

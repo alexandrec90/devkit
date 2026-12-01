@@ -311,6 +311,61 @@ def test_a_reland_names_its_own_share_of_a_shared_red_run_apart():
     assert f"The failure: {', '.join(sig)}." in alone
 
 
+def test_a_commit_of_task_files_alone_is_queue_only():
+    """5d5a12c1: f5e0fac deleted one task file, was reverted for an E2E red, and brought it back."""
+    assert fix_revert.queue_only(frozenset({".devkit-queue/reland-d74c7ea.toml"}))
+    assert not fix_revert.queue_only(frozenset({".devkit-queue/a.toml", "app.py"}))
+    assert not fix_revert.queue_only(frozenset({"docs/.devkit-queue.md"}))
+    assert not fix_revert.queue_only(frozenset()), "git could not say"
+
+
+def test_green_jobs_are_the_jobs_a_run_concluded_success():
+    jobs = [job("Tests", "success"), job("E2E", "skipped"), job("Lint", "failure")]
+    assert fix_revert.green_jobs(jobs) == {"Tests"}
+
+
+def test_ever_green_reads_only_the_newest_passed_runs_and_says_when_it_cannot():
+    jobs = {"1": [job("Tests", "success")], "2": [job("E2E", "success")], "3": []}
+
+    def gh(*args):
+        listed = jobs.get(args[2])
+        if listed is None:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+        return subprocess.CompletedProcess(args, 0, json.dumps({"jobs": listed}), "")
+
+    judged = {"c": (True, "1"), "b": (False, "9"), "a": (True, "2")}
+    assert fix_revert.ever_green(gh, judged) == {"Tests", "E2E"}
+    assert fix_revert.ever_green(gh, {}) == frozenset()
+    assert fix_revert.ever_green(gh, {"x": (True, "404")}) is None
+    many = {str(n): (True, "3") for n in range(fix_revert.GREEN_RUNS_READ)} | {"z": (True, "1")}
+    assert fix_revert.ever_green(gh, many) == frozenset(), "past the newest few, unread"
+
+
+def test_each_chosen_commit_carries_what_was_red_before_it():
+    commits = [commit("a"), commit("b"), commit("c")]
+    named = {"a": frozenset({X}), "c": frozenset({X, Y})}
+    chosen = fix_revert.with_red_before(commits, commits[1:], named)
+    assert [c.red_before for c in chosen] == [{X}, {X}]
+    assert fix_revert.with_red_before(commits, commits[:1], named)[0].red_before == frozenset()
+
+
+def test_a_reland_is_told_what_was_red_before_its_commit_apart():
+    """69230cf4: five of eight ids a re-land was told were its own failed on main after the
+    revert too."""
+    sig = ("tests/test_land.py::test_x", "tests/test_land.py::test_old")
+    one = fix_revert.Commit("a", "Add", 0.0, red_before=frozenset({sig[1]}))
+    task = fix_revert.reland_task(one, red(signature=sig), paths=frozenset({"scripts/land.py"}))
+    prompt = tomllib.loads(task)["agent"]
+    assert "files that commit touched: tests/test_land.py::test_x." in prompt
+    assert (
+        f"before this one landed, so not its doing, though the re-land must not land on top of it red: {sig[1]}."
+        in prompt
+    )
+    every = fix_revert.Commit("a", "Add", 0.0, red_before=frozenset(sig))
+    alone = tomllib.loads(fix_revert.reland_task(every, red(signature=sig)))["agent"]
+    assert "The failure:" not in alone and "not its doing" in alone
+
+
 def test_the_revert_is_staged_and_a_merge_commit_names_its_mainline():
     assert fix_revert.revert_argv(commit("a")) == ["git", "revert", "--no-commit", "a"]
     merged = fix_revert.Commit("b", "Merge", 0.0, merge=True)
@@ -358,7 +413,7 @@ class World:
         _git(tmp, "clone", str(self.origin), str(self.author))
         self.config(self.author)
         (self.author / ".gitignore").write_text(".claude/worktrees/\nlogs/\n", encoding="utf-8")
-        self.write("a.txt", "one\n", "base")
+        self.passes(self.write("a.txt", "one\n", "base"))
         _git(self.author, "push", "origin", "main:green")
         _git(tmp, "-c", "core.autocrlf=false", "clone", str(self.origin), str(self.checkout))
         self.config(self.checkout)
@@ -406,8 +461,11 @@ class World:
                     f"{stamp} FAILED {ident} - assert 0\n" for ident in said
                 )
 
-    def passes(self, sha: str) -> None:
-        self.runs.insert(0, run(sha, "success", run_id=len(self.runs) + 100))
+    def passes(self, sha: str, *jobs: str) -> None:
+        """The gate passed `sha`, running `jobs` green: this run is the newest."""
+        run_id = str(len(self.runs) + 100)
+        self.runs.insert(0, run(sha, "success", run_id=int(run_id)))
+        self.jobs[run_id] = [job(name, "success") for name in jobs or ("Tests", "Lint")]
 
     def gh(self, *args):
         if args[:2] == ("run", "list"):
@@ -542,6 +600,53 @@ def test_a_later_commit_that_adds_a_failure_inside_a_red_job_is_reverted_too(wor
     world.fail(later, said=(X, Y))
     lines = world.tend()
     assert [line.split()[1] for line in lines] == [later[:7], between[:7], first[:7]]
+
+
+def test_a_job_never_green_reverts_nothing(world):
+    """5d5a12c1: agent-terminal's E2E job was red on every run from the one that added it,
+    and the pass reverted two commits that could not have caused it."""
+    bad = world.write("a.txt", "two\n", "Add a thing (#1)")
+    world.fail(bad, "E2E")
+    assert world.tend() == [] and world.no_tree_was_cut()
+
+
+def test_a_job_green_once_and_never_green_beside_it_reverts_for_the_green_one(world):
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad, "E2E", "Tests")
+    assert [line.split()[1] for line in world.tend()] == [bad[:7]]
+
+
+def test_a_passed_run_whose_jobs_cannot_be_read_reverts_nothing(world, monkeypatch):
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad)
+    green_run = str(world.runs[-1]["databaseId"])
+
+    def gh(*args):
+        if args[:3] == ("run", "view", green_run):
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+        return world.gh(*args)
+
+    monkeypatch.setattr(fix_revert.sweep, "gh_for", lambda _dir: gh)
+    assert world.tend() == [] and world.no_tree_was_cut()
+
+
+def test_a_commit_of_task_files_alone_is_never_reverted(world):
+    """5d5a12c1 / 02e32438: reverting f5e0fac's task-file cleanup put a finished task back."""
+    queue = world.write(".devkit-queue/reland-abc1234.toml", 'run = "x"\n', "Queue it (#1)")
+    bad = world.write("a.txt", "two\n", "Break a thing (#2)")
+    world.fail(bad)
+    assert [line.split()[1] for line in world.tend()] == [bad[:7]]
+    assert queue[:7] not in _git(world.checkout, "branch", "--list", "agent/revert-*")
+
+
+def test_a_reverted_commit_carries_what_was_red_before_it(world):
+    first = world.write("a.txt", "two\n", "Break x (#1)")
+    later = world.write("c.txt", "c\n", "Break y (#2)")
+    world.fail(first, said=(X,))
+    world.fail(later, said=(X, Y))
+    world.fetch()
+    found = fix_revert.read_range(world.checkout, world.failure(signature=(X, Y)))
+    assert [(c.sha, c.red_before) for c in found] == [(first, frozenset()), (later, {X})]
 
 
 def test_nothing_is_reverted_when_nothing_matches_the_tips_jobs(world):

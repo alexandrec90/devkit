@@ -28,6 +28,12 @@ When nothing in the range matches, nothing is reverted, and it stays the fixer's
 author, so a session's `Tidy: drop the helper` is not exempt; a release, whose red is a
 missing tag and whose revert would leave the real cause on the branch; and a `Revert "`
 commit, which is this module's, and reverting it would land the very work it took off.
+Nor a commit that touched only after-merge task files (`queue_only`): no gate runs them,
+and reverting a cleanup brings finished tasks back.
+
+**A job never green is no commit's red** (`ever_green`): a tip job that passed in none of
+the newest passed runs has been red since it was added, so the range is read without it,
+and a red made only of such jobs reverts nothing and stays the fixer's.
 
 **Each revert is an intent in a disposable tree**, as `fix_drift.py` carries a relock:
 `agent/revert-<sha7>` off `origin/<base>`, `git revert` staged, the queue file beside it,
@@ -101,6 +107,9 @@ RELAND_TRAILER = re.compile(r"^Reland-of:\s*(\S+)\s*$", re.M)
 CONFLICT_PATH = re.compile(r"^CONFLICT \([^)]*\): Merge conflict in (\S+)\s*$", re.M)
 # Runs read to place the first red commit: past `RED_GRACE` at a busy project's rate.
 RUN_WINDOW = 100
+# Passed runs read for the jobs that have been green (`ever_green`): one may skip a job,
+# as PR Gate's E2E runs only for the newest commit of a burst.
+GREEN_RUNS_READ = 5
 # More commits than this in one range is not a bad commit: something is wrong with `green`,
 # and a mass revert would be the larger incident. Filed instead.
 MOST_REVERTS = 10
@@ -117,6 +126,7 @@ class Commit:
     merge: bool = False  # two parents: reverted against the first
     author: str = ""
     reland_of: str = ""  # what its `Reland-of:` trailer names
+    red_before: frozenset[str] = frozenset()  # failure ids already red on an older commit
 
     @property
     def short(self) -> str:
@@ -252,6 +262,38 @@ def candidates(commits: list[Commit]) -> list[Commit]:
     ]
 
 
+def queue_only(paths: frozenset[str]) -> bool:
+    """Whether a commit touched nothing but after-merge task files, which no gate runs: it
+    cannot be a red's cause, and reverting it only brings finished tasks back. agent-
+    terminal's f5e0fac deleted one task file and was reverted for an E2E red (5d5a12c1).
+    Empty, git could not say, which is not the same."""
+    return bool(paths) and all(p.split("/", 1)[0] == QUEUE_DIR.name for p in paths)
+
+
+def green_jobs(jobs: list[dict]) -> frozenset[str]:
+    """The names of the jobs of a run that concluded `success`."""
+    return frozenset(
+        str(job.get("name", "?"))
+        for job in jobs
+        if str(job.get("conclusion", "")).lower() == "success"
+    )
+
+
+def with_red_before(
+    commits: list[Commit], chosen: list[Commit], named: dict[str, frozenset[str]]
+) -> list[Commit]:
+    """`chosen`, each carrying the failure ids `named` already holds for a commit older than
+    it in `commits`. Those were red before it landed, so not its doing: agent-terminal's
+    re-land of 894ba8c was told eight failures were in its files, and five failed on main
+    after the revert too (69230cf4)."""
+    seen: set[str] = set()
+    before: dict[str, frozenset[str]] = {}
+    for commit in commits:
+        before[commit.sha] = frozenset(seen)
+        seen |= named.get(commit.sha, frozenset())
+    return [replace(c, red_before=before.get(c.sha, frozenset())) for c in chosen]
+
+
 def revertible(failure: fix_plan.Failure) -> bool:
     """Whether this red says anything about a commit: a default branch's, read, naming a
     failure, and neither the runner's nor the bill's nor a release's nor, while its grace
@@ -306,20 +348,31 @@ def split_failure(
     return mine, tuple(entry for entry in signature if entry not in mine)
 
 
-def _failure_said(signature: tuple[str, ...], paths: frozenset[str]) -> str:
+def _failure_said(
+    signature: tuple[str, ...], paths: frozenset[str], before: frozenset[str] = frozenset()
+) -> str:
     """The failure as a re-land's prompt names it: the reverted commit's share first, and
     the rest of the run apart, so a session does not take other commits' reds for its own
-    (0b2a2c28). With no share to tell, the whole failure."""
-    mine, others = split_failure(signature, paths)
+    (0b2a2c28); and apart again what was red before the commit landed (69230cf4). With no
+    share to tell, the whole failure."""
+    earlier = tuple(entry for entry in signature if entry in before)
+    own = tuple(entry for entry in signature if entry not in before)
+    mine, others = split_failure(own, paths)
     if not mine:
-        return f"The failure: {_shown(signature, RELAND_SHOWN)}."
-    said = f"The failure in the files that commit touched: {_shown(mine, RELAND_SHOWN)}."
-    if others:
+        said = f"The failure: {_shown(own, RELAND_SHOWN)}." if own else ""
+    else:
+        said = f"The failure in the files that commit touched: {_shown(mine, RELAND_SHOWN)}."
+    if mine and others:
         said += (
             " Also red in that run, in files it did not touch, so likely other commits' of the "
             f"range -- fix any your change caused: {_shown(others, RELAND_SHOWN)}."
         )
-    return said
+    if earlier:
+        said += (
+            " Already red on an older commit before this one landed, so not its doing, though "
+            f"the re-land must not land on top of it red: {_shown(earlier, RELAND_SHOWN)}."
+        )
+    return said.strip()
 
 
 def reland_task(
@@ -343,7 +396,8 @@ def reland_task(
         f"The fix pass reverted {commit.sha} ({commit.subject}) from {failure.base}: "
         f"{failure.workflow} stayed red for {_minutes(waited)} after the fix pass first saw "
         f"it, and that commit was in the range that could have caused it. "
-        f"{_failure_said(failure.signature, paths)}{run}{log}. Read the reverted work with "
+        f"{_failure_said(failure.signature, paths, commit.red_before)}{run}{log}. "
+        "Read the reverted work with "
         f"`git show {commit.sha}`, land it again on a new branch with every failure above "
         f"fixed, and ship it, with `Reland-of: {commit.sha}` on a line of its own in the "
         f"intent's body. Do not land it unchanged: it is the change that went red, and a "
@@ -426,9 +480,28 @@ def read_range(checkout: Path, failure: fix_plan.Failure) -> list[Commit]:
                 verdicts[commit.sha] = failed
                 logs = gate_evidence.failed_job_logs(gh, jobs)
                 named[commit.sha] = frozenset(fix_plan.signature_from_logs([logs]))
+    green = ever_green(gh, judged)
+    if green is None:
+        return []
     tip_named = frozenset(failure.signature) | named.get(failure.sha, frozenset())
-    tip_jobs = verdicts.get(failure.sha, frozenset())
-    return red_range(commits, verdicts, tip_jobs, named, tip_named)
+    tip_jobs = verdicts.get(failure.sha, frozenset()) & green
+    return with_red_before(commits, red_range(commits, verdicts, tip_jobs, named, tip_named), named)
+
+
+def ever_green(gh: sweep.Git, judged: dict[str, tuple[bool, str]]) -> frozenset[str] | None:
+    """The jobs that passed in any of the newest `GREEN_RUNS_READ` passed runs; None when one
+    cannot be read. A job red at the tip and in none of them has never been green here, so
+    no commit since turned it red: agent-terminal's E2E job, red on every run from the one
+    that added it, had two unrelated commits reverted for it (5d5a12c1). That red is the
+    fixer's. A job a passed run skipped reads as not green, which errs toward no revert."""
+    names: set[str] = set()
+    passed = [run_id for ok, run_id in judged.values() if ok][:GREEN_RUNS_READ]
+    for run_id in passed:
+        jobs = gate_evidence.read_jobs(gh, run_id)
+        if jobs is None:
+            return None
+        names |= green_jobs(jobs)
+    return frozenset(names)
 
 
 def touched(checkout: Path, commit: Commit) -> frozenset[str]:
@@ -567,7 +640,7 @@ def revert_range(
     if fixer and not overdue(seen, ctx.now, fixing=True):
         waited = _minutes(ctx.now - seen)
         return [f"{project} -- red {waited}; the fixer sent at {fixer} holds the revert"]
-    named = candidates(commits)
+    named = [c for c in candidates(commits) if not queue_only(touched(checkout, c))]
     if len(named) > MOST_REVERTS:
         detail = f"{project}: a red range too long to revert; `green` may have stopped moving"
         fix_findings.file(journal, "revert-range-long", project, detail)

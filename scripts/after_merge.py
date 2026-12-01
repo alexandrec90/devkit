@@ -18,8 +18,12 @@ direct one alike. The file is the task:
 the same bytes queued again later are a new task, two files alike are two tasks, and a
 fixer rewriting a file's whitespace is no task at all. An edit changes what an unfinished
 task does and never runs a finished one again: to run something again, add a new file. A
-revert removes the file and the task with it. A PR that never merged has no file on the
-default branch, so its task never existed.
+revert removes the file and the task with it, and a revert that brings a removed file back
+brings back that task, finished or not, rather than a new one
+(`after_merge_board.adding_commit`). A PR that never merged has no file on the default
+branch, so its task never existed. A fix-pass revert's `reland-<sha>` task is finished once
+the default branch holds a commit whose `Reland-of:` names that sha (`relanded`), however
+its own session went.
 
 **A malformed file becomes an agent task saying so.** The operator will never look, so
 parsing cannot end in a dropped file: `parse` is total, and anything it cannot read,
@@ -142,6 +146,10 @@ ADOPTED_WHEN = re.compile(r"adopted:(?P<commit>[0-9a-f]{7,40})$")
 AFTER = "after:"
 HOSTNAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 TASK_NAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
+# A fix-pass revert's task (`fix_revert.Commit.task`) and the trailer its re-land carries.
+RELAND_TASK = re.compile(r"reland-([0-9a-fA-F]{7,40})$")
+RELAND_OF = "Reland-of:"
+RELAND_TRAILER = re.compile(r"^Reland-of:\s*([0-9a-fA-F]{7,40})\s*$", re.M)
 HANDED_SUBJECT = re.compile(r"(?P<word>handed|offered) \S+ by (?P<host>\S+): attempt (?P<n>\d+)$")
 
 # What `judge` can say of a task on this machine.
@@ -157,6 +165,20 @@ WAIT = "wait"
 def task_id(path: str, added: str) -> str:
     """The id of the task `path` holds since commit `added` added it."""
     return hashlib.sha256(f"{path}\0{added}".encode()).hexdigest()[:ID_LENGTH]
+
+
+def relands_named(messages: str) -> frozenset[str]:
+    """Every sha a `Reland-of:` trailer names in `messages`, lowercased."""
+    return frozenset(sha.lower() for sha in RELAND_TRAILER.findall(str(messages)))
+
+
+def relanded(task: Task, landed: Iterable[str]) -> bool:
+    """Whether `task` is a revert's `reland-<sha>` and the default branch already holds a
+    commit re-landing that sha. Its work is in, however the task's own session went: a
+    second session at it lands it twice (agent-terminal's `reland-894ba8c`, after #85)."""
+    found = RELAND_TASK.match(task.name)
+    short = found.group(1).lower() if found else ""
+    return bool(short) and any(sha.startswith(short) for sha in landed)
 
 
 @dataclass(frozen=True)
