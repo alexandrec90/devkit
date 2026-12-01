@@ -160,6 +160,36 @@ def test_a_working_sessions_tree_is_not_marked_dead(world):
     assert fix_reports.read_stamp(world.trees[0]).get("dead") is None
 
 
+@pytest.mark.parametrize("state", [fix_reports.NO_OUTCOME, fix_reports.INTERRUPTED])
+def test_a_dead_sessions_idle_process_is_stopped_before_the_task_is_offered_again(
+    world, state
+):
+    """2026-12-01: a worker held 25 idle sessions and 8.4 GB a day after it could first
+    launch them -- every spent attempt stayed resident while the next one started."""
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = state
+    world.run()
+    assert world.stopped == [world.trees[0]]
+
+
+def test_a_shipped_sessions_idle_process_is_stopped_once_the_task_is_done(world):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.ship_from(world.trees[0])
+    world.run()
+    assert world.done(task) and world.stopped == [world.trees[0]]
+
+
+def test_a_working_session_is_never_stopped(world):
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    world.run()
+    assert world.stopped == []
+
+
 def test_attempts_are_counted_on_the_remote_and_then_it_fails_visibly(world):
     task = world.queue('agent = "x"\nwhen = "merged"\n')
     world.run()
