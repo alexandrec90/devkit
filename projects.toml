@@ -131,6 +131,18 @@ port = 8765
 command = ["{python}", "scripts/devkit_dashboard.py", "--port", "{port}"]
 port = 8790
 
+# data-lake's read-only preview of every consumer's Postgres (each sibling checkout's
+# DATABASE_URL) and of the archive catalogs. Stackless, so no slot: the port is pinned.
+# The extras carry the Postgres driver and pyarrow/boto3, so a first wake after a lock
+# change syncs them before serving.
+[settings."devkit.dashboards".data-lake]
+command = [
+  "uv", "run", "--extra", "dashboard", "--extra", "archive",
+  "python", "scripts/lake-dashboard.py", "--port", "{port}",
+]
+port = 8791
+startSeconds = 300
+
 # Options an installer should keep, keyed by installer file name. The daily
 # `devkit-installers` pass (`installers.py`) re-registers a scheduled job from what its
 # installer builds today, and an option chosen at install time is remembered by nothing
