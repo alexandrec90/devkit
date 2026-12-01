@@ -52,7 +52,9 @@ class Machine:
         request: str = "upgrade-machine-apps requested: the worker takes it within five minutes",
         codes: dict[str, int] | None = None,
         online: bool = True,
+        processes: str | None = '"python.exe","1","Console","1","1 K"\r\n',
     ):
+        self.processes = processes
         self.listing, self.listing_code = listing, listing_code
         self.engine, self.containers, self.idle_for = engine, containers, idle
         self.worker_says, self.request, self.codes = worker_says, request, codes or {}
@@ -68,6 +70,9 @@ class Machine:
         if tuple(argv) == worker.DOCKER_RUNNING:
             out = '"com.docker.backend.exe","1","Console","1","1 K"' if self.engine else "INFO:"
             return subprocess.CompletedProcess(argv, 0, out, "")
+        if tuple(argv) == worker.PROCESSES:
+            code = 1 if self.processes is None else 0
+            return subprocess.CompletedProcess(argv, code, self.processes or "", "")
         if argv[1:] == ["ps", "--quiet"]:
             if self.containers is None:
                 return subprocess.CompletedProcess(argv, 1, "", "error during connect")
@@ -236,6 +241,41 @@ def test_a_failed_user_upgrade_is_a_failure_and_the_rest_still_runs():
     assert report.failed
     assert machine.asks == ["upgrade-machine-apps"]
     assert "  FAILED astral-sh.uv 0.12.18 -> 0.13.10: installer failed" in report.lines
+
+
+@pytest.mark.parametrize(
+    ("processes", "why"),
+    [
+        ('"uv.exe","1","Console","1","1 K"\r\n', "uv.exe is running"),
+        ('"UVX.EXE","2","Console","1","1 K"\r\n', "uvx.exe is running"),
+        (None, "the running processes could not be listed"),
+    ],
+)
+def test_a_running_uv_holds_its_upgrade_rather_than_failing_it(processes, why):
+    # 2026-12-01: winget's portable install deleted uv.exe under a running `uv run` and
+    # got `Access is denied`, which failed the whole night.
+    machine = Machine(processes=processes)
+    report = run(machine)
+    assert "astral-sh.uv" not in machine.upgraded
+    assert f"  held astral-sh.uv 0.12.18 -> 0.13.10: {why}" in report.lines
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert not report.failed
+
+
+def test_processes_are_listed_only_when_an_upgrade_could_be_blocked():
+    machine = Machine(listing=LISTING.replace("0.13.10", "0.12.18"))
+    run(machine)
+    assert worker.PROCESSES not in [tuple(call) for call in machine.calls]
+
+
+def test_the_busy_questions_answer_directly():
+    assert apps.app_busy("GitHub.cli", None) == ""
+    assert apps.app_busy("astral-sh.uv", frozenset({"python.exe"})) == ""
+    assert apps.app_busy("astral-sh.uv", frozenset({"uv.exe", "uvw.exe"})) == (
+        "uv.exe, uvw.exe is running"
+    )
+    assert apps.running_images(Machine(processes="").run) is None
+    assert apps.running_images(Machine().run) == frozenset({"python.exe"})
 
 
 def test_winget_saying_no_update_after_all_is_not_a_failure():

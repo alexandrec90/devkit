@@ -83,6 +83,13 @@ WAIT_FOR = 40 * 60
 POLL = 30
 DOCKER_TIMEOUT = 300
 QUICK_TIMEOUT = 60
+# A user app whose install Windows refuses while its own program runs, by the images that
+# block it. uv is a portable install: winget deletes `uv.exe` and puts the new one in its
+# place, and on 2026-12-01 a running uv made that delete `remove: Access is denied`
+# (exit 0x8a150003) -- a failed night every night some session has a `uv run` up. Held
+# instead, as the worker holds Git (`elevated_worker.GIT_IMAGES`): the upgrade lands on
+# the first night none of these runs.
+USER_APP_IMAGES = {"astral-sh.uv": frozenset({"uv.exe", "uvx.exe", "uvw.exe"})}
 
 Runner = Callable[[Sequence[str], int], "subprocess.CompletedProcess[str]"]
 
@@ -281,8 +288,39 @@ def last_line(done: subprocess.CompletedProcess[str]) -> str:
     return lines[-1] if lines else f"exit {done.returncode}"
 
 
+def running_images(run: Runner) -> frozenset[str] | None:
+    """The lower-cased image names of every running process, or None when `tasklist`
+    does not answer."""
+    done = run(worker.PROCESSES, QUICK_TIMEOUT)
+    if done.returncode != 0 or not (done.stdout or "").strip():
+        return None
+    return frozenset(
+        line.split(",", 1)[0].strip().strip('"').lower()
+        for line in done.stdout.splitlines()
+        if line.strip()
+    )
+
+
+def app_busy(app: str, images: frozenset[str] | None) -> str:
+    """Why `app` may not be upgraded now, or "" when it may. Not knowing what runs reads as
+    busy for an app that `USER_APP_IMAGES` names: a held night costs less than a failed one."""
+    own = USER_APP_IMAGES.get(app, frozenset())
+    if not own:
+        return ""
+    if images is None:
+        return "the running processes could not be listed"
+    found = sorted(own & images)
+    return f"{', '.join(found)} is running" if found else ""
+
+
 def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: Host) -> None:
+    blocked = any(app in USER_APP_IMAGES for app, *_ in plan.upgrades)
+    images = running_images(host.run) if blocked else frozenset()
     for app, old, new in plan.upgrades:
+        busy = app_busy(app, images)
+        if busy:
+            report.say(f"  held {app} {old} -> {new}: {busy}")
+            continue
         done = host.run(worker.upgrade_argv(winget, app, new), worker.UPGRADE_TIMEOUT)
         if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
             report.say(f"  upgraded {app} {old} -> {new}")
