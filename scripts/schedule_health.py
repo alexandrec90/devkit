@@ -227,7 +227,8 @@ def started_on_demand(
     The clock cannot have started that run -- its last fire was a whole interval earlier
     -- so something started it on demand, and the fire skipped what that run was doing.
     An overrun is a run that began at a clock fire and outlived the next one, which this
-    never excuses. No history, no run spanning the fire, or no interval reads as False.
+    never excuses. No history, or no interval, reads as False; `met_on_demand` judges
+    the runs a history holds.
     """
     path = (HISTORY if history is None else history).get(job.name, "")
     label = "" if path else WRAPPED.get(job.name, "")
@@ -240,10 +241,29 @@ def started_on_demand(
         text = ((REPO_ROOT if root is None else root) / path).read_text(encoding="utf-8")
     except OSError:
         return False
-    for started, ended in run_spans(text, label, WRAPPED_TAIL if label else HISTORY_TAIL):
+    spans = run_spans(text, label, WRAPPED_TAIL if label else HISTORY_TAIL)
+    return met_on_demand(spans, skipped, interval)
+
+
+def met_on_demand(
+    spans: list[tuple[_dt.datetime, _dt.datetime]],
+    skipped: _dt.datetime,
+    interval: _dt.timedelta,
+) -> bool:
+    """Whether the run a fire at `skipped` met began less than `interval` before it.
+
+    A run spanning the fire answers by its own start. But a history row is written when
+    its run *ends*, so the run the fire met is often not in it yet: fdc412d5 was the
+    04:58 follower run, judged at 05:00 while still going. One instance runs at a time,
+    so a recorded run that ended less than one interval before the fire puts the start
+    of the one still going later still: a start the clock cannot have made either.
+    Neither is the overrun case, and reads as False.
+    """
+    for started, ended in spans:
         if started <= skipped <= ended:
             return skipped - started < interval
-    return False
+    ends = [ended for _, ended in spans if ended <= skipped]
+    return bool(ends) and skipped - max(ends) < interval
 
 
 def awake_local(now: float | None = None) -> _dt.datetime | None:

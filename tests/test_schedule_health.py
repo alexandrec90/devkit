@@ -654,8 +654,8 @@ def test_started_on_demand_needs_a_history_a_spanning_run_and_an_interval(tmp_pa
     skipped = reconcile_skip()
     assert not health.started_on_demand(skipped, tmp_path), "no history file"
     minute = dt.timedelta(minutes=1)
-    reconcile_history(tmp_path, (NOW - 5 * minute, NOW - 3 * minute))
-    assert not health.started_on_demand(skipped, tmp_path), "no run spans the fire"
+    reconcile_history(tmp_path, (NOW - 20 * minute, NOW - 18 * minute))
+    assert not health.started_on_demand(skipped, tmp_path), "none spans it or ended since"
     assert not health.started_on_demand(job(last_result=skipped.last_result), tmp_path)
     no_interval = health.Job(**{**skipped.__dict__, "next_run": None})
     assert not health.started_on_demand(no_interval, tmp_path)
@@ -692,6 +692,39 @@ def test_a_collectors_fire_meeting_a_follower_run_is_no_overrun(tmp_path):
     skipped = collectors_skip()
     assert health.started_on_demand(skipped, tmp_path)
     assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_a_fire_meeting_a_run_with_no_row_yet_reads_the_run_before_it(tmp_path):
+    """fdc412d5: the 04:58 follower run met the 05:00 fire and was judged still going,
+    before log-wrap wrote its row; the 04:50 run's, ended at 04:53, was the newest."""
+    label = health.WRAPPED["devkit-collectors"]
+    minute = dt.timedelta(minutes=1)
+    wrapped_runs(tmp_path, (label, NOW - 10 * minute, 194.0), ("Scheduled: Other", NOW, 1.0))
+    skipped = collectors_skip()
+    assert health.started_on_demand(skipped, tmp_path)
+    assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_met_on_demand_reads_a_spanning_run_or_the_last_one_ended():
+    minute = dt.timedelta(minutes=1)
+    at, every = NOW.astimezone(), 15 * minute
+    assert health.met_on_demand([(at - 2 * minute, at + minute)], at, every)
+    assert not health.met_on_demand([(at - 15 * minute, at + minute)], at, every)
+    assert health.met_on_demand([(at - 9 * minute, at - 6 * minute)], at, every)
+    assert not health.met_on_demand([(at - 19 * minute, at - 16 * minute)], at, every)
+    assert not health.met_on_demand([], at, every)
+
+
+def test_a_clock_run_still_going_with_no_row_still_overlaps(tmp_path):
+    """The run before the overrunning one ended before the last clock fire, so the one
+    still going may have begun at it: a whole interval ago, which is an overrun."""
+    label = health.WRAPPED["devkit-collectors"]
+    wrapped_runs(tmp_path, (label, NOW - dt.timedelta(minutes=19), 194.0))
+    skipped = collectors_skip()
+    assert not health.started_on_demand(skipped, tmp_path)
+    assert "overlapping" in "".join(health.problems([skipped], NOW, root=tmp_path))
+    wrapped_runs(tmp_path, (label, NOW + dt.timedelta(minutes=1), 60.0))
+    assert not health.started_on_demand(skipped, tmp_path), "a run after the fire"
 
 
 def test_a_collectors_run_that_outlives_its_interval_still_overlaps(tmp_path):
