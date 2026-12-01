@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import broken_pr_menu as menu
 import sweep
 import task_branch as tb
 
@@ -188,10 +189,14 @@ GREEN = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL"})
 
 
 def _gate_green(row: dict) -> bool:
+    """Every check green at its newest run. A run `cancel-in-progress` cancelled stays in
+    the rollup beside the run that replaced it; counted, it held all ten of v0.11.111's
+    green adoptions unmerged for a day, and every project's other PRs behind them."""
     rollup = row.get("statusCheckRollup") or []
     if not isinstance(rollup, list) or not rollup:
         return False
-    verdicts = {str(node.get("conclusion") or node.get("state") or "").upper() for node in rollup}
+    current = menu.current_checks(rollup)
+    verdicts = {str(node.get("conclusion") or node.get("state") or "").upper() for node in current}
     return verdicts <= GREEN and str(row.get("mergeable", "")).upper() != "CONFLICTING"
 
 
