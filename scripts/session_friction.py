@@ -195,6 +195,13 @@ SHELL_OWN = frozenset(
 # --version` in one line, was filed as a toolchain gap (1ae862a1). Listed by name, since
 # a survey alone proves nothing: a missing `uv` in that line would be a real gap.
 HOST_PROBES = frozenset({"nvidia-smi", "lspci", "lscpu", "lsusb", "free", "vmstat", "wmic"})
+# A PowerShell cmdlet's Verb-Noun name, which cmd.exe and bash never have: either saying
+# it is missing is PowerShell sent to the wrong shell, not a tool any tree is owed.
+# `ssh laptop 'Get-ChildItem ...'` landed in the laptop's cmd.exe and was filed as an
+# environment defect (73b98043) after `wmic` alone had been exempted (fc17e901). A
+# PowerShell missing a cmdlet says "is not recognized as a name of a cmdlet" instead,
+# which no `RESULT_PATTERNS` entry reads, so nothing real is hidden by the shape.
+POWERSHELL_CMDLET = re.compile(r"[A-Z][a-z]+-[A-Z][A-Za-z]+")
 # A session looking a tool up by name and running it only to have it describe itself asked
 # whether the machine has it, so "command not found" is the answer: `which dotnet; dotnet
 # --list-runtimes`, from a fixer that then moved on, was filed against a machine where no
@@ -944,7 +951,12 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
                 continue
             missing = _missing_command(text, found)
             named = missing or _cmd_missing(text, found)
-            if named in SHELL_OWN or named in HOST_PROBES or looked_up(named, command):
+            if (
+                named in SHELL_OWN
+                or named in HOST_PROBES
+                or POWERSHELL_CMDLET.fullmatch(named)
+                or looked_up(named, command)
+            ):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"

@@ -921,6 +921,23 @@ def test_cmd_s_spelling_of_a_missing_host_probe_is_not_a_toolchain_gap():
     assert classes([call("uv sync", "1"), result(gap, "1")]) == ["environment"]
 
 
+def test_a_powershell_cmdlet_missing_from_another_shell_is_the_wrong_shell():
+    """73b98043: `ssh laptop 'Get-ChildItem ...'` landed in the laptop's cmd.exe, which
+    has no cmdlets; that is PowerShell sent to the wrong shell, in either shell's words."""
+    command = "ssh -o BatchMode=yes laptop 'Get-ChildItem C:\\x -Force'"
+    said = (
+        "Exit code 255\n'Get-ChildItem' is not recognized as an internal or external "
+        "command,\r\noperable program or batch file."
+    )
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    bash = "bash: Select-Object: command not found"
+    assert classes([call("ls | Select-Object -First 1", "127"), result(bash, "127")]) == []
+    # Only the Verb-Noun shape: a hyphenated tool that is missing is still a gap.
+    for tool in ("pre-commit", "docker-compose"):
+        gap = f"'{tool}' is not recognized as an internal or external command,"
+        assert classes([call(f"{tool} run", "1"), result(gap, "1")]) == ["environment"]
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,
