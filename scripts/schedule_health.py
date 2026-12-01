@@ -143,11 +143,13 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # tier's: a run lasts up to an hour a project on a half-hourly cadence.
 # `devkit-dashboards` is resident with a 15-minute repetition that exists only to restart
 # a gateway that died (`install-dashboards.py`), so every refused fire is it running.
+# `devkit-notify` is the same shape for the alert listener (`install-notify.py`).
 OVERLAP_EXPECTED = frozenset(
     {
         "devkit-ship",
         "devkit-medium-tier",
         "devkit-dashboards",
+        "devkit-notify",
         "devkit-fix-trigger",
         "devkit-local-e2e",
     }
@@ -307,6 +309,7 @@ ARTIFACTS: dict[str, str] = {
     "devkit-ship": "logs/ship-pass.log",
     "devkit-collectors": "logs/collectors.log",
     "devkit-dashboards": "logs/dashboards.log",
+    "devkit-notify": "logs/notify-listen.log",
     "devkit-local-e2e": "logs/scheduled-local-e2e.log",
     "devkit-medium-tier": "logs/scheduled-medium-tier.log",
     "devkit-after-merge": "logs/scheduled-after-merge.log",
