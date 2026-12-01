@@ -1565,8 +1565,12 @@ dashboard gateway like any project's (`devkit.dashboards.devkit` in `projects.to
 it wakes on the first request, sleeps when unused, and runs merged code after a merge.
 It replaced the taskbar tray, which `installers.py maintain` deletes (`RETIRED`).
 
+Each section is a tab (the address keeps which one, e.g. `#jobs`), and the header links
+every other dashboard the gateway serves.
+
 | Section | What it shows | Read off |
 | --- | --- | --- |
+| dashboards | every `devkit.dashboards` entry: its link, and whether the gateway has it awake, asleep or in error; the others are also linked from the header | `projects.toml` and `logs/dashboards.state.json` |
 | alerts | each step the ledger awaits a person for, with the command that retires it; the fixers turning amber | the newest fix-pass history line |
 | fixers | each session the pass dispatched: when, project, task, how long, tool calls, tokens in, out and cached, and the ledger items its branch resolved; output tokens per day | Claude Code transcripts opening with the pass's `ROLE` |
 | fix passes | every pass: mode, fixers sent, findings filed, backlog, owed, at work, waiting, and why project sends were held; passes and sends per day | `logs/fix-pass.history.jsonl` |

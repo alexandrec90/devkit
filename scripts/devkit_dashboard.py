@@ -16,6 +16,11 @@ What it reads, all of it already on this machine, and nothing it writes but its 
 | scheduled jobs | the scheduler (`schedule_health`), judged by `schedule_health.problems` |
 | job runs | `logs/job-runs.jsonl`, one line per `log-wrap.py` run (`record_run`) |
 | collectors | `collectors.status_rows` |
+| dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
+
+**Every other dashboard is linked from here, read off the same registry the gateway
+serves from**, so a project's dashboard appears on this page from the moment its entry
+lands in `projects.toml`, with nothing per project to vendor or edit here.
 
 **No verdict is made here.** Which job is broken is `schedule_health.problems`', which
 collector is `collectors.row`'s, and whether the fixers are stuck is what the pass wrote
@@ -55,6 +60,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collectors
+import dashboards
 import harness_triage
 import schedule_health
 
@@ -667,6 +673,55 @@ def jobs_view(
     return sorted(found, key=lambda item: (-RANK[item["state"]], item["name"]))
 
 
+# --- the other dashboards -------------------------------------------------------------
+
+# This page's own entry in `devkit.dashboards`: listed, but not as a link elsewhere.
+OWN_DASHBOARD = "devkit"
+
+
+def dashboard_state(row: object) -> tuple[str, str]:
+    """`(level, sentence)` for one dashboard's row in the gateway's state file."""
+    if not isinstance(row, dict):
+        return WARN, "no gateway has served it on this PC"
+    if row.get("error"):
+        return FAIL, str(row["error"])
+    if not row.get("listening"):
+        return WARN, "the gateway is not listening for it"
+    if row.get("awake"):
+        return OK, "awake"
+    return OK, "asleep: opening it wakes it"
+
+
+def dashboards_view(
+    declared: list[dashboards.Dashboard], notes: list[str], state: dict
+) -> dict:
+    """Every declared dashboard with its URL and what the gateway says of it, in the
+    registry's order, and the registry's notes on entries it could not read."""
+    rows = state.get("dashboards") if isinstance(state, dict) else None
+    rows = rows if isinstance(rows, dict) else {}
+    listed = []
+    for dashboard in declared:
+        row = rows.get(dashboard.project)
+        level, said = dashboard_state(row)
+        listed.append(
+            {
+                "project": dashboard.project,
+                "url": dashboard.url,
+                "state": level,
+                "detail": said,
+                "awake": isinstance(row, dict) and bool(row.get("awake")),
+                "own": dashboard.project == OWN_DASHBOARD,
+                "kind": "container" if dashboard.container else "host",
+            }
+        )
+    return {"dashboards": listed, "notes": list(notes)}
+
+
+def _dashboards(root: Path) -> dict:
+    found, notes = dashboards.declared(root)
+    return dashboards_view(found, notes, dashboards.read_state(root / dashboards.STATE))
+
+
 # --- the whole page -------------------------------------------------------------------
 
 
@@ -739,6 +794,7 @@ def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
         ),
         "ledger": ledger,
         "jobs": _section(lambda: _jobs(root, failures, now)),
+        "dashboards": _section(lambda: _dashboards(root)),
     }
     state["overall"] = overall(state)
     return state
