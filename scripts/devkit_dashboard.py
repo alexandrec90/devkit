@@ -692,9 +692,7 @@ def dashboard_state(row: object) -> tuple[str, str]:
     return OK, "asleep: opening it wakes it"
 
 
-def dashboards_view(
-    declared: list[dashboards.Dashboard], notes: list[str], state: dict
-) -> dict:
+def dashboards_view(declared: list[dashboards.Dashboard], notes: list[str], state: dict) -> dict:
     """Every declared dashboard with its URL and what the gateway says of it, in the
     registry's order, and the registry's notes on entries it could not read."""
     rows = state.get("dashboards") if isinstance(state, dict) else None
