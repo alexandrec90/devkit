@@ -687,3 +687,17 @@ def test_once_prints_the_state_as_json(monkeypatch, capsys):
     monkeypatch.setattr(dash, "snapshot", lambda: {"overall": "ok"})
     assert dash.main(["--once"]) == 0
     assert json.loads(capsys.readouterr().out) == {"overall": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("row", "said"),
+    [
+        (None, (dash.WARN, "no gateway has served it on this PC")),
+        ({"error": "port taken", "listening": True}, (dash.FAIL, "port taken")),
+        ({"listening": False}, (dash.WARN, "the gateway is not listening for it")),
+        ({"listening": True, "awake": True}, (dash.OK, "awake")),
+        ({"listening": True}, (dash.OK, "asleep: opening it wakes it")),
+    ],
+)
+def test_dashboard_state_reads_one_gateway_row(row, said):
+    assert dash.dashboard_state(row) == said

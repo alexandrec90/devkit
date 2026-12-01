@@ -1025,7 +1025,7 @@ def test_no_limits_record_is_no_window_spent(tmp_path):
 def test_a_limits_record_that_will_not_read_is_every_verb_just_run(tmp_path):
     path = tmp_path / worker.LIMITS_NAME
     path.write_text("not json", encoding="utf-8")
-    every = {RESTART: NOW, FLEET: NOW}
+    every = {RESTART: NOW, FLEET: NOW, APPS: NOW}
     assert set(worker.VERBS) == set(every)
     assert worker.read_limits(str(path), NOW) == every
     assert json.loads(path.read_text(encoding="utf-8")) == every, "and rewritten"
@@ -1684,6 +1684,44 @@ def test_the_plan_helpers_answer_directly(tmp_path):
     assert not worker.docker_running(rig.machine)
     rig.docker = DOCKER_UP
     assert worker.docker_running(rig.machine)
+
+
+def test_an_apps_plan_that_could_not_be_read_upgrades_nothing(tmp_path):
+    rig = AppsRig(tmp_path, listing="")
+    plan = worker.apps_plan(rig.machine)
+    assert plan == worker.AppsPlan(WINGET, error="winget's listing came back empty")
+    assert worker.apps_recover(rig.machine, rig.layout) == (False, [plan.error])
+    assert rig.ran == []
+
+
+def test_one_upgrade_says_how_it_went_and_the_budget_says_when_to_stop(tmp_path):
+    rig = AppsRig(tmp_path)
+    assert worker.upgrade_app(rig.machine, WINGET, "GitHub.cli", "2.101.0", "2.106.0") == (
+        True,
+        "upgraded GitHub.cli 2.101.0 -> 2.106.0",
+    )
+    rig.codes["GitHub.cli"] = 1
+    fine, line = worker.upgrade_app(rig.machine, WINGET, "GitHub.cli", "2.101.0", "2.106.0")
+    assert not fine and line == "FAILED (exit 0x1) GitHub.cli 2.101.0 -> 2.106.0"
+    assert worker.out_of_time(rig.machine, rig.clock) == ""
+    started = rig.clock - worker.APPS_BUDGET - 1
+    assert worker.out_of_time(rig.machine, started) == "out of time, left for the next request"
+
+
+def test_busy_apps_and_wsl_each_say_why_they_wait(tmp_path):
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    plan = worker.apps_plan(rig.machine)
+    assert worker.apps_busy(rig.machine, plan) == {worker.DOCKER_APP: "Docker is running"}
+    rig.docker = DOCKER_DOWN
+    assert worker.apps_busy(rig.machine, plan) == {}
+    assert worker.apps_busy(rig.machine, worker.AppsPlan(WINGET)) == {}
+    assert worker.update_wsl(rig.machine, "Docker is running") == (
+        True,
+        f"held {worker.WSL_APP}: Docker is running",
+    )
+    assert rig.ran == []
+    assert worker.update_wsl(rig.machine, "") == (True, "wsl --update exited 0")
+    assert rig.ran == [worker.WSL_UPDATE]
 
 
 def test_an_app_listed_at_its_installed_version_is_not_upgraded():

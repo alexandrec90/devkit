@@ -181,6 +181,42 @@ HISTORY: dict[str, str] = {
 }
 # How many of the last runs are searched for the one the skipped fire met.
 HISTORY_TAIL = 50
+# A job run under `log-wrap.py` (`devkit_schtasks.logged`) has a per-run history already:
+# the wrapper's `job-runs.jsonl`, every wrapped job's runs in one file, each row naming
+# its task by the installer's `LABEL` and saying how long it took. `devkit-collectors` is
+# the other `FOLLOWER`, so its 17:28 follower run met the 17:30 fire and was filed as
+# "its runs are overlapping" (9a50bc95). `tests/test_schedule_health.py` holds every
+# follower to a history here or in `HISTORY`, and each label to its installer's.
+WRAPPED_RUNS = "logs/job-runs.jsonl"
+WRAPPED: dict[str, str] = {
+    "devkit-collectors": "Scheduled: Collectors",
+}
+# The shared file interleaves every wrapped job, so a run is searched for further back.
+WRAPPED_TAIL = 1000
+
+
+def run_spans(
+    text: str, label: str = "", tail: int = HISTORY_TAIL
+) -> list[tuple[_dt.datetime, _dt.datetime]]:
+    """Each run's `(started, ended)` in a history's last `tail` lines, newest first. With
+    `label`, the lines are `WRAPPED_RUNS` rows: only that task's, ended `seconds` after
+    they started. A row that will not read, or carries no UTC offset, is passed over."""
+    spans = []
+    for line in reversed(text.splitlines()[-tail:]):
+        try:
+            row = json.loads(line)
+            if label and row.get("task") != label:
+                continue
+            started = _dt.datetime.fromisoformat(row["started"])
+            if label:
+                ended = started + _dt.timedelta(seconds=float(row["seconds"]))
+            else:
+                ended = _dt.datetime.fromisoformat(row["ended"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if started.tzinfo is not None and ended.tzinfo is not None:
+            spans.append((started, ended))
+    return spans
 
 
 def started_on_demand(
@@ -194,6 +230,8 @@ def started_on_demand(
     never excuses. No history, no run spanning the fire, or no interval reads as False.
     """
     path = (HISTORY if history is None else history).get(job.name, "")
+    label = "" if path else WRAPPED.get(job.name, "")
+    path = path or (WRAPPED_RUNS if label else "")
     interval = job.interval
     if not path or job.last_run is None or interval is None:
         return False
@@ -202,15 +240,7 @@ def started_on_demand(
         text = ((REPO_ROOT if root is None else root) / path).read_text(encoding="utf-8")
     except OSError:
         return False
-    for line in reversed(text.splitlines()[-HISTORY_TAIL:]):
-        try:
-            row = json.loads(line)
-            started = _dt.datetime.fromisoformat(row["started"])
-            ended = _dt.datetime.fromisoformat(row["ended"])
-        except (ValueError, KeyError, TypeError):
-            continue
-        if started.tzinfo is None or ended.tzinfo is None:
-            continue
+    for started, ended in run_spans(text, label, WRAPPED_TAIL if label else HISTORY_TAIL):
         if started <= skipped <= ended:
             return skipped - started < interval
     return False

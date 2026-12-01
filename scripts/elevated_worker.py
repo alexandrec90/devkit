@@ -813,36 +813,58 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
     if plan.error:
         return False, [plan.error]
     lines = [f"held {app} {old} -> {new}: {why}" for app, old, new, why in plan.held]
-    docker_apps = any(app == DOCKER_APP for app, _old, _new in plan.upgrades)
-    busy = docker_running(machine) if docker_apps or plan.wsl_behind else False
-    git_apps = any(app == GIT_APP for app, _old, _new in plan.upgrades)
-    git_busy = git_running(machine) if git_apps else False
+    busy_apps = apps_busy(machine, plan)
     ok = True
     for app, old, new in plan.upgrades:
-        if app == DOCKER_APP and busy:
-            lines.append(f"held {app} {old} -> {new}: Docker is running")
-        elif app == GIT_APP and git_busy:
-            lines.append(f"held {app} {old} -> {new}: a Git Bash or git process is running")
-        elif machine.now() - started > APPS_BUDGET:
-            lines.append(f"held {app} {old} -> {new}: out of time, left for the next request")
-        else:
-            code = machine.run(upgrade_argv(plan.winget, app, new), UPGRADE_TIMEOUT)
-            # Masked: Windows hands back a DWORD, which some Pythons read as signed.
-            exit_code = code & 0xFFFFFFFF
-            fine = exit_code in WINGET_FINE
-            ok = ok and fine
-            said = "upgraded" if fine else f"FAILED (exit {exit_code:#x})"
-            lines.append(f"{said} {app} {old} -> {new}")
+        why = busy_apps.get(app) or out_of_time(machine, started)
+        if why:
+            lines.append(f"held {app} {old} -> {new}: {why}")
+            continue
+        fine, line = upgrade_app(machine, plan.winget, app, old, new)
+        ok = ok and fine
+        lines.append(line)
     if plan.wsl_behind:
-        if busy:
-            lines.append(f"held {WSL_APP}: Docker is running")
-        elif machine.now() - started > APPS_BUDGET:
-            lines.append(f"held {WSL_APP}: out of time, left for the next request")
-        else:
-            code = machine.run(WSL_UPDATE, WSL_UPDATE_TIMEOUT)
-            ok = ok and code == 0
-            lines.append(f"wsl --update exited {code}")
+        fine, line = update_wsl(machine, busy_apps.get(DOCKER_APP) or out_of_time(machine, started))
+        ok = ok and fine
+        lines.append(line)
     return ok, lines
+
+
+def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
+    """Why each app the plan would move must wait, by app: a running Docker (which holds
+    WSL too, under `DOCKER_APP`) or a running Git. Only what the plan touches is asked."""
+    names = {app for app, _old, _new in plan.upgrades}
+    busy: dict[str, str] = {}
+    if (DOCKER_APP in names or plan.wsl_behind) and docker_running(machine):
+        busy[DOCKER_APP] = "Docker is running"
+    if GIT_APP in names and git_running(machine):
+        busy[GIT_APP] = "a Git Bash or git process is running"
+    return busy
+
+
+def update_wsl(machine: Machine, held: str) -> tuple[bool, str]:
+    """`wsl --update` unless `held` says why not: `(not failed, the line saying so)`."""
+    if held:
+        return True, f"held {WSL_APP}: {held}"
+    code = machine.run(WSL_UPDATE, WSL_UPDATE_TIMEOUT)
+    return code == 0, f"wsl --update exited {code}"
+
+
+def out_of_time(machine: Machine, started: float) -> str:
+    """Why no further step starts, or "" while `APPS_BUDGET` has room."""
+    if machine.now() - started > APPS_BUDGET:
+        return "out of time, left for the next request"
+    return ""
+
+
+def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
+    """Run one pinned upgrade: `(it went fine, the line saying so)`."""
+    code = machine.run(upgrade_argv(winget, app, new), UPGRADE_TIMEOUT)
+    # Masked: Windows hands back a DWORD, which some Pythons read as signed.
+    exit_code = code & 0xFFFFFFFF
+    fine = exit_code in WINGET_FINE
+    said = "upgraded" if fine else f"FAILED (exit {exit_code:#x})"
+    return fine, f"{said} {app} {old} -> {new}"
 
 
 @dataclass(frozen=True)

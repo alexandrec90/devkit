@@ -224,24 +224,31 @@ def asked(said: str) -> bool:
     return said.startswith(f"{VERB} requested") or said.startswith(f"{VERB} is already waiting")
 
 
+def stop_docker(plan: worker.AppsPlan, docker: str | None, report: Report, host: Host) -> bool:
+    """Stop an idle running Docker when Docker or WSL is in `plan`; whether it stopped."""
+    wants_docker = plan.wsl_behind or any(app == worker.DOCKER_APP for app, *_ in plan.upgrades)
+    if not wants_docker or not engine_running(host.run):
+        return False
+    busy = docker_busy(docker, host)
+    if busy:
+        report.say(f"  held Docker and WSL for another night: {busy}")
+    if busy or not docker:
+        return False
+    done = host.run([docker, "desktop", "stop"], DOCKER_TIMEOUT)
+    stopped = done.returncode == 0
+    report.say(
+        "  stopped Docker Desktop for its upgrade"
+        if stopped
+        else "  Docker Desktop would not stop, so it and WSL wait for another night"
+    )
+    return stopped
+
+
 def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
     """Ask the worker for the per-machine upgrades, stopping and restarting an idle Docker
     around it when Docker or WSL is among them."""
     docker = host.which("docker")
-    stopped = False
-    wants_docker = plan.wsl_behind or any(app == worker.DOCKER_APP for app, *_ in plan.upgrades)
-    if wants_docker and engine_running(host.run):
-        busy = docker_busy(docker, host)
-        if busy:
-            report.say(f"  held Docker and WSL for another night: {busy}")
-        elif docker:
-            done = host.run([docker, "desktop", "stop"], DOCKER_TIMEOUT)
-            stopped = done.returncode == 0
-            report.say(
-                "  stopped Docker Desktop for its upgrade"
-                if stopped
-                else "  Docker Desktop would not stop, so it and WSL wait for another night"
-            )
+    stopped = stop_docker(plan, docker, report, host)
     since = stamp(host.clock())
     said = host.ask(VERB)
     report.say(f"  elevated: {said}")
@@ -284,6 +291,20 @@ def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: 
             report.say(f"  FAILED {app} {old} -> {new}: {last_line(done)}", failed=True)
 
 
+def read_listing(winget: str, report: Report, host: Host) -> str:
+    """winget's upgrade listing, or "" once `report` says why there is none: offline is
+    said and not failed, anything else is a failure."""
+    done = host.run(worker.listing_argv(winget), worker.LISTING_TIMEOUT)
+    if done.returncode == 0 and (done.stdout or "").strip():
+        return done.stdout
+    offline = not host.online()
+    report.say(
+        f"  {'offline' if offline else 'FAILED'}: winget's listing: {last_line(done)}",
+        failed=not offline,
+    )
+    return ""
+
+
 def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
     report = Report()
     if not windows:
@@ -293,16 +314,11 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
     if not winget:
         report.say("  winget is not on PATH: install App Installer from the Microsoft Store", True)
         return report
-    done = host.run(worker.listing_argv(winget), worker.LISTING_TIMEOUT)
-    if done.returncode != 0 or not (done.stdout or "").strip():
-        offline = not host.online()
-        report.say(
-            f"  {'offline' if offline else 'FAILED'}: winget's listing: {last_line(done)}",
-            failed=not offline,
-        )
+    listing = read_listing(winget, report, host)
+    if not listing:
         return report
-    users = worker.plan_apps(done.stdout, worker.USER_APPS, winget)
-    machines = worker.plan_apps(done.stdout, worker.MACHINE_APPS, winget)
+    users = worker.plan_apps(listing, worker.USER_APPS, winget)
+    machines = worker.plan_apps(listing, worker.MACHINE_APPS, winget)
     if not yes:
         report.lines += describe_plan(users) + describe_plan(machines)
         if machines.wsl_behind:

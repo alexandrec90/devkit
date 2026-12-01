@@ -661,6 +661,69 @@ def test_started_on_demand_needs_a_history_a_spanning_run_and_an_interval(tmp_pa
     assert not health.started_on_demand(no_interval, tmp_path)
 
 
+def wrapped_runs(tmp_path, *runs):
+    """log-wrap's `job-runs.jsonl`: `(task, started, seconds)` rows, started in UTC."""
+    path = tmp_path / health.WRAPPED_RUNS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        json.dumps(
+            {"task": task, "started": s.astimezone(dt.timezone.utc).isoformat(), "seconds": n}
+        )
+        for task, s, n in runs
+    ]
+    path.write_text("\n".join(["not json", "1", *rows]) + "\n", encoding="utf-8")
+
+
+def collectors_skip():
+    return job(
+        name="devkit-collectors",
+        last_result=health.SCHED_REFUSED_ALREADY_RUNNING,
+        last_run=NOW,
+        next_run=NOW + dt.timedelta(minutes=15),
+    )
+
+
+def test_a_collectors_fire_meeting_a_follower_run_is_no_overrun(tmp_path):
+    """9a50bc95: `fix_trigger` ran the collectors at 17:28 when `green` moved, for 218 s;
+    the 17:30 clock fire found it still going and was filed as "its runs are overlapping"."""
+    label = health.WRAPPED["devkit-collectors"]
+    minute = dt.timedelta(minutes=1)
+    wrapped_runs(tmp_path, (label, NOW - 2 * minute, 218.0), ("Scheduled: Other", NOW, 1.0))
+    skipped = collectors_skip()
+    assert health.started_on_demand(skipped, tmp_path)
+    assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_a_collectors_run_that_outlives_its_interval_still_overlaps(tmp_path):
+    label = health.WRAPPED["devkit-collectors"]
+    wrapped_runs(tmp_path, (label, NOW - dt.timedelta(minutes=15), 960.0))
+    assert not health.started_on_demand(collectors_skip(), tmp_path)
+    wrapped_runs(tmp_path, ("Scheduled: Other", NOW - dt.timedelta(minutes=1), 120.0))
+    assert not health.started_on_demand(collectors_skip(), tmp_path), "another task's run"
+
+
+def test_run_spans_reads_both_history_shapes():
+    start = dt.datetime(2026, 11, 30, 22, 28, tzinfo=dt.timezone.utc)
+    wrapped = json.dumps({"task": "T", "started": start.isoformat(), "seconds": 60})
+    naive = json.dumps({"task": "T", "started": "2026-11-30T22:00:00", "seconds": 60})
+    own = json.dumps({"started": start.isoformat(), "ended": start.isoformat()})
+    text = "\n".join(["[]", naive, wrapped, own])
+    assert health.run_spans(text, "T") == [(start, start + dt.timedelta(minutes=1))]
+    assert health.run_spans(text) == [(start, start)]
+    assert health.run_spans(text, "T", tail=1) == []
+
+
+def test_every_job_the_trigger_starts_on_demand_has_a_history():
+    """A follower with none reads each fire its on-demand run meets as an overrun."""
+    trigger = load_script("scripts/fix_trigger.py")
+    for name in trigger.FOLLOWERS:
+        assert name in health.HISTORY or name in health.WRAPPED, name
+    wrap = load_script("scripts/log-wrap.py")
+    assert health.WRAPPED_RUNS == f"{wrap.LOGS_DIR}/{wrap.RUNS_FILE}"
+    installer = load_script("scripts/install-collectors.py")
+    assert health.WRAPPED[installer.TASK_NAME] == installer.LABEL
+
+
 def test_awake_local_is_the_machines_own_answer_in_local_time(monkeypatch):
     monkeypatch.setattr(health.machine_clock, "awake_since", lambda now=None: 1_000_000.0)
     assert health.awake_local() == dt.datetime.fromtimestamp(1_000_000.0)

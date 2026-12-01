@@ -1258,7 +1258,12 @@ def planned(monkeypatch, root, failures, latest="v0.11.21"):
 
 
 def test_the_plan_is_printed_and_a_dry_run_opens_nothing(monkeypatch, root, capsys):
-    sent = planned(monkeypatch, root, [failure(), failure(head="release/v0.12.0", number=2)])
+    release = failure(
+        head="release/v0.12.0",
+        number=2,
+        signature=("tests/test_new_project.py::" + fix_plan.RELEASE_TEST,),
+    )
+    sent = planned(monkeypatch, root, [failure(), release])
     assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=True, redo=False) == 0
     out = capsys.readouterr().out
     assert "dispatch carameli #412" in out

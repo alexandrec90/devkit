@@ -91,6 +91,14 @@ def test_installing_from_a_box_is_refused_but_its_plan_is_readable(tmp_path):
     assert runner.calls == []
 
 
+def test_the_task_names_the_shared_windowless_interpreter():
+    """By the name `test_scheduled_jobs` finds every job's resolver under."""
+    assert installer.windowless is installer.devkit_schtasks.windowless
+    assert installer.schedule_for(root=ROOT).python == installer.windowless(
+        installer.interpreter(ROOT)
+    )
+
+
 def test_a_checkout_with_no_runner_is_not_scheduled(tmp_path):
     assert installer.main(["--yes", "--devkit", str(tmp_path)], runner=FakeRunner()) == 2
 
