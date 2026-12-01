@@ -856,6 +856,37 @@ class Outcome:
     detail: str = ""
 
 
+def failed_outcome(name: str, code: int, *lines: str) -> Outcome:
+    """Report to stderr and to the artifact in one act, so they cannot diverge."""
+    text = "\n".join(line.rstrip() for line in lines if line.strip())
+    print(text, file=sys.stderr)
+    return Outcome(name, code, text)
+
+
+def push_adoption(name: str, project: Path, tag: str, git, branch: str) -> Outcome | None:
+    """Push the adoption branch: None once it is pushed, else how `upgrade_one` ends.
+
+    **A refused push with `tag`'s adoption PR already open is not a failure.** Two runs
+    overlap: `fix_release.py` runs `--all` once a release lands, and the 03:00 schedule
+    may already be mid-pass. Both judged host-scripts and tvshell stale before either
+    opened a PR, the first opened #29 and #57 at 08:02 UTC, and the scheduled run's push
+    of the same branch a few minutes later was rejected as non-fast-forward and failed
+    the job (719f7002). The release is up for adoption either way, which is the answer
+    `pending_adoption` gives a run that asks after the PR exists. A refusal with no such
+    PR open is still the failure it was.
+    """
+    pushed = push_with_retry(git, branch)
+    if pushed.returncode == 0:
+        return None
+    if pending := open_adoption_pr(project, tag):
+        print(
+            f"upgrade: {name} -- the push was refused, and devkit {tag} is already up for "
+            f"adoption in {pending}: another run opened it meanwhile."
+        )
+        return Outcome(name, 0)
+    return failed_outcome(name, 2, f"upgrade: {name} -- FAILED at `git push`", said_by(pushed))
+
+
 def _update_owned_files(name: str, box: Path, source: Path) -> None:
     """The adoption's edits to files the project owns, which no pull touches.
 
@@ -901,10 +932,7 @@ def upgrade_one(
     """
 
     def failed(code: int, *lines: str) -> Outcome:
-        """Report to stderr and to the artifact in one act, so they cannot diverge."""
-        text = "\n".join(line.rstrip() for line in lines if line.strip())
-        print(text, file=sys.stderr)
-        return Outcome(name, code, text)
+        return failed_outcome(name, code, *lines)
 
     git = sweep.git_for(project)
     default_branch = tb.detect_default_branch(git, fallback="")
@@ -984,9 +1012,8 @@ def upgrade_one(
             said_by(committed),
         )
 
-    pushed = push_with_retry(box_git, spawn.box.branch)
-    if pushed.returncode != 0:
-        return failed(2, f"upgrade: {name} -- FAILED at `git push`", said_by(pushed))
+    if (ended := push_adoption(name, project, tag, box_git, spawn.box.branch)) is not None:
+        return ended
 
     # Labelled `automerge` because an upgrade PR is upstream churn the gate already
     # judges: the diff is a vendored copy of an already-released devkit tag, so a

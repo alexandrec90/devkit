@@ -1815,6 +1815,71 @@ def test_a_refused_push_reports_what_the_hook_printed(tmp_path, monkeypatch):
     assert outcome.detail.rstrip().endswith(refused), "log-wrap reads the cause off the end"
 
 
+def refusing_git(calls):
+    rejected = "! [rejected] b -> b (non-fast-forward)\nerror: failed to push some refs to 'origin'"
+
+    def git(*args, env=None):
+        calls.append(args)
+        refused = args[0] == "push"
+        return subprocess.CompletedProcess(
+            ["git", *args], int(refused), "", rejected if refused else ""
+        )
+
+    return git
+
+
+def test_a_push_refused_because_another_run_opened_the_pr_is_not_a_failure(
+    tmp_path, monkeypatch, capsys
+):
+    """719f7002: `fix_release.py`'s `--all` after v0.11.111 and the 03:00 schedule both
+    judged host-scripts and tvshell stale; the first opened #29 and #57, and the second's
+    push of the same branch was rejected as non-fast-forward and failed the job. The
+    release was up for adoption, which is what the run reports instead -- and no PR is
+    opened a second time."""
+    run = BoxRun(tmp_path, monkeypatch)
+    calls: list = []
+    monkeypatch.setattr(up.sweep, "git_for", lambda _p: refusing_git(calls))
+    open_pr = {
+        "number": 29,
+        "headRefName": f"{up.upgrade_branch_stem('v0.8.0')}1201",
+        "url": "u/29",
+    }
+    monkeypatch.setattr(up.sweep, "gh_for", lambda _p: gh_listing([open_pr]))
+    outcome = run.run(tmp_path)
+    assert outcome == up.Outcome("data-lake", 0)
+    assert "already up for adoption in #29 u/29" in capsys.readouterr().out
+    assert run.pr_plans == []
+
+
+def test_push_adoption_is_silent_once_the_branch_is_pushed(tmp_path, monkeypatch):
+    """None hands `upgrade_one` on to the PR; GitHub is not asked about a push that went."""
+    asked: list = []
+    monkeypatch.setattr(up, "open_adoption_pr", lambda *a: asked.append(a) or "")
+    pushed = up.push_adoption("data-lake", tmp_path, "v0.8.0", RecordingGit(), "b")
+    assert pushed is None
+    assert asked == []
+
+
+def test_failed_outcome_drops_blank_lines_and_says_it_on_stderr(capsys):
+    outcome = up.failed_outcome("x", 2, "first  ", "", "  \n", "second")
+    assert outcome == up.Outcome("x", 2, "first\nsecond")
+    assert capsys.readouterr().err == "first\nsecond\n"
+
+
+def test_a_refused_push_with_no_adoption_pr_open_still_fails(tmp_path, monkeypatch):
+    """The other half: an open PR for an *older* release is no excuse, and with none at
+    all the refusal is the failure it always was, git's words last."""
+    run = BoxRun(tmp_path, monkeypatch)
+    monkeypatch.setattr(up.sweep, "git_for", lambda _p: refusing_git([]))
+    older = {"number": 7, "headRefName": f"{up.upgrade_branch_stem('v0.7.0')}1130", "url": "u/7"}
+    monkeypatch.setattr(up.sweep, "gh_for", lambda _p: gh_listing([older]))
+    outcome = run.run(tmp_path)
+    assert outcome.code == 2
+    assert "FAILED at `git push`" in outcome.detail
+    assert outcome.detail.rstrip().endswith("error: failed to push some refs to 'origin'")
+    assert run.pr_plans == []
+
+
 # --- the failure artifact ----------------------------------------------------
 
 
