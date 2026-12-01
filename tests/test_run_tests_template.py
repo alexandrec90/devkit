@@ -269,6 +269,26 @@ def test_the_projects_tests_and_the_vendored_tier_never_share_a_pytest(run_in, t
     assert body.count("# source: scripts/run-tests.py") == 2
 
 
+def test_the_last_line_counts_every_pytest_run_not_only_the_last(run_in, tmp_path, capsys):
+    """33cb783f: the vendored tier's run prints last, so a fixer reading the tail took
+    "3 contract files" for the whole run and re-ran its changed tests by hand."""
+    project(tmp_path, frontend=None)
+    for rel in ("tests/test_game.py", "tests/test_map.py", *run_in.contracts):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("", encoding="utf-8")
+    assert run_in("tests/test_game.py", "tests/test_map.py") == 0
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert last.startswith(f"run-tests: passed, {2 + len(run_in.contracts)} test file(s)")
+    assert "in 2 pytest run(s)" in last
+
+
+def test_scope_note_names_the_suite_and_ignores_options(runner):
+    assert runner.scope_note([[]]) == "the whole suite"
+    assert runner.scope_note([["tests/test_a.py::t", "-k", "x"], ["s/test_b.py"]]) == (
+        "2 test file(s) in 2 pytest run(s)"
+    )
+
+
 def test_a_contract_test_the_project_does_not_hold_is_skipped(runner, tmp_path):
     held = runner.CONTRACT_TESTS[0]
     (tmp_path / held).parent.mkdir(parents=True)
