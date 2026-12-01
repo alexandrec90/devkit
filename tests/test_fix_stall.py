@@ -174,7 +174,10 @@ def test_an_adoption_unmerged_for_hours_is_filed_though_its_holds_are_exempt():
     every pass's waits naming the exempt adoption hold, and nothing was filed."""
     history = [blocked(h, adopting=("roguelike", "tvshell")) for h in (4, 2, 0)]
     found = fix_stall.stalled(history, NOW)
-    assert [(f.project, f.kind) for f in found] == [("roguelike", "stalled"), ("tvshell", "stalled")]
+    assert [(f.project, f.kind) for f in found] == [
+        ("roguelike", "stalled"),
+        ("tvshell", "stalled"),
+    ]
     assert found[0].detail.startswith(
         f"{fix_stall.BLOCKING} since {history[0]['when'][:16]}: roguelike adoption -- "
     )
