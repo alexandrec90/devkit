@@ -435,6 +435,39 @@ def test_a_scratch_repository_named_by_a_variable_or_a_step_inside_it_is_still_s
         assert classes([call(command, "1")]) == ["no-verify"], command
 
 
+def test_a_no_verify_push_of_claim_refs_alone_is_not_a_bypass():
+    """8d22c032: a session cleared a PC's stale failed/handed claims with `git push
+    --no-verify` of `:refs/devkit/...` deletions, computed in a PowerShell loop. A claim
+    ref is no branch and no tag, so the pre-push policy reads nothing of it, and
+    `job_claims._push` sends one the same way."""
+    clearing = (
+        "$targets = @(\n  @('devkit', 'd8e29a792d4a'), @('d2-trader', '0dc6ec366053')\n)\n"
+        "foreach ($t in $targets) {\n"
+        '  $url = "https://github.com/o/$($t[0]).git"\n'
+        '  $refs = @("refs/devkit/failed/$($t[1])/pc-a", "refs/devkit/handed/$($t[1])/pc-a")\n'
+        '  $present = git ls-remote $url @refs | ForEach-Object { $_.Split("`t")[1] }\n'
+        "  if ($present) { git push --no-verify --quiet $url "
+        '($present | ForEach-Object { ":$_" }) 2>&1; "$($t[0]): reset" }\n}'
+    )
+    assert sf.claims_only(clearing)
+    assert classes([call(clearing, "0")]) == []
+    assert sf.claims_only("git push --no-verify origin :refs/devkit/done/abc/pc-a")
+    assert sf.claims_only("git push -q --no-verify origin refs/devkit/a refs/devkit/b")
+    assert not sf.claims_only("git status"), "no --no-verify, nothing to excuse"
+    # Anything a hook does read is still a bypass, beside a claim or not.
+    for command in (
+        "git push --no-verify origin main",
+        "git push --no-verify origin $branch",
+        "git push --no-verify origin refs/devkit/a main",
+        "git push --no-verify origin refs/devkit/a refs/heads/main",
+        "git push --no-verify origin refs/devkit/a refs/tags/v1.0.0",
+        "git push --no-verify origin $r; git ls-remote origin refs/heads/main",
+        "git commit --no-verify -m x; git push origin :refs/devkit/a",
+    ):
+        assert not sf.claims_only(command), command
+        assert classes([call(command, "0")]) == ["no-verify"], command
+
+
 def test_a_no_verify_commit_the_same_call_takes_back_is_not_a_bypass():
     """ded3ca52: a session carried a dirty tree over a rebase in a WIP commit -- the exact
     call -- since the stash stack is shared. The commit never outlived its call, so no

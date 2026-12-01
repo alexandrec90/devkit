@@ -147,7 +147,7 @@ def test_no_worker_says_so_and_names_the_exact_command(tmp_path, monkeypatch):
     said = ask(VERB, tmp_path / "absent", tmp_path / "absent.py", checkout)
     assert said == request.not_installed(checkout)
     assert "python -I -S" in said
-    assert "--yes`" in said
+    assert f"`{request.install_command(checkout)}`" in said and "--yes" in said
     assert "install-elevated-worker.py" in said
     assert "elevated terminal" in said
     assert "no job can" in said

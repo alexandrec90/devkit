@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import getpass
 import json
 import os
 import re
@@ -100,10 +101,24 @@ _TASK_DESCRIPTOR = re.compile(r"<SecurityDescriptor>(.*?)</SecurityDescriptor>",
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
 
-def install_command(checkout: Path) -> str:
+def job_user() -> str:
+    """The account this process runs as, whose jobs ask for verbs; "" when unreadable."""
+    try:
+        return getpass.getuser()
+    except (OSError, ImportError, KeyError):
+        return ""
+
+
+def install_command(checkout: Path, user: str | None = None) -> str:
     """The exact command, with this machine's path in it. `-I -S` here and not only in the
-    installer's own re-exec: by the time a script runs, `site` has already run."""
-    return f'python -I -S "{checkout / INSTALLER}" --yes'
+    installer's own re-exec: by the time a script runs, `site` has already run.
+
+    It names `user`, this process's account unless given, as `--for-user`: on a PC whose
+    job user is a standard account the administrator running it is someone else, and the
+    spool would otherwise be granted to them (da2db431)."""
+    named = job_user() if user is None else user
+    for_user = f' --for-user "{named}"' if named else ""
+    return f'python -I -S "{checkout / INSTALLER}" --yes{for_user}'
 
 
 def not_installed(checkout: Path) -> str:

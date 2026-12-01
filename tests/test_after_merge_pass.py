@@ -75,7 +75,9 @@ def test_a_checkout_a_person_is_in_is_left_and_a_throwaway_tree_runs_it(world, s
 
 
 def test_a_failed_command_goes_to_an_agent_with_its_command_and_output(world):
-    task = world.queue('run = "echo it-broke& exit 3"\nwhen = "merged"\n')
+    # `&&`, not `&`: under POSIX sh a lone `&` backgrounds the echo, racing its output
+    # against the exit; cmd.exe and sh both read `&&` as "then".
+    task = world.queue('run = "echo it-broke&& exit 3"\nwhen = "merged"\n')
     world.run()
     [(name, prompt)] = world.launches
     assert name == "job" and "exit 3" in prompt and "it-broke" in prompt and "/ship" in prompt
