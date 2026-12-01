@@ -247,6 +247,78 @@ def test_the_pending_check_closes_the_superseded_ones_first(tmp_path, monkeypatc
     assert "closed #170, superseded by devkit v0.11.21" in capsys.readouterr().out
 
 
+RELAND_PROMPT = (
+    'agent = "The fix pass reverted a843458ae2192b94ff3459c5324c26d2209c0b50 '
+    "(Adopt devkit v0.11.111 (17 vendored file(s)) (#88)) from main: ... "
+    'Do not land it unchanged."\n'
+)
+
+
+def queue_on_main(files: dict[str, str]):
+    """A git whose `origin/main` holds `files`, listed by `ls-tree` and served by `show`."""
+
+    def git(*args: str):
+        if args[0] == "symbolic-ref":
+            return subprocess.CompletedProcess(["git", *args], 0, "refs/remotes/origin/main", "")
+        if args[0] == "ls-tree":
+            assert args[2] == "origin/main"
+            return subprocess.CompletedProcess(["git", *args], 0, "\n".join(files) + "\n", "")
+        if args[0] == "show":
+            ref, path = args[1].split(":", 1)
+            assert ref == "origin/main"
+            if path in files:
+                return subprocess.CompletedProcess(["git", *args], 0, files[path], "")
+            return subprocess.CompletedProcess(["git", *args], 128, "", "no such path")
+        return subprocess.CompletedProcess(["git", *args], 1, "", "")
+
+    return git
+
+
+def test_a_reverted_adoption_awaiting_its_reland_is_found_by_its_subject():
+    """3d2e813a: agent-terminal's v0.11.111 adoption went in as #88, was reverted as
+    #89 with `reland-a843458.toml` queued, and the next run adopted it again unchanged
+    as #90, red on the same failure."""
+    task = ".devkit-queue/reland-a843458.toml"
+    git = queue_on_main({task: RELAND_PROMPT, ".devkit-queue/restart-x.toml": RELAND_PROMPT})
+    assert up.awaiting_reland(git, "v0.11.111") == task
+    # The subject is matched whole: a release whose tag only shares a prefix is not it.
+    assert up.awaiting_reland(git, "v0.11.11") == ""
+    assert up.awaiting_reland(git, "v0.11.112") == ""
+
+
+def test_no_reland_task_or_no_readable_branch_holds_nothing():
+    """A queue with only other tasks, an unreadable listing and a checkout with no
+    default branch each leave the adoption to go ahead."""
+    other = 'agent = "The fix pass reverted abc (Keep dialogs inside the window (#68))"\n'
+    assert (
+        up.awaiting_reland(queue_on_main({".devkit-queue/reland-894ba8c.toml": other}), "v1") == ""
+    )
+    assert up.awaiting_reland(queue_on_main({}), "v0.11.111") == ""
+
+    def unreadable(*args: str):
+        code = 0 if args[0] == "symbolic-ref" else 128
+        return subprocess.CompletedProcess(["git", *args], code, "refs/remotes/origin/main", "")
+
+    assert up.awaiting_reland(unreadable, "v0.11.111") == ""
+
+    def nowhere(*args: str):
+        return subprocess.CompletedProcess(["git", *args], 1, "", "")
+
+    assert up.awaiting_reland(nowhere, "v0.11.111") == ""
+
+
+def test_no_box_is_cut_for_an_adoption_a_reland_task_holds(tmp_path, monkeypatch):
+    """The hold is asked before GitHub is: the task is on the ref, so it needs no PR
+    lookup, and no superseded PR is closed for a release that is not being adopted."""
+    git = queue_on_main({".devkit-queue/reland-a843458.toml": RELAND_PROMPT})
+    monkeypatch.setattr(up.sweep, "git_for", lambda _p: git)
+    monkeypatch.setattr(up, "close_superseded", lambda _p, _t: pytest.fail("asked GitHub"))
+    monkeypatch.setattr(up, "open_adoption_pr", lambda _p, _t: pytest.fail("asked GitHub"))
+    held = up.pending_adoption(tmp_path, "agent-terminal", "v0.11.111", online=lambda: True)
+    assert "devkit v0.11.111 was reverted" in held
+    assert ".devkit-queue/reland-a843458.toml" in held
+
+
 def test_no_box_is_cut_on_a_machine_that_cannot_look_github_up(tmp_path, monkeypatch, capsys):
     """2e881f69: offline, `open_adoption_pr` failed open, so a night without DNS cut
     agent-terminal a second v0.11.88 box beside its open #11, and the box's commit was
