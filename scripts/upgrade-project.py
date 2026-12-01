@@ -281,6 +281,11 @@ def pending_adoption(
     box's commit was refused by a branch policy that could not reach GitHub either
     (2e881f69). Every step after the box needs the network, so none is cut without it.
     """
+    if task := awaiting_reland(sweep.git_for(project), tag):
+        return (
+            f"its adoption of devkit {tag} was reverted and {task} is re-landing it with "
+            "the failures fixed, so no box adopts it unchanged"
+        )
     if not (online or harness_events.resolves)():
         return f"GitHub cannot be looked up from this machine, so no box is cut for devkit {tag}"
     for closed in close_superseded(project, tag):
@@ -384,6 +389,39 @@ def version_on(git: sweep.Git, default_branch: str, path: str = "DEVKIT_VERSION"
         return ""
     result = git("show", f"origin/{default_branch}:{path}")
     return result.stdout.strip() if result.returncode == 0 else ""
+
+
+# Where `fix_revert` queues the re-land of a commit it reverted, by its `Commit.task`.
+RELAND_TASKS = ".devkit-queue/"
+RELAND_TASK = re.compile(r"reland-[0-9a-f]+\.toml")
+
+
+def awaiting_reland(git: sweep.Git, tag: str) -> str:
+    """The queue task on `origin/<default>` re-landing a reverted adoption of `tag`, or "".
+
+    When `fix_revert` reverts an adoption it queues `reland-<sha>.toml`, telling a
+    session to land it again *with the failures fixed*, never unchanged. The revert also
+    puts the old stamp back, so to `is_current_on_remote` the project reads as never
+    having adopted `tag`, and the next run adopted it again unchanged: agent-terminal's
+    v0.11.111 went in as #88, was reverted as #89, and went straight back in as #90,
+    byte for byte, red on the same failure (3d2e813a). The task names the reverted
+    commit's subject, which `commit_message` wrote, so that is what is matched. The
+    re-land restamps `tag` itself, and a newer release is adopted as usual.
+    """
+    default_branch = tb.detect_default_branch(git, fallback="")
+    if not default_branch:
+        return ""
+    ref = f"origin/{default_branch}"
+    listed = git("ls-tree", "--name-only", ref, "--", RELAND_TASKS)
+    if listed.returncode != 0:
+        return ""
+    subject = f"({commit_message(tag, '').split(' (')[0]} ("
+    for path in listed.stdout.split():
+        if RELAND_TASK.fullmatch(Path(path).name):
+            shown = git("show", f"{ref}:{path}")
+            if shown.returncode == 0 and subject in shown.stdout:
+                return path
+    return ""
 
 
 def commit_for(devkit: Path, rev: str) -> str:
