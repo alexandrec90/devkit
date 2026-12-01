@@ -981,6 +981,16 @@ def keep_running(
         return {**code, STARTED_AT: clock}
     if not target.collector.health:
         return code or None
+    return {**judged(target, box, docker, report, last, clock), **code}
+
+
+def judged(
+    target: Target, box: Container, docker: Docker, report: Report, last: dict, clock: float
+) -> dict:
+    """`keep_running`'s health record for a running, current collector that has a check:
+    deferred while it settles, recreated where it predates its configuration
+    (`reconciled`), else the check's verdict."""
+    name, service = target.collector.project, target.collector.service
     started = last_start(last.get(STARTED_AT), docker.started(box))
     if started is not None and settling(started, clock, target.collector.settle):
         report.say(
@@ -988,8 +998,32 @@ def keep_running(
             f"{int((clock - started) // 60)} min ago, inside its {target.collector.settle}-minute "
             "settle"
         )
-        return {**code, STARTED_AT: started}
-    return {**check_health(target, box, docker, report, last, clock), **code}
+        return {STARTED_AT: started}
+    verdict = check_health(target, box, docker, report, last, clock)
+    if verdict.get("ok") is False and reconciled(target, docker, report):
+        return {STARTED_AT: clock}
+    return verdict
+
+
+# What compose prints for a container it replaced because its configuration changed.
+RECREATED = "Recreate"
+
+
+def reconciled(target: Target, docker: Docker, report: Report) -> bool:
+    """Whether `compose up -d` replaced a failing collector whose container no longer
+    matches its compose configuration; False where it was already current.
+
+    A running container keeps the environment it was created with. 5fd36e0f: sports_betting's
+    `collector` on desktop-900mt6f was created before its `.env` reached the PC, so it ran
+    with every API key empty and its health check said "API key not set" for a day, while
+    `compose config` in the same checkout interpolated all three. `up -d` recreates only a
+    container whose interpolated configuration differs, so a current one is left alone."""
+    name, service = target.collector.project, target.collector.service
+    ok, out = docker.up(target.checkout, service)
+    if not ok or RECREATED not in out:
+        return False
+    report.say(f"{name}: recreated `{service}` -- it predated its compose configuration")
+    return True
 
 
 def last_start(recorded: object, engine: float | None) -> float | None:

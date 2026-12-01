@@ -453,6 +453,9 @@ def test_a_resolver_is_told_the_true_base_when_the_base_squashed_part_of_its_bra
     text = fix_prompts.pr_prompt(conflicted, fix_prompts.TreeNotes(squashed=squashed))
     assert f"origin/main holds PR {squashed} as one commit" in text
     assert "squash commit as the true base" in text
+    # ddf00bbc: devkit's resolver was told "git calls every file they added add/add" and
+    # got one content conflict and no add/add -- the prompt says what may happen, not what will.
+    assert "calls every file" not in text and "what `git merge` actually reports" in text
     assert text.endswith(fix_prompts.STOP)
     assert "squash" not in fix_prompts.pr_prompt(conflicted)
 

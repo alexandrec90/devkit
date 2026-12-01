@@ -36,6 +36,9 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(fix_loop.schedule_health, "query", lambda *a, **k: [])
     # Nor the machine's own boot clock, which excuses a catch-up's overlap.
     monkeypatch.setattr(fix_loop.schedule_health, "awake_local", lambda now=None: None)
+    # Nor the jobs its operator stood down: a PC with `devkit-worktree-reconcile` off
+    # read the disabled-job tests' own job as deliberate and filed nothing.
+    monkeypatch.setattr(fix_loop.schedule_health, "stood_down", lambda *a, **k: frozenset())
     # Nor any hand-made task of the machine's that no project claims.
     monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda *a, **k: [])
     # Nor has it any task asked about by name.
@@ -498,6 +501,51 @@ def test_a_session_refused_at_login_is_sent_again_and_filed_once_for_a_person(ct
     entry = fix_ledger.read_ledger(ctx.ledger_path)[KEY]
     assert entry["dead"] == fix_reports.LOGGED_OUT and fix_ledger.sends(entry) == 0
     assert fix_ledger.sent_since(fix_ledger.read_ledger(ctx.ledger_path), "dependabot", sent) == 0
+
+
+def test_a_session_a_hook_refused_is_sent_again_and_filed_once_for_a_person(ctx, monkeypatch):
+    """2a1ea923, 31ba56f2 and 18 more: on 2026-12-01 a user-level UserPromptSubmit hook
+    naming an unreadable script refused every dispatched prompt, and each fixer was filed
+    as one with no outcome against its own fresh branch -- twenty groups for one hook."""
+    sent = NOW - _dt.timedelta(minutes=10)
+    fix_ledger.record(ctx.ledger_path, KEY, "n", sent)
+    path = tree(ctx, monkeypatch, sent=sent, transcript_age=_dt.timedelta(minutes=9))
+    log = fix_reports.transcript_dir(path) / "s.jsonl"
+    said = '[python "C:/x/task_slug.py"]: can\'t open file: [Errno 13] Permission denied'
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                {
+                    "type": "system",
+                    "timestamp": sent.isoformat(),
+                    "content": f"UserPromptSubmit operation blocked by hook:\n{said}\n",
+                    "promptSubmitEnding": {"ending": {"kind": fix_reports.HOOK_REFUSED}},
+                }
+            )
+            + "\n"
+        )
+    closed, journal = close(ctx)
+    assert closed.lines == ["carameli agent/x-0919 -- refused its prompt by a hook; sent again"]
+    [found] = journal.findings
+    assert (found.kind, found.project) == (fix_loop.HOOK_KIND, "devkit")
+    assert found.detail == fix_loop.hook_detail(said)
+    assert said in found.detail and fix_loop.triage.PERSON_STEP in found.detail
+    assert found.evidence == str(log)
+    entry = fix_ledger.read_ledger(ctx.ledger_path)[KEY]
+    assert entry["dead"] == fix_reports.HOOK_BLOCKED and fix_ledger.sends(entry) == 0
+
+
+def test_judge_machine_death_files_a_hook_refusal_with_no_transcript_by_its_kind(ctx):
+    """Every MACHINE_DEATHS state is a re-send; a hook refusal with no transcript to read
+    the hook from still files the one group."""
+    assert fix_reports.HOOK_BLOCKED in fix_loop.MACHINE_DEATHS
+    assert fix_reports.NO_OUTCOME not in fix_loop.MACHINE_DEATHS
+    dead = fix_reports.Tree("carameli", ctx.root / "t", "agent/x", {"key": KEY}, ())
+    journal = fix_findings.Journal(ctx.devkit_dir)
+    lines = fix_loop.judge_machine_death(ctx, dead, "w", fix_reports.HOOK_BLOCKED, "", journal)
+    assert lines == ["w -- refused its prompt by a hook; sent again"]
+    [found] = journal.findings
+    assert found.detail == fix_loop.hook_detail("a UserPromptSubmit hook refused the prompt")
 
 
 def test_a_session_cut_off_from_the_api_is_sent_again_not_filed(ctx, monkeypatch):

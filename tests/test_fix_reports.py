@@ -541,6 +541,70 @@ def test_a_session_whose_last_reply_was_the_api_unreachable_is_offline(tmp_path)
     assert fix_reports.OFFLINE in fix_reports.DEAD
 
 
+HOOK_SAID = (
+    '[python "C:/Users/Administrator/vs-code/devkit/scripts/task_slug.py"]: '
+    "C:\\Python314\\python.exe: can't open file 'task_slug.py': [Errno 13] Permission denied"
+)
+
+
+def _hook_refused(when: _dt.datetime, said: str = HOOK_SAID, ending: bool = True) -> str:
+    """The `system` row Claude Code writes for a prompt a UserPromptSubmit hook refused."""
+    record: dict = {
+        "type": "system",
+        "subtype": "informational",
+        "timestamp": when.isoformat(),
+        "content": f"UserPromptSubmit operation blocked by hook:\n{said}\r\n\n\nOriginal prompt: x",
+    }
+    if ending:
+        record["promptSubmitEnding"] = {"ending": {"kind": fix_reports.HOOK_REFUSED}}
+    return json.dumps(record) + "\n"
+
+
+def test_a_session_whose_prompt_a_hook_refused_is_hook_blocked_at_once(tmp_path):
+    """2a1ea923, 31ba56f2 and 18 more on 2026-12-01: every dispatched fixer's prompt was
+    refused by a user-level hook naming a script this user could not read, and each was
+    judged by silence -- working for 90 minutes, then a fixer with no outcome."""
+    now = _dt.datetime.now(_dt.UTC)
+    projects = tmp_path / "projects"
+    tree = _stamped(tmp_path / "t", now - _dt.timedelta(minutes=10))
+    log = _transcript(projects, tree, _dt.timedelta(minutes=9), now)
+    assert fix_reports.hook_refusal(log) == ""
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(_hook_refused(now - _dt.timedelta(minutes=9)))
+        handle.write('{"type": "cost-state"}\n')
+    assert fix_reports.hook_refusal(log) == HOOK_SAID
+    assert fix_reports.session_state(tree, now, projects) == (fix_reports.HOOK_BLOCKED, str(log))
+    assert fix_reports.HOOK_BLOCKED in fix_reports.DEAD
+
+
+def test_a_hook_refusal_is_read_from_its_content_where_no_ending_is_recorded(tmp_path):
+    log = tmp_path / "s.jsonl"
+    log.write_text(_hook_refused(_dt.datetime.now(_dt.UTC), ending=False), encoding="utf-8")
+    assert fix_reports.hook_refusal(log) == HOOK_SAID
+
+
+def test_a_hook_refusal_naming_nothing_still_reads_as_one(tmp_path):
+    log = tmp_path / "s.jsonl"
+    log.write_text(_hook_refused(_dt.datetime.now(_dt.UTC), said=""), encoding="utf-8")
+    assert fix_reports.hook_refusal(log) == "a UserPromptSubmit hook refused the prompt"
+
+
+def test_refused_by_hook_reads_one_system_row_and_ignores_any_other():
+    row = json.loads(_hook_refused(_dt.datetime.now(_dt.UTC)))
+    assert fix_reports.refused_by_hook(row) == HOOK_SAID
+    assert fix_reports.refused_by_hook({"type": "system", "content": "Compacted"}) == ""
+    assert fix_reports.refused_by_hook({"type": "system", "promptSubmitEnding": "x"}) == ""
+
+
+def test_a_reply_after_a_hook_refusal_is_not_hook_blocked(tmp_path):
+    """A later prompt the session got through: its last reply is what counts."""
+    now = _dt.datetime.now(_dt.UTC)
+    log = tmp_path / "s.jsonl"
+    log.write_text(_hook_refused(now) + _reply(now), encoding="utf-8")
+    assert fix_reports.hook_refusal(log) == ""
+    assert fix_reports.hook_refusal(tmp_path / "missing.jsonl") == ""
+
+
 def test_a_reply_after_an_unreachable_api_is_not_offline(tmp_path):
     """A blip the session recovered from: its last reply is what counts."""
     now = _dt.datetime.now(_dt.UTC)
