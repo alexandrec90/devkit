@@ -188,14 +188,35 @@ def close_superseded(project: Path, tag: str) -> list[str]:
 GREEN = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL"})
 
 
+def app_check(node: object) -> bool:
+    """Whether a rollup node is a check run an outside app posted, not a workflow job.
+
+    The gate an adoption waits for is the project's own `PR Gate`; a deploy preview's
+    check (`Workers Builds: <site>`) carries an empty `workflowName`, is red on whatever
+    the site's host says, and an adoption, which changes vendored harness files only,
+    can neither cause nor fix it. Judged, it held the adoption -- and so every other PR
+    in the project -- for as long as the host's build stayed red, with no fixer sent,
+    since the pass reads its reds from the gate alone."""
+    return (
+        isinstance(node, dict)
+        and node.get("__typename") == "CheckRun"
+        and not str(node.get("workflowName") or "")
+    )
+
+
 def _gate_green(row: dict) -> bool:
     """Every check green at its newest run. A run `cancel-in-progress` cancelled stays in
     the rollup beside the run that replaced it; counted, it held all ten of v0.11.111's
-    green adoptions unmerged for a day, and every project's other PRs behind them."""
+    green adoptions unmerged for a day, and every project's other PRs behind them.
+
+    A check run no workflow made (`app_check`) is not judged: personal-website #10 sat
+    green on its whole gate behind Cloudflare's deploy build, red on main since before it."""
     rollup = row.get("statusCheckRollup") or []
-    if not isinstance(rollup, list) or not rollup:
+    if not isinstance(rollup, list):
         return False
-    current = menu.current_checks(rollup)
+    current = [node for node in menu.current_checks(rollup) if not app_check(node)]
+    if not current:
+        return False
     verdicts = {str(node.get("conclusion") or node.get("state") or "").upper() for node in current}
     return verdicts <= GREEN and str(row.get("mergeable", "")).upper() != "CONFLICTING"
 

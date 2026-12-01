@@ -283,6 +283,30 @@ def test_a_newest_run_that_was_cancelled_still_holds_an_adoption():
     assert adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge") == []
 
 
+def test_an_outside_apps_red_check_does_not_hold_a_green_adoption():
+    """personal-website #10 on 2026-12-01: PR Gate green, Cloudflare's deploy build red
+    on main since before the adoption, and the adoption never merged."""
+    rollup = [
+        _run("Lint", "SUCCESS", "2026-12-01T07:51:00Z"),
+        _run("Workers Builds: personal-website", "FAILURE", "2026-12-01T07:52:00Z", ""),
+    ]
+    found = adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge")
+    assert [r["number"] for r in found] == [183]
+
+
+def test_an_adoption_with_only_an_outside_apps_check_is_not_green():
+    rollup = [_run("Workers Builds: personal-website", "SUCCESS", "2026-12-01T07:52:00Z", "")]
+    assert adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge") == []
+
+
+def test_app_check_names_only_a_check_run_no_workflow_made():
+    assert adoption_prs.app_check(_run("Workers Builds: x", "FAILURE", "t", workflow=""))
+    assert not adoption_prs.app_check(_run("Lint", "FAILURE", "t"))
+    assert not adoption_prs.app_check({"__typename": "StatusContext", "context": "ci"})
+    assert not adoption_prs.app_check({"conclusion": "SUCCESS"})
+    assert not adoption_prs.app_check("junk")
+
+
 def test_same_job_name_in_two_workflows_is_judged_separately():
     rollup = [
         _run("Tests", "SUCCESS", "2026-12-01T07:51:00Z", workflow="PR Gate"),
