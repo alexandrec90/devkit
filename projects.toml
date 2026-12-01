@@ -48,8 +48,11 @@ projects = [
 # re-registered.
 [settings."devkit.localE2e"]
 # tvshell's tier checks the TV's own logs and crash events, so it runs on the PC the TV
-# is plugged into. Every other project's runs on the always-on background PC.
-hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj" }
+# is plugged into. data-lake's reads the real archive through the SeaweedFS pool, so it
+# runs on the pool's primary (its CLAUDE.md lists the nodes): the background PC is no
+# node, and every run there failed "this PC is not in the pool" (fda89b28).
+# Every other project's runs on the always-on background PC.
+hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj", data-lake = "desktop-b9fc8vp" }
 
 # Ingestion that runs with nobody connected, kept going by `devkit-collectors` -- see
 # README, "Ingestion collectors". Declared here for every machine; RUN on none until

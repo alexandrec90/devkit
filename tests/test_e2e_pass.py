@@ -721,6 +721,56 @@ def test_registered_reads_the_registry_and_opted_in_splits_it_by_the_contract(tm
     assert e2e_pass.opted_in(checkouts, names) == (["roguelike"], ["carameli"])
 
 
+def _calls(code: int = 0, err: str = ""):
+    calls: list[list[str]] = []
+
+    def runner(argv, timeout, **kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, code, "", err)
+
+    return runner, calls
+
+
+def test_a_checkout_with_no_pyproject_is_not_provisioned(tmp_path):
+    runner, calls = _calls()
+    assert e2e_pass.unprovisioned(tmp_path, runner) == "" and calls == []
+
+
+def test_a_checkout_with_its_venv_is_not_provisioned_again(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    venv = tmp_path / ".venv" / "Scripts" / "python.exe"
+    venv.parent.mkdir(parents=True)
+    venv.write_text("", encoding="utf-8")
+    runner, calls = _calls()
+    assert e2e_pass.unprovisioned(tmp_path, runner) == "" and calls == []
+
+
+def test_a_python_checkout_with_no_venv_is_provisioned_before_its_tier_runs(tmp_path):
+    """696d77ac: productivity-tracker's tier ran under the machine's Python, with no
+    Pillow, and was red on `No module named 'PIL'` through two fixers."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    runner, calls = _calls()
+    assert e2e_pass.unprovisioned(tmp_path, runner) == ""
+    [argv] = calls
+    assert argv[-3:] == ["provision", str(tmp_path), "--yes"]
+
+
+def test_a_failed_provision_is_said_ahead_of_the_tiers_own_red(tmp_path, monkeypatch):
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    (tmp_path / "carameli").mkdir()
+    (tmp_path / "carameli" / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    runner, calls = _calls(code=1, err="uv: no network")
+    seams = e2e_pass.Seams(
+        root=tmp_path / "devkit", now=lambda: NIGHT, git_for=lambda _p: fake_git(), runner=runner
+    )
+    result = e2e_pass.run_project("carameli", tmp_path / "carameli", 60, seams)
+    assert calls[-1][-1] == str(tmp_path / "carameli" / "scripts" / "e2e.py"), "still runs"
+    assert result.status == results.FAILED
+    output = results.result_dir("carameli", tmp_path / "devkit") / results.OUTPUT_FILE
+    said = output.read_text(encoding="utf-8")
+    assert said.startswith("provisioning the checkout's .venv failed:") and "no network" in said
+
+
 def test_run_contract_hands_the_runner_the_timeout_it_was_given(tmp_path):
     runner, seen = _run(0)
     e2e_pass.run_contract(tmp_path, 12.5, runner)

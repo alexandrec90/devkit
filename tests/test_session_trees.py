@@ -115,7 +115,7 @@ def test_a_session_that_never_got_a_word_in_left_nothing_to_keep(tmp_path):
     its launcher refused or never started, then kept for good, because no merged PR will
     ever name them. Over the machine that was 150 of 272 trees, and every delete dropdown
     and every reap pass read each one; worktreeRow went past its budget on them."""
-    assert len(st.STILLBORN) == 3
+    assert len(st.STILLBORN) == 4, "a hook refusing the prompt leaves nothing either"
     for dead in st.STILLBORN:
         assert st.stillborn(stamped(tmp_path, dead), on_origin, NOW)
 

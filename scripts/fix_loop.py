@@ -373,6 +373,20 @@ LOGIN_DETAIL = (
 # project, filed alike by the dispatch the launcher refused (`fix_send`) and by the dead
 # session it leaves, which were two groups for one refusal (10a9810d, 18e737b9).
 UNTRUSTED_KIND = "fixer-workspace-untrusted"
+# A hook refusing every dispatched session's prompt (`fix_reports.HOOK_BLOCKED`): the
+# machine's settings, so one group whichever tree it hit, signed by the hook's own line.
+# A fixer sent at it would be refused the same way, so it awaits a person.
+HOOK_KIND = "fixer-prompt-blocked"
+
+
+def hook_detail(said: str) -> str:
+    """The finding's detail for a prompt refused by the hook `said` names."""
+    return (
+        f"dispatched sessions end before their first reply, a UserPromptSubmit hook refusing "
+        f"the prompt: {said} -- {triage.PERSON_STEP} remove or repair that hook in the "
+        "Claude Code settings that wire it on this machine (~/.claude/settings.json, or "
+        "the checkout's .claude/settings.json); devkit wires no agent hook"
+    )
 
 
 def untrusted_detail(checkout: Path) -> str:
@@ -382,6 +396,48 @@ def untrusted_detail(checkout: Path) -> str:
         f"it was never told to trust -- {triage.PERSON_STEP} run `claude` in {checkout} "
         "once and accept the trust prompt"
     )
+
+
+# The deaths that are the machine's, not the fixer's (`judge_machine_death`).
+MACHINE_DEATHS = (
+    fix_reports.INTERRUPTED,
+    fix_reports.LOGGED_OUT,
+    fix_reports.UNTRUSTED,
+    fix_reports.OFFLINE,
+    fix_reports.HOOK_BLOCKED,
+)
+
+
+def judge_machine_death(
+    ctx: Context,
+    tree: fix_reports.Tree,
+    where: str,
+    state: str,
+    transcript: str,
+    journal: fix_findings.Journal,
+) -> list[str]:
+    """The machine went down under it or lost its network, nobody was logged in, a hook
+    refused its prompt, or nobody trusted the checkout: no attempt spent, only a re-send,
+    which finds a PR's tree as the session left it. The last is held until someone does
+    (`fix_send._untrusted`). The lines for the record."""
+    if ctx.writes:
+        fix_ledger.mark_interrupted(ctx.ledger_path, str(tree.stamp.get("key", "")), state)
+    if state == fix_reports.LOGGED_OUT:
+        # The machine's login, not the fixer: one group whichever tree it hit, awaiting
+        # a person -- the re-send is what shows the login is back.
+        journal.add(Finding(LOGIN_KIND, "devkit", LOGIN_DETAIL, evidence=transcript))
+    elif state == fix_reports.HOOK_BLOCKED:
+        said = fix_reports.hook_refusal(Path(transcript)) if transcript else ""
+        detail = hook_detail(said or "a UserPromptSubmit hook refused the prompt")
+        journal.add(Finding(HOOK_KIND, "devkit", detail, evidence=transcript))
+    elif state == fix_reports.UNTRUSTED:
+        if ctx.writes and fix_reports.trust(ctx.root / tree.project):
+            return [f"{where} -- {state}; trusted {tree.project}, sent again"]
+        detail = untrusted_detail(ctx.root / tree.project)
+        cited = str(tree.path / fix_reports.LAUNCH_FILE)
+        journal.add(Finding(UNTRUSTED_KIND, tree.project, detail, evidence=cited))
+        return [f"{where} -- {state}; held until {tree.project} is trusted"]
+    return [f"{where} -- {state}; sent again"]
 
 
 def judge_dead(
@@ -403,30 +459,8 @@ def judge_dead(
         return [f"{where} -- {state}; the after-merge queue offers it again"]
     if ctx.writes:
         fix_reports.note_on_stamp(tree.path, "dead", state)
-    if state in (
-        fix_reports.INTERRUPTED,
-        fix_reports.LOGGED_OUT,
-        fix_reports.UNTRUSTED,
-        fix_reports.OFFLINE,
-    ):
-        # The machine went down under it or lost its network, nobody was logged in, or
-        # nobody trusted the checkout: no attempt spent, only a re-send, which finds a
-        # PR's tree as the session left it. The last is held until someone does
-        # (`fix_send._untrusted`).
-        if ctx.writes:
-            fix_ledger.mark_interrupted(ctx.ledger_path, key, state)
-        if state == fix_reports.LOGGED_OUT:
-            # The machine's login, not the fixer: one group whichever tree it hit, awaiting
-            # a person -- the re-send is what shows the login is back.
-            journal.add(Finding(LOGIN_KIND, "devkit", LOGIN_DETAIL, evidence=transcript))
-        elif state == fix_reports.UNTRUSTED:
-            if ctx.writes and fix_reports.trust(ctx.root / tree.project):
-                return [f"{where} -- {state}; trusted {tree.project}, sent again"]
-            detail = untrusted_detail(ctx.root / tree.project)
-            cited = str(tree.path / fix_reports.LAUNCH_FILE)
-            journal.add(Finding(UNTRUSTED_KIND, tree.project, detail, evidence=cited))
-            return [f"{where} -- {state}; held until {tree.project} is trusted"]
-        return [f"{where} -- {state}; sent again"]
+    if state in MACHINE_DEATHS:
+        return judge_machine_death(ctx, tree, where, state, transcript, journal)
     # No key: a dead session is re-sent at once, not parked behind the finding. One
     # that never started is cited by what its launcher said, when it left a record.
     # A launcher's answer is the signature, and the branch -- new every dispatch --

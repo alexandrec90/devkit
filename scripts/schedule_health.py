@@ -144,8 +144,12 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # `devkit-dashboards` is resident with a 15-minute repetition that exists only to restart
 # a gateway that died (`install-dashboards.py`), so every refused fire is it running.
 # `devkit-notify` is the same shape for the alert listener (`install-notify.py`).
+# `devkit-after-merge` drains every queue on a five-minute cadence, and a drain that runs
+# a task outlives a fire: one run in 231 did, 418 s from 22:45 on 2026-11-30, and was filed
+# as overlapping (85b5acb7). Every task is a claim ref the next fire reads again.
 OVERLAP_EXPECTED = frozenset(
     {
+        "devkit-after-merge",
         "devkit-ship",
         "devkit-medium-tier",
         "devkit-dashboards",

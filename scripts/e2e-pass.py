@@ -83,6 +83,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deploy_merged
 import devkit_project
+import disposable_tree
 import e2e_results
 import job_claims
 import low_priority
@@ -223,6 +224,22 @@ def runs_in_ci(project_dir: Path) -> bool:
     return isinstance(delivery, dict) and delivery.get(CI_TIER[0]) == CI_TIER[1]
 
 
+def unprovisioned(project_dir: Path, runner=sweep.run_bounded) -> str:
+    """ "" once a Python checkout has its `.venv`, provisioning one where it has none; else
+    why it could not be. One with no `pyproject.toml` runs on the machine's Python, by the
+    tier's contract.
+
+    696d77ac: productivity-tracker's checkout on this PC had never been provisioned, so
+    its tier ran under the machine's Python, which has pytest but not the project's
+    Pillow, and `test_the_icon_draws_a_row_per_colour` was red on `No module named 'PIL'`
+    -- and two fixers left it red, since nothing in the project was wrong."""
+    if not (project_dir / "pyproject.toml").is_file():
+        return ""
+    if e2e_results.venv_interpreter(project_dir, ""):
+        return ""
+    return disposable_tree.provision(project_dir, runner)
+
+
 def run_contract(project_dir: Path, timeout: float, runner=sweep.run_bounded) -> object:
     """`scripts/e2e.py` run in `project_dir` under the project's own interpreter."""
     python = e2e_results.venv_interpreter(project_dir, sweep.console_python())
@@ -279,8 +296,12 @@ def run_project(
         result = replace(result, sha=sha, reason=IN_CI, finished=stamp())
         e2e_results.write(result, seams.root)
         return result
+    # A failure still runs the contract: its own red is the honest verdict, and says why.
+    unready = unprovisioned(project_dir, seams.runner)
     done = run_contract(project_dir, timeout, seams.runner)
     output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
+    if unready:
+        output = f"provisioning the checkout's .venv failed: {unready}\n{output}"
     code = int(getattr(done, "returncode", 1))
     why = "timed out" if code == sweep.TIMED_OUT else ""
     ended = replace(result, sha=sha, finished=stamp())

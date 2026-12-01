@@ -430,9 +430,11 @@ def _squashed_too(squashed: str, base: str) -> str:
         return ""
     return (
         f" origin/{base} holds PR {squashed} as one commit, while this branch still carries "
-        "the commits it squashed: their merge base predates them, so git calls every file "
-        "they added add/add. Resolve against the squash commit as the true base (git "
-        "merge-file per file), not against git's merge base."
+        "the commits it squashed: their merge base predates them, so git may report a "
+        "file they added as add/add, or a file they changed as a content conflict, that "
+        "only their squash caused. Read what `git merge` actually reports, and resolve "
+        "each such file against the squash commit as the true base (git merge-file per "
+        "file), not against git's merge base."
     )
 
 
