@@ -602,6 +602,21 @@ def test_a_prompt_says_when_no_artifact_came_down_instead_of_naming_an_empty_dir
     assert "read the run at its URL" in fix_prompts.upstream_prompt((none,), "agent/fix")
 
 
+def test_a_prompt_names_a_failing_check_that_is_no_github_actions_run():
+    """c5153bba: a Cloudflare `Workers Builds` check's fixer was told "No artifact came
+    down from the run" with no hint that its log lives only on the provider's dashboard."""
+    outside = (("Workers Builds: site", "https://dash.cloudflare.com/b/1"),)
+    text = fix_prompts.pr_prompt(failure(evidence="", url="u/7", outside_checks=outside))
+    assert (
+        "Failing outside GitHub Actions: `Workers Builds: site` (https://dash.cloudflare.com/b/1)"
+        in text
+    )
+    assert "`gh run` and the gate's artifacts never hold its log" in text
+    assert "Failing outside GitHub Actions" not in fix_prompts.pr_prompt(failure(evidence=""))
+    blank = (("ci/legacy", ""),)
+    assert "`ci/legacy` (no details URL)" in fix_prompts.pr_prompt(failure(outside_checks=blank))
+
+
 def test_a_prompt_says_when_the_failed_job_never_started_a_step():
     """carameli PR Gate run 37363944090: "Failing: see the run" and "no artifact came
     down" gave its fixer no hint that the one red job had never been given a runner."""
