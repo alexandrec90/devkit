@@ -37,7 +37,9 @@ def pr(number=183, hours=3.0, labels=("automerge",), rollup=None, **extra):
         "isDraft": False,
         "labels": [{"name": name} for name in labels],
         "mergeable": "MERGEABLE",
-        "statusCheckRollup": rollup if rollup is not None else [check("Tests", "SUCCESS", ago(2.9))],
+        "statusCheckRollup": rollup
+        if rollup is not None
+        else [check("Tests", "SUCCESS", ago(2.9))],
     }
     row.update(extra)
     return row
@@ -142,7 +144,11 @@ def test_the_devkit_ledger_session_resent_at_each_new_backlog_is_no_spiral():
         f"upstream:{n}:d{n}": {"when": ago(n), "sent": 1, "problem": "upstream:devkit"}
         for n in range(6)
     }
-    ledger["ledger:devkit:0:abc:def"] = {"when": ago(1), "sent": 5, "problem": "ledger:devkit:0:def"}
+    ledger["ledger:devkit:0:abc:def"] = {
+        "when": ago(1),
+        "sent": 5,
+        "problem": "ledger:devkit:0:def",
+    }
     assert tw.spiral_trips(ledger, NOW) == []
 
 
@@ -176,12 +182,19 @@ def test_tripped_reads_every_checkout_and_devkit(tmp_path, monkeypatch):
     gh_for = gh_answering([pr()], [run("failure", 7)])
     trips = tw.tripped(tmp_path, ["roguelike", "gone"], tmp_path / "d.json", NOW, gh_for)
     assert trips.read == {"devkit", "roguelike", tw.SPIRAL}
-    assert sorted(f.project for f in trips.findings) == ["devkit", "devkit", "roguelike", "roguelike"]
+    assert sorted(f.project for f in trips.findings) == [
+        "devkit",
+        "devkit",
+        "roguelike",
+        "roguelike",
+    ]
 
 
 def test_read_project_judges_prs_and_the_default_branch_together(tmp_path, monkeypatch):
     monkeypatch.setattr(tw, "_base", lambda project_dir: "trunk")
-    found = tw.read_project(tmp_path / "data-lake", NOW, gh_answering([pr(hours=1)], [run("failure", 9)]))
+    found = tw.read_project(
+        tmp_path / "data-lake", NOW, gh_answering([pr(hours=1)], [run("failure", 9)])
+    )
     assert [f.detail.split(" -- ")[0] for f in found] == ["data-lake trunk red past 6h"]
 
 
@@ -203,7 +216,9 @@ def test_cleared_retires_only_what_this_pass_could_judge_and_no_longer_trips():
     kept = Row("roguelike", still.headline)
     moved = Row("roguelike", "tripwire: roguelike #9 open past 12h -- x")
     unread = Row("data-lake", "tripwire: data-lake #124 open past 12h -- x")
-    spiral = Row("ibkr_trader", f"tripwire: {PROBLEM} sent 4+ fixers in 48h without going green -- x")
+    spiral = Row(
+        "ibkr_trader", f"tripwire: {PROBLEM} sent 4+ fixers in 48h without going green -- x"
+    )
     other = Row("roguelike", "stalled: blocking since x: roguelike adoption -- y")
     assert tw.cleared(trips, [kept, moved, unread, spiral, other]) == [moved, spiral]
 

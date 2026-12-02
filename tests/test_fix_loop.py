@@ -845,7 +845,9 @@ def test_retire_untripped_retires_a_moved_tripwire_and_keeps_a_live_one(ctx):
 def test_a_tripwire_found_by_the_pass_is_journalled_for_the_devkit_session(ctx, monkeypatch):
     tw = fix_loop.fix_tripwires
     found = fix_findings.Finding(tw.KIND, "roguelike", "roguelike #1 open past 12h -- x")
-    monkeypatch.setattr(tw, "tripped", lambda *a, **k: tw.Trips(findings=[found], read={"roguelike"}))
+    monkeypatch.setattr(
+        tw, "tripped", lambda *a, **k: tw.Trips(findings=[found], read={"roguelike"})
+    )
     _, journal = close(ctx)
     assert found in journal.findings
 
