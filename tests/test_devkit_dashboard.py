@@ -560,6 +560,10 @@ def test_a_quick_read_never_waits_on_a_full_one_and_takes_it_once_cached():
 
 
 def test_a_quick_snapshot_leaves_the_slow_sections_pending(tmp_path, monkeypatch):
+    # A pass on record, or the empty history is itself a warning and `overall` reads it.
+    history = tmp_path / dash.FIX_HISTORY
+    history.parent.mkdir(parents=True)
+    history.write_text(json.dumps(pass_row()) + "\n", encoding="utf-8")
     monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
 
     def slow(*_args, **_kwargs):
@@ -573,6 +577,13 @@ def test_a_quick_snapshot_leaves_the_slow_sections_pending(tmp_path, monkeypatch
     assert state["ledger"]["open_count"] == 0 and "error" not in state["passes"]
     assert state["overall"] == dash.OK
     json.dumps(state)
+
+
+def test_quick_snapshot_is_the_snapshot_without_its_slow_sections(monkeypatch):
+    calls = []
+    monkeypatch.setattr(dash, "snapshot", lambda **kwargs: calls.append(kwargs) or {"q": 1})
+    assert dash.quick_snapshot() == {"q": 1}
+    assert calls == [{"skip": dash.SLOW}]
 
 
 def test_the_page_draws_the_quick_read_first_and_marks_what_is_pending():

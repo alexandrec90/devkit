@@ -231,6 +231,15 @@ def test_the_unavailable_answer_is_a_complete_503():
     assert b"no checkout" in body
 
 
+def test_respond_is_a_complete_uncached_answer_that_closes():
+    raw = dashboards.respond("200 OK", "text/html; charset=utf-8", b"<p>waking</p>")
+    head, _, body = raw.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200 OK\r\n") and body == b"<p>waking</p>"
+    assert b"Content-Type: text/html; charset=utf-8" in head
+    assert b"Content-Length: 13" in head
+    assert b"Cache-Control: no-store" in head and b"Connection: close" in head
+
+
 def completed(argv, code=0, out=""):
     return subprocess.CompletedProcess(argv, code, out, "")
 

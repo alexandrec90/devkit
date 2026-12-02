@@ -225,8 +225,8 @@ def green_adoptions(rows: Iterable[dict], prefixes: tuple[str, ...], label: str)
     """Open adoption PRs whose gate passed and that carry the label: mergeable unattended.
 
     An adoption is upstream churn whose green gate is the whole review, and letting
-    those land is what keeps a release's fan-out from piling up in the queue. Nothing
-    else is merged by the pass; every other green PR is the auto-merge workflow's when
+    those land is what keeps a release's fan-out from piling up in the queue. Besides
+    these the pass merges only `green_workflow_bumps`; every other green PR is the auto-merge workflow's when
     labelled (all but a held one, `ship_intent.labels_for`) and a person's otherwise.
     """
     return [
@@ -241,4 +241,27 @@ def green_adoptions(rows: Iterable[dict], prefixes: tuple[str, ...], label: str)
             for entry in row.get("labels", []) or []
         }
         and _gate_green(row)
+    ]
+
+
+# The branches Dependabot's `github-actions` ecosystem opens. Every one edits a workflow
+# file, which `GITHUB_TOKEN` may not merge by squash or by merge commit ("refusing to
+# allow a GitHub App to create or update workflow"), so the CI sweep never can.
+WORKFLOW_BUMP_PREFIX = "dependabot/github_actions/"
+# A person's hold (`merge-dependabot-prs.HOLD_LABEL`), which the CI sweep honours too.
+HOLD_LABEL = "hold"
+
+
+def green_workflow_bumps(rows: Iterable[dict], label: str) -> list[dict]:
+    """Green, labelled Dependabot action bumps a person has not held: the PRs only a
+    token with the `workflow` scope can merge. photolab #37 sat green past the tripwire
+    with every sweep refused, and devkit's own setup-node bump waited for a person."""
+    return [
+        row
+        for row in green_adoptions(rows, (WORKFLOW_BUMP_PREFIX,), label)
+        if HOLD_LABEL
+        not in {
+            str(entry.get("name", "")) if isinstance(entry, dict) else str(entry)
+            for entry in row.get("labels", []) or []
+        }
     ]

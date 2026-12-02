@@ -69,6 +69,44 @@ def test_green_adoptions_are_merged_through_the_reconcile_merge(monkeypatch, tmp
     assert merged == [5] and lines == ["carameli #5 -- merged PR #5"]
 
 
+def test_a_green_action_bump_is_merged_by_the_pass_in_devkit_too(monkeypatch, tmp_path):
+    """photolab #37: CI's token is refused any merge that edits a workflow file."""
+    for name in ("devkit", "photolab"):
+        (tmp_path / name).mkdir()
+    green = [{"conclusion": "SUCCESS"}]
+    rows = [
+        {
+            "number": 37,
+            "headRefName": "dependabot/github_actions/actions/setup-node-7",
+            "labels": [{"name": "automerge"}],
+            "statusCheckRollup": green,
+        },
+        {
+            "number": 38,
+            "headRefName": "dependabot/github_actions/actions/checkout-6",
+            "labels": [{"name": "automerge"}, {"name": "hold"}],
+            "statusCheckRollup": green,
+        },
+        {
+            "number": 39,
+            "headRefName": "agent/auto/devkit-upgrade-v0-11-22-0919",
+            "labels": [{"name": "automerge"}],
+            "statusCheckRollup": green,
+        },
+    ]
+    monkeypatch.setattr(fix_release.sweep, "gh_for", gh_returning(rows))
+    merged = []
+    monkeypatch.setattr(
+        fix_release.worktree,
+        "merge_pr",
+        lambda gh, n: merged.append(n) or (True, f"merged PR #{n}"),
+    )
+    monkeypatch.setattr(fix_release, "release_skew_holds", lambda *a: [])
+    lines = fix_release.merge_green_adoptions(tmp_path, ["devkit", "photolab"])
+    assert merged == [37, 39, 37], "devkit merges its bump, never an adoption of itself"
+    assert lines[0] == "devkit #37 -- merged PR #37"
+
+
 def test_a_merge_github_failed_on_its_own_side_is_deferred_and_a_refusal_is_not():
     """a0e74427: filed as a defect, and merged by the very next pass."""
     said = "GraphQL: Something went wrong while executing your query on 2026-11-25T16:00:16Z."

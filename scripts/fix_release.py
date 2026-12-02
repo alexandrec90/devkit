@@ -101,13 +101,15 @@ def pending_adoptions(root: Path, projects: list[str], tag: str) -> list[str]:
 
 
 def merge_green_adoptions(root: Path, projects: list[str]) -> list[str]:
-    """The one merge the pass makes; `(lines for the record)`. After it, the skew holds an
-    adoption may have answered are released (`release_skew_holds`)."""
+    """The merges the pass makes; `(lines for the record)`. A green adoption, and, in
+    devkit too, a green Dependabot action bump, which the CI sweep's token may not merge
+    (`adoption_prs.green_workflow_bumps`). After them, the skew holds an adoption may have
+    answered are released (`release_skew_holds`)."""
     merged: list[str] = []
     prefixes = adoption_prefixes()
     for name in projects:
         project_dir = root / name
-        if name == fix_cycle.DEVKIT or not project_dir.is_dir():
+        if not project_dir.is_dir():
             continue
         gh = sweep.gh_for(project_dir)
         listed = gh(
@@ -123,10 +125,14 @@ def merge_green_adoptions(root: Path, projects: list[str]) -> list[str]:
         rows = gate_evidence.gh_json(listed)
         if not isinstance(rows, list):
             rows = []
-        for row in adoption_prs.green_adoptions(rows, prefixes, sweep.AUTOMERGE_LABEL):
+        green = adoption_prs.green_workflow_bumps(rows, sweep.AUTOMERGE_LABEL)
+        if name != fix_cycle.DEVKIT:
+            green = adoption_prs.green_adoptions(rows, prefixes, sweep.AUTOMERGE_LABEL) + green
+        for row in green:
             ok, message = worktree.merge_pr(gh, int(row.get("number", 0)))
             merged.append(f"{name} #{row.get('number')} -- {merge_line(ok, message)}")
-        merged.extend(release_skew_holds(name, project_dir, rows, gh))
+        if name != fix_cycle.DEVKIT:
+            merged.extend(release_skew_holds(name, project_dir, rows, gh))
     return merged
 
 

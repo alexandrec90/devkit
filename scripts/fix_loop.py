@@ -96,6 +96,9 @@ class Closed:
     # What `fix_verify` and the rechecks decided on the ledger: `verified` rows, never
     # `blocked` ones -- a retirement read as a stuck session in a record read for those.
     verified: list[str] = field(default_factory=list)
+    # The merge sweeps dispatched for a green PR waiting (`fix_tripwires.sweep_stalled`):
+    # `regate` rows, beside the gates the pass re-ran.
+    swept: list[str] = field(default_factory=list)
     # A devkit session still working the harness, by tree: a second one is held, since
     # two sessions at one backlog was a waste the ledger alone could not see.
     harness_busy: str = ""
@@ -185,6 +188,9 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         journal.add(*trips.findings)
         if ctx.writes:
             closed.verified += journal.step("untripped", retire_untripped, ctx, trips, default=[])
+            closed.swept += journal.step(
+                "sweep-stalled", fix_tripwires.sweep_stalled, trips, default=[]
+            )
     return closed
 
 
