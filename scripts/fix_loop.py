@@ -55,6 +55,7 @@ import fix_findings
 import fix_ledger
 import fix_reports
 import fix_stall
+import fix_tripwires
 import fix_verify
 import friction_pending
 import ship_intent
@@ -171,6 +172,19 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
     closed.devkit_fixes = journal.step("devkit-fixes", devkit_fixes, ctx, default=())
     history = fix_stall.read_history(ctx.history_path)
     journal.add(*journal.step("stall", fix_stall.stalled, history, ctx.now, default=[]))
+    trips = journal.step(
+        "tripwires",
+        fix_tripwires.tripped,
+        ctx.root,
+        ctx.projects,
+        ctx.ledger_path,
+        ctx.now,
+        default=None,
+    )
+    if trips is not None:
+        journal.add(*trips.findings)
+        if ctx.writes:
+            closed.verified += journal.step("untripped", retire_untripped, ctx, trips, default=[])
     return closed
 
 
@@ -1196,6 +1210,17 @@ def retire_passed_jobs(ctx: Context) -> list[str]:
         triage.resolve([item.id for item in bucket], note, root=ctx.devkit_dir)
         lines.append(f"retired [{bucket[0].id}] -- {note}")
     return lines
+
+
+def retire_untripped(ctx: Context, trips: fix_tripwires.Trips) -> list[str]:
+    """Retire each open tripwire this pass could judge and no longer trips; lines for
+    the record (`fix_tripwires.cleared`). A project `gh` could not read retires nothing."""
+    open_items = triage.open_items(triage.load(ctx.devkit_dir), (fix_findings.FINDING,))
+    gone = fix_tripwires.cleared(trips, open_items)
+    note = "the tripwire no longer trips: the outcome it named has moved"
+    if gone:
+        triage.resolve([item.id for item in gone], note, root=ctx.devkit_dir)
+    return [f"retired [{item.id}] -- {note}" for item in gone]
 
 
 def retire_unstalled(ctx: Context) -> list[str]:

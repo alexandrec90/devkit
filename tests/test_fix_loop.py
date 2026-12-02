@@ -59,6 +59,10 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(fix_loop, "session_listing", list)
     monkeypatch.setattr(fix_loop.friction_pending, "detector_fixes", lambda gh, git: [])
     monkeypatch.setattr(fix_loop, "devkit_fixes", lambda ctx: ())  # GitHub's devkit PRs
+    # And every project's open PRs and default-branch runs, which the tripwires read.
+    monkeypatch.setattr(
+        fix_loop.fix_tripwires, "tripped", lambda *a, **k: fix_loop.fix_tripwires.Trips()
+    )
     return fix_loop.Context(
         tmp_path,
         ["devkit", "carameli"],
@@ -819,6 +823,31 @@ def test_retire_unstalled_with_no_history_retires_nothing(ctx):
     ctx.history_path.unlink(missing_ok=True)
     assert fix_loop.retire_unstalled(ctx) == []
     assert len(triage.open_items(triage.load(ctx.devkit_dir))) == 1
+
+
+def tripwire_row(project: str, detail: str) -> str:
+    found = fix_findings.Finding(fix_loop.fix_tripwires.KIND, project, detail)
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
+
+
+def test_retire_untripped_retires_a_moved_tripwire_and_keeps_a_live_one(ctx):
+    tw = fix_loop.fix_tripwires
+    live = fix_findings.Finding(tw.KIND, "roguelike", "roguelike #1 open past 12h -- x")
+    gone = tripwire_row("roguelike", "roguelike #2 open past 12h -- x")
+    unread = tripwire_row("data-lake", "data-lake main red past 6h -- x")
+    seed(ctx, tripwire_row("roguelike", live.detail), gone, unread)
+    trips = tw.Trips(findings=[live], read={"roguelike", tw.SPIRAL})
+    [line] = fix_loop.retire_untripped(ctx, trips)
+    assert line.startswith(f"retired [{triage.item_id(gone)}] -- the tripwire no longer trips")
+    assert len(triage.open_items(triage.load(ctx.devkit_dir))) == 2
+
+
+def test_a_tripwire_found_by_the_pass_is_journalled_for_the_devkit_session(ctx, monkeypatch):
+    tw = fix_loop.fix_tripwires
+    found = fix_findings.Finding(tw.KIND, "roguelike", "roguelike #1 open past 12h -- x")
+    monkeypatch.setattr(tw, "tripped", lambda *a, **k: tw.Trips(findings=[found], read={"roguelike"}))
+    _, journal = close(ctx)
+    assert found in journal.findings
 
 
 def test_a_plan_retires_no_login_refusal(ctx, monkeypatch):
