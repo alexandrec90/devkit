@@ -826,19 +826,31 @@ def collector_findings(
             continue
         project = name.removeprefix(collectors.ROW_PREFIX)
         state = _COLLECTOR_PARTICULARS.split(detail, maxsplit=1)[0]
+        verdict = (health or {}).get(project, {})
         finding = Finding(
             COLLECTOR_KIND,
             project,
-            f"{project}: {state}",
+            f"{project}: {state}{_offline_peer_step(state, verdict)}",
             evidence=str(ctx.devkit_dir / collectors.ARTIFACT),
             command=f"{name}: {detail}"[:300],
         )
-        verdict = (health or {}).get(project, {})
         stale = _verdict_predates_fix(finding, items, verdict, ctx.now)
         held = stale or _unresolved_lately(verdict, ctx.now)
         if not (state.startswith(collectors.HEALTH_FAILING) and held):
             found.append(finding)
     return found
+
+
+def _offline_peer_step(state: str, verdict: dict) -> str:
+    """` -- <PERSON_STEP> <step>` for a failing verdict that names an offline tailnet peer
+    (`collectors.OFFLINE_PEER_STEP`), else "". The step is in the detail, where
+    `triage.person_step` reads it, so the group awaits the person who can bring the peer
+    back: ibkr_trader's `social` job, failing on desktop-b9fc8vp being off, drew a fixer
+    after every retirement of its group (30c7c9d5)."""
+    step = verdict.get(collectors.OFFLINE_PEER_STEP)
+    if not (state.startswith(collectors.HEALTH_FAILING) and isinstance(step, str) and step):
+        return ""
+    return f" -- {triage.PERSON_STEP} {step}"
 
 
 def _unresolved_lately(verdict: dict, now: _dt.datetime) -> bool:

@@ -1758,6 +1758,23 @@ def test_a_verdict_failing_on_name_lookups_is_held_for_a_grace(ctx):
     assert len(fix_loop.collector_findings(ctx, [row], lasting)) == 1
 
 
+def test_a_verdict_naming_an_offline_tailnet_peer_awaits_a_person(ctx):
+    """30c7c9d5: ibkr_trader's `social` job failed on desktop-b9fc8vp being off, and each
+    retirement of its group drew the next fixer. The verdict's step rides on the detail,
+    where `triage.person_step` reads it, so the group awaits the person instead."""
+    row = ("collector: ibkr_trader", fix_loop.collectors.WARN, _IBKR_HEALTH)
+    step = "power on desktop-b9fc8vp (100.76.121.58) and let it rejoin the tailnet"
+    health = {"ibkr_trader": {"ok": False, fix_loop.collectors.OFFLINE_PEER_STEP: step}}
+    [found] = fix_loop.collector_findings(ctx, [row], health)
+    assert found.detail.endswith(f" -- {triage.PERSON_STEP} {step}")
+    fix_findings.record_all([found], [], ctx.devkit_dir)
+    awaiting = triage.awaiting_person(triage.open_items(triage.load(ctx.devkit_dir)))
+    assert list(awaiting.values()) == [step]
+    down = ("collector: ibkr_trader", fix_loop.collectors.FAIL, "not running (Exited (1))")
+    [other] = fix_loop.collector_findings(ctx, [down], health)
+    assert triage.PERSON_STEP not in other.detail, "only a failing health verdict carries it"
+
+
 def test_a_silent_engine_is_left_to_the_collectors_job_that_files_it_once(ctx):
     """5cfe1e8a, df8dd4c0: the engine being silent is the machine's, and `collectors.py
     maintain` fails on it under `log-wrap.py --always` -- once, revive and all. Read off

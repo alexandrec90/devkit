@@ -386,6 +386,7 @@ UNATTENDED: dict[str, str] = {
     "scripts/dashboards.py": "devkit-dashboards runs its gateway from logon; it spawns each dashboard",
     "scripts/node_toolchain.py": "dashboards.py and worktree.py import it; it spawns `node --version`",
     "scripts/collector_tasks.py": "the schtasks that pass makes, and each scheduled collector's fire",
+    "scripts/tailnet_peers.py": "collectors.py's health check asks `tailscale status` through it",
     "scripts/collector_handoff.py": "the project's handoff command that pass asks and imports through",
     "scripts/docker_memory.py": "collectors.py imports it; its _spawn serves the by-hand report",
     "scripts/elevated_worker.py": "devkit-elevated runs the installed copy every 5 minutes",

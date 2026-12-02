@@ -2684,6 +2684,34 @@ def test_a_verdict_failing_on_name_lookups_says_since_when(tmp_path):
     assert collectors.UNRESOLVED_SINCE not in other, "a different failure starts no grace"
 
 
+def test_a_failing_verdict_carries_the_step_for_an_offline_tailnet_peer(tmp_path, monkeypatch):
+    """30c7c9d5: ibkr_trader's `social` job could not reach desktop-b9fc8vp's S3 endpoint
+    while that PC was off. The verdict carries what only a person can do about it, asked
+    of the output; a healthy check never asks."""
+    out = 'social  failing  EndpointConnectionError: "http://100.76.121.58:9000/raw"\n'
+    asked: list[str] = []
+
+    def step(text: str) -> str:
+        asked.append(text)
+        return "power on desktop-b9fc8vp (100.76.121.58)"
+
+    monkeypatch.setattr(collectors.tailnet_peers, "offline_step", step)
+    record = collectors.check_health(
+        target(tmp_path), ours(tmp_path), FakeDocker(health=(1, out)), collectors.Report()
+    )
+    assert record[collectors.OFFLINE_PEER_STEP] == "power on desktop-b9fc8vp (100.76.121.58)"
+    assert asked == [out]
+    healthy = collectors.check_health(
+        target(tmp_path), ours(tmp_path), FakeDocker(), collectors.Report()
+    )
+    assert collectors.OFFLINE_PEER_STEP not in healthy and asked == [out]
+    monkeypatch.setattr(collectors.tailnet_peers, "offline_step", lambda _t: "")
+    quiet = collectors.check_health(
+        target(tmp_path), ours(tmp_path), FakeDocker(health=(1, out)), collectors.Report()
+    )
+    assert collectors.OFFLINE_PEER_STEP not in quiet
+
+
 def test_a_failing_verdict_names_the_jobs_the_project_says_are_unhealthy(tmp_path):
     """6b140f4e: every failing ibkr_trader job was one row, "health check failing", so its
     `social` job missing boto3 read as the fixed `reddit` failure recurring. The project's

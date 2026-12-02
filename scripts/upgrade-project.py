@@ -901,7 +901,53 @@ def failed_outcome(name: str, code: int, *lines: str) -> Outcome:
     return Outcome(name, code, text)
 
 
-def push_adoption(name: str, project: Path, tag: str, git, branch: str) -> Outcome | None:
+def landed_meanwhile(project: Path, tag: str, source: Path | None = None) -> str:
+    """Why a refused commit or push of `tag`'s adoption is another run's success; ""
+    when it is not.
+
+    Two runs overlap -- `fix_release.py`'s `--all` once a release lands, and the
+    scheduled one -- and each judges a project stale before the other has a PR. The
+    other run's PR is then either still open (`open_adoption_pr`), or, under the direct
+    flow, already merged a minute after it opened. Merged, its branch is the name this
+    run cut too, so the branch policy refuses the commit as a retired name: on
+    2026-12-02 tvshell #59 and host-scripts #33 merged at 06:10 and the overlapping run
+    failed both commits at 06:11 (83ea3d07). `origin/<default>` carrying the release
+    stamp says the release is adopted either way. `source` is the devkit worktree at
+    `tag`, whose HEAD is the stamp; without one the merged half is not asked.
+    """
+    if pending := open_adoption_pr(project, tag):
+        return f"devkit {tag} is already up for adoption in {pending}"
+    if source is not None and is_current_on_remote(project, commit_for(source, "HEAD")):
+        return f"devkit {tag} is already adopted on the default branch"
+    return ""
+
+
+def commit_adoption(
+    name: str, project: Path, tag: str, git, message: str, source: Path | None = None
+) -> Outcome | None:
+    """Commit the staged adoption: None once committed, else how `upgrade_one` ends.
+
+    A refusal is another run's success when `landed_meanwhile` says so -- the release
+    is adopted, or up for adoption, and nothing here is left to do.
+    """
+    committed, retried = commit_with_hook_retry(git, message)
+    if committed.returncode == 0:
+        return None
+    if done := landed_meanwhile(project, tag, source):
+        print(f"upgrade: {name} -- the commit was refused, and {done}: another run did it.")
+        return Outcome(name, 0)
+    return failed_outcome(
+        name,
+        2,
+        f"upgrade: {name} -- FAILED at `git commit` "
+        f"({'the hooks rewrote the tree and it still failed' if retried else 'a gate refused it'})",
+        said_by(committed),
+    )
+
+
+def push_adoption(
+    name: str, project: Path, tag: str, git, branch: str, source: Path | None = None
+) -> Outcome | None:
     """Push the adoption branch: None once it is pushed, else how `upgrade_one` ends.
 
     **A refused push with `tag`'s adoption PR already open is not a failure.** Two runs
@@ -916,11 +962,8 @@ def push_adoption(name: str, project: Path, tag: str, git, branch: str) -> Outco
     pushed = push_with_retry(git, branch)
     if pushed.returncode == 0:
         return None
-    if pending := open_adoption_pr(project, tag):
-        print(
-            f"upgrade: {name} -- the push was refused, and devkit {tag} is already up for "
-            f"adoption in {pending}: another run opened it meanwhile."
-        )
+    if done := landed_meanwhile(project, tag, source):
+        print(f"upgrade: {name} -- the push was refused, and {done}: another run did it.")
         return Outcome(name, 0)
     return failed_outcome(name, 2, f"upgrade: {name} -- FAILED at `git push`", said_by(pushed))
 
@@ -1041,16 +1084,10 @@ def upgrade_one(
             2, f"upgrade: {name} -- FAILED at `git add -A`", staged.stderr or staged.stdout
         )
 
-    committed, retried = commit_with_hook_retry(box_git, commit_message(tag, len(changed)))
-    if committed.returncode != 0:
-        return failed(
-            2,
-            f"upgrade: {name} -- FAILED at `git commit` "
-            f"({'the hooks rewrote the tree and it still failed' if retried else 'a gate refused it'})",
-            said_by(committed),
-        )
-
-    if (ended := push_adoption(name, project, tag, box_git, spawn.box.branch)) is not None:
+    message = commit_message(tag, len(changed))
+    if (ended := commit_adoption(name, project, tag, box_git, message, source)) is not None:
+        return ended
+    if (ended := push_adoption(name, project, tag, box_git, spawn.box.branch, source)) is not None:
         return ended
 
     # Labelled `automerge` because an upgrade PR is upstream churn the gate already
