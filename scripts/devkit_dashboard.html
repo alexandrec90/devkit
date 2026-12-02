@@ -213,6 +213,9 @@ function when(iso) {
   return `<span title="${esc(t.toLocaleString())}">${esc(t.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}))}</span>`;
 }
 function errorOf(part) { return part && !Array.isArray(part) && part.error ? `<div class="error">Could not read this: ${esc(part.error)}</div>` : ""; }
+// A slow section the quick read left out (`SLOW`): the full read fills it in.
+const pending = (part) => Boolean(part && !Array.isArray(part) && part.pending);
+function pendingOf(part) { return pending(part) ? '<div class="muted">Reading…</div>' : ""; }
 
 // One grouped bar chart over the day axis; hover shows each day's values.
 function bars(el, days, series, fmt = n) {
@@ -253,20 +256,22 @@ function sum(rows, key) { return (rows || []).reduce((a, r) => a + (Number(r[key
 
 function renderTop(s) {
   const o = $("overall");
-  o.className = "pill " + s.overall;
-  o.innerHTML = `<span class="dot"></span>${esc(LABEL[s.overall])}`;
-  $("meta").textContent = `${s.host} · read ${new Date(s.generated).toLocaleTimeString()}`;
-  document.title = `devkit — ${LABEL[s.overall]}`;
+  // A quick read leaves the jobs out, so its colour is not the page's yet.
+  o.className = s.partial ? "pill" : "pill " + s.overall;
+  o.innerHTML = `<span class="dot"></span>${esc(s.partial ? "loading" : LABEL[s.overall])}`;
+  $("meta").textContent = `${s.host} · read ${new Date(s.generated).toLocaleTimeString()}` + (s.partial ? " · still reading jobs and fixers…" : "");
+  document.title = s.partial ? "devkit" : `devkit — ${LABEL[s.overall]}`;
   const fx = s.fixers?.days || [], lg = s.ledger?.days || [], jobs = Array.isArray(s.jobs) ? s.jobs : [];
   const week = (rows) => (rows || []).slice(-7);
   const bad = jobs.filter((j) => j.state !== "ok").length;
+  const fxWait = pending(s.fixers), jobsWait = pending(s.jobs);
   const tiles = [
-    ["Fixer sessions", sum(week(fx), "sessions"), "last 7 days"],
-    ["Output tokens", n(sum(week(fx), "output")), `${n(sum(week(fx), "input"))} input incl. cache, 7 days`],
+    ["Fixer sessions", fxWait ? "…" : sum(week(fx), "sessions"), "last 7 days"],
+    ["Output tokens", fxWait ? "…" : n(sum(week(fx), "output")), fxWait ? "reading transcripts" : `${n(sum(week(fx), "input"))} input incl. cache, 7 days`],
     ["Issues resolved", sum(week(lg), "resolved"), "last 7 days"],
     ["Issues registered", sum(week(lg), "registered"), "last 7 days"],
     ["Open on the ledger", s.ledger?.open_count ?? "—", Object.entries(s.ledger?.open_by_kind || {}).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing open"],
-    ["Jobs needing attention", `${bad} / ${jobs.length}`, bad ? jobs.filter((j) => j.state !== "ok").map((j) => j.name).slice(0, 3).join(", ") : "all healthy"],
+    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? jobs.filter((j) => j.state !== "ok").map((j) => j.name).slice(0, 3).join(", ") : "all healthy"],
   ];
   $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${esc(note)}</div></div>`).join("");
   const p = s.passes || {}, alerts = [];
@@ -278,13 +283,14 @@ function renderTop(s) {
 
 function renderFixers(s) {
   const f = s.fixers || {};
-  bars($("chart-output"), f.days, [{key: "output", label: "output tokens", color: "var(--series-1)"}]);
+  if (pending(f)) $("chart-output").innerHTML = pendingOf(f);
+  else bars($("chart-output"), f.days, [{key: "output", label: "output tokens", color: "var(--series-1)"}]);
   bars($("chart-issues"), s.ledger?.days, [
     {key: "registered", label: "registered", color: "var(--series-2)"},
     {key: "resolved", label: "resolved", color: "var(--series-3)"},
   ]);
   const rows = f.sessions || [];
-  $("fixers").innerHTML = errorOf(f) || `<thead><tr><th>Started</th><th>Project</th><th>Task</th><th class="num">Ran</th><th class="num">Calls</th><th class="num">Output</th><th class="num">Input · cache</th><th class="num">Resolved</th></tr></thead><tbody>` +
+  $("fixers").innerHTML = pendingOf(f) || errorOf(f) || `<thead><tr><th>Started</th><th>Project</th><th>Task</th><th class="num">Ran</th><th class="num">Calls</th><th class="num">Output</th><th class="num">Input · cache</th><th class="num">Resolved</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
       <td class="when">${when(r.started)}</td>
       <td><b>${esc(r.project)}</b><div class="muted mono">${esc(r.tree)}</div></td>
@@ -340,7 +346,7 @@ function runBars(runs) {
 }
 
 function renderJobs(s) {
-  if (!Array.isArray(s.jobs)) { $("jobs").innerHTML = errorOf(s.jobs); return; }
+  if (!Array.isArray(s.jobs)) { $("jobs").innerHTML = pendingOf(s.jobs) || errorOf(s.jobs); return; }
   const head = `<thead><tr><th>Job</th><th>Last run</th><th class="num">Ran</th><th class="num">Output</th><th>Next</th><th class="num">Every</th><th class="num">Failed (7d)</th><th>Recent runs</th></tr></thead>`;
   const body = s.jobs.map((j, i) => {
     const r0 = (j.runs || [])[0];
@@ -417,10 +423,21 @@ function render(s) {
   renderDashboards(s); renderCounts(s);
 }
 
-async function load(fresh) {
-  const res = await fetch("/api/state" + (fresh ? "?fresh=1" : ""), {cache: "no-store"});
+async function fetchState(query) {
+  const res = await fetch("/api/state" + query, {cache: "no-store"});
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).trim()}`);
-  render(await res.json());
+  return res.json();
+}
+
+// The first load draws the quick read (everything but `SLOW`) while the full one runs,
+// so the page is never blank for the seconds the scheduler query takes.
+async function load(fresh) {
+  if (fresh) { render(await fetchState("?fresh=1")); return; }
+  let full = false;
+  if (!last) fetchState("?quick=1").then((s) => { if (!full) render(s); }).catch(() => {});
+  const s = await fetchState("");
+  full = true;
+  render(s);
 }
 
 async function poll() {

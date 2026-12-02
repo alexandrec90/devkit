@@ -29,7 +29,9 @@ cannot disagree about the same machine.
 
 A fixer's tokens are counted once per API response (`fix-pass-supervise.output_tokens`
 says why), and transcripts are summarised once per size and mtime into
-`logs/devkit-dashboard.sessions.json`, so a reload reads only what changed. Codex
+`logs/devkit-dashboard.sessions.json`, so a reload reads only what changed. The page is
+drawn in two steps: everything but the `SLOW` sections first (`?quick=1`), then those
+once read, and the first full read starts as the server does (`State.warm`). Codex
 fixers are not counted: their transcripts carry no per-response usage to dedupe on.
 
     devkit_dashboard.py --port N    # serve it: what the gateway runs on a wake
@@ -773,9 +775,22 @@ def overall(state: dict) -> str:
     return max(levels, key=lambda level: RANK[level])
 
 
-def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
-    """Everything the page draws, read fresh."""
+# The sections that can take seconds: the scheduler query, and a first read of every new
+# fixer transcript. The page draws the rest first (`?quick=1`) and these as they come.
+SLOW = frozenset({"fixers", "jobs"})
+PENDING = {"pending": True}
+
+
+def snapshot(
+    root: Path = REPO_ROOT, now: _dt.datetime | None = None, skip: frozenset[str] = frozenset()
+) -> dict:
+    """Everything the page draws, read fresh; each section named in `skip` is `PENDING`
+    and the state is `partial`."""
     now = now or _dt.datetime.now(_dt.timezone.utc)
+
+    def section(name: str, build: Callable[[], Any]) -> Any:
+        return dict(PENDING) if name in skip else _section(build)
+
     items = _section(lambda: harness_triage.load(root))
     items = items if isinstance(items, list) else []
     ledger = _section(lambda: ledger_view(items, now))
@@ -784,33 +799,62 @@ def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
     state = {
         "generated": _iso(now),
         "host": socket.gethostname(),
+        "partial": bool(skip),
         "passes": _section(lambda: passes_view(read_jsonl(root / FIX_HISTORY), now)),
-        "fixers": _section(
+        "fixers": section(
+            "fixers",
             lambda: sessions_view(
                 fixer_sessions(CLAUDE_PROJECTS, root / SESSION_CACHE, now), resolutions, now
-            )
+            ),
         ),
         "ledger": ledger,
-        "jobs": _section(lambda: _jobs(root, failures, now)),
+        "jobs": section("jobs", lambda: _jobs(root, failures, now)),
         "dashboards": _section(lambda: _dashboards(root)),
     }
     state["overall"] = overall(state)
     return state
 
 
+def quick_snapshot() -> dict:
+    """`snapshot` without its `SLOW` sections: what the page draws while they are read."""
+    return snapshot(skip=SLOW)
+
+
 # --- serving --------------------------------------------------------------------------
 
 
 class State:
-    """`snapshot`, re-read at most every `CACHE_SECONDS` however many requests ask."""
+    """`snapshot`, re-read at most every `CACHE_SECONDS` however many requests ask.
 
-    def __init__(self, read: Callable[[], dict] = snapshot, ttl: float = CACHE_SECONDS):
+    `quick` is what a `?quick=1` request gets when no fresh full read is cached: it never
+    waits on the lock a full read holds, so the page has something to draw at once.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], dict] = snapshot,
+        ttl: float = CACHE_SECONDS,
+        quick: Callable[[], dict] | None = None,
+    ):
         self.read, self.ttl = read, ttl
+        self.quick = quick or read
         self.lock = threading.Lock()
         self.value: dict | None = None
         self.at = 0.0
 
-    def get(self, fresh: bool = False) -> dict:
+    def warm(self) -> threading.Thread:
+        """Start the first full read now, so the page's first request finds it under way
+        rather than starting it: the gateway forwards that request only once this serves."""
+        thread = threading.Thread(target=self.get, daemon=True)
+        thread.start()
+        return thread
+
+    def get(self, fresh: bool = False, quick: bool = False) -> dict:
+        if quick and not fresh:
+            value = self.value
+            if value is not None and time.monotonic() - self.at <= self.ttl:
+                return value
+            return self.quick()
         with self.lock:
             value = self.value
             if fresh or value is None or time.monotonic() - self.at > self.ttl:
@@ -826,7 +870,8 @@ def handler(state: State, page: Path = PAGE) -> type[BaseHTTPRequestHandler]:
             if path in ("/", "/index.html"):
                 self._send(200, "text/html; charset=utf-8", page.read_bytes())
             elif path == "/api/state":
-                body = json.dumps(state.get(fresh="fresh=1" in self.path)).encode("utf-8")
+                read = state.get(fresh="fresh=1" in self.path, quick="quick=1" in self.path)
+                body = json.dumps(read).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/healthz":
                 self._send(200, "text/plain", b"ok")
@@ -871,7 +916,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(snapshot(), indent=2))
         return 0
     watch_parent()
-    server = ThreadingHTTPServer((HOST, args.port), handler(State()))
+    state = State(quick=quick_snapshot)
+    server = ThreadingHTTPServer((HOST, args.port), handler(state))
+    state.warm()
     print(f"devkit dashboard on http://{HOST}:{args.port}/", flush=True)
     server.serve_forever()
     return 0

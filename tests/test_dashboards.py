@@ -597,6 +597,93 @@ def test_lost_counts_it_asleep(tmp_path):
     assert not backend.awake and machine.stopped
 
 
+# --- the page a browser sees while a dashboard wakes ----------------------------------
+
+
+def test_a_background_wake_starts_it_once_and_reports_it_serving(tmp_path):
+    machine = Machine()
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    assert not backend.ready()
+    assert backend.progress()["seconds"] == 0, "no wake started yet"
+    gate = threading.Event()
+    backend.probe = lambda _port, _path: gate.wait(5)
+    thread = backend.wake_in_background()
+    assert thread is not None
+    assert backend.wake_in_background() is None, "a second page load starts no second wake"
+    while not backend.lock.locked() and thread.is_alive():
+        time.sleep(0.01)
+    during = backend.progress()
+    assert during["waking"] and not during["awake"] and during["limit"] == 10
+    gate.set()
+    thread.join(5)
+    after = backend.progress()
+    assert after["awake"] and not after["waking"] and after["error"] == ""
+    assert len(machine.started) == 1 and backend.ready()
+
+
+def test_a_background_wake_that_fails_reports_why_and_a_new_one_clears_it(tmp_path):
+    machine = Machine()
+    backend = machine.backend(HOST_DASHBOARD, tmp_path / "gone")
+    backend.wake_in_background().join(5)
+    failed = backend.progress()
+    assert not failed["awake"] and not failed["waking"] and "no checkout" in failed["error"]
+    gate = threading.Event()
+    backend.checkout = tmp_path
+    backend.probe = lambda _port, _path: gate.wait(5)
+    thread = backend.wake_in_background()
+    assert backend.progress()["error"] == "", "a retry does not show the last failure"
+    gate.set()
+    thread.join(5)
+    assert backend.ready()
+
+
+def test_the_page_shows_only_this_wakes_output(tmp_path):
+    out = tmp_path / "out.log"
+    out.write_text("".join(f"line {i}\n" for i in range(40)), encoding="utf-8")
+    assert dashboards.tail_since(out, 0) == [f"line {i}" for i in range(26, 40)]
+    assert dashboards.tail_since(out, time.time() + 60) == [], "an earlier wake's output"
+    assert dashboards.tail_since(tmp_path / "missing.log", 0) == []
+
+
+def test_a_containers_progress_carries_no_output(tmp_path):
+    machine = Machine()
+    backend = machine.backend(CONTAINER, tmp_path)
+    (tmp_path / "out.log").write_text("stale\n", encoding="utf-8")
+    assert backend.progress()["output"] == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "page_load"),
+    [
+        (b"GET / HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\nAccept: text/html\r\n\r\n", True),
+        (b"GET /api HTTP/1.1\r\nSec-Fetch-Mode: cors\r\nAccept: */*\r\n\r\n", False),
+        (b"GET /x HTTP/1.1\r\nSec-Fetch-Mode: no-cors\r\nAccept: text/html\r\n\r\n", False),
+        (b"GET / HTTP/1.1\r\nAccept: text/html,application/xhtml+xml\r\n\r\n", True),
+        (b"GET /api HTTP/1.1\r\nHost: x\r\n\r\n", False),
+        (b"POST / HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\n\r\n", False),
+    ],
+)
+def test_only_a_browser_navigating_is_a_page_load(raw, page_load):
+    request = dashboards.parse_request(raw)
+    assert request is not None and dashboards.is_page_load(request) is page_load
+
+
+def test_a_request_is_read_up_to_its_query_and_anything_else_is_none():
+    request = dashboards.parse_request(b"GET /a/b?c=1 HTTP/1.1\r\nX-Thing:  y \r\n\r\nbody")
+    assert request == dashboards.Request("GET", "/a/b", {"x-thing": "y"})
+    assert dashboards.parse_request(b"\x16\x03\x01 TLS hello") is None
+    assert dashboards.parse_request(b"") is None
+
+
+def test_the_starting_page_escapes_the_project_and_polls_the_wake_path():
+    status, _, rest = dashboards.starting_page("<a&b>").partition(b"\r\n")
+    assert status == b"HTTP/1.1 503 Service Unavailable"
+    text = rest.decode()
+    assert "Cache-Control: no-store" in text and "text/html" in text
+    assert "&lt;a&amp;b&gt;" in text and "<a&b>" not in text
+    assert f'fetch("{dashboards.WAKE_PATH}"' in text and "$" + "PROJECT" not in text
+
+
 # --- forwarding, over real loopback sockets --------------------------------------------
 
 
@@ -713,6 +800,77 @@ def test_a_refused_dial_counts_the_dashboard_lost_and_retries_once():
         server.close()
     assert status == 503 and "accepted no connection" in body
     assert backend.wakes == 2 and backend.losses == 2
+
+
+class AsleepBackend(FakeBackend):
+    """A `FakeBackend` the page-load path can ask about, recording background wakes."""
+
+    def __init__(self, port=0, ready=False):
+        super().__init__(port=port)
+        self.dashboard = Dashboard(project="photo<lab>", port=9100, command=("x",))
+        self.serving = ready
+        self.kicks = 0
+
+    def ready(self):
+        return self.serving
+
+    def wake_in_background(self):
+        self.kicks += 1
+
+    def progress(self):
+        return {"awake": self.serving, "waking": True, "seconds": 3}
+
+
+def navigate(port, path="/"):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", path, headers={"Sec-Fetch-Mode": "navigate"})
+        response = connection.getresponse()
+        return response.status, response.read().decode()
+    finally:
+        connection.close()
+
+
+def test_a_page_load_on_an_asleep_dashboard_gets_the_starting_page_at_once(upstream):
+    backend = AsleepBackend(port=upstream)
+    server = gateway_for(backend)
+    try:
+        status, body = navigate(server.getsockname()[1])
+    finally:
+        server.close()
+    assert status == 503 and "Starting photo&lt;lab&gt;" in body
+    assert backend.kicks == 1 and backend.wakes == 0, "nothing waited on the wake"
+
+
+def test_a_page_load_on_a_serving_dashboard_is_forwarded(upstream):
+    backend = AsleepBackend(port=upstream, ready=True)
+    server = gateway_for(backend)
+    try:
+        assert navigate(server.getsockname()[1], "/home") == (200, "hello /home")
+    finally:
+        server.close()
+    assert backend.kicks == 0 and backend.wakes == 1
+
+
+def test_an_api_call_on_an_asleep_dashboard_still_waits_for_the_wake(upstream):
+    backend = AsleepBackend(port=upstream)
+    server = gateway_for(backend)
+    try:
+        assert get(server.getsockname()[1], "/api") == (200, "hello /api")
+    finally:
+        server.close()
+    assert backend.kicks == 0 and backend.wakes == 1
+
+
+def test_the_wake_path_is_answered_by_the_gateway_and_wakes_nothing(upstream):
+    backend = AsleepBackend(port=upstream)
+    server = gateway_for(backend)
+    try:
+        status, body = get(server.getsockname()[1], dashboards.WAKE_PATH + "?t=1")
+    finally:
+        server.close()
+    assert status == 200 and json.loads(body) == {"awake": False, "waking": True, "seconds": 3}
+    assert backend.wakes == 0 and backend.kicks == 0
 
 
 def test_probe_http_counts_any_answer_and_nothing_else(upstream):

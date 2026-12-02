@@ -546,6 +546,42 @@ def test_the_state_is_read_again_only_once_it_is_stale():
     assert state.get(fresh=True) == {"n": 2}
 
 
+def test_a_quick_read_never_waits_on_a_full_one_and_takes_it_once_cached():
+    gate = threading.Event()
+    state = dash.State(lambda: gate.wait(5) and {"full": 1}, ttl=3600, quick=lambda: {"q": 1})
+    warming = state.warm()
+    while not state.lock.locked():
+        warming.join(0.01)
+    assert state.get(quick=True) == {"q": 1}, "answered while the full read holds the lock"
+    gate.set()
+    warming.join(5)
+    assert state.get(quick=True) == {"full": 1}
+    assert state.get(quick=True, fresh=True) == {"full": 1}, "fresh is always a full read"
+
+
+def test_a_quick_snapshot_leaves_the_slow_sections_pending(tmp_path, monkeypatch):
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+
+    def slow(*_args, **_kwargs):
+        raise AssertionError("a quick read must not touch a slow section")
+
+    monkeypatch.setattr(dash, "fixer_sessions", slow)
+    monkeypatch.setattr(dash, "_jobs", slow)
+    state = dash.snapshot(tmp_path, NOW, skip=dash.SLOW)
+    assert state["partial"] is True
+    assert state["fixers"] == dash.PENDING and state["jobs"] == dash.PENDING
+    assert state["ledger"]["open_count"] == 0 and "error" not in state["passes"]
+    assert state["overall"] == dash.OK
+    json.dumps(state)
+
+
+def test_the_page_draws_the_quick_read_first_and_marks_what_is_pending():
+    text = dash.PAGE.read_text(encoding="utf-8")
+    loader = text.split("async function load(fresh)", 1)[1].split("\n}\n", 1)[0]
+    assert "?quick=1" in loader and "if (!full) render" in loader
+    assert "pendingOf(s.jobs)" in text and "pendingOf(f)" in text
+
+
 def test_the_server_serves_the_page_the_state_and_nothing_else(tmp_path):
     page = tmp_path / "page.html"
     page.write_text("<!doctype html><title>devkit</title>", encoding="utf-8")
