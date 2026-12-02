@@ -629,10 +629,19 @@ def _held(failure: Failure) -> str:
 # stopped here with the fix in plain view. `fix_cycle.classify` routes a devkit PR to
 # its own branch first; this is what a session does when one arrives anyway. The pass
 # ships an intent from any worktree (`ship_intent.find_intents`), so it pushes this too.
+#
+# A head another worktree has checked out cannot get a second one ("is already used by
+# worktree"), a detached tree is refused a commit by the branch policy, and the pass
+# pushes an intent's branch by its own name, so a local branch of another name opens a
+# second PR. The tree that holds the head is where the fix goes: a `git worktree lock`
+# stops its removal, not work in it (photolab #42, 3d8295d6).
 OWN_DIFF = (
     "A PR whose failure does not reproduce here is red on its own diff: fetch its head, "
     f"add a worktree on it, fix it there and ship it as {SHIP_INTENT_DOC} says from that "
-    "worktree, and name it in the intent here."
+    "worktree, and name it in the intent here. If git refuses because the head 'is "
+    "already used by worktree' at a path, that tree is the one to fix and ship from, "
+    "locked or not: never a detached tree, a branch of another name or a push by hand, "
+    "since the pass pushes the intent's branch by name."
 )
 
 
