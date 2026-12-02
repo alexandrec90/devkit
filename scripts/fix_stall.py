@@ -62,9 +62,33 @@ ADOPTION_WHY = (
     "the project is held behind it -- find why the pass is not merging or fixing it"
 )
 HARNESS_WHY = (
-    "the harness gate has stayed red; every project fixer is held behind it -- find why "
+    "the harness has stayed red; every project fixer is held behind it -- find why "
     "the devkit session is not turning it green"
 )
+# What each `fix_cycle.harness_state` reason makes red, without its count. The bare
+# `HARNESS_WHY` said "the harness gate" while devkit's gate was green and only
+# harness-classed project failures were open, which sent the devkit session to a green
+# gate first (bc3bd7ff).
+HARNESS_CAUSES = (
+    (
+        "harness failure(s) open",
+        "harness-classed failures are open (named by fix-pass.log "
+        "and fix-pass.history.jsonl's harness_failures)",
+    ),
+    ("default-branch gate is red", "devkit's default-branch gate is red"),
+    ("default-branch gate could not be read", "devkit's default-branch gate could not be read"),
+)
+
+
+def harness_why(reasons: list) -> str:
+    """`HARNESS_WHY` naming what holds the harness red, in fixed text: a finding is filed
+    only when no open one shares its detail, so no count rides in it."""
+    causes = [cause for marker, cause in HARNESS_CAUSES if any(marker in str(r) for r in reasons)]
+    if not causes:
+        return HARNESS_WHY
+    return f"{HARNESS_WHY}; red because {' and '.join(causes)}"
+
+
 # Waits some other part of the loop already owns, by how the reason starts. A full
 # Dependabot cap frees itself within the day, and filing it as a stall would send the
 # devkit session the cap exists to save.
@@ -140,7 +164,7 @@ def blockers(row: dict) -> dict[str, str]:
             found[f"{project} adoption"] = ADOPTION_WHY
     harness = row.get("harness")
     if isinstance(harness, list) and harness:
-        found[HARNESS_BLOCKER] = HARNESS_WHY
+        found[HARNESS_BLOCKER] = harness_why(harness)
     return found
 
 

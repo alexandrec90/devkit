@@ -398,6 +398,33 @@ def test_the_harness_is_clean_only_when_nothing_harness_shaped_is_red():
     assert adopting.clean and adopting.adopting == ("carameli", "roguelike")
 
 
+def test_the_red_harness_names_each_failure_it_counts():
+    """58f1b1e6: "2 harness failure(s) open" with devkit's gate green named neither, and a
+    fixer re-derived the classes by hand to find them."""
+    held = failure(project="tvshell", number=7, signature=("tests/a.py::t", "tests/b.py::u"))
+    long = failure(project="roguelike", number=9, signature=tuple(f"t{n}" for n in range(5)))
+    local = failure(project="devkit", kind=fix_plan.LOCAL, number=0, signature=("x",))
+    project = failure(project="carameli", number=1, signature=("mine",))
+    classes = {
+        fix_ledger.failure_key(held): fix_cycle.HARNESS,
+        fix_ledger.failure_key(long): fix_cycle.HARNESS,
+        fix_ledger.failure_key(local): fix_cycle.HARNESS,
+        fix_ledger.failure_key(project): fix_cycle.PROJECT,
+    }
+    red = fix_cycle.harness_state(classes, True, [], [held, long, local, project])
+    assert red.reasons == ("2 harness failure(s) open",)
+    assert red.named == (
+        f"roguelike {fix_plan.PR} 9: t0; t1; t2 (+2 more)",
+        f"tvshell {fix_plan.PR} 7: tests/a.py::t; tests/b.py::u",
+    ), "the local red holds no one, so it is not named; the project's own is not either"
+    account = fix_cycle.Account(fix_cycle.DISPATCH, red)
+    assert f"harness    tvshell {fix_plan.PR} 7: " in fix_cycle.render(account)
+    line = json.loads(fix_cycle.history_line(account, NOW))
+    assert line["harness_failures"] == list(red.named)
+    assert fix_cycle.harness_named(failure(signature=())).endswith(": no signature")
+    assert fix_cycle.harness_state(classes, True, []).named == (), "no failures, no names"
+
+
 def _red_harness_beside(project: fix_plan.Failure, prefixes=()):
     """`phase` over two vendored reds folded upstream, and `project` beside them."""
     vendored = [

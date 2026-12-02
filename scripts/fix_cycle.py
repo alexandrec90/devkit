@@ -131,6 +131,10 @@ class Harness:
     # else's. As a fleet-wide hold, one red carameli adoption (#389) held every PR in
     # every consumer and devkit's own for a day, behind a fixer rationed to one a day.
     adopting: tuple[str, ...] = ()
+    # Each harness-classed failure behind "N harness failure(s) open", by project, what
+    # is red and its signature (`harness_named`). The count alone, with devkit's gate
+    # green, left a fixer re-deriving the classes by hand (58f1b1e6).
+    named: tuple[str, ...] = ()
 
 
 # --- the switch -----------------------------------------------------------------------
@@ -298,8 +302,24 @@ def classify_all(
 # --- the phase gate -------------------------------------------------------------------
 
 
+NAMED_ENTRIES = 3
+
+
+def harness_named(failure: fix_plan.Failure) -> str:
+    """One harness-classed failure as the record names it: `<project> <kind> <target>:
+    <signature>`, the signature cut to `NAMED_ENTRIES` entries."""
+    ids = list(failure.signature)
+    shown = "; ".join(ids[:NAMED_ENTRIES]) or "no signature"
+    if len(ids) > NAMED_ENTRIES:
+        shown += f" (+{len(ids) - NAMED_ENTRIES} more)"
+    return f"{failure.project} {failure.kind} {fix_ledger.target(failure)}: {shown}"
+
+
 def harness_state(
-    classes: dict[str, str], devkit_green: bool | str | None, pending_adoptions: Iterable[str]
+    classes: dict[str, str],
+    devkit_green: bool | str | None,
+    pending_adoptions: Iterable[str],
+    failures: Iterable[fix_plan.Failure] = (),
 ) -> Harness:
     """Clean only when nothing harness-shaped is red; the adoptions still open ride along.
 
@@ -308,6 +328,9 @@ def harness_state(
     `fix_plan.RUNNING` when the run at the tip has not finished, which is not a reason:
     the verdict before it stands, and holding on it held every project fixer for the
     pass after every merge to devkit main.
+
+    `failures` are the failures `classes` was keyed from; each one counted is named in
+    `Harness.named`, so the record says which they are and not only how many.
 
     The harness-defect ledger's backlog is harness-shaped and rides in the devkit
     session when one goes, but does not by itself make one go: one unresolved hook
@@ -320,18 +343,20 @@ def harness_state(
     """
     reasons = []
     unholding = (fix_plan.LEDGER, fix_plan.LOCAL)
-    red = sum(
-        1
+    holding = {
+        key
         for key, cls in classes.items()
         if cls == HARNESS and fix_ledger.key_kind(key) not in unholding
-    )
+    }
+    red = len(holding)
+    named = sorted({harness_named(f) for f in failures if fix_ledger.failure_key(f) in holding})
     if red:
         reasons.append(f"{red} harness failure(s) open")
     if devkit_green is None:
         reasons.append("devkit's default-branch gate could not be read")
     elif devkit_green is False:
         reasons.append("devkit's default-branch gate is red")
-    return Harness(not reasons, tuple(reasons), tuple(sorted(set(pending_adoptions))))
+    return Harness(not reasons, tuple(reasons), tuple(sorted(set(pending_adoptions))), tuple(named))
 
 
 def decision_class(decision: fix_plan.Decision, classes: dict[str, str]) -> str:
@@ -601,6 +626,7 @@ def render(account: Account) -> str:
     lines.append(
         "harness  clean" if harness.clean else "harness  RED -- " + "; ".join(harness.reasons)
     )
+    lines += labelled("harness", [f"  {name}" for name in harness.named])
     if harness.adopting:
         lines.append(
             f"adopting {', '.join(harness.adopting)} -- the newest release; "
@@ -644,6 +670,8 @@ def history_line(account: Account, now: _dt.datetime) -> str:
             "when": now.isoformat(timespec="seconds"),
             "mode": account.mode,
             "harness": "clean" if harness.clean else list(harness.reasons),
+            # Which failures the count in `harness` is: by project, target and signature.
+            "harness_failures": list(harness.named),
             "adopting": list(harness.adopting),
             "sent": list(account.sent),
             "held": len(account.held),
