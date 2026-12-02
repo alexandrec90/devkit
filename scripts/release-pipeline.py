@@ -657,10 +657,18 @@ def lost_the_push_race(devkit: Path, branch: str, refusal: str) -> bool:
     did not hold then, and holds now, was pushed by somebody else in between. On
     2026-10-11 two runs cut release/v0.11.58 within seconds; one opened #619 and carried
     the release through, while the other's push was rejected as `reference already
-    exists` and filed a failure for a release that went out. A branch that was on origin
-    *before* is a stranded or foreign push, and stays the failure `prepare` reports.
+    exists` and filed a failure for a release that went out.
+
+    A branch that was on origin *before* is a stranded or foreign push -- unless it now
+    has an open PR. `prepare_pr` reuses a PR that was open when it asked, so one open now
+    was opened while this run prepared: another run's. On 2026-12-01 the laptop pushed
+    release/v0.11.113 seconds before this PC asked, so `resume_refusal` saw a branch
+    with no PR yet and refused to resume it; this run's push was then rejected as
+    non-fast-forward while the laptop's #947 carried the release (3a78acfa).
     """
-    return refusal == release.NOT_ON_ORIGIN and bool(release.pushed_to_origin(devkit, branch, _run))
+    if refusal == release.NOT_ON_ORIGIN:
+        return bool(release.pushed_to_origin(devkit, branch, _run))
+    return open_release_pr(devkit, branch) > 0
 
 
 def prepare_outcome(number: int, failure: str) -> int:
