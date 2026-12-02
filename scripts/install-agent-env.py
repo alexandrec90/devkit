@@ -243,7 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:
         print(f"\ninstall-agent-env: REFUSED -- {error}", file=sys.stderr)
         return 2
-    print(f"\ninstall-agent-env: {done} {len(keys)} entr{'y' if len(keys) == 1 else 'ies'} in {path}")
+    print(
+        f"\ninstall-agent-env: {done} {len(keys)} entr{'y' if len(keys) == 1 else 'ies'} in {path}"
+    )
     return 0
 
 
