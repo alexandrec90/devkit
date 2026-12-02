@@ -1923,6 +1923,81 @@ def test_a_push_refused_because_another_run_opened_the_pr_is_not_a_failure(
     assert run.pr_plans == []
 
 
+RETIRED = (
+    "[devkit branch policy] commit blocked: branch 'agent/auto/devkit-upgrade-v0-11-113-1202' "
+    "is permanently retired because its PR merged (https://github.com/o/tvshell/pull/59)."
+)
+
+
+def refusing_commit_git(*args, env=None):
+    """A box whose commit the branch policy refuses as a retired name."""
+    refused = args[0] == "commit"
+    return subprocess.CompletedProcess(["git", *args], int(refused), "", RETIRED if refused else "")
+
+
+def test_commit_adoption_refused_because_another_runs_pr_merged_is_not_a_failure(
+    tmp_path, monkeypatch, capsys
+):
+    """83ea3d07: two overlapping `--all` runs both judged tvshell stale; the first's #59
+    opened at 06:08 and merged at 06:10 under the direct flow, retiring the branch name
+    the second run then cut, and the second run's commit was refused at 06:11 and
+    failed the job. origin/main carries the release, so the run says so instead."""
+    run = BoxRun(tmp_path, monkeypatch)
+    monkeypatch.setattr(up.sweep, "git_for", lambda _p: refusing_commit_git)
+    monkeypatch.setattr(up, "commit_with_hook_retry", lambda g, m: (g("commit", "-m", m), False))
+    monkeypatch.setattr(up, "commit_for", lambda src, rev: f"sha-of-{src.name}-{rev}")
+    asked: list = []
+    monkeypatch.setattr(
+        up, "is_current_on_remote", lambda project, sha: asked.append((project, sha)) or True
+    )
+    outcome = run.run(tmp_path)
+    assert outcome == up.Outcome("data-lake", 0)
+    assert asked == [(tmp_path / "checkout", "sha-of-src-HEAD")]
+    assert "already adopted on the default branch" in capsys.readouterr().out
+    assert run.pr_plans == []
+
+
+def test_a_refused_commit_with_the_release_nowhere_still_fails(tmp_path, monkeypatch):
+    """The other half: no open PR and origin/main still behind, so the refusal is the
+    failure it always was, the policy's words in the detail."""
+    run = BoxRun(tmp_path, monkeypatch)
+    monkeypatch.setattr(up.sweep, "git_for", lambda _p: refusing_commit_git)
+    monkeypatch.setattr(up, "commit_with_hook_retry", lambda g, m: (g("commit", "-m", m), False))
+    monkeypatch.setattr(up, "is_current_on_remote", lambda *_a: False)
+    outcome = run.run(tmp_path)
+    assert outcome.code == 2
+    assert "FAILED at `git commit` (a gate refused it)" in outcome.detail
+    assert "permanently retired" in outcome.detail
+
+
+def test_commit_adoption_is_silent_once_committed(tmp_path, monkeypatch):
+    """None hands `upgrade_one` on to the push; nothing is asked of GitHub or origin."""
+    monkeypatch.setattr(up, "commit_with_hook_retry", lambda g, m: (g("commit", "-m", m), False))
+    monkeypatch.setattr(up, "landed_meanwhile", lambda *a: pytest.fail(f"asked {a}"))
+    git = RecordingGit()
+    assert up.commit_adoption("data-lake", tmp_path, "v0.8.0", git, "Adopt", tmp_path) is None
+    assert git.calls == [("commit", "-m", "Adopt")]
+
+
+def test_landed_meanwhile_asks_the_open_pr_first_and_the_merge_only_with_a_source(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(up, "open_adoption_pr", lambda *_a: "#7 u/7")
+    assert (
+        up.landed_meanwhile(tmp_path, "v1.0.0")
+        == "devkit v1.0.0 is already up for adoption in #7 u/7"
+    )
+    monkeypatch.setattr(up, "open_adoption_pr", lambda *_a: "")
+    monkeypatch.setattr(up, "is_current_on_remote", lambda *_a: True)
+    assert up.landed_meanwhile(tmp_path, "v1.0.0") == ""
+    monkeypatch.setattr(up, "commit_for", lambda *_a: "abc1234")
+    assert up.landed_meanwhile(tmp_path, "v1.0.0", tmp_path / "src") == (
+        "devkit v1.0.0 is already adopted on the default branch"
+    )
+    monkeypatch.setattr(up, "is_current_on_remote", lambda *_a: False)
+    assert up.landed_meanwhile(tmp_path, "v1.0.0", tmp_path / "src") == ""
+
+
 def test_push_adoption_is_silent_once_the_branch_is_pushed(tmp_path, monkeypatch):
     """None hands `upgrade_one` on to the PR; GitHub is not asked about a push that went."""
     asked: list = []

@@ -90,6 +90,7 @@ import collectors_config as config
 import docker_memory
 import machine_clock
 import project_registry
+import tailnet_peers
 import sweep
 import worktree_env
 
@@ -117,6 +118,10 @@ CODE_AT, HELD, STARTED_AT = "code_at", "held", "started_at"
 # past it, a container that still cannot resolve is worth a session.
 UNRESOLVED_SINCE = "unresolved_since"
 UNRESOLVED_GRACE = 26 * 60 * 60
+# A failing verdict whose output names a tailnet peer Tailscale shows offline carries the
+# step only a person can take (`tailnet_peers.offline_step`); `fix_loop.collector_findings`
+# puts it on the finding after `PERSON_STEP`, so the group awaits that person (30c7c9d5).
+OFFLINE_PEER_STEP = "offline_peer_step"
 
 # Present while a `maintain` pass is acting on containers, `{started_at, until}`, and
 # removed when it ends. A start or redeploy builds for minutes and then leaves the
@@ -793,7 +798,8 @@ def check_health(
     """Run the project's own health command; the verdict is theirs, so it is not a failure
     of this job -- its status row is amber rather than turning the job red. A failing one
     that says a name could not be looked up carries `UNRESOLVED_SINCE`, from `last` (the
-    project's previous record) while it went on saying so, else `clock`."""
+    project's previous record) while it went on saying so, else `clock`; one naming an
+    offline tailnet peer carries `OFFLINE_PEER_STEP`."""
     code, out = docker.health(box, target.collector.health)
     name = target.collector.project
     if code == 0:
@@ -810,6 +816,8 @@ def check_health(
         verdict[UNRESOLVED_SINCE] = (
             since if isinstance(since, (int, float)) else (clock or _clock())
         )
+    if step := tailnet_peers.offline_step(out):
+        verdict[OFFLINE_PEER_STEP] = step
     return verdict
 
 
