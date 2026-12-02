@@ -195,7 +195,7 @@ def test_blockers_names_each_adoption_and_a_red_harness_and_nothing_for_junk():
     assert fix_stall.blockers(row) == {
         "roguelike adoption": fix_stall.ADOPTION_WHY,
         "tvshell adoption": fix_stall.ADOPTION_WHY,
-        fix_stall.HARNESS_BLOCKER: fix_stall.HARNESS_WHY,
+        fix_stall.HARNESS_BLOCKER: fix_stall.harness_why(["1 harness failure(s) open"]),
     }
     assert fix_stall.blockers(blocked(0)) == {}, "a clean harness and no adoption"
     assert fix_stall.blockers({"adopting": "roguelike", "harness": []}) == {}, "wrong shapes"
@@ -223,8 +223,27 @@ def test_a_red_harness_held_for_hours_is_one_finding_on_devkit():
     assert found.project == "devkit"
     assert found.detail == (
         f"{fix_stall.BLOCKING} since {history[0]['when'][:16]}: "
-        f"{fix_stall.HARNESS_BLOCKER} -- {fix_stall.HARNESS_WHY}"
+        f"{fix_stall.HARNESS_BLOCKER} -- "
+        f"{fix_stall.harness_why(['1 harness failure(s) open'])}"
     ), "no count in the detail: a finding is deduped by it"
+    assert "2 harness" not in found.detail and "1 harness" not in found.detail
+
+
+def test_the_harness_blocker_says_what_is_red_and_not_a_gate_that_is_green():
+    """bc3bd7ff: devkit's gate was green and only harness-classed project failures were
+    open, yet the finding said "the harness gate has stayed red"."""
+    failures = fix_stall.harness_why(["3 harness failure(s) open"])
+    assert "harness-classed failures are open" in failures
+    assert "gate" not in failures.split("red because", 1)[1]
+    assert "harness gate" not in failures
+    gate = fix_stall.harness_why(["devkit's default-branch gate is red"])
+    assert gate.endswith("red because devkit's default-branch gate is red")
+    both = fix_stall.harness_why(
+        ["1 harness failure(s) open", "devkit's default-branch gate could not be read"]
+    )
+    assert "failures are open" in both and "could not be read" in both
+    assert fix_stall.harness_why(["something new"]) == fix_stall.HARNESS_WHY
+    assert fix_stall.harness_why(["1 harness failure(s) open"]) == failures, "no count"
     assert fix_stall.blocking([blocked(6, harness="clean")], NOW, state()) == []
 
 
