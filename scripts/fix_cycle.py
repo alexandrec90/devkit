@@ -163,6 +163,30 @@ def shared_signatures(failures: Iterable[fix_plan.Failure]) -> set[tuple[str, ..
     return {sig for sig, projects in seen.items() if len(projects) >= 2}
 
 
+def is_ratchet_only(signature: tuple[str, ...]) -> bool:
+    """Every entry is a vendored ratchet: a test that measures the project's own code."""
+    return bool(signature) and all(entry in RATCHETS for entry in signature)
+
+
+def coincident_ratchets(
+    failures: Iterable[fix_plan.Failure], prefixes: Iterable[str]
+) -> set[tuple[str, ...]]:
+    """Ratchet-only signatures no adoption carries: shared by coincidence, not by cause.
+
+    A ratchet's test id is the same whatever code it finds over the limit, so two projects
+    each growing their own function past it share a signature and nothing else. A
+    consumer's ratchet only moves when it adopts a release, so off an adoption the two
+    are each their own project's. On 2026-12-01 data-lake's untested dashboard and
+    d2-trader's seven-parameter `send_rune_deals` shared one, were classed the harness,
+    held every project fixer behind it for hours, and sent devkit sessions at a red that
+    had nothing in devkit to fix (c1154bb3).
+    """
+    named = tuple(prefixes)
+    listed = list(failures)
+    moved = {f.signature for f in listed if fix_plan.adoption_tag(f.head, named) and f.signature}
+    return {f.signature for f in listed if is_ratchet_only(f.signature)} - moved
+
+
 def _harness_shaped(failure: fix_plan.Failure, shared: set[tuple[str, ...]]) -> bool:
     """The failure is the harness's by where it is, what it shares, or what it names.
 
@@ -198,12 +222,12 @@ def is_own_ratchet(
 
     Then the ratchet measured that change's own code against the project's own baseline
     (carameli #395), and the fix is on its head. Shared -- `shared` is the signatures seen
-    in two or more projects -- or on an adoption, the ratchet itself may be what moved,
-    as in the v0.11.21 fan-out, and that is devkit's.
+    in two or more projects, an adoption among them (`coincident_ratchets`) -- or on an
+    adoption, the ratchet itself may be what moved, as in the v0.11.21 fan-out, and that
+    is devkit's.
     """
     return (
-        bool(failure.signature)
-        and all(entry in RATCHETS for entry in failure.signature)
+        is_ratchet_only(failure.signature)
         and failure.signature not in shared
         and not fix_plan.adoption_tag(failure.head, tuple(prefixes))
     )
@@ -266,8 +290,8 @@ def classify_all(
     """Class per failure, keyed the way the ledger keys them. `prefixes` are the
     adoption branch stems (`adoption_prs.adoption_prefixes`)."""
     listed = list(failures)
-    shared = shared_signatures(listed)
     named = tuple(prefixes)
+    shared = shared_signatures(listed) - coincident_ratchets(listed, named)
     return {fix_ledger.failure_key(f): classify(f, shared, named) for f in listed}
 
 
@@ -415,7 +439,12 @@ def harness_explains(
         ids = [entry for entry in f.signature if entry != fix_plan.CONFLICT]
         if classes.get(fix_ledger.failure_key(f), UNKNOWN) == UNKNOWN or not ids:
             return f"{f.project}'s failure names nothing to tell apart from the harness"
-        vendored = next((entry for entry in ids if is_harness_entry(entry)), "")
+        # A ratchet judges the project's own code; off an adoption (returned above) the
+        # harness cannot have moved it, so it explains nothing. d2-trader's main, red on
+        # its own `send_rune_deals`, was held behind the harness on it (c1154bb3).
+        vendored = next(
+            (entry for entry in ids if is_harness_entry(entry) and entry not in RATCHETS), ""
+        )
         if vendored:
             return f"{f.project} is red on the vendored {vendored}"
         common = sorted(set(ids) & reds)
