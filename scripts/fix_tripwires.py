@@ -14,6 +14,12 @@ dispatch ledger's send counts -- and trip without asking why the pass thinks it 
   unbroken red streak;
 - **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling.
 
+One outcome the pass moves itself before tripping on it: a green, labelled PR unmerged
+past `SWEEP_AFTER` gets its project's merge sweep dispatched (`sweep_stalled`). The
+workflow's own hourly cron is the retry it was built on, and GitHub fires it every eight
+to ten hours on a quiet repo: on 2026-12-01 four PRs a fixed sweep would have merged sat
+past the tripwire because no sweep ran after the fix was adopted.
+
 A tripwire is a `fix-pass-finding` like any other, so the same pass sends the devkit
 session at it, with no daily job and no person between. Its detail is stable across
 passes (no counts, no times) so it is filed once, and `cleared` retires it on the first
@@ -42,6 +48,10 @@ import sweep
 KIND = "tripwire"
 PR_OPEN_AFTER = _dt.timedelta(hours=12)
 GREEN_UNMERGED_AFTER = _dt.timedelta(hours=2)
+# Past the gate and the sweep it triggers, well short of the tripwire.
+SWEEP_AFTER = _dt.timedelta(minutes=30)
+# The vendored workflow whose `sweep` job drains every labelled PR (`merge-dependabot-prs`).
+SWEEP_WORKFLOW = "dependabot-automerge.yml"
 RED_MAIN_AFTER = _dt.timedelta(hours=6)
 SPIRAL_SENDS = 4
 SPIRAL_WINDOW = _dt.timedelta(hours=48)
@@ -61,6 +71,8 @@ class Trips:
 
     findings: list[fix_findings.Finding] = field(default_factory=list)
     read: set[str] = field(default_factory=set)
+    # Checkouts holding a green, labelled PR past `SWEEP_AFTER`: `sweep_stalled`'s work.
+    sweep: list[Path] = field(default_factory=list)
 
 
 # --- pure checks ------------------------------------------------------------------------
@@ -98,6 +110,27 @@ def _hours(span: _dt.timedelta) -> int:
     return int(span.total_seconds() // 3600)
 
 
+def _waiting_to_merge(row: dict, now: _dt.datetime, after: _dt.timedelta) -> bool:
+    """Labelled, ready, mergeable and green, and open at least `after`."""
+    return (
+        AUTOMERGE_LABEL in _labels(row)
+        and not row.get("isDraft")
+        and str(row.get("mergeable", "")).upper() != "CONFLICTING"
+        and _green(row)
+        and _older(row.get("createdAt"), now, after)
+    )
+
+
+def wants_sweep(rows: Iterable[object], now: _dt.datetime) -> bool:
+    """Whether a green, labelled PR (a person's `hold` aside) has waited past `SWEEP_AFTER`."""
+    return any(
+        isinstance(row, dict)
+        and HOLD_LABEL not in _labels(row)
+        and _waiting_to_merge(row, now, SWEEP_AFTER)
+        for row in rows
+    )
+
+
 def pr_trips(project: str, rows: Iterable[object], now: _dt.datetime) -> list[fix_findings.Finding]:
     """A finding per open PR that has sat too long: green and labelled past
     `GREEN_UNMERGED_AFTER`, any other past `PR_OPEN_AFTER`. One per PR, the sharper first."""
@@ -106,14 +139,7 @@ def pr_trips(project: str, rows: Iterable[object], now: _dt.datetime) -> list[fi
         if not isinstance(row, dict) or HOLD_LABEL in _labels(row):
             continue
         number, created = row.get("number"), row.get("createdAt")
-        mergeable = str(row.get("mergeable", "")).upper() != "CONFLICTING"
-        if (
-            AUTOMERGE_LABEL in _labels(row)
-            and not row.get("isDraft")
-            and mergeable
-            and _green(row)
-            and _older(created, now, GREEN_UNMERGED_AFTER)
-        ):
+        if _waiting_to_merge(row, now, GREEN_UNMERGED_AFTER):
             what = f"green and labelled {AUTOMERGE_LABEL}, unmerged past {_hours(GREEN_UNMERGED_AFTER)}h"
         elif _older(created, now, PR_OPEN_AFTER):
             what = f"open past {_hours(PR_OPEN_AFTER)}h"
@@ -192,10 +218,9 @@ def _base(project_dir: Path) -> str:
     return name.partition("/")[2] or "main"
 
 
-def read_project(
-    project_dir: Path, now: _dt.datetime, gh_for: Callable = sweep.gh_for
-) -> list[fix_findings.Finding] | None:
-    """Every GitHub tripwire for one project; None when `gh` could not list its PRs."""
+def _read(
+    project_dir: Path, now: _dt.datetime, gh_for: Callable
+) -> tuple[list[fix_findings.Finding], bool] | None:
     gh = gh_for(project_dir)
     rows = gate_evidence.gh_json(
         gh("pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS)
@@ -206,7 +231,32 @@ def read_project(
     found = pr_trips(name, rows, now)
     base = _base(project_dir)
     runs = gate_evidence.default_branch_runs(gh, base, limit=RUN_LIMIT)
-    return found + red_main_trip(name, base, runs, now)
+    return found + red_main_trip(name, base, runs, now), wants_sweep(rows, now)
+
+
+def read_project(
+    project_dir: Path, now: _dt.datetime, gh_for: Callable = sweep.gh_for
+) -> list[fix_findings.Finding] | None:
+    """Every GitHub tripwire for one project; None when `gh` could not list its PRs."""
+    read = _read(project_dir, now, gh_for)
+    return None if read is None else read[0]
+
+
+def sweep_stalled(trips: Trips, gh_for: Callable = sweep.gh_for) -> list[str]:
+    """Dispatch the merge sweep in each checkout `trips.sweep` names; a line for the
+    record each. A failed dispatch is said, not raised: the tripwire still stands behind it."""
+    lines = []
+    for project_dir in trips.sweep:
+        done = gh_for(project_dir)("workflow", "run", SWEEP_WORKFLOW)
+        if done.returncode == 0:
+            lines.append(f"{project_dir.name}: dispatched {SWEEP_WORKFLOW} for a green PR waiting")
+        else:
+            why = (done.stderr or done.stdout or "").strip().splitlines()
+            lines.append(
+                f"{project_dir.name}: could not dispatch {SWEEP_WORKFLOW}: "
+                + (why[-1] if why else f"exit {done.returncode}")
+            )
+    return lines
 
 
 def tripped(
@@ -222,11 +272,13 @@ def tripped(
         project_dir = root / name
         if not project_dir.is_dir():
             continue
-        found = read_project(project_dir, now, gh_for)
-        if found is None:
+        read = _read(project_dir, now, gh_for)
+        if read is None:
             continue
         trips.read.add(name)
-        trips.findings += found
+        trips.findings += read[0]
+        if read[1]:
+            trips.sweep.append(project_dir)
     trips.findings += spiral_trips(fix_ledger.read_ledger(ledger_path), now)
     trips.read.add(SPIRAL)
     return trips

@@ -174,6 +174,19 @@ def test_current_checks_keeps_the_newest_run_and_every_unnamed_node():
     assert menu.current_checks(rollup) == [legacy, newer]
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_skipped_twin_never_hides_the_run_that_judged(order):
+    """photolab #42: the gate's skipped twin started after the run whose Pre-commit gate
+    failed, and the failure read as green."""
+    failed = check("Pre-commit gate", "FAILURE", "2026-11-30T22:54:26Z")
+    skipped = check("Pre-commit gate", "SKIPPED", "2026-11-30T22:54:31Z")
+    assert menu.current_checks([failed, skipped][::order]) == [failed]
+    assert menu.failing_checks([failed, skipped][::order]) == 1
+    older_skip = check("E2E", "SKIPPED", "2026-11-30T22:54:20Z")
+    newer_skip = check("E2E", "SKIPPED", "2026-11-30T22:54:31Z")
+    assert menu.current_checks([older_skip, newer_skip]) == [newer_skip]
+
+
 def test_unnamed_nodes_are_each_counted():
     rollup = [{"conclusion": "FAILURE"}, {"conclusion": "FAILURE"}, {"state": "ERROR"}]
     assert menu.failing_checks(rollup) == 3

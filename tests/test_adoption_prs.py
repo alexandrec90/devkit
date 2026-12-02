@@ -313,3 +313,23 @@ def test_same_job_name_in_two_workflows_is_judged_separately():
         _run("Tests", "FAILURE", "2026-12-01T07:50:00Z", workflow="Nightly"),
     ]
     assert adoption_prs.green_adoptions([_adoption(rollup)], PREFIXES, "automerge") == []
+
+
+def test_green_workflow_bumps_are_the_labelled_unheld_green_action_bumps():
+    def bump(number, labels=("automerge",), conclusion="SUCCESS", branch="actions/setup-node-7"):
+        return {
+            "number": number,
+            "headRefName": adoption_prs.WORKFLOW_BUMP_PREFIX + branch,
+            "labels": [{"name": name} for name in labels],
+            "statusCheckRollup": [{"conclusion": conclusion}],
+        }
+
+    rows = [
+        bump(1),
+        bump(2, labels=("automerge", adoption_prs.HOLD_LABEL)),
+        bump(3, labels=()),
+        bump(4, conclusion="FAILURE"),
+        {**bump(5), "headRefName": "dependabot/uv/minor-and-patch-d3457405cd"},
+    ]
+    found = adoption_prs.green_workflow_bumps(rows, "automerge")
+    assert [r["number"] for r in found] == [1]

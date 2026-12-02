@@ -583,7 +583,8 @@ class Account:
     # `fix_release.cut_release`'s one line: a release started, would start, or why not.
     # Empty when main carries nothing a tag owes a consumer.
     release: str = ""
-    # Default branches with no verdict at the tip, whose gate the pass re-ran.
+    # Default branches with no verdict at the tip, whose gate the pass re-ran, and the
+    # merge sweeps it dispatched for a green PR waiting (`fix_tripwires.sweep_stalled`).
     regated: tuple[str, ...] = ()
     # What this pass filed on the harness-defect ledger, and how much is open there:
     # the loop's own state, so a record that sends nothing still says what is owed.

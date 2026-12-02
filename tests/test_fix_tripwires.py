@@ -198,6 +198,53 @@ def test_read_project_judges_prs_and_the_default_branch_together(tmp_path, monke
     assert [f.detail.split(" -- ")[0] for f in found] == ["data-lake trunk red past 6h"]
 
 
+def test_wants_sweep_from_half_an_hour_and_never_for_a_hold_a_draft_or_a_red():
+    """2026-12-01: photolab #37 and sports_betting #134/#135, green, sat past the tripwire
+    because GitHub ran their hourly sweep every eight to ten hours."""
+    assert tw.wants_sweep([pr(hours=0.6)], NOW)
+    assert not tw.wants_sweep([pr(hours=0.2)], NOW), "the gate's own sweep is still due"
+    assert not tw.wants_sweep([pr(labels=("automerge", "hold"))], NOW)
+    assert not tw.wants_sweep([pr(isDraft=True), pr(labels=())], NOW)
+    assert not tw.wants_sweep([pr(rollup=[check("Tests", "FAILURE", ago(2.9))])], NOW)
+    assert not tw.wants_sweep(["junk", pr(mergeable="CONFLICTING")], NOW)
+
+
+def test_tripped_names_the_checkouts_whose_sweep_is_due(tmp_path, monkeypatch):
+    (tmp_path / "roguelike").mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    trips = tw.tripped(tmp_path, ["roguelike"], tmp_path / "d.json", NOW, gh_answering([pr()], []))
+    assert trips.sweep == [tmp_path / "roguelike"]
+    quiet = tw.tripped(tmp_path, ["roguelike"], tmp_path / "d.json", NOW, gh_answering([], []))
+    assert quiet.sweep == []
+
+
+def test_sweep_stalled_dispatches_the_merge_sweep_and_says_a_refusal(tmp_path):
+    calls = []
+
+    def gh_for(project_dir):
+        def gh(*args):
+            calls.append((project_dir.name, args))
+            code = 0 if project_dir.name == "photolab" else 1
+            return subprocess.CompletedProcess(["gh", *args], code, "", "HTTP 403: no\n")
+
+        return gh
+
+    trips = tw.Trips(sweep=[tmp_path / "photolab", tmp_path / "sports_betting"])
+    lines = tw.sweep_stalled(trips, gh_for)
+    assert calls == [
+        ("photolab", ("workflow", "run", tw.SWEEP_WORKFLOW)),
+        ("sports_betting", ("workflow", "run", tw.SWEEP_WORKFLOW)),
+    ]
+    assert lines[0] == f"photolab: dispatched {tw.SWEEP_WORKFLOW} for a green PR waiting"
+    assert lines[1].endswith("could not dispatch dependabot-automerge.yml: HTTP 403: no")
+    assert tw.sweep_stalled(tw.Trips(), gh_for) == []
+
+
+def test_the_sweep_workflow_is_the_vendored_one():
+    root = Path(__file__).resolve().parents[1]
+    assert (root / ".github" / "workflows" / tw.SWEEP_WORKFLOW).is_file()
+
+
 def test_a_project_gh_cannot_read_is_not_read(tmp_path, monkeypatch):
     (tmp_path / "roguelike").mkdir()
     monkeypatch.setattr(tw, "_base", lambda project_dir: "main")

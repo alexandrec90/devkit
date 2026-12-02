@@ -135,6 +135,11 @@ def current_checks(rollup: list) -> list[dict]:
     check run is identified by its workflow and job name, and the newest is the one that
     started last (`startedAt`, then `completedAt`). A node with no name -- a legacy status
     context, or a shape a future API adds -- is kept as it is.
+
+    A `SKIPPED` run never replaces one that ran: it judged nothing. A gate whose jobs carry
+    an `if:` skips on the `pull_request` event it does not serve, and that twin can start
+    after the run that did: photolab #42's skipped "Pre-commit gate" hid its FAILURE, and
+    the tripwire read the PR as green and waiting.
     """
     newest: dict[tuple[str, str], dict] = {}
     kept: list[dict] = []
@@ -147,9 +152,20 @@ def current_checks(rollup: list) -> list[dict]:
             continue
         key = (str(node.get("workflowName") or ""), name)
         held = newest.get(key)
-        if held is None or _started(node) >= _started(held):
+        if held is None or _supersedes(node, held):
             newest[key] = node
     return kept + list(newest.values())
+
+
+def _skipped(node: dict) -> bool:
+    return str(node.get("conclusion") or "").upper() == "SKIPPED"
+
+
+def _supersedes(node: dict, held: dict) -> bool:
+    """Whether `node` is the run of its check to judge by instead of `held`."""
+    if _skipped(node) != _skipped(held):
+        return _skipped(held)
+    return _started(node) >= _started(held)
 
 
 def _started(node: dict) -> tuple[str, str]:

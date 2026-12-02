@@ -591,7 +591,7 @@ def run(
         tuple(skipped),
         tuple(closed.lines),
         release,
-        tuple(regated),
+        tuple(regated) + tuple(closed.swept),
         tuple(filed),
         fix_loop.backlog(ctx),
         tuple(closed.stopped),
