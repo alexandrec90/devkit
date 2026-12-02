@@ -25,6 +25,7 @@ import fix_findings
 import fix_ledger
 import fix_plan
 import fix_stall
+import fix_tripwires
 import ship_intent
 import ship_step
 
@@ -46,6 +47,12 @@ CLOSED_SINCE = fix_pass.fix_send.closed_since
 def tools_on_path(monkeypatch):
     """Every CLI the preflight asks for is present unless a test says otherwise."""
     monkeypatch.setattr(fix_pass, "missing_tools", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_tripwires(monkeypatch):
+    """The tripwires read every project's PRs and runs on GitHub: none, unless a test says."""
+    monkeypatch.setattr(fix_tripwires, "tripped", lambda *a, **k: fix_tripwires.Trips())
 
 
 @pytest.fixture(autouse=True)
