@@ -92,6 +92,16 @@ def test_the_upstream_prompt_sends_a_pr_red_on_its_own_diff_to_that_pr():
     assert text.index(fix_prompts.OWN_DIFF) < text.index(fix_prompts.STOP)
 
 
+def test_a_pr_whose_head_another_worktree_holds_is_fixed_in_that_tree():
+    """photolab #42 (3d8295d6): `git worktree add` refused a head another tree held, a
+    detached tree was refused a commit, and the session pushed by hand; the pass pushes
+    an intent's branch by name, so the holding tree is the route."""
+    text = fix_prompts.upstream_prompt((failure(),), "agent/fix")
+    assert "already used by worktree" in text
+    assert "that tree is the one to fix and ship from" in text
+    assert "a push by hand" in text
+
+
 def every_prompt() -> list[str]:
     """One of each shape of prompt a fresh session can be sent with."""
     return [
