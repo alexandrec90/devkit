@@ -161,9 +161,7 @@ def test_a_working_sessions_tree_is_not_marked_dead(world):
 
 
 @pytest.mark.parametrize("state", [fix_reports.NO_OUTCOME, fix_reports.INTERRUPTED])
-def test_a_dead_sessions_idle_process_is_stopped_before_the_task_is_offered_again(
-    world, state
-):
+def test_a_dead_sessions_idle_process_is_stopped_before_the_task_is_offered_again(world, state):
     """2026-12-01: a worker held 25 idle sessions and 8.4 GB a day after it could first
     launch them -- every spent attempt stayed resident while the next one started."""
     world.queue('agent = "x"\nwhen = "merged"\n')

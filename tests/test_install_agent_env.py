@@ -119,13 +119,23 @@ STALE = {
     "SessionStart": [
         {
             "hooks": [
-                {"type": "command", "command": 'python "C:/Users/A/vs-code/devkit/scripts/workspace-status.py"'},
+                {
+                    "type": "command",
+                    "command": 'python "C:/Users/A/vs-code/devkit/scripts/workspace-status.py"',
+                },
                 {"type": "command", "command": "notify-me.cmd"},
             ]
         }
     ],
     "UserPromptSubmit": [
-        {"hooks": [{"type": "command", "command": r'python "C:\Users\A\vs-code\devkit\scripts\task_slug.py"'}]}
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": r'python "C:\Users\A\vs-code\devkit\scripts\task_slug.py"',
+                }
+            ]
+        }
     ],
 }
 
@@ -168,6 +178,17 @@ def test_settings_with_no_devkit_hook_are_returned_untouched():
     settings = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "beep"}]}]}}
     assert installer.without_devkit_hooks(settings) == (settings, [])
     assert installer.devkit_hooks({"hooks": "not a table"}) == []
+
+
+def test_installed_adds_the_keys_and_removes_the_hooks_in_one_pass():
+    settings, changed = installer.installed({"hooks": STALE})
+    assert settings["env"] == installer.AGENT_ENV
+    assert installer.devkit_hooks(settings) == []
+    assert changed[: len(installer.AGENT_ENV)] == list(installer.AGENT_ENV)
+    assert [entry for entry in changed if entry.startswith("hook ")] == [
+        f"hook {command}" for command in installer.devkit_hooks({"hooks": STALE})
+    ]
+    assert installer.installed(settings) == (settings, [])
 
 
 def test_the_missing_keys_are_named_in_agent_env_order():

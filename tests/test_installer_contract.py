@@ -236,6 +236,11 @@ OFF_THE_LEDGER: dict[str, str] = {
         "its own logs/dashboards.log as it goes, and a gateway that died is restarted by "
         "the task's own 15-minute repetition"
     ),
+    "devkit-notify": (
+        "resident, not a pass, for the gateway's reason: the alert listener runs from logon "
+        "to sign-out and appends its own logs/notify-listen.log as it goes, and one that "
+        "stopped is restarted by the task's own 15-minute repetition"
+    ),
     "devkit-fix-pass": (
         "files its own: the pass files every step that fails, and the watchdog files a "
         "pass that crashed, hung or ran stale (file_once). It exits non-zero mostly for "
