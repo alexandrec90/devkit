@@ -1514,10 +1514,35 @@ def test_any_other_failed_prepare_stays_a_failure(monkeypatch, why, on_origin):
 def test_lost_the_push_race_asks_origin_only_about_a_branch_it_did_not_hold(monkeypatch):
     asked: list[str] = []
     monkeypatch.setattr(rp.release, "pushed_to_origin", lambda _d, b, _r: asked.append(b) or True)
+    monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (0, ""))
 
     assert rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", rp.release.NOT_ON_ORIGIN)
     assert not rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", "its PR is CLOSED")
     assert asked == ["release/v0.0.2"]
+
+
+def test_a_branch_refused_mid_race_yields_once_the_other_run_opens_its_pr(monkeypatch):
+    """3a78acfa, 2026-12-01: the laptop pushed release/v0.11.113 seconds before this PC
+    asked about it, so the branch was on origin with no PR yet and `resume_refusal`
+    refused it; this run's push was rejected while the laptop's #947 shipped the
+    release. A PR open after the failed prepare, when none was open before, is that
+    other run's, so this one stands down instead of filing a failure."""
+    steps = _rejected_push(monkeypatch, "gh cannot show that it never had a PR", True)
+    answers = iter([(0, ""), (947, "OPEN")])  # before the prepare, then after it
+    monkeypatch.setattr(rp, "release_pr", lambda _d, _b: next(answers))
+
+    number, why = rp.prepare_pr(Path("devkit"), "v0.0.2")
+
+    assert number == rp.ANOTHER_RUN
+    assert "another run pushed release/v0.0.2" in why
+    assert "ls-remote" not in steps, "an open PR answers it; origin need not be asked"
+
+
+def test_lost_the_push_race_reads_a_pr_open_now_as_another_runs(monkeypatch):
+    monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (947, "OPEN"))
+    assert rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", "its PR is CLOSED")
+    monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (946, "CLOSED"))
+    assert not rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", "its PR is CLOSED")
 
 
 def test_a_release_pr_names_the_machine_and_job_that_started_it():
