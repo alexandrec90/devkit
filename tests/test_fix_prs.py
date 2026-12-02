@@ -454,6 +454,28 @@ def test_a_tree_that_has_a_venv_is_left_alone(tmp_path):
     assert real_provision_tree(tmp_path, plan=lambda t: pytest.fail("must not plan")) == []
 
 
+def test_every_tree_gets_its_database_started_installed_or_not(tmp_path):
+    """f9ad1eed: a reused tree with a `.venv` is not reinstalled, but its database is
+    still started, and an install's notes come first."""
+    started = ["started d2-trader's compose service `db`"]
+    (tmp_path / ".venv").mkdir()
+    assert (
+        real_provision_tree(
+            tmp_path, plan=lambda t: pytest.fail("must not plan"), database=lambda t: started
+        )
+        == started
+    )
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    notes = real_provision_tree(
+        bare,
+        plan=lambda tree: ("uv sync",),
+        run=lambda tree, steps: (True, ["provisioned: uv"]),
+        database=lambda t: started,
+    )
+    assert notes == ["provisioned: uv", *started]
+
+
 def test_a_venv_without_the_pytest_its_project_names_is_provisioned(tmp_path):
     """2ca551a4: a bare `uv run pytest` builds a `.venv` without the dev extra, and the
     fixer that reused the tree spent its first turns on `uv sync`."""
@@ -1188,6 +1210,29 @@ def test_a_red_default_branch_opens_in_its_own_project_with_the_branch_prompt(mo
     assert cut[0][0] == root / "carameli" and cut[0][2] == "main"
     assert "red on origin/main itself" in opened[0]["prompt"]
     assert opened[0]["title"] == "carameli main"
+
+
+def test_a_red_default_branch_prompt_names_the_commit_its_tree_was_cut_at(monkeypatch, root):
+    """4fb406da: the tree was cut past the red run, and the prompt still said the failure
+    reproduces there."""
+    red = failure(
+        kind=fix_plan.BRANCH, head="", number=0, workflow="PR Gate", run_id="55", sha="b421be2daf40"
+    )
+    decision = fix_plan.Decision(fix_plan.DISPATCH, "PR Gate failing", (red,))
+    tree = root / "carameli" / ".claude" / "worktrees" / "m"
+    monkeypatch.setattr(fix_prs, "cut_fresh_tree", lambda *_a: (tree, "agent/fix"))
+    monkeypatch.setattr(evidence, "place", lambda *a, **k: None)
+    monkeypatch.setattr(
+        fix_prs.sweep,
+        "git_for",
+        lambda _path: fake_git({("rev-parse", "HEAD"): (0, "69d1674aaaaabbbb\n")}),
+    )
+    opened = capture_sessions(monkeypatch)
+    assert fix_prs.dispatch_fresh(decision, root, agent_models.Launch("claude")) == 0
+    prompt = opened[0]["prompt"]
+    assert "cut at 69d1674aaaaa" in prompt
+    assert "git log b421be2daf40..HEAD" in prompt
+    assert "so the failure reproduces here" not in prompt
 
 
 def test_a_nightly_decision_opens_in_its_own_project_off_its_default_branch(monkeypatch, root):

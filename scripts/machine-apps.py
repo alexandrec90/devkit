@@ -90,6 +90,14 @@ QUICK_TIMEOUT = 60
 # instead, as the worker holds Git (`elevated_worker.GIT_IMAGES`): the upgrade lands on
 # the first night none of these runs.
 USER_APP_IMAGES = {"astral-sh.uv": frozenset({"uv.exe", "uvx.exe", "uvw.exe"})}
+# A command a development session stands on that Windows does not ship and no project
+# provisions, with the per-user package that puts it on PATH: installed here when missing,
+# then upgraded by the Store like any Store app. PowerShell 7: every agent-terminal tab
+# starts `pwsh`, as does `invoke-capped.py --shell powershell`, and on 2026-12-01 a fixer
+# on a PC without it could run none of agent-terminal's E2E tests (ledger 7745458d). The
+# Store package, not winget's MSI, because the MSI is per-machine and this job is no
+# administrator.
+USER_INSTALLS = {"pwsh": ("9MZ1SNWT0N5D", "msstore")}
 
 Runner = Callable[[Sequence[str], int], "subprocess.CompletedProcess[str]"]
 
@@ -329,6 +337,37 @@ def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: 
             report.say(f"  FAILED {app} {old} -> {new}: {last_line(done)}", failed=True)
 
 
+def install_argv(winget: str, app: str, source: str) -> tuple[str, ...]:
+    """One `USER_INSTALLS` package, unattended, from the source that carries it."""
+    return (
+        winget,
+        "install",
+        "--id",
+        app,
+        "--exact",
+        "--source",
+        source,
+        *worker.WINGET_INSTALL,
+        *worker.WINGET_QUIET,
+    )
+
+
+def install_missing(winget: str, yes: bool, report: Report, host: Host) -> None:
+    """Install each `USER_INSTALLS` package whose command is not on PATH; one already
+    there, from any installer, is left alone."""
+    for command, (app, source) in USER_INSTALLS.items():
+        if host.which(command):
+            continue
+        if not yes:
+            report.say(f"  would install {app}: {command} is not on PATH")
+            continue
+        done = host.run(install_argv(winget, app, source), worker.UPGRADE_TIMEOUT)
+        if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
+            report.say(f"  installed {app}: {command} was not on PATH")
+        else:
+            report.say(f"  FAILED to install {app} for {command}: {last_line(done)}", failed=True)
+
+
 def read_listing(winget: str, report: Report, host: Host) -> str:
     """winget's upgrade listing, or "" once `report` says why there is none: offline is
     said and not failed, anything else is a failure."""
@@ -361,11 +400,13 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
         report.lines += describe_plan(users) + describe_plan(machines)
         if machines.wsl_behind:
             report.say("  would update WSL")
+        install_missing(winget, False, report, host)
         report.say("  dry run -- pass --yes to upgrade")
         return report
     report.lines += [line for line in describe_plan(users) if line.startswith("  held")]
     report.lines += [line for line in describe_plan(machines) if line.startswith("  held")]
     upgrade_user_apps(winget, users, report, host)
+    install_missing(winget, True, report, host)
     if machines.upgrades or machines.wsl_behind:
         elevated_stage(machines, report, host)
     if not report.lines:

@@ -123,6 +123,40 @@ def test_logged_failures_skips_an_id_already_named_and_lists_each_id_once(tmp_pa
     assert junit_report.logged_failures(tmp_path / "absent", set()) == []
 
 
+CUT = (
+    '<testcase classname="tests.e2e.test_app" name="test_tab">'
+    '<failure message="AssertionError: the window never appeared&#10;WebView2 processes:'
+    '&#10;[+2 more lines; full report in element text]">'
+    + "\n".join([f"    line {n} of the test" for n in range(60)])
+    + "\nE   AssertionError: the window never appeared\nE   WebView2 processes:"
+    "\nE     msedgewebview2.exe --remote-debugging-port=9222\nE   app log: tab exited"
+    "\n\ntests/e2e/test_app.py:40: AssertionError</failure></testcase>"
+)
+
+
+def test_a_message_pytest_cut_is_read_whole_from_the_element_text():
+    """ff78c79d: the attribute kept the first lines and the 40-line head ends before the
+    `E` lines, so the WebView2 command line and the app-log tail were in neither."""
+    (block,) = junit_report.readable(CUT)
+    assert "full report in element text" not in block
+    assert block.startswith(
+        "FAILED tests/e2e/test_app.py::test_tab\n"
+        "  AssertionError: the window never appeared\n"
+        "  WebView2 processes:\n"
+        "  msedgewebview2.exe --remote-debugging-port=9222\n"
+        "  app log: tab exited\n"
+    )
+
+
+def test_a_whole_message_is_kept_as_pytest_wrote_it():
+    assert junit_report.full_message("boom\nsecond", ["E   other"]) == "boom\nsecond"
+
+
+def test_a_cut_message_with_no_raised_lines_drops_only_the_marker():
+    cut = "boom\n[+3 more lines; full report in element text]"
+    assert junit_report.full_message(cut, ["no E lines here"]) == "boom"
+
+
 def test_a_log_alone_is_enough_for_a_readable_file(tmp_path):
     (tmp_path / "run.log").write_text("ERROR tests/test_a.py::test_b - boom\n", encoding="utf-8")
     text = junit_report.write_readable(tmp_path).read_text(encoding="utf-8")
