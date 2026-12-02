@@ -307,7 +307,6 @@ ARTIFACTS: dict[str, str] = {
     "devkit-rc-servers": "logs/rc-servers.log",
     "devkit-reap-stale": "logs/reap-stale.log",
     "devkit-workspace-status": "logs/scheduled-workspace-status.log",
-    "devkit-fleet-audit": "logs/scheduled-fleet-audit.log",
     "devkit-installers": "logs/installers.log",
     "devkit-fix-pass": "logs/fix-pass.log",
     "devkit-fix-trigger": "logs/scheduled-fix-trigger.log",

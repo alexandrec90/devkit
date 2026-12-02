@@ -364,7 +364,6 @@ UNATTENDED: dict[str, str] = {
     "scripts/schedule_health.py": "the schtasks the dashboard spawns every read, and the status pass",
     "scripts/project_tasks.py": "the fix pass reads each project's merged claim with git show",
     "scripts/workspace-status.py": "devkit-workspace-status runs it daily, and it spawns git",
-    "scripts/fleet-audit.py": "devkit-fleet-audit runs it daily; it spawns tailscale, ssh and claude --bg",
     "scripts/installers.py": "devkit-installers runs it daily and at logon; it spawns every installer",
     "scripts/fix-pass-watchdog.py": "devkit-fix-pass runs it every half hour; it spawns the pass",
     "scripts/fix-pass.py": "the watchdog spawns it every half hour, behind the workspace switch",

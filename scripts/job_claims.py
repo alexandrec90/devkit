@@ -106,7 +106,6 @@ HARNESS = "harness"  # the single devkit session
 COLLECTOR = "collector"  # one `failover` collector, renewed every pass (`collector_lease`)
 TIER = "tier"  # one medium-tier run of one project at one commit (`tier-pass.py`)
 E2E = "e2e"  # one local end-to-end run of one project at one commit (`e2e-pass.py`)
-AUDIT = "audit"  # the day's fleet audit, on one PC (`fleet-audit.py`)
 TTL: dict[str, _dt.timedelta] = {
     # Past `after-merge-pass.RUN_TIMEOUT` and its fast-forward, or a live run is broken.
     RUN: _dt.timedelta(hours=2),
@@ -124,9 +123,6 @@ TTL: dict[str, _dt.timedelta] = {
     TIER: _dt.timedelta(hours=1, minutes=15),
     # Past `e2e-pass.DEFAULT_TIMEOUT_MINUTES` and its fast-forward, held by a test.
     E2E: _dt.timedelta(hours=1, minutes=30),
-    # Gathering every PC over SSH and cutting the tree take minutes; a claim still
-    # unfinished after this is a run that died before its launch, and another PC retries.
-    AUDIT: _dt.timedelta(hours=2),
 }
 DEFAULT_TTL = _dt.timedelta(hours=1)
 
