@@ -33,7 +33,16 @@ what the readiness probe asks for (any HTTP answer counts, a 404 included).
 A connection wakes nothing until the client sends a byte, so a port scan, a `status`
 check or a browser's speculative preconnect leaves an asleep dashboard asleep. A request
 that cannot be served gets a `503` that names why, and the same line goes to
-`logs/dashboards.log`. A dashboard's own output from its latest wake is in
+`logs/dashboards.log`.
+
+**A page load is answered at once, not held for the wake** (`is_page_load`). A wake can
+take minutes -- a build, a `uv sync`, a migration -- and a browser holding its first
+request that long shows a blank spinner. So a browser navigating to a dashboard that is
+not serving yet starts the wake in the background and gets `starting_page`: the wake's
+elapsed time and its output so far, polled from `WAKE_PATH`, which the gateway answers
+itself on every dashboard's port, and a reload once the dashboard serves. Any other
+request -- an API call, an extension's fetch, `curl` -- waits for the wake as before, so
+nothing but a person's browser ever sees that page. A dashboard's own output from its latest wake is in
 `logs/dashboards/<project>.log`, and a wake that dies before serving names the line of it
 that says why (`build_cause`).
 
@@ -65,6 +74,7 @@ import argparse
 import contextlib
 import datetime as _dt
 import hashlib
+import html
 import http.client
 import json
 import os
@@ -395,16 +405,155 @@ class OwnCode:
         )
 
 
-def unavailable(message: str) -> bytes:
-    """The HTTP answer to a request this gateway could not hand to its dashboard."""
-    body = f"dashboard unavailable: {message}\n".encode()
+def respond(status: str, kind: str, body: bytes) -> bytes:
+    """A complete HTTP answer the gateway gives itself, closing the connection."""
     head = (
-        "HTTP/1.1 503 Service Unavailable\r\n"
-        "Content-Type: text/plain; charset=utf-8\r\n"
+        f"HTTP/1.1 {status}\r\n"
+        f"Content-Type: {kind}\r\n"
         f"Content-Length: {len(body)}\r\n"
+        "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n"
     ).encode()
     return head + body
+
+
+def unavailable(message: str) -> bytes:
+    """The HTTP answer to a request this gateway could not hand to its dashboard."""
+    body = f"dashboard unavailable: {message}\n".encode()
+    return respond("503 Service Unavailable", "text/plain; charset=utf-8", body)
+
+
+# --- the page a browser sees while its dashboard wakes ---------------------------------
+
+# The one path the gateway answers itself, on every dashboard's port: `starting_page`
+# polls it. Dotted so that no dashboard's own route is plausibly under it.
+WAKE_PATH = "/.devkit-gateway/wake"
+# How much of a waking dashboard's output the page shows, from the end.
+TAIL_LINES = 14
+TAIL_BYTES = 16 * 1024
+
+
+@dataclass(frozen=True)
+class Request:
+    """What the gateway reads of a request: its first line and its headers, lowercased."""
+
+    method: str
+    path: str
+    headers: Mapping[str, str]
+
+
+def parse_request(first: bytes) -> Request | None:
+    """The request in a connection's first chunk; None for anything that is not HTTP/1,
+    which is forwarded untouched as before."""
+    head = first.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+    lines = head.split("\r\n")
+    parts = lines[0].split(" ")
+    if len(parts) != 3 or not parts[2].startswith("HTTP/"):
+        return None
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        name, colon, value = line.partition(":")
+        if colon:
+            headers[name.strip().lower()] = value.strip()
+    return Request(parts[0].upper(), parts[1].split("?", 1)[0], headers)
+
+
+def is_page_load(request: Request) -> bool:
+    """Whether a browser is navigating here, so a page it can watch beats a held request.
+
+    `Sec-Fetch-Mode` says so exactly where it is sent; without it, a GET that accepts
+    HTML. An API call, an extension's fetch or a script is none of these and waits.
+    """
+    if request.method != "GET":
+        return False
+    mode = request.headers.get("sec-fetch-mode")
+    if mode:
+        return mode == "navigate"
+    return "text/html" in request.headers.get("accept", "")
+
+
+def tail_since(path: Path, since: float, lines: int = TAIL_LINES) -> list[str]:
+    """The last `lines` of `path`, or none if it was last written before `since` (epoch
+    seconds): until the wake spawns, the file still holds the previous wake's output."""
+    try:
+        if path.stat().st_mtime < since:
+            return []
+        with path.open("rb") as source:
+            source.seek(0, os.SEEK_END)
+            source.seek(max(0, source.tell() - TAIL_BYTES))
+            text = source.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line.rstrip() for line in text.splitlines() if line.strip()][-lines:]
+
+
+STARTING_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starting $PROJECT</title>
+<style>
+:root { color-scheme: light dark; --muted: #6b6b6b; --bad: #b42318; --line: #d9d9d9; }
+@media (prefers-color-scheme: dark) { :root { --muted: #a3a3a3; --bad: #f97066; --line: #3a3a3a; } }
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 820px; margin: 10vh auto; padding: 0 20px; }
+h1 { font-size: 20px; margin: 0 0 6px; }
+#status { margin: 0 0 4px; }
+.muted { color: var(--muted); font-size: 13px; }
+.bad { color: var(--bad); }
+.bar { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin: 14px 0; }
+.bar i { display: block; height: 100%; width: 30%; background: currentColor; opacity: .5;
+  animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+pre { font: 12px/1.45 ui-monospace, Consolas, monospace; border: 1px solid var(--line);
+  border-radius: 6px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; min-height: 1em; }
+pre:empty { display: none; }
+button { font: inherit; padding: 5px 12px; margin-top: 8px; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Starting $PROJECT</h1>
+<p id="status" role="status" aria-live="polite">Waking it up…</p>
+<p class="muted" id="hint">It was asleep to save memory. This page reloads by itself once it serves.</p>
+<div class="bar" id="bar"><i></i></div>
+<pre id="output"></pre>
+<button id="retry" type="button" hidden>Try again</button>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+$("retry").onclick = () => location.reload();
+async function poll() {
+  let s;
+  try {
+    const res = await fetch("$WAKE_PATH", {cache: "no-store"});
+    s = await res.json();
+  } catch (e) {
+    $("status").textContent = "Waiting for the dashboard gateway…";
+    return setTimeout(poll, 2000);
+  }
+  $("output").textContent = (s.output || []).join("\\n");
+  if (s.awake) { $("status").textContent = "Ready, loading…"; return location.reload(); }
+  if (s.error) {
+    $("status").innerHTML = '<span class="bad"></span>';
+    $("status").firstChild.textContent = "Could not start: " + s.error;
+    $("bar").hidden = true; $("hint").hidden = true; $("retry").hidden = false;
+    return;
+  }
+  if (!s.waking) return location.reload();
+  $("status").textContent = `Starting… ${s.seconds}s` + (s.limit ? ` (allowed ${s.limit}s)` : "");
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>
+"""
+
+
+def starting_page(project: str) -> bytes:
+    """The answer to a page load while `project` wakes (module docstring)."""
+    page = STARTING_PAGE.replace("$PROJECT", html.escape(project)).replace("$WAKE_PATH", WAKE_PATH)
+    return respond("503 Service Unavailable", "text/html; charset=utf-8", page.encode())
 
 
 # --- the machine: git, processes, sockets ----------------------------------------------
@@ -694,6 +843,11 @@ class Backend:
         self.started_at = ""
         self.last_activity = self.clock()
         self.error = ""
+        # The wake a page load started (`wake_in_background`), and when, for its page.
+        self.kick_lock = threading.Lock()
+        self.kicked: threading.Thread | None = None
+        self.kicked_at = 0.0
+        self.kicked_wall = 0.0
 
     # Called from every pump on every chunk, so it takes no lock: a float store is atomic.
     def touch(self) -> None:
@@ -716,6 +870,42 @@ class Backend:
             self.error = ""
             self.log(f"{self.dashboard.project}: awake on {self.backend_port}")
             return self.backend_port
+
+    def ready(self) -> bool:
+        """Awake and serving. Read without the lock, which a wake holds for minutes."""
+        return self.awake and self._alive()
+
+    def wake_in_background(self) -> threading.Thread | None:
+        """Start a wake nobody waits on, for a page load; None when one is already going.
+        Its failure lands in `error` and the log, as `wake`'s does."""
+        with self.kick_lock:
+            if self.kicked is not None and self.kicked.is_alive():
+                return None
+            self.kicked_at = self.clock()
+            self.kicked_wall = time.time()
+            self.error = ""
+            self.kicked = threading.Thread(target=self._wake_unwatched, daemon=True)
+            self.kicked.start()
+            return self.kicked
+
+    def _wake_unwatched(self) -> None:
+        with contextlib.suppress(WakeError):  # recorded in `error` by `wake`
+            self.wake()
+
+    def progress(self) -> dict[str, Any]:
+        """What `starting_page` polls: serving yet, still waking, or why not."""
+        ready = self.ready()
+        kicked = self.kicked
+        waking = not ready and (self.lock.locked() or (kicked is not None and kicked.is_alive()))
+        return {
+            "project": self.dashboard.project,
+            "awake": ready,
+            "waking": waking,
+            "seconds": int(self.clock() - self.kicked_at) if kicked is not None else 0,
+            "limit": self.dashboard.start_seconds,
+            "error": "" if ready or waking else self.error,
+            "output": [] if self.dashboard.container else tail_since(self.output, self.kicked_wall),
+        }
 
     def lost(self) -> None:
         """The dashboard refused a connection: count it asleep, so the next one wakes it."""
@@ -889,6 +1079,17 @@ def serve_connection(
         except OSError:
             return
         if not first:
+            return
+        request = parse_request(first)
+        if request is not None and request.path == WAKE_PATH:
+            body = json.dumps(backend.progress()).encode()
+            with contextlib.suppress(OSError):
+                client.sendall(respond("200 OK", "application/json", body))
+            return
+        if request is not None and is_page_load(request) and not backend.ready():
+            backend.wake_in_background()
+            with contextlib.suppress(OSError):
+                client.sendall(starting_page(backend.dashboard.project))
             return
         upstream = None
         for _attempt in range(2):
