@@ -39,6 +39,14 @@ project wrote: roguelike's v0.11.34 adoption went red naming `run-tests.py`'s
 `sync-devkit.reconcile_untested_baseline`, with the refreshed paths counted among the
 files devkit wrote, so they are not held back as the project's own uncommitted edits.
 
+**A manifest that never chose a delivery flow is given the template's** (`adopt_flow`).
+`direct` is every project's flow by the owner's decision, and `.devkit.toml` is rendered,
+so a project generated before the template wrote `flow` read as `gated` forever:
+productivity-tracker, skinamp, photolab and homelab sat outside the direct flow on origin
+and reddened devkit's `test_every_project_is_direct_on_its_default_branch`. Only an
+absent key is written, as one line under the project's own `[delivery]`; any value the
+project wrote, `gated` or a misspelling, is its choice and stays.
+
 
 `python scripts/template_refresh.py <project>` does the same by hand.
 """
@@ -49,6 +57,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -88,6 +97,61 @@ Reconciler = Callable[[Path, tuple[str, ...]], "tuple[int, int] | None"]
 Tightener = Callable[[Path], "tuple[int, int] | None"]
 
 REFRESHED_LINE = "an untouched earlier template, refreshed to devkit's current one"
+
+MANIFEST = ".devkit.toml"
+# The flow the template writes, and the one a manifest that names none is given.
+TEMPLATE_FLOW = "direct"
+FLOW_LINE = f'flow = "{TEMPLATE_FLOW}"'
+DELIVERY_HEADER = re.compile(r"^\[delivery\][ \t]*(#[^\r\n]*)?(\r?\n|$)", re.M)
+ADOPTED_FLOW_LINE = f"[delivery] {FLOW_LINE} written: the manifest named no flow"
+
+
+def _delivery(text: str) -> dict | None:
+    """The `[delivery]` table of manifest `text`, `{}` when it has none, None when the
+    text is not TOML or `delivery` is not a table."""
+    try:
+        table = tomllib.loads(text).get("delivery", {})
+    except tomllib.TOMLDecodeError:
+        return None
+    return table if isinstance(table, dict) else None
+
+
+def with_flow(text: str) -> str:
+    """Manifest `text` with `FLOW_LINE` under its `[delivery]` header, or a `[delivery]`
+    table appended carrying it where there is no header, in the file's own line ending."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    header = DELIVERY_HEADER.search(text)
+    if header is None:
+        tail = "" if not text or text.endswith("\n") else newline
+        return f"{text}{tail}{newline}[delivery]{newline}{FLOW_LINE}{newline}"
+    end = header.end()
+    sep = "" if header.group(2) else newline
+    return f"{text[:end]}{sep}{FLOW_LINE}{newline}{text[end:]}"
+
+
+def adopt_flow(project: Path) -> str | None:
+    """Write `FLOW_LINE` into `project`'s manifest when its `[delivery]` names no flow.
+
+    None when there is nothing to say: no manifest, or a flow it already names. A
+    manifest that does not parse, or one the edit would not leave reading `direct`
+    (a `delivery` spelt with dotted keys, say), is left as it is and named.
+    """
+    path = project / MANIFEST
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    table = _delivery(text)
+    if table is None:
+        return f"{MANIFEST}: no `[delivery]` table readable -- flow left unset, set it by hand"
+    if "flow" in table:
+        return None
+    edited = with_flow(text)
+    if (_delivery(edited) or {}).get("flow") != TEMPLATE_FLOW:
+        return f"{MANIFEST}: {FLOW_LINE} would not parse in place -- add it by hand"
+    path.write_bytes(edited.encode("utf-8"))
+    return f"{MANIFEST}: {ADOPTED_FLOW_LINE}"
 
 
 def _lf(text: str) -> str:
@@ -301,7 +365,8 @@ def refresh(
 ) -> list[str]:
     """`refresh_one` for every entry of `REFRESHED` and `retire_one` for every entry of
     `RETIRED`, then both ratchets carried when any file was rewritten or deleted: the
-    structure baseline tightened, and the untested-symbol baseline reconciled, last."""
+    structure baseline tightened, and the untested-symbol baseline reconciled, last.
+    The manifest's flow is adopted after them (`adopt_flow`); it moves no ratchet."""
     lines = [refresh_one(project, target, devkit, runner) for target in REFRESHED]
     done = zip(REFRESHED, lines, strict=True)
     rewritten = tuple(target for target, line in done if line.endswith(REFRESHED_LINE))
@@ -315,6 +380,9 @@ def refresh(
     if rewritten:
         lines.append(structure_line(tighten(project)))
         lines.append(ratchet_line(reconcile(project, rewritten)))
+    flow = adopt_flow(project)
+    if flow is not None:
+        lines.append(flow)
     return lines
 
 

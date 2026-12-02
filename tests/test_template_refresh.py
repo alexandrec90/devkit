@@ -4,6 +4,7 @@ copy is left alone (114da279)."""
 from __future__ import annotations
 
 import subprocess
+import tomllib
 from pathlib import Path
 
 from support import REPO_ROOT, load_script
@@ -472,3 +473,100 @@ def test_the_cli_refreshes_the_named_project(tmp_path, capsys):
     assert refresh.main([str(root), "--devkit", str(source)]) == 0
     assert "refreshed" in capsys.readouterr().out
     assert (root / TARGET).read_text(encoding="utf-8") == NEW
+
+
+# --- a manifest that never chose a delivery flow ----------------------------------------
+
+
+def manifest(tmp_path: Path, data: bytes) -> Path:
+    root = tmp_path / "flow"
+    root.mkdir(parents=True)
+    (root / refresh.MANIFEST).write_bytes(data)
+    return root
+
+
+def flow_of(root: Path) -> object:
+    text = (root / refresh.MANIFEST).read_text(encoding="utf-8")
+    return tomllib.loads(text).get("delivery", {}).get("flow")
+
+
+def test_a_delivery_table_with_no_flow_gains_the_templates_under_its_header(tmp_path):
+    """homelab's shape: `[delivery]` holding `e2e` alone read as gated on origin."""
+    text = '[project]\nname = "p"\n\n[delivery]\n# ci\ne2e = "ci"\n\n[python]\nversion = "3"\n'
+    root = manifest(tmp_path, text.encode())
+    assert refresh.adopt_flow(root) == f"{refresh.MANIFEST}: {refresh.ADOPTED_FLOW_LINE}"
+    written = (root / refresh.MANIFEST).read_text(encoding="utf-8")
+    assert written == text.replace("[delivery]\n", '[delivery]\nflow = "direct"\n')
+    assert flow_of(root) == "direct"
+
+
+def test_a_manifest_with_no_delivery_table_gains_one_at_its_end(tmp_path):
+    """productivity-tracker's shape: no `[delivery]` at all, and no final newline."""
+    root = manifest(tmp_path, b'[project]\nname = "p"')
+    assert refresh.adopt_flow(root) is not None
+    written = (root / refresh.MANIFEST).read_text(encoding="utf-8")
+    assert written == '[project]\nname = "p"\n\n[delivery]\nflow = "direct"\n'
+
+
+def test_a_crlf_manifest_keeps_its_endings_and_a_commented_header_its_comment(tmp_path):
+    text = "[delivery]  # how work lands\r\nguarded = []\r\n"
+    root = manifest(tmp_path, text.encode())
+    refresh.adopt_flow(root)
+    assert (root / refresh.MANIFEST).read_bytes() == (
+        b'[delivery]  # how work lands\r\nflow = "direct"\r\nguarded = []\r\n'
+    )
+
+
+def test_a_header_on_the_last_line_with_no_newline_still_parses(tmp_path):
+    root = manifest(tmp_path, b"[delivery]")
+    refresh.adopt_flow(root)
+    assert flow_of(root) == "direct"
+
+
+def test_a_flow_the_project_wrote_is_its_own_whatever_it_says(tmp_path):
+    for value in ("gated", "direct", "drect"):
+        data = f'[delivery]\nflow = "{value}"\n'.encode()
+        root = manifest(tmp_path / value, data)
+        assert refresh.adopt_flow(root) is None
+        assert (root / refresh.MANIFEST).read_bytes() == data
+
+
+def test_no_manifest_is_nothing_to_say(tmp_path):
+    assert refresh.adopt_flow(tmp_path) is None
+
+
+def test_an_unreadable_manifest_or_table_is_named_and_left_as_it_is(tmp_path):
+    for name, data in (("broken", b"[delivery\n"), ("scalar", b'delivery = "direct"\n')):
+        root = manifest(tmp_path / name, data)
+        assert "set it by hand" in refresh.adopt_flow(root)
+        assert (root / refresh.MANIFEST).read_bytes() == data
+
+
+def test_an_edit_that_would_not_parse_is_refused_and_named(tmp_path):
+    """Dotted keys make `delivery` a table with no header to write under; appending a
+    second `[delivery]` would redefine it."""
+    data = b'delivery.e2e = "ci"\n'
+    root = manifest(tmp_path, data)
+    assert "add it by hand" in refresh.adopt_flow(root)
+    assert (root / refresh.MANIFEST).read_bytes() == data
+
+
+def test_the_refresh_adopts_the_flow_and_says_so_last(tmp_path):
+    root = manifest(tmp_path, b'[project]\nname = "p"\n')
+    lines = refresh.refresh(root, devkit(tmp_path), reconcile=no_reconcile)
+    assert lines[-1] == f"{refresh.MANIFEST}: {refresh.ADOPTED_FLOW_LINE}"
+    assert flow_of(root) == "direct"
+
+
+def test_the_flow_adopted_is_the_one_the_template_writes():
+    template = (REPO_ROOT / "templates/core/dot-devkit.toml.tmpl").read_text(encoding="utf-8")
+    assert f"[delivery]\n{refresh.FLOW_LINE}\n" in template
+
+
+def test_with_flow_writes_under_the_header_or_appends_a_table():
+    line = refresh.FLOW_LINE
+    assert refresh.with_flow("[delivery]\nx = 1\n") == f"[delivery]\n{line}\nx = 1\n"
+    assert refresh.with_flow("") == f"\n[delivery]\n{line}\n"
+    assert refresh.with_flow("a = 1\r\n") == f"a = 1\r\n\r\n[delivery]\r\n{line}\r\n"
+    # A table whose name only starts with `delivery` is not the header.
+    assert refresh.with_flow("[delivery_x]\n").startswith("[delivery_x]\n\n[delivery]\n")
