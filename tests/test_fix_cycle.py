@@ -135,13 +135,72 @@ def test_a_ratchet_shared_adopted_or_beside_a_vendored_test_is_still_the_harness
     """The v0.11.21 adoption was red in eight repos on the untested-symbols ratchet
     because the rule itself changed: across consumers, or on an adoption, what moved may
     be the ratchet, and that is devkit's."""
-    both = [failure(signature=RATCHET), failure(project="ibkr_trader", number=7, signature=RATCHET)]
+    adopting = failure(head="agent/auto/devkit-upgrade-v0-11-25-0926", signature=RATCHET)
+    both = [adopting, failure(project="ibkr_trader", number=7, signature=RATCHET)]
+    classes = fix_cycle.classify_all(both, PREFIXES)
+    assert set(classes.values()) == {fix_cycle.HARNESS}
     shared = fix_cycle.shared_signatures(both)
     assert all(fix_cycle.classify(f, shared, PREFIXES) == fix_cycle.HARNESS for f in both)
-    adopting = failure(head="agent/auto/devkit-upgrade-v0-11-25-0926", signature=RATCHET)
     assert fix_cycle.classify(adopting, set(), PREFIXES) == fix_cycle.HARNESS
     mixed = failure(signature=(*RATCHET, *VENDORED))
     assert fix_cycle.classify(mixed, set(), PREFIXES) == fix_cycle.HARNESS
+
+
+UNTESTED = (
+    "scripts/hooks/tests/test_untested_symbols.py::test_every_public_symbol_is_named_by_a_test",
+)
+
+
+def test_two_projects_red_on_their_own_code_under_one_ratchet_are_each_their_own():
+    """c1154bb3, 2026-12-01: data-lake's untested dashboard and d2-trader's
+    seven-parameter `send_rune_deals` both failed the structure and untested-symbol
+    ratchets. One signature in two projects read as the harness: every project fixer was
+    held behind it for hours, and each devkit session sent had nothing in devkit to fix.
+    Off an adoption a consumer's ratchet cannot have moved, so each is its own project's."""
+    sig = (*RATCHET, *UNTESTED)
+    lake = failure(project="data-lake", kind=fix_plan.BRANCH, number=0, head="", signature=sig)
+    d2 = failure(project="d2-trader", kind=fix_plan.BRANCH, number=0, head="", signature=sig)
+    assert fix_cycle.coincident_ratchets([lake, d2], PREFIXES) == {sig}
+    classes = fix_cycle.classify_all([lake, d2], PREFIXES)
+    assert set(classes.values()) == {fix_cycle.PROJECT}
+    harness = fix_cycle.harness_state(classes, True, [])
+    assert harness.clean
+    plan = [decision(fix_plan.DISPATCH, lake), decision(fix_plan.DISPATCH, d2)]
+    go, held = fix_cycle.phase(plan, classes, harness, PREFIXES)
+    assert held == [] and len(go) == 2
+
+
+def test_a_ratchet_an_adoption_carries_is_no_coincidence():
+    adopting = failure(head="agent/auto/devkit-upgrade-v0-11-25-0926", signature=RATCHET)
+    main = failure(project="ibkr_trader", kind=fix_plan.BRANCH, head="", signature=RATCHET)
+    assert fix_cycle.coincident_ratchets([adopting, main], PREFIXES) == set()
+    mixed = failure(signature=(*RATCHET, "tests/t.py::a"))
+    assert fix_cycle.coincident_ratchets([mixed], PREFIXES) == set()
+    assert fix_cycle.coincident_ratchets([], PREFIXES) == set()
+
+
+def test_is_ratchet_only_wants_every_entry_a_ratchet():
+    assert fix_cycle.is_ratchet_only((*RATCHET, *UNTESTED))
+    assert not fix_cycle.is_ratchet_only(())
+    assert not fix_cycle.is_ratchet_only((*RATCHET, *VENDORED))
+
+
+def test_a_red_harness_does_not_hold_a_projects_own_ratchet_red():
+    """d2-trader's main, red on its own code under the ratchets and its own tests, was
+    held behind the harness "on the vendored" ratchet; the harness cannot move one off
+    an adoption."""
+    own = failure(
+        project="d2-trader",
+        kind=fix_plan.BRANCH,
+        head="",
+        signature=(*RATCHET, *UNTESTED, "tests/test_collector.py::t"),
+    )
+    classes = {fix_ledger.failure_key(own): fix_cycle.PROJECT}
+    assert fix_cycle.harness_explains(decision(fix_plan.DISPATCH, own), classes, frozenset()) == ""
+    drift = failure(project="d2-trader", signature=(*RATCHET, *VENDORED))
+    classes = {fix_ledger.failure_key(drift): fix_cycle.PROJECT}
+    explained = fix_cycle.harness_explains(decision(fix_plan.DISPATCH, drift), classes, frozenset())
+    assert VENDORED[0] in explained
 
 
 OWN_FILE = (
@@ -362,11 +421,19 @@ def test_while_the_harness_is_red_an_unrelated_project_fixer_goes_beside_the_dev
     assert go[1].failures == (project,) and held == []
 
 
+def test_while_the_harness_is_red_a_projects_own_ratchet_red_goes_too():
+    """A ratchet judges the project's own code, and off an adoption the harness cannot
+    have moved it: d2-trader's main sat held behind the harness on one (c1154bb3)."""
+    project = failure(project="c", number=3, signature=RATCHET)
+    go, held = _red_harness_beside(project, PREFIXES)
+    assert [d.action for d in go] == [fix_plan.UPSTREAM, fix_plan.DISPATCH]
+    assert go[1].failures == (project,) and held == []
+
+
 @pytest.mark.parametrize(
     ("signature", "because"),
     [
         (("lint scripts/hooks/stop.py", "tests/t.py::a"), "c is red on the vendored lint scripts"),
-        ((*RATCHET,), "c is red on the vendored scripts/hooks/tests/test_structure_check"),
         (("sync-devkit --check: drift", "tests/t.py::a"), "c is red on the vendored sync-devkit"),
         ((VENDORED[0], "tests/t.py::a"), "c is red on the vendored scripts/hooks/tests/"),
         ((), "c's failure names nothing to tell apart from the harness"),
