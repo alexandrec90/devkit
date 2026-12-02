@@ -590,6 +590,48 @@ def api_unreachable(path: Path) -> bool:
     return False
 
 
+# What Claude Code records when a `UserPromptSubmit` hook refuses a session's prompt: a
+# `system` row whose `promptSubmitEnding` is this kind, and whose content opens with
+# `HOOK_REFUSED_SAID` and then names the hook and what it printed. On 2026-12-01 twenty
+# dispatched fixers in eight projects ended that way, before a single reply, because the
+# machine's user settings wired `task_slug.py` from a checkout this user cannot read --
+# each filed as `fixer-no-outcome` against its fresh branch (2a1ea923, 31ba56f2 and 18 more).
+HOOK_REFUSED = "blocked_by_hook"
+HOOK_REFUSED_SAID = "operation blocked by hook"
+
+
+def hook_refusal(path: Path) -> str:
+    """The hook's own line -- its command and what it printed -- when a transcript ends on a
+    hook refusing the prompt before any reply; "" otherwise."""
+    for line in reversed(_tail(path) or []):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "assistant":
+            return ""
+        if record.get("type") == "system":
+            said = refused_by_hook(record)
+            if said:
+                return said
+    return ""
+
+
+def refused_by_hook(record: dict) -> str:
+    """The hook's line from a `system` row recording a prompt a hook refused, else ""."""
+    content = record.get("content")
+    content = content if isinstance(content, str) else ""
+    ending = record.get("promptSubmitEnding")
+    kind = ending.get("ending", {}).get("kind") if isinstance(ending, dict) else None
+    if kind != HOOK_REFUSED and HOOK_REFUSED_SAID not in content.split("\n", 1)[0]:
+        return ""
+    lines = [part.strip() for part in content.splitlines()[1:] if part.strip()]
+    said = lines[0] if lines and not lines[0].startswith("Original prompt:") else ""
+    return said[:300] or "a UserPromptSubmit hook refused the prompt"
+
+
 def newest_transcript(tree: Path, projects_root: Path | None = None) -> Path | None:
     dated = [
         (when, path)
@@ -708,7 +750,11 @@ UNTRUSTED = "refused as an untrusted workspace"
 # this way during a night without DNS, each filed as `fixer-no-outcome`, so like a
 # restart its send is taken back and nothing is filed.
 OFFLINE = "cut off from the API"
-DEAD = (NEVER_STARTED, NO_OUTCOME, INTERRUPTED, LOGGED_OUT, UNTRUSTED, OFFLINE)
+# Refused its prompt by a `UserPromptSubmit` hook (`hook_refusal`): the machine's settings,
+# not the session, which never got to reply -- so, like a lapsed login, its send is taken
+# back and the hook is filed once, for a person.
+HOOK_BLOCKED = "refused its prompt by a hook"
+DEAD = (NEVER_STARTED, NO_OUTCOME, INTERRUPTED, LOGGED_OUT, UNTRUSTED, OFFLINE, HOOK_BLOCKED)
 
 
 def booted_at(now: _dt.datetime | None = None) -> _dt.datetime | None:
@@ -762,7 +808,8 @@ def session_state(
     `DONE` once it left an intent or a report and has no background task still out,
     `WORKING` while its transcript moves (or it is still inside `START_GRACE`), one of
     `DEAD` otherwise: `LOGGED_OUT` when its last reply was the login's refusal,
-    `OFFLINE` when it was the API being unreachable,
+    `OFFLINE` when it was the API being unreachable, `HOOK_BLOCKED` when a hook refused
+    its prompt before any reply,
     `UNTRUSTED` when its launcher refused the checkout as untrusted, and
     `INTERRUPTED` when the machine started (`booted`, from `booted_at`) after the session
     was last heard from, with no wait. `""` for a tree with no
@@ -798,6 +845,8 @@ def _heard(
         return LOGGED_OUT
     if api_unreachable(transcript):
         return OFFLINE
+    if hook_refusal(transcript):
+        return HOOK_BLOCKED
     if _restarted(touched, booted, now):
         return INTERRUPTED
     return NO_OUTCOME if now - touched > QUIET_AFTER else WORKING

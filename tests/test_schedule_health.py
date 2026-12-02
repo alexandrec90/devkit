@@ -770,6 +770,14 @@ def test_the_ship_task_outliving_a_fire_is_the_schedule_working():
     assert not [line for line in health.problems([ship], NOW) if "overlapping" in line]
 
 
+def test_an_after_merge_drain_outliving_a_fire_is_the_schedule_working():
+    """85b5acb7: one drain in 231 ran 418 s on a five-minute cadence; the fire it skipped
+    lost nothing, since every queue task is a claim the next fire reads again."""
+    drain = job(name="devkit-after-merge", last_result=health.SCHED_REFUSED_ALREADY_RUNNING)
+    assert not health.overlaps(drain)
+    assert not [line for line in health.problems([drain], NOW) if "overlapping" in line]
+
+
 def test_a_resident_jobs_second_start_refused_is_the_running_one_working():
     """68357ee3: data-lake's pool restarts its supervisor on a called-off shutdown, which
     mostly finds it still running; a clocked job refused the same way still overlaps."""

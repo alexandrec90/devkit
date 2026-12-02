@@ -135,7 +135,8 @@ class FakeDocker:
 
     def up(self, checkout, service):
         self.calls.append(("up", Path(checkout).name, service))
-        return self.up_ok, "" if self.up_ok else "Error response from daemon: no space"
+        said = getattr(self, "up_said", "")
+        return self.up_ok, said if self.up_ok else "Error response from daemon: no space"
 
     def stop(self, container):
         self.calls.append(("stop", container.id))
@@ -365,6 +366,57 @@ def test_a_failing_health_check_is_recorded_but_is_not_a_job_failure(tmp_path):
     assert report.failures == 0
     assert health["ibkr_trader"]["ok"] is False
     assert "reddit: stale" in health["ibkr_trader"]["summary"]
+
+
+def test_a_failing_collector_that_predates_its_compose_config_is_recreated_not_judged(tmp_path):
+    """5fd36e0f: sports_betting's `collector` was created before its `.env` reached the PC,
+    and ran with every API key empty while `compose config` interpolated them all."""
+    docker = FakeDocker([ours(tmp_path)], health=(1, "balldontlie stale\n  API key not set"))
+    docker.up_said = (
+        " Container ibkr_trader-app-1  Recreate\n Container ibkr_trader-app-1  Recreated"
+    )
+    report, health = collectors.Report(), {}
+    collectors.maintain([target(tmp_path)], docker, report, health)
+    assert ("up", "ibkr_trader", "app") in docker.calls
+    assert report.failures == 0
+    assert set(health["ibkr_trader"]) == {collectors.STARTED_AT}, "seconds old: not judged"
+    assert any("recreated `app`" in line for line in report.lines)
+
+
+def test_a_failing_collector_whose_container_is_current_keeps_its_verdict(tmp_path):
+    docker = FakeDocker([ours(tmp_path)], health=(1, "reddit: stale since 04:00"))
+    docker.up_said = " Container ibkr_trader-app-1  Running"
+    report, health = collectors.Report(), {}
+    collectors.maintain([target(tmp_path)], docker, report, health)
+    assert ("up", "ibkr_trader", "app") in docker.calls
+    assert health["ibkr_trader"]["ok"] is False
+
+
+def test_a_failing_collector_compose_cannot_bring_up_keeps_its_verdict(tmp_path):
+    docker = FakeDocker([ours(tmp_path)], health=(1, "reddit: stale"), up_ok=False)
+    report, health = collectors.Report(), {}
+    collectors.maintain([target(tmp_path)], docker, report, health)
+    assert health["ibkr_trader"]["ok"] is False and report.failures == 0
+
+
+def test_reconciled_is_true_only_for_a_container_compose_recreated(tmp_path):
+    docker = FakeDocker([ours(tmp_path)])
+    docker.up_said = " Container ibkr_trader-app-1  Recreated"
+    report = collectors.Report()
+    assert collectors.reconciled(target(tmp_path), docker, report)
+    docker.up_said = " Container ibkr_trader-app-1  Running"
+    assert not collectors.reconciled(target(tmp_path), docker, collectors.Report())
+    assert not collectors.reconciled(
+        target(tmp_path), FakeDocker([ours(tmp_path)], up_ok=False), collectors.Report()
+    )
+
+
+def test_judged_keeps_a_passing_verdict(tmp_path):
+    box = ours(tmp_path)
+    docker = FakeDocker([box], health=(0, "ok"))
+    record = collectors.judged(target(tmp_path), box, docker, collectors.Report(), {}, 1e7)
+    assert record["ok"] is True
+    assert not [call for call in docker.calls if call[0] == "up"], "a passing one is left alone"
 
 
 # --- redeploying onto merged code ---------------------------------------------------------

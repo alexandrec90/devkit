@@ -109,6 +109,35 @@ def test_the_harness_session_is_one_claim_in_devkit_whatever_its_failures(pcs):
     assert jc.claim_ref(fix_claims.HARNESS_CLAIM) in found
 
 
+def ledger_only() -> fix_plan.Decision:
+    ledger = fix_plan.Failure(fix_plan.LEDGER, "devkit", 0, "ledger", "", signature=("l",))
+    return fix_plan.Decision(fix_plan.UPSTREAM, "n", (ledger,))
+
+
+def test_a_session_at_a_machines_own_ledger_is_claimed_by_that_machine_alone(pcs):
+    """Each PC files to its own shard, so another PC's session cannot drain it: one PC
+    restamping the shared claim held the other's ledger for nine hours (d61eb2e4)."""
+    a, b, _ = pcs
+    assert fix_claims.claim_of(ledger_only(), "pc-a") == (
+        fix_claims.own_ledger_claim("pc-a"),
+        jc.HARNESS,
+    )
+    assert fix_claims.claim_of(ledger_only()) == (fix_claims.HARNESS_CLAIM, jc.HARNESS)
+    assert fix_claims.claim_of(harness(), "pc-a")[0] == fix_claims.HARNESS_CLAIM, "a gate is shared"
+    assert turn(a, "pc-a").held(harness()) == ""
+    assert turn(b, "pc-b").held(ledger_only()) == "", "pc-a's session cannot drain pc-b's"
+    assert turn(b, "pc-b").held(harness()).startswith(fix_claims.CLAIMED_BY)
+
+
+def test_a_machines_own_ledger_claim_goes_back_once_its_session_has_finished(pcs):
+    a, _, remotes = pcs
+    assert turn(a, "pc-a").held(ledger_only()) == ""
+    ref = jc.claim_ref(fix_claims.own_ledger_claim("pc-a"))
+    assert ref in run_git(remotes / "devkit.git", "for-each-ref", jc.CLAIM).stdout
+    turn(a, "pc-a", busy="").held(session("two"))
+    assert ref not in run_git(remotes / "devkit.git", "for-each-ref", jc.CLAIM).stdout
+
+
 def test_the_harness_claim_goes_back_once_that_machines_session_has_finished(pcs):
     """Or the other PC would sit out the TTL for a session that ended hours ago."""
     a, b, _ = pcs

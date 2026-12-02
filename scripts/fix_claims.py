@@ -11,6 +11,8 @@ and keeps its own `dispatch.json`. So before a send the pass claims it (`job_cla
   repository. `fix_loop.Closed.harness_busy` holds that to one per machine; this makes it
   one across machines. A pass with something to send gives back the claim of a session
   of its own that has finished (`Turn._first`), so the other PC does not sit out the TTL.
+  A session at nothing but the sender's own ledger shard claims `harness-<host>`
+  instead: no other PC can drain that shard, so none should wait on it.
 
 A machine holding its own claim goes ahead, restamping it: its ledger, not the claim, is
 what says whether this machine should send again. A claim another PC holds is a wait,
@@ -67,12 +69,26 @@ SIGHTINGS = "fix"
 host_name = fix_findings.harness_events.host_name
 
 
-def claim_of(decision: fix_plan.Decision) -> tuple[str, str]:
-    """`(claim id, job kind)` for `decision`."""
+def claim_of(decision: fix_plan.Decision, host: str = "") -> tuple[str, str]:
+    """`(claim id, job kind)` for `decision`, sent from `host`.
+
+    A harness session carrying nothing but `host`'s own ledger is that machine's alone
+    (`own_ledger_claim`): each PC files to its own shard, so another PC's session cannot
+    drain it, and the shared claim let one PC hold every other's ledger for its whole
+    run of sends. desktop-ml5f3pj's 10:06 machine-apps row on 2026-12-01 waited from
+    10:16 to 19:30 behind desktop-900mt6f restamping `harness` (d61eb2e4).
+    """
     if decision.action == fix_plan.UPSTREAM:
+        if host and all(f.kind == fix_plan.LEDGER for f in decision.failures):
+            return own_ledger_claim(host), job_claims.HARNESS
         return HARNESS_CLAIM, job_claims.HARNESS
     digest = hashlib.sha256(fix_ledger.decision_key(decision).encode("utf-8")).hexdigest()
     return f"fix-{digest[: fix_ledger.KEY_DIGEST]}", job_claims.FIX
+
+
+def own_ledger_claim(host: str) -> str:
+    """The claim of a harness session sent at `host`'s ledger alone."""
+    return f"{HARNESS_CLAIM}-{host}"
 
 
 def repo_of(decision: fix_plan.Decision) -> str:
@@ -118,14 +134,15 @@ class Turn:
         if not self.harness_busy:
             git = sweep.git_for(self.root / fix_cycle.DEVKIT)
             with self._within(RELEASE_SECONDS):
-                job_claims.release(git, HARNESS_CLAIM, self.host)
+                for claim_id in (HARNESS_CLAIM, own_ledger_claim(self.host)):
+                    job_claims.release(git, claim_id, self.host)
         job_claims.wait_turn(self.free_mb, limit=self._left())
 
     def held(self, decision: fix_plan.Decision) -> str:
         """Why `decision` is another PC's, or "": this machine sends it, claimed or not."""
         if not self.writes:
             return ""
-        claim_id, kind = claim_of(decision)
+        claim_id, kind = claim_of(decision, self.host)
         if why := self._heavy_hold(decision, claim_id):
             return why
         self._first()
@@ -153,7 +170,7 @@ class Turn:
     def note(self, decision: fix_plan.Decision) -> str:
         """What `decision`'s record line owes: that a workstation found no worker to
         leave it to, and that it went unclaimed, when either is so."""
-        claim_id = claim_of(decision)[0]
+        claim_id = claim_of(decision, self.host)[0]
         alone = self.sightings.notes.get(claim_id)
         said = self.unclaimed.get(claim_id)
         return "".join(
@@ -166,7 +183,7 @@ class Turn:
     def failed(self, decision: fix_plan.Decision) -> None:
         """Hand back the claim of a send that did not open: nothing is on it."""
         if self.writes:
-            claim_id, _ = claim_of(decision)
+            claim_id, _ = claim_of(decision, self.host)
             git = sweep.git_for(self.root / repo_of(decision))
             with self._within(RELEASE_SECONDS):
                 job_claims.release(git, claim_id, self.host)

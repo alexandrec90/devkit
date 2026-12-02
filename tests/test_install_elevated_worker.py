@@ -136,13 +136,30 @@ def document() -> str:
 # --- the task --------------------------------------------------------------------
 
 
-def test_it_runs_every_five_minutes_highest_as_whoever_is_logged_on():
+def test_it_runs_every_five_minutes_as_system():
+    """da2db431: as the logged-on user at `HighestAvailable`, a standard account's PC ran
+    the worker unelevated, so it never ran there at all."""
     text = document()
     assert "<Interval>PT5M</Interval>" in text
     assert "<RunLevel>HighestAvailable</RunLevel>" in text
-    assert "<GroupId>S-1-5-32-545</GroupId>" in text
+    assert "<UserId>S-1-5-18</UserId>" in text
+    assert "<GroupId>" not in text, "no group: whoever is logged on is not the principal"
     assert '<Actions Context="Author">' in text
     assert '<Principal id="Author">' in text
+    assert installer.principal_problem(text) == ""
+
+
+@pytest.mark.parametrize(
+    "spelled", ["S-1-5-18", "SYSTEM", "NT AUTHORITY\\SYSTEM", "nt authority\\system"]
+)
+def test_each_spelling_of_system_the_scheduler_reads_back_is_system(spelled):
+    assert installer.principal_problem(f"<UserId>{spelled}</UserId>") == ""
+
+
+def test_a_worker_registered_as_the_logged_on_user_is_not_system():
+    held = document().replace("<UserId>S-1-5-18</UserId>", "<GroupId>S-1-5-32-545</GroupId>")
+    assert "logged-on user" in installer.principal_problem(held)
+    assert installer.principal_problem("<UserId>S-1-5-21-1-2-3-1001</UserId>")
 
 
 def test_its_time_limit_sits_above_the_workers_worst_run():
@@ -264,6 +281,41 @@ def test_the_document_goes_even_when_registering_fails(planted):
     run = Fake(fail="/Create")
     assert installer.install(run) == 1
     assert not list((planted / "elevated").glob("*.xml"))
+
+
+def test_for_user_grants_the_spool_to_that_account_not_the_installing_one(planted):
+    """da2db431: on a standard account's PC, an administrator's terminal installs it, and
+    the spool went to that administrator, so the jobs that ask could drop no request."""
+    run = Fake()
+    assert installer.install(run, for_user="alexa") == 0
+    assert run.said("alexa:(WD)")
+    assert not run.said(f"*{SID}:(WD)")
+    assert not any("whoami" in argv[0] for argv in run.calls), "no SID to read"
+    assert installer.principal_problem(run.held) == "", "and it runs as SYSTEM"
+
+
+def test_without_for_user_the_spool_is_the_installing_users(planted):
+    run = Fake()
+    assert installer.install(run) == 0
+    assert run.said(f"*{SID}:(WD)")
+
+
+def test_a_for_user_that_is_no_account_name_runs_nothing(planted, capsys):
+    run = Fake()
+    assert installer.install(run, for_user="alexa:(F)") == 1
+    assert run.calls == []
+    assert "not an account name" in capsys.readouterr().err
+
+
+def test_main_hands_for_user_to_the_install(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(installer, "WINDOWS", True)
+    monkeypatch.setattr(installer.docker_vhdx, "is_elevated", lambda: True)
+    monkeypatch.setattr(installer.sweep, "source_checkout", lambda root: root)
+    monkeypatch.setattr(installer, "install", lambda **kw: seen.update(kw) or 0)
+    assert installer.main(["--yes", "--for-user", "alexa"]) == 0
+    assert seen == {"for_user": "alexa"}
+    assert installer.build_parser().parse_args([]).for_user == ""
 
 
 def test_the_shared_register_is_not_used_and_is_unchanged():
@@ -483,6 +535,18 @@ def test_the_spool_lets_the_user_add_a_file_and_nothing_else():
     """No `AD`, so no subfolder and no junction; no delete, so not the sentinel; no
     `(OI)`, so the grant does not reach any file."""
     assert installer.spool_argv(r"C:\x", SID) == ["icacls", r"C:\x", "/grant", f"*{SID}:(WD)"]
+    named = ["icacls", r"C:\x", "/grant", "alexa:(WD)"]
+    assert installer.spool_argv(r"C:\x", "alexa") == named, "--for-user's account, by name"
+
+
+@pytest.mark.parametrize("name", ["alexa", "pc-a\\alexa", "First Last", "a.b_c"])
+def test_an_account_name_may_be_the_spools_grantee(name):
+    assert installer.for_user_problem(name) == ""
+
+
+@pytest.mark.parametrize("name", ["alexa:(F)", "a(OI)", "a\\b\\c", "", " a", "a;b", "*S-1-5-18"])
+def test_anything_icacls_would_read_as_more_of_the_grant_is_refused(name):
+    assert "not an account name" in installer.for_user_problem(name)
 
 
 def test_the_folders_are_the_contracts():
@@ -575,6 +639,19 @@ def test_the_re_exec_comes_before_anything_of_ours_is_imported():
 def test_the_person_is_told_the_isolated_command():
     """Isolation has to start with the first interpreter: `site` runs before any script."""
     assert request.install_command(Path("C:/d")).startswith("python -I -S ")
+
+
+def test_the_install_command_names_the_job_user_for_an_administrator_to_run(monkeypatch):
+    """da2db431: the person's step said to run it elevated as the job user, which a
+    standard account cannot be. Whoever runs it now, the spool goes to that user."""
+    said = request.install_command(Path("C:/d"), "alexa")
+    assert said.endswith('--yes --for-user "alexa"')
+    assert request.install_command(Path("C:/d"), "").endswith("--yes"), "no user, no flag"
+    monkeypatch.setattr(request.getpass, "getuser", lambda: "job")
+    assert request.install_command(Path("C:/d")).endswith('--for-user "job"')
+    monkeypatch.setattr(request.getpass, "getuser", lambda: (_ for _ in ()).throw(OSError()))
+    assert request.job_user() == ""
+    assert request.install_command(Path("C:/d")).endswith("--yes")
 
 
 def test_the_false_claim_is_gone_and_the_residual_risk_is_stated():
@@ -885,8 +962,8 @@ def test_yes_elevated_from_a_temporary_checkout_is_refused(windows, monkeypatch,
 def test_yes_elevated_from_the_static_checkout_installs(windows, monkeypatch):
     monkeypatch.setattr(installer.docker_vhdx, "is_elevated", lambda: True)
     monkeypatch.setattr(installer.sweep, "source_checkout", lambda _root: installer.REPO_ROOT)
-    monkeypatch.setattr(installer, "install", lambda: 0)
-    assert installer.main(["--yes"]) == 0
+    monkeypatch.setattr(installer, "install", lambda **kw: kw)
+    assert installer.main(["--yes"]) == {"for_user": ""}
 
 
 def test_uninstall_yes_needs_elevation_too(windows, monkeypatch, capsys):
@@ -908,6 +985,7 @@ def test_check_needs_no_elevation(windows, monkeypatch):
         installer.docker_vhdx, "is_elevated", lambda: pytest.fail("asked about elevation")
     )
     monkeypatch.setattr(schtasks, "run_check", lambda *_a: (0, "current"))
+    monkeypatch.setattr(installer, "registered_principal_problem", lambda _run: "")
     monkeypatch.setattr(installer.elevated_request, "state", lambda *_a: ("current", "ok"))
     assert installer.main(["--check"]) == 0
 
@@ -922,6 +1000,7 @@ def test_check_needs_no_elevation(windows, monkeypatch):
 )
 def test_check_reports_what_nothing_else_prompts_for(windows, monkeypatch, capsys, state, why):
     monkeypatch.setattr(schtasks, "run_check", lambda *_a: (0, "current"))
+    monkeypatch.setattr(installer, "registered_principal_problem", lambda _run: "")
     monkeypatch.setattr(installer.elevated_request, "state", lambda *_a: (state, why))
     assert installer.main(["--check"]) == schtasks.CHECK_STALE
     assert f"{state}: {why}" in capsys.readouterr().err
@@ -1202,6 +1281,25 @@ def test_the_check_reports_a_task_that_is_not_registered_before_the_copy(monkeyp
     )
     assert installer.check(Fake()) == schtasks.CHECK_STALE
     assert installer.TASK_NAME in capsys.readouterr().err
+
+
+def test_the_check_calls_a_worker_registered_as_the_logged_on_user_stale(monkeypatch, capsys):
+    """`Registration` compares no principal, so the shared check reads it as current."""
+    held = document().replace("<UserId>S-1-5-18</UserId>", "<GroupId>S-1-5-32-545</GroupId>")
+    run = Fake(held=schtasks.secured(held, SID))
+    monkeypatch.setattr(
+        installer.elevated_request, "state", lambda *_a: pytest.fail("asked about the copy")
+    )
+    assert installer.check(run) == schtasks.CHECK_STALE
+    said = capsys.readouterr().err
+    assert installer.TASK_NAME in said and "SYSTEM" in said and "--yes" in said
+
+
+def test_the_registered_principal_is_read_off_the_scheduler():
+    assert installer.registered_principal_problem(Fake(held=document())) == ""
+    old = document().replace("<UserId>S-1-5-18</UserId>", "<GroupId>S-1-5-32-545</GroupId>")
+    assert "logged-on user" in installer.registered_principal_problem(Fake(held=old))
+    assert installer.registered_principal_problem(Fake()), "no task is no SYSTEM task"
 
 
 def test_the_check_reports_an_outdated_copy_as_stale(monkeypatch, capsys):

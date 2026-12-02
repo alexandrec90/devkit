@@ -310,6 +310,16 @@ GIT_PUSH = re.compile(r"\bgit\s(?:[^\n]*?\s)?push\b")
 GIT_UNDO = re.compile(
     r"\bgit\s+reset\b(?:\s+-\S+)*\s+(?:HEAD|@)(?:~(?P<steps>\d*)|(?P<carets>\^+))"
 )
+# What `claims_only` reads. A claim ref under `refs/devkit/` is no branch and no tag, so the
+# pre-push policy reads nothing of it, and `job_claims._push` sends one `--no-verify`
+# itself: a session clearing a PC's stale claims by hand skipped nothing (8d22c032).
+# `PUSH_ARGS` is what follows `push`; `NAMED_REF` every `refs/` path a command spells.
+CLAIM_REFS = "refs/devkit/"
+PUSH_ARGS = re.compile(r"\bgit\s(?:[^\n]*?\s)?push\b(?P<args>.*)")
+NAMED_REF = re.compile(r"\brefs/[\w./-]+")
+# A word of a push statement that names no ref of its own: shell syntax, a redirect, or a
+# PowerShell cmdlet feeding a computed refspec.
+PUSH_SYNTAX = re.compile(r"[|{}()]*|\d?>&?\d?|[A-Z][A-Za-z]+-[A-Z]\w*|%")
 # A heredoc and the rest of its `<<TAG` line, which can name the file it writes
 # (`cat <<EOF > a.txt`); `printed_back` drops the body.
 HEREDOC_SPAN = re.compile(
@@ -805,6 +815,28 @@ def taken_back(command: str) -> bool:
     return skipped and undone >= commits
 
 
+def _pushes_claims(statement: str) -> bool:
+    """`statement` is a `git push` whose every refspec after the remote is a claim ref,
+    spelled out or computed from a variable."""
+    args = PUSH_ARGS.search(statement)
+    if args is None:
+        return False
+    words = [word.strip("'\"(){}") for word in args["args"].split()]
+    places = [w for w in words if w and not w.startswith("-") and not PUSH_SYNTAX.fullmatch(w)]
+    return all(CLAIM_REFS in word or "$" in word for word in places[1:])
+
+
+def claims_only(command: str) -> bool:
+    """Every `--no-verify` in `command` is on a push of claim refs alone: `command` names
+    at least one `refs/` path and every one is under `refs/devkit/`, so a refspec computed
+    from a variable can only be one of those."""
+    named = NAMED_REF.findall(command)
+    if not named or any(not ref.startswith(CLAIM_REFS) for ref in named):
+        return False
+    skipping = [part for part in STATEMENT.split(command) if NO_VERIFY.search(part)]
+    return bool(skipping) and all(_pushes_claims(part) for part in skipping)
+
+
 def changes_the_suite(event: Event) -> bool:
     """`event` changes what every test reads: it edits a `SUITE_WIDE_FILE`, or relocks.
     `Read` names a `file_path` too, and reading the lock changes nothing."""
@@ -845,7 +877,9 @@ def _command_classes(
     for cls, pattern in COMMAND_PATTERNS:
         if cls == "heredoc-write" and not damageable_heredoc(command):
             continue
-        if cls == "no-verify" and (scratch_only(command) or taken_back(command)):
+        if cls == "no-verify" and (
+            scratch_only(command) or taken_back(command) or claims_only(command)
+        ):
             continue
         if pattern.search(command):
             yield cls, COMMAND_DETAIL[cls]
@@ -950,13 +984,7 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
             ):
                 continue
             missing = _missing_command(text, found)
-            named = missing or _cmd_missing(text, found)
-            if (
-                named in SHELL_OWN
-                or named in HOST_PROBES
-                or POWERSHELL_CMDLET.fullmatch(named)
-                or looked_up(named, command)
-            ):
+            if not_owed(missing or _cmd_missing(text, found), command):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"
@@ -986,6 +1014,31 @@ def _cmd_missing(text: str, found: re.Match[str]) -> str:
         return ""
     named = CMD_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.start()])
     return named.group(1) if named else ""
+
+
+def not_owed(named: str, command: str) -> bool:
+    """A missing `named` that no tree is owed: the shell's own builtin, a host probe, a
+    cmdlet sent to the wrong shell, a regex split at its `|`, or a lookup's answer."""
+    return bool(
+        named in SHELL_OWN
+        or named in HOST_PROBES
+        or POWERSHELL_CMDLET.fullmatch(named)
+        or split_alternative(named, command)
+        or looked_up(named, command)
+    )
+
+
+def split_alternative(tool: str, command: str) -> bool:
+    """`command` spells `tool` as an unspaced alternative, `docker|vmmem`, inside quotes:
+    a regex another shell split at its `|` and then ran the half as a program.
+
+    `ssh laptop 'powershell -Command "... -match \\"docker|vmmem|wsl\\" ..."'` reached the
+    laptop's cmd.exe, which piped into `vmmem` and said it was not recognized; filed as an
+    environment gap (5b28b628) after `wmic` (fc17e901) and the cmdlet shape (73b98043)
+    had been exempted. A shell pipe a session meant has the name at a command position of
+    its own shell, unquoted, so a real gap is still filed."""
+    alternative = re.compile(rf"\w\|{re.escape(tool)}(?![\w.+-])")
+    return any(alternative.search(quoted.group()) for quoted in QUOTED_ARGUMENT.finditer(command))
 
 
 def looked_up(tool: str, command: str) -> bool:

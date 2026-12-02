@@ -120,7 +120,12 @@ QUIET_HOURS = 12
 
 # The states `fix_reports` judges a session dead in without its having done anything.
 # `NO_OUTCOME` and `INTERRUPTED` are not here: those sessions worked, and may have left work.
-STILLBORN = (fix_reports.NEVER_STARTED, fix_reports.LOGGED_OUT, fix_reports.UNTRUSTED)
+STILLBORN = (
+    fix_reports.NEVER_STARTED,
+    fix_reports.LOGGED_OUT,
+    fix_reports.UNTRUSTED,
+    fix_reports.HOOK_BLOCKED,
+)
 # How many stillborn trees one pass of one checkout removes. Each deletes a whole tree,
 # and the job has to finish before its next fire whatever backlog it finds.
 STILLBORN_PER_PASS = 10
