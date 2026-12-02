@@ -26,6 +26,7 @@ import fix_reports
 import ship_intent
 import stray_worktree as stray
 import sweep
+import tree_database
 import tree_provision
 import worktree
 import worktree_env
@@ -102,7 +103,10 @@ def cut_tree(project_dir: Path, branch: str, runner=sweep.run_windowless) -> Pat
 
 
 def provision_tree(
-    tree: Path, plan=worktree.plan_provision, run=worktree.run_provision
+    tree: Path,
+    plan=worktree.plan_provision,
+    run=worktree.run_provision,
+    database=tree_database.ensure,
 ) -> list[str]:
     """Install the toolchain into a tree that has no `.venv`; the notes to print.
 
@@ -117,15 +121,20 @@ def provision_tree(
     (`tree_provision.frontend_missing`): installing what is absent takes nothing away
     from anyone. A failed install is a note, not a refusal -- the fixer is told to
     close that gap itself.
+
+    Every tree, reused or not, also gets the database its `DATABASE_URL` names started
+    when nothing answers there (`tree_database.ensure`, f9ad1eed): a fixer whose tests
+    time out on the connection starts a throwaway one by hand instead.
     """
+    started = database(tree)
     complete = (tree / VENV_DIR).is_dir() and not venv_lacks_pytest(tree)
     if complete and not tree_provision.frontend_missing(tree):
-        return []
+        return started
     steps = plan(tree)
     if not steps:
-        return []
+        return started
     _, notes = run(tree, steps)
-    return notes
+    return [*notes, *started]
 
 
 def venv_lacks_pytest(tree: Path) -> bool:

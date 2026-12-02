@@ -578,6 +578,20 @@ def test_the_branch_prompt_names_the_base_the_run_the_ids_and_the_fresh_branch()
         assert expected in text
 
 
+def test_the_branch_prompt_claims_a_reproduction_only_for_a_tree_cut_at_the_red_commit():
+    """4fb406da: a tree cut past the red run was told the failure reproduces there, while
+    a merge since had fixed three of its four failures."""
+    red = red_main(sha="b421be2daf40")
+    at_red = fix_prompts.branch_prompt(red, "agent/fix", "b421be2daf40ffff")
+    assert "cut at b421be2daf40 itself, so the failure reproduces here" in at_red
+    past = fix_prompts.branch_prompt(red, "agent/fix", "69d1674abcdef0")
+    assert "so the failure reproduces here" not in past
+    assert "cut at 69d1674abcde" in past and "git log b421be2daf40..HEAD" in past
+    unknown = fix_prompts.branch_prompt(red, "agent/fix")
+    assert "so the failure reproduces here" not in unknown
+    assert "may be past the red run" in unknown
+
+
 def test_a_prompt_says_when_no_artifact_came_down_instead_of_naming_an_empty_directory():
     """Two sessions were told the logs were under logs/gate/ and spent turns finding
     the directory absent: the run had aged out, or uploaded nothing."""

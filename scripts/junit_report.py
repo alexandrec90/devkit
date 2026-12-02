@@ -56,6 +56,21 @@ MESSAGE = re.compile(r'<(?:failure|error)\b[^>]*\bmessage="([^"]*)"')
 # pytest's short-summary line, as a `.log` keeps it: `FAILED <id> - <message>`.
 SUMMARY_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)(.*)$")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# pytest's junitxml cuts a long `message` attribute to whole lines and ends it with this.
+CUT_MESSAGE = re.compile(r"\n?\[[^\]\n]*; full report in element text\]\s*$")
+
+
+def full_message(message: str, body: list[str]) -> str:
+    """`message` whole: when pytest cut the attribute, its `E` lines from the element text.
+
+    ff78c79d: an E2E failure's message held the WebView2 command line and the app-log
+    tails, the attribute kept four lines of it, and the traceback head `BODY_LINES` keeps
+    ends before the `E` lines, so a fixer parsed the XML by hand to read the rest.
+    """
+    if not CUT_MESSAGE.search(message):
+        return message
+    raised = [line[1:].strip() for line in body if line.startswith("E ") or line == "E"]
+    return "\n".join(raised) if raised else CUT_MESSAGE.sub("", message)
 
 
 def readable(text: str) -> list[str]:
@@ -71,9 +86,11 @@ def readable(text: str) -> list[str]:
             continue
         attrs = {key: html.unescape(value) for key, value in ATTR.findall(case.group("attrs"))}
         found = MESSAGE.search(body)
-        lines = html.unescape(TAG.sub("", body)).strip().splitlines()[:BODY_LINES]
+        whole = html.unescape(TAG.sub("", body)).strip().splitlines()
         head = f"FAILED {test_id(attrs.get('classname', ''), attrs.get('name', '?'))}"
-        message = [f"  {html.unescape(found.group(1))}"] if found else []
+        said = full_message(html.unescape(found.group(1)), whole) if found else ""
+        message = [f"  {line}" for line in said.splitlines()] if found else []
+        lines = whole[:BODY_LINES]
         blocks.append("\n".join([head, *message, *(f"  {line}" for line in lines)]))
     return blocks
 
