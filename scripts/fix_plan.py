@@ -258,6 +258,10 @@ class Failure:
     # workflow's own run list has nothing at this sha -- a required check from another
     # workflow, a consumer whose gate is named differently.
     check_runs: tuple[str, ...] = ()
+    # PR only: `(name, url)` for each failing check that is no GitHub Actions run -- a
+    # Cloudflare Workers Builds check, any app's status -- whose log `gh` cannot fetch
+    # and only its details URL holds (`gate_evidence.outside_checks`, c5153bba).
+    outside_checks: tuple[tuple[str, str], ...] = ()
     # COMMIT only: the worktree the refused intent sits in, which is where the fixer opens.
     tree: str = ""
     # NIGHTLY and LOCAL: origin/<base>'s tip when the evidence was read, which the red run at

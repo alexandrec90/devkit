@@ -252,6 +252,30 @@ def _logs(failure: Failure) -> str:
     """
     if failure.kind == LOCAL:
         return _local_logs(failure)
+    return _outside(failure) + _actions_logs(failure)
+
+
+def _outside(failure: Failure) -> str:
+    """A sentence per failing check no GitHub Actions run is behind, or "".
+
+    c5153bba: a Cloudflare `Workers Builds` check's fixer was told no artifact came down
+    and nothing else, and spent turns finding the log lived on the provider's dashboard.
+    """
+    if not failure.outside_checks:
+        return ""
+    named = "; ".join(
+        f"`{name}` ({url or 'no details URL'})" for name, url in failure.outside_checks
+    )
+    return (
+        f"Failing outside GitHub Actions: {named}. Such a check is a third-party app's "
+        "(Cloudflare, Vercel, ...): `gh run` and the gate's artifacts never hold its log, "
+        "only its details URL does -- read it there, through the provider's CLI or API "
+        "where this machine has its token, else in the signed-in browser. "
+    )
+
+
+def _actions_logs(failure: Failure) -> str:
+    """Where a GitHub Actions run's evidence is -- and, when none came down, that none did."""
     if failure.evidence:
         return (
             f"The gate's own logs are in {EVIDENCE_DIR}/ in this worktree -- read "

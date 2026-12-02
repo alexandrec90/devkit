@@ -534,6 +534,31 @@ def run_ids_from_rollup(rollup: object) -> tuple[str, ...]:
     return tuple(found)
 
 
+def outside_checks(rollup: object) -> tuple[tuple[str, str], ...]:
+    """`(name, url)` for each failing check off `statusCheckRollup` that no GitHub Actions
+    run is behind, deduped in order.
+
+    personal-website's `Workers Builds` check is Cloudflare's: its `detailsUrl` is the
+    Cloudflare dashboard and its output carries only a build id, so nothing `gh` can
+    download exists, and its fixer was told "No artifact came down from the run" with no
+    hint that the run was not GitHub's (c5153bba).
+    """
+    found: list[tuple[str, str]] = []
+    for node in rollup if isinstance(rollup, list) else []:
+        if not isinstance(node, dict):
+            continue
+        verdict = str(node.get("conclusion") or node.get("state") or "").upper()
+        if verdict not in ("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"):
+            continue
+        url = str(node.get("detailsUrl") or node.get("targetUrl") or "")
+        if RUN_URL.search(url):
+            continue
+        name = str(node.get("name") or node.get("context") or "?")
+        if (name, url) not in found:
+            found.append((name, url))
+    return tuple(found)
+
+
 # --- collecting everything red ------------------------------------------------------------
 
 
@@ -568,6 +593,7 @@ def pr_failure(project: str, pr: dict) -> fix_plan.Failure:
         sha=str(pr.get("headRefOid", "")),
         reason=menu.broken_reason(pr),
         check_runs=run_ids_from_rollup(pr.get("statusCheckRollup")),
+        outside_checks=outside_checks(pr.get("statusCheckRollup")),
     )
 
 

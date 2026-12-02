@@ -1311,6 +1311,28 @@ def test_the_runs_behind_failing_checks_are_read_off_the_rollup():
     assert ev.pr_failure("carameli", pr(statusCheckRollup=rollup)).check_runs == ("91", "93")
 
 
+def test_failing_checks_no_actions_run_is_behind_are_named_with_their_details_url():
+    """c5153bba: personal-website's Cloudflare `Workers Builds` check had no run `gh`
+    could read, and its fixer was told only that no artifact came down."""
+    cloudflare = "https://dash.cloudflare.com/abc/workers/services/view/site/builds/1"
+    rollup = [
+        {"name": "Workers Builds: site", "conclusion": "FAILURE", "detailsUrl": cloudflare},
+        {"name": "Workers Builds: site", "conclusion": "FAILURE", "detailsUrl": cloudflare},
+        {
+            "name": "Tests",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/91/job/5",
+        },
+        {"name": "Preview", "conclusion": "SUCCESS", "detailsUrl": "https://vercel.com/x"},
+        {"context": "ci/legacy", "state": "ERROR", "targetUrl": ""},
+        "junk",
+    ]
+    expected = (("Workers Builds: site", cloudflare), ("ci/legacy", ""))
+    assert ev.outside_checks(rollup) == expected
+    assert ev.outside_checks(None) == ()
+    assert ev.pr_failure("site", pr(statusCheckRollup=rollup)).outside_checks == expected
+
+
 def test_a_failing_check_from_another_workflow_is_its_own_evidence(monkeypatch, tmp_path):
     """Three of nine ledger entries were "no artifact and no failed step named": the
     gate workflow's run list had nothing at the sha because the failing check belonged
