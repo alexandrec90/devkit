@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Once a day, one Opus session audits every PC in the fleet and fixes what it finds.
+
+The tripwires (`fix_tripwires.py`) fire the moment a known shape of trouble appears, and
+`fix_stall.py` the moment a known wait lasts too long. Both only see what someone thought
+to encode, and the harness has been surprised often enough that this is not enough on its
+own: on 2026-12-01 a cancelled run nobody had imagined held ten adoptions all day. This
+job is the backstop for the shapes nobody has encoded yet. It looks at everything with no
+list of what to look for, once a day, on whichever PC wins the day's claim.
+
+    fleet-audit.py snapshot     # this PC, as JSON: what the auditing PC reads over SSH
+    fleet-audit.py run          # the scheduled job: claim the day, gather, send the session
+    fleet-audit.py run --plan   # gather and write the bundle, send nothing
+
+**The fleet is whatever is on the tailnet** (`fleet.tailnet_hosts`), as for `fleet.py`:
+adding a PC is joining the tailnet, with no list here to edit. Each PC answers
+`snapshot` over SSH (`fleet.remote_script`), and one that does not answer is in the
+bundle with the reason, which is itself something the auditor looks at.
+
+**One PC a day.** The job runs on every PC, and the first to create
+`refs/devkit/claim/audit-<date>` (`job_claims.AUDIT`) audits; the others exit. Only a PC
+whose fix pass dispatches (`devkit.fixPass`) may claim it: the auditor's friction and the
+branch it ships are read back by that PC's pass and ship job.
+
+**What the session does with it is the point.** It is told to fix every defect it finds
+in devkit, in its own tree, with a regression test, and ship it -- and to unstick what is
+stuck now. What needs something outside the repository goes in `logs/friction.md`, which
+the pass files on the ledger and sends the devkit session at. Nothing is reported to a
+person. The previous day's audit tree is in the bundle, so an auditor that died or found
+nothing is itself audited the next morning.
+
+Tested in `tests/test_fleet_audit.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_tabs
+import bg_sessions
+import collector_handoff as handoff
+import devkit_project
+import fix_cycle
+import fix_ledger
+import fix_tripwires
+import fleet
+import harness_triage as triage
+import host_memory
+import job_claims
+import projects_root
+import ship_intent
+import sweep
+import worktree
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LOG = Path("logs") / "fleet-audit.log"
+BUNDLE = Path("logs") / "audit"  # inside the audit tree, where the session reads it
+TREE_PREFIX = "fleet-audit-"
+BRANCH_PREFIX = "agent/fleet-audit"
+HISTORY = Path("logs") / "fix-pass.history.jsonl"
+HISTORY_HOURS = 24
+TAIL_BYTES = 6000  # of each text log carried in a snapshot
+FAILED_HOURS = 48
+SNAPSHOT_TIMEOUT = 120
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+Runner = Callable[[list[str], int], tuple[int, str]]
+
+
+def spawn(argv: list[str], timeout: int) -> tuple[int, str]:
+    """`fleet.spawn`, window-less: this runs under the scheduler (`windowless-jobs.md`),
+    and every `tailscale` and `ssh` it starts would otherwise flash a console."""
+    try:
+        done = subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 124, f"{type(exc).__name__}: {exc}"
+    return done.returncode, done.stdout if done.returncode == 0 else done.stderr or done.stdout
+
+
+# --- one machine ------------------------------------------------------------------------
+
+
+def tail(path: Path, size: int = TAIL_BYTES) -> str:
+    """The last `size` bytes of a text file; "" when it cannot be read."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+    return data[-size:].decode("utf-8", errors="replace")
+
+
+def recent_history(path: Path, now: _dt.datetime, hours: int = HISTORY_HOURS) -> list[dict]:
+    """The fix pass's history lines from the last `hours`, each cut to what a reader of
+    a whole day needs: what went, what waited and why."""
+    since = now - _dt.timedelta(hours=hours)
+    kept = []
+    for line in tail(path, 2_000_000).splitlines():
+        try:
+            row = json.loads(line)
+            when = _dt.datetime.fromisoformat(str(row.get("when", "")))
+        except (ValueError, AttributeError):
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_dt.UTC)
+        if when < since:
+            continue
+        keep = ("when", "mode", "harness", "adopting", "sent", "held", "capped", "waiting")
+        kept.append({key: row.get(key) for key in keep if key in row})
+    return kept
+
+
+def failed_artifacts(logs: Path, now: _dt.datetime, hours: int = FAILED_HOURS) -> list[str]:
+    """The kept failures (`logs/failed/`) written in the last `hours`, newest first."""
+    since = (now - _dt.timedelta(hours=hours)).timestamp()
+    try:
+        found = [(p.stat().st_mtime, p.name) for p in (logs / "failed").iterdir() if p.is_file()]
+    except OSError:
+        return []
+    return [name for mtime, name in sorted(found, reverse=True) if mtime >= since]
+
+
+def job_logs(logs: Path) -> dict[str, str]:
+    """Each top-level log's last write, ISO: a job whose log stopped moving stopped running."""
+    out = {}
+    try:
+        entries = sorted(logs.glob("*.log"))
+    except OSError:
+        return out
+    for path in entries:
+        try:
+            out[path.name] = _dt.datetime.fromtimestamp(path.stat().st_mtime, _dt.UTC).isoformat(
+                timespec="minutes"
+            )
+        except OSError:
+            continue
+    return out
+
+
+def ledger_open(root: Path) -> list[str]:
+    """The open harness-defect ledger, one line per item, a person's steps marked."""
+    try:
+        items = triage.open_items(triage.load(root))
+    except (OSError, ValueError):
+        return ["(the ledger could not be read)"]
+    person = triage.awaiting_person(items)
+    lines = []
+    for item in items:
+        mark = " [AWAITS A PERSON]" if item.signature in person else ""
+        lines.append(f"{item.id} {item.event} {item.project}{mark}: {item.detail[:300]}")
+    return lines
+
+
+def git_line(root: Path, *args: str) -> str:
+    done = sweep.git_for(root)(*args)
+    return done.stdout.strip() if getattr(done, "returncode", 1) == 0 else ""
+
+
+def checkout_state(root: Path) -> dict[str, str]:
+    """devkit's checkout here: its branch and head, and how far it trails origin."""
+    base = fleet.config.home(root)
+    return {
+        "branch": git_line(base, "rev-parse", "--abbrev-ref", "HEAD"),
+        "head": git_line(base, "rev-parse", "--short", "HEAD"),
+        "behind_origin": git_line(base, "rev-list", "--count", "HEAD..origin/main"),
+        "dirty": git_line(base, "status", "--porcelain")[:500],
+    }
+
+
+def session_rows() -> list[dict]:
+    """`claude agents --json`, cut to the fields that say whether a session is alive."""
+    keep = ("name", "state", "cwd", "startedAt", "updatedAt", "kind")
+    rows = bg_sessions.listed(sweep.run_windowless)
+    return [{k: row.get(k) for k in keep if k in row} for row in rows]
+
+
+def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict[str, Any]:
+    """This machine, as the auditing PC reads it: the fix pass's last day, the ledger,
+    the jobs, the sessions, the checkout and the room left."""
+    now = now or _dt.datetime.now(_dt.UTC)
+    base = fleet.config.home(root)
+    logs = base / "logs"
+    workspace = projects_root.projects_root(base)
+    return {
+        "host": handoff.this_host(),
+        "when": now.isoformat(timespec="seconds"),
+        "fix_pass_mode": fix_cycle.mode_here(workspace),
+        "machine_file": tail(workspace / ".devkit-machine.json", 2000),
+        "available_mb": host_memory.available_mb(),
+        "disk_free_gb": round(shutil.disk_usage(base).free / 1024**3, 1),
+        "checkout": checkout_state(root),
+        "fix_pass_log": tail(logs / "fix-pass.log"),
+        "fix_pass_history": recent_history(base / HISTORY, now),
+        "ledger_open": ledger_open(base),
+        "failed_jobs": failed_artifacts(logs, now),
+        "job_logs": job_logs(logs),
+        "friction": tail(logs / "friction.md", 3000),
+        "sessions": session_rows(),
+    }
+
+
+# --- the fleet --------------------------------------------------------------------------
+
+
+def gather(root: Path, run: Runner = spawn) -> list[dict[str, Any]]:
+    """Every PC's snapshot: this one directly, each other online one over SSH, and an
+    offline or unanswering one as its reason in words."""
+    here = handoff.this_host()
+    code, out = run(["tailscale", "status", "--json"], fleet.TAILSCALE_TIMEOUT)
+    online, offline = fleet.tailnet_hosts(out) if code == 0 else ([here], [])
+    facts = fleet.known_here(root) if set(online) - {here} else None
+    found: list[dict[str, Any]] = []
+    for host in sorted(set(online) | {here}):
+        found.append(snapshot(root) if host == here else ask(host, root, run, facts))
+    found += [{"host": host, "error": fleet.OFFLINE} for host in sorted(offline)]
+    return found
+
+
+def ask(host: str, root: Path, run: Runner, facts: Any) -> dict[str, Any]:
+    """One other PC's `snapshot`, or why it did not give one."""
+    record = facts.records.get(host) if facts else None
+    argv = fleet.remote_script(
+        host, root, "fleet-audit.py", "snapshot", devkit=record.devkit if record else ""
+    )
+    code, out = run(argv, SNAPSHOT_TIMEOUT)
+    if code != 0:
+        if "can't open file" in out and "fleet-audit.py" in out:
+            return {"host": host, "error": "its devkit checkout has no fleet-audit.py: it is behind"}
+        reason = fleet.fleet_ssh.diagnose(out, host, facts) if facts else ""
+        return {"host": host, "error": reason or f"ssh exited {code}: {out.strip()[-300:]}"}
+    try:
+        answer = json.loads(out)
+    except ValueError as exc:
+        return {"host": host, "error": f"answered oddly: {exc}"[:200]}
+    return answer if isinstance(answer, dict) else {"host": host, "error": "answered oddly"}
+
+
+def github_state(root: Path, projects: Iterable[str], now: _dt.datetime) -> dict[str, Any]:
+    """What GitHub shows across every project: the tripwires tripping now, and each
+    project's open PRs, oldest first."""
+    workspace = projects_root.projects_root(root)
+    ledger = worktree.boxes_root(workspace) / fix_ledger.LEDGER_NAME
+    trips = fix_tripwires.tripped(workspace, list(projects), ledger, now)
+    open_prs: dict[str, list[str]] = {}
+    for name in sorted({*projects, "devkit"}):
+        project_dir = workspace / name
+        if not project_dir.is_dir():
+            continue
+        listed = sweep.gh_for(project_dir)(
+            "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,createdAt,labels"
+        )
+        try:
+            rows = json.loads(listed.stdout) if listed.returncode == 0 else None
+        except ValueError:
+            rows = None
+        if not isinstance(rows, list):
+            open_prs[name] = ["(gh could not list this project's PRs)"]
+            continue
+        rows.sort(key=lambda row: str(row.get("createdAt", "")))
+        open_prs[name] = [
+            f"#{row.get('number')} {str(row.get('createdAt', ''))[:16]} {str(row.get('title', ''))[:90]}"
+            for row in rows
+        ]
+    return {
+        "tripwires": [finding.headline for finding in trips.findings],
+        "unread": sorted({*projects, "devkit"} - trips.read),
+        "open_prs": open_prs,
+    }
+
+
+def previous_audit(root: Path, today: str) -> dict[str, Any]:
+    """The newest earlier audit tree on this PC, and whether its session shipped anything,
+    so the auditor audits the auditor."""
+    trees = sorted(
+        p for p in (root / ".claude" / "worktrees").glob(f"{TREE_PREFIX}*") if p.name != f"{TREE_PREFIX}{today}"
+    )
+    if not trees:
+        return {"tree": "", "note": "no earlier audit tree on this PC (reaped once merged, or none ran)"}
+    tree = trees[-1]
+    return {
+        "tree": tree.name,
+        "intent_left": (tree / ship_intent.INTENT_FILE).exists(),
+        "commits": git_line(tree, "log", "--oneline", "origin/main..HEAD")[:1000],
+        "friction": tail(tree / "logs" / "friction.md", 2000),
+    }
+
+
+# --- the session ------------------------------------------------------------------------
+
+
+def prompt(today: str, branch: str) -> str:
+    """What the auditor is told. Every fix is its own to make; nothing ends at a person."""
+    return (
+        f"You are devkit's daily fleet auditor for {today}, a fix-pass session on the fresh "
+        f"branch {branch}. {BUNDLE.as_posix()}/ holds a snapshot of every PC in the fleet "
+        "(one JSON file each: its fix pass's last day, its open harness ledger, its failed "
+        "jobs and job logs' last writes, its Claude sessions, its devkit checkout) and "
+        "github.json (every project's open PRs and the tripwires tripping now), and "
+        "previous.json (yesterday's audit). The harness promises that nothing waits on a "
+        "person: every red, stuck, held or piling thing is fixed by a fixer without anyone "
+        "asking. Find every place that promise is broken today -- PRs piling up or sitting, "
+        "a main red for hours, fixers sent at one problem again and again, sessions hung or "
+        "dead, a scheduled job whose log stopped moving, a PC behind, unreachable or out of "
+        "room, a hold or a person's step that a fixer could take, findings that never close, "
+        "the same failure on several PCs, the two PCs disagreeing -- including shapes no "
+        "check names. For each, find the cause in devkit's code and fix it here with a "
+        "regression test, then unstick what is stuck now (gh, or ssh <host> via the fleet "
+        "config). Ship as .claude/ship-intent.md says. Anything you cannot fix from this "
+        "repository goes as one line in logs/friction.md, which the fix pass files and "
+        "sends a devkit session at. Never end at a report to a person. If all is truly in "
+        "order, say so in one line and stop."
+    )
+
+
+def cut_tree(root: Path, today: str) -> tuple[Path, str] | str:
+    """A fresh devkit tree off origin's default branch for today's audit; its path and
+    branch, or why it could not be cut."""
+    stamp = today.replace("-", "")[4:]
+    branch = f"{BRANCH_PREFIX}-{stamp}"
+    tree = root / ".claude" / "worktrees" / f"{TREE_PREFIX}{today}"
+    base = git_line(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").partition("/")[2] or "main"
+    sweep.git_for(root)("fetch", "--quiet", "origin", base)
+    added = sweep.git_for(root)("worktree", "add", "--no-track", "-b", branch, str(tree), f"origin/{base}")
+    if getattr(added, "returncode", 1) != 0:
+        return f"could not cut {branch}: {str(getattr(added, 'stderr', '')).strip()[-200:]}"
+    return tree, branch
+
+
+def write_bundle(tree: Path, machines: list[dict], github: dict, previous: dict) -> Path:
+    where = tree / BUNDLE
+    where.mkdir(parents=True, exist_ok=True)
+    for machine in machines:
+        name = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(machine.get("host", "unknown")))
+        (where / f"{name}.json").write_text(json.dumps(machine, indent=2), encoding="utf-8")
+    (where / "github.json").write_text(json.dumps(github, indent=2), encoding="utf-8")
+    (where / "previous.json").write_text(json.dumps(previous, indent=2), encoding="utf-8")
+    return where
+
+
+def launch(tree: Path, text: str, run=subprocess.run) -> str:
+    """One `claude --bg` session in `tree`, as the watchdog's rescue launches one."""
+    claude = shutil.which("claude")
+    if not claude:
+        return "no audit: claude is not on PATH"
+    done = run(
+        [
+            claude,
+            "--bg",
+            "--name",
+            f"devkit/{tree.name}",
+            "--strict-mcp-config",
+            "--disallowedTools",
+            "AskUserQuestion",
+            "--",
+            text,
+        ],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        creationflags=NO_WINDOW,
+    )
+    return f"audit sent in {tree}" if done.returncode == 0 else f"no audit: claude --bg exited {done.returncode}"
+
+
+def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
+    """The scheduled job: the day's claim, the bundle, the session; one line for the log."""
+    today = now.date().isoformat()
+    workspace = projects_root.projects_root(root)
+    if fix_cycle.mode_here(workspace) != fix_cycle.DISPATCH:
+        return "fleet audit: this PC's fix pass does not dispatch, so another PC audits"
+    git = sweep.git_for(root)
+    claim_id = f"audit-{today}"
+    if not plan:
+        attempt = job_claims.claim(git, claim_id, job_claims.AUDIT, handoff.this_host(), now.timestamp())
+        if not attempt.won:
+            return f"fleet audit: {today} not claimed here ({attempt.outcome})"
+    if not plan and agent_tabs.is_elevated():
+        # `agent_tabs.launch_background`'s reason: a `claude --bg` service started
+        # elevated shuts every scheduled launch out until it exits.
+        return "fleet audit: no audit: this process is elevated; run it unelevated"
+    machines = gather(root)
+    github = github_state(root, devkit_project.known_projects(), now)
+    previous = previous_audit(root, today)
+    if plan:
+        where = write_bundle(root, machines, github, previous)
+        return f"fleet audit: bundle written in {where}; --plan sends nothing"
+    cut = cut_tree(root, today)
+    if isinstance(cut, str):
+        return f"fleet audit: {cut}"
+    tree, branch = cut
+    write_bundle(tree, machines, github, previous)
+    said = launch(tree, prompt(today, branch))
+    job_claims.finish(git, claim_id, job_claims.AUDIT, handoff.this_host(), now.timestamp())
+    return f"fleet audit: {said} ({len(machines)} PC(s))"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("verb", choices=("snapshot", "run"))
+    parser.add_argument("--plan", action="store_true", help="with run: write the bundle, send nothing")
+    args = parser.parse_args(argv)
+    if args.verb == "snapshot":
+        print(json.dumps(snapshot()))
+        return 0
+    line = audit(REPO_ROOT, _dt.datetime.now(_dt.UTC), args.plan)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    LOG.write_text(line + "\n", encoding="utf-8")
+    print(line)
+    return 1 if "could not" in line or "no audit" in line else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
