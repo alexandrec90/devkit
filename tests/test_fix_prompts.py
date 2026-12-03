@@ -789,6 +789,8 @@ def test_every_prompt_names_the_ratchets_and_forbids_a_question():
         assert "never a shell heredoc" in text
         # b935e421: a fixer moving a class to the end of a file reached for `cat >>`.
         assert "An append is an Edit" in text
+        # 2fda8900: a .env edit meant a Read of its secrets, so a fixer used a regex.
+        assert "python scripts/hooks/env-keys.py" in text
         # 79ce2440: a fixer found its nightly already green at the tip, changed nothing,
         # wrote no intent -- and the pass, seeing no outcome file, filed it as dead.
         assert "already fixed" in text and "with neither an intent nor" in text
