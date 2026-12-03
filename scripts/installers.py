@@ -45,7 +45,9 @@ says the job is alive -- and by nothing else (`artifact_root`).
 
 **A job devkit stopped shipping is deleted here too** (`RETIRED`): removing its installer
 leaves the task registered and firing at a missing script, and nothing else would ever
-unregister it.
+unregister it. So is one nobody listed (`abandoned`): a `devkit-` job no installer
+here registers, whose command runs a script that is gone -- what a reverted installer
+leaves behind.
 
 **`uninstall` is the way back off a machine**, and it is the mode
 `devkit_project.py --project devkit installers uninstall` drives. Dry until `--yes`, and safe to run twice: every
@@ -64,7 +66,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import csv
 import datetime as _dt
+import io
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -357,25 +362,81 @@ def decommission(
     ]
 
 
+def _take_off(name: str, why: str, apply: bool, spawn: Runner) -> Outcome:
+    """One registered job devkit no longer ships: ended and deleted under `apply`, else
+    `STALE` saying `maintain` deletes it."""
+    if not apply:
+        return Outcome(name, STALE, f"retired, still registered: {why}")
+    spawn(["schtasks", "/End", "/TN", name])
+    done = spawn(devkit_schtasks.delete_argv(name))
+    said = (done.stderr or done.stdout or "").strip()
+    if done.returncode == 0:
+        return Outcome(name, REMOVED, f"retired and deleted: {why}")
+    return Outcome(name, FAILED, f"retired, but the delete failed: {said or 'no output'}")
+
+
 def retire(apply: bool, runner: Runner | None = None) -> list[Outcome]:
     """An outcome per `RETIRED` job still registered here: deleted under `apply`, else
     `STALE` saying `maintain` deletes it. A job not registered says nothing."""
     spawn = runner or run_command
+    return [
+        _take_off(name, why, apply, spawn)
+        for name, why in RETIRED.items()
+        if spawn(["schtasks", "/Query", "/TN", name]).returncode == 0
+    ]
+
+
+# The prefix every devkit job's task name carries (`schedule_health.PREFIX`).
+JOB_PREFIX = "devkit-"
+LIST_ARGV = ("schtasks", "/Query", "/FO", "CSV", "/NH")
+_SCRIPT = re.compile(r'"([^"]+\.pyw?)"|(\S+\.pyw?)\b')
+
+
+def registered_jobs(spawn: Runner) -> list[str]:
+    """Every root-folder `devkit-` task the scheduler holds; [] when it cannot say."""
+    result = spawn(list(LIST_ARGV))
+    if result.returncode != 0:
+        return []
+    names = set()
+    for row in csv.reader(io.StringIO(result.stdout or "")):
+        name = row[0].strip().removeprefix("\\") if row else ""
+        if name.startswith(JOB_PREFIX) and "\\" not in name:
+            names.add(name)
+    return sorted(names)
+
+
+def missing_scripts(registration: devkit_schtasks.Registration) -> list[str]:
+    """The absolute `.py` paths a task's command line names that are not on disk."""
+    line = f"{registration.command} {registration.arguments}"
+    paths = [quoted or bare for quoted, bare in _SCRIPT.findall(line)]
+    return [p for p in paths if Path(p).is_absolute() and not Path(p).exists()]
+
+
+def abandoned(root: Path, apply: bool, runner: Runner | None = None) -> list[Outcome]:
+    """Every `devkit-` job no installer here registers and whose command runs a script
+    that is gone: deleted under `apply`, else `STALE`.
+
+    `RETIRED` covers a job devkit stopped shipping on purpose; this is the one nobody
+    lists. A reverted installer -- #957 reverting `install-fleet-audit.py` -- left
+    `devkit-fleet-audit` registered on every PC it had reached, firing at a deleted
+    `fleet-audit.py` and filing a failure on the ledger every morning (770a2524). Both
+    halves are required before anything is deleted: a job some installer still names is
+    that installer's to repair, and one whose scripts all exist may be anybody's.
+    """
+    spawn = runner or run_command
+    known = {task_name(script) for script in root.glob(INSTALLER_GLOB)} | set(RETIRED)
     found = []
-    for name, why in RETIRED.items():
-        if spawn(["schtasks", "/Query", "/TN", name]).returncode != 0:
+    for name in registered_jobs(spawn):
+        if name in known:
             continue
-        if not apply:
-            found.append(Outcome(name, STALE, f"retired, still registered: {why}"))
-            continue
-        spawn(["schtasks", "/End", "/TN", name])
-        done = spawn(devkit_schtasks.delete_argv(name))
-        said = (done.stderr or done.stdout or "").strip()
-        found.append(
-            Outcome(name, REMOVED, f"retired and deleted: {why}")
-            if done.returncode == 0
-            else Outcome(name, FAILED, f"retired, but the delete failed: {said or 'no output'}")
+        query = spawn(devkit_schtasks.query_xml_argv(name))
+        registration = (
+            devkit_schtasks.parse_task(query.stdout or "") if not query.returncode else None
         )
+        gone = missing_scripts(registration) if registration else []
+        if gone:
+            why = f"no installer registers it and its script is gone: {', '.join(gone)}"
+            found.append(_take_off(name, why, apply, spawn))
     return found
 
 
@@ -494,7 +555,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         outcomes = decommission(root, args.yes and not args.dry_run, options, only=only)
     else:
         outcomes = reconcile(root, args.mode == "maintain", options, only=only)
-        outcomes += retire(args.mode == "maintain") if not only else []
+        if not only:
+            outcomes += retire(args.mode == "maintain")
+            outcomes += abandoned(root, args.mode == "maintain")
     orphans = stood_down_without_installer(harness_state.stood_down(), root)
     text = render(outcomes, orphans, _dt.datetime.now(), args.mode)
     write_artifact(text, artifact_root(args.mode, devkit, root))

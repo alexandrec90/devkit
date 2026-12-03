@@ -20,14 +20,17 @@ installers = load_script("scripts/installers.py")
 WHEN = _dt.datetime(2026, 9, 8, 8, 45)
 # What ships, read before `nothing_retired` empties it for every test.
 SHIPPED_RETIRED = dict(installers.RETIRED)
+# Read before `nothing_retired` stubs it out for every test.
+ABANDONED = installers.abandoned
 
 
 @pytest.fixture(autouse=True)
 def nothing_retired(monkeypatch):
-    """`main` also deletes every `RETIRED` job still registered, through the real
-    `schtasks`: off here, so no test deletes a task on the PC it runs on. The tests of
-    `retire` name their own."""
+    """`main` also deletes every `RETIRED` and every abandoned job still registered,
+    through the real `schtasks`: off here, so no test deletes a task on the PC it runs
+    on. The tests of `retire` and `abandoned` name their own."""
     monkeypatch.setattr(installers, "RETIRED", {})
+    monkeypatch.setattr(installers, "abandoned", lambda *_a, **_k: [])
 
 
 def a_checkout(root: Path, *names: str) -> Path:
@@ -367,6 +370,89 @@ def test_the_tray_is_retired():
     """Its installer and scripts are gone; the task they registered is this list's."""
     assert "devkit-tray" in SHIPPED_RETIRED
     assert not (REPO_ROOT / "scripts" / "install-tray.py").exists()
+
+
+def task_document(arguments: str) -> str:
+    """A task document as `schtasks /Query /XML` hands one back."""
+    return (
+        "<Task><Settings><Enabled>true</Enabled></Settings><Actions><Exec>"
+        r"<Command>C:\py\pythonw.exe</Command>"
+        f"<Arguments>{arguments}</Arguments></Exec></Actions></Task>"
+    )
+
+
+class Registered(Scheduler):
+    """A `schtasks` that also lists its tasks and hands back each one's document."""
+
+    def __init__(self, documents: dict[str, str], refuses: bool = False):
+        super().__init__(set(documents), refuses)
+        self.documents = documents
+
+    def __call__(self, argv):
+        if argv[1:] == ["/Query", "/FO", "CSV", "/NH"]:
+            self.calls.append(list(argv))
+            rows = [f'"\\{name}","N/A","Ready"' for name in sorted(self.registered)]
+            rows.append('"\\Microsoft\\devkit-nested","N/A","Ready"')
+            return subprocess.CompletedProcess(list(argv), 0, "\n".join(rows) + "\n", "")
+        if argv[-1] == "/XML":
+            self.calls.append(list(argv))
+            return subprocess.CompletedProcess(list(argv), 0, self.documents[argv[3]], "")
+        return super().__call__(argv)
+
+
+def test_a_job_a_reverted_installer_left_firing_at_a_missing_script_is_deleted(tmp_path):
+    """770a2524: #957 reverted `install-fleet-audit.py` and `fleet-audit.py`, and
+    `devkit-fleet-audit` stayed registered, failing every morning at a script that was
+    gone. Nothing listed it in `RETIRED`, so nothing ever deleted it."""
+    root = a_checkout(tmp_path, "install-kept.py")
+    (root / "scripts" / "log-wrap.py").write_text("", encoding="utf-8")
+    wrap = root / "scripts" / "log-wrap.py"
+    gone = root / "scripts" / "fleet-audit.py"
+    scheduler = Registered(
+        {
+            "devkit-fleet-audit": task_document(f'"{wrap}" --always -- python "{gone}" run'),
+            "devkit-kept": task_document(f'"{root / "scripts" / "missing-too.py"}"'),
+            "devkit-alive": task_document(f'"{wrap}" --always -- python {wrap}'),
+        }
+    )
+    [outcome] = ABANDONED(root, True, scheduler)
+    assert (outcome.installer, outcome.verdict) == ("devkit-fleet-audit", installers.REMOVED)
+    assert str(gone) in outcome.detail
+    assert scheduler.registered == {"devkit-kept", "devkit-alive"}, (
+        "a job an installer still names is that installer's to repair; one whose scripts "
+        "all exist may be anybody's"
+    )
+    assert ABANDONED(root, True, scheduler) == [], "safe to run again"
+
+
+def test_status_names_an_abandoned_job_and_deletes_nothing(tmp_path):
+    root = a_checkout(tmp_path)
+    scheduler = Registered({"devkit-gone": task_document(f'"{root / "scripts" / "gone.py"}"')})
+    [outcome] = ABANDONED(root, False, scheduler)
+    assert outcome.verdict == installers.STALE and "gone.py" in outcome.detail
+    assert scheduler.registered == {"devkit-gone"}
+
+
+def test_a_scheduler_that_cannot_list_abandons_nothing(tmp_path):
+    def refuses(argv):
+        return subprocess.CompletedProcess(list(argv), 1, "", "ERROR: Access is denied.")
+
+    assert ABANDONED(a_checkout(tmp_path), True, refuses) == []
+
+
+def test_registered_jobs_are_the_root_folder_devkit_ones():
+    scheduler = Registered({"devkit-b": "", "devkit-a": "", "OneDrive Update": ""})
+    assert installers.registered_jobs(scheduler) == ["devkit-a", "devkit-b"]
+
+
+def test_only_absolute_missing_scripts_count(tmp_path):
+    here = tmp_path / "here.py"
+    here.write_text("", encoding="utf-8")
+    spaced, bare = tmp_path / "such dir" / "x.py", tmp_path / "y.pyw"
+    registration = installers.devkit_schtasks.Registration(
+        "python", f'relative.py "{spaced}" {bare} "{here}" {here}c --flag', True
+    )
+    assert installers.missing_scripts(registration) == [str(spaced), str(bare)]
 
 
 def test_a_ledger_name_no_installer_registers_is_reported(tmp_path):
