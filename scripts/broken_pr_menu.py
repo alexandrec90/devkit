@@ -147,7 +147,8 @@ def current_checks(rollup: list, failing: bool = False) -> list[dict]:
     sent a fixer at "1 check failing" (2ba2874c). Asked what is green, a cancelled newest
     run still holds, since a newer `pull_request` run can be testing a moved base
     (`adoption_prs._gate_green`). Either way a check with nothing but cancelled runs is
-    red: a job no runner picked up is cancelled with no other run beside it.
+    red: a job no runner picked up is cancelled with no other run beside it. Asked what is
+    red, a newer skip replaces a cancelled run (`_supersedes`).
     """
     weight = _failing_weight if failing else _green_weight
     newest: dict[tuple[str, str], dict] = {}
@@ -183,7 +184,19 @@ def _failing_weight(node: dict) -> int:
 
 def _supersedes(node: dict, held: dict, weight=_green_weight) -> bool:
     """Whether `node` is the run of its check to judge by instead of `held`: the one that
-    says more by `weight`, and of two that say as much, the newer."""
+    says more by `weight`, and of two that say as much, the newer.
+
+    Asked what is red, a skip newer than a cancelled run replaces it: `cancel-in-progress`
+    stopped the older run when the newer one started, and the newer one chose not to run
+    the job. ibkr_trader #223's E2E sat CANCELLED beside such a skip while its dispatched
+    gate passed, and the pass sent a fixer at "1 check failing" (0a43ee71). A cancelled
+    run newer than a skip is still red: nothing replaced it.
+    """
+    if weight is _failing_weight and {_conclusion(node), _conclusion(held)} == {
+        "CANCELLED",
+        "SKIPPED",
+    }:
+        return _started(node) >= _started(held)
     if weight(node) != weight(held):
         return weight(node) > weight(held)
     return _started(node) >= _started(held)
