@@ -209,13 +209,28 @@ def test_asked_what_is_green_a_cancelled_newest_run_still_decides(order):
 
 @pytest.mark.parametrize("failing", [False, True])
 @pytest.mark.parametrize("order", [1, -1])
-def test_a_check_cancelled_in_every_run_is_still_red_and_outranks_a_skip(order, failing):
-    cancelled = check("E2E", "CANCELLED", "2026-12-03T01:30:00Z")
-    skipped = check("E2E", "SKIPPED", "2026-12-03T01:30:13Z")
+def test_a_check_cancelled_in_every_run_is_still_red_and_outranks_an_older_skip(order, failing):
+    skipped = check("E2E", "SKIPPED", "2026-12-03T01:30:00Z")
+    cancelled = check("E2E", "CANCELLED", "2026-12-03T01:30:13Z")
     assert menu.current_checks([cancelled, skipped][::order], failing) == [cancelled]
     assert menu.failing_checks([cancelled, skipped][::order]) == 1
     newer = check("E2E", "CANCELLED", "2026-12-03T01:44:20Z")
     assert menu.current_checks([cancelled, newer][::order], failing) == [newer]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_cancelled_run_a_newer_skip_replaced_is_not_failing(order):
+    """0a43ee71: ibkr_trader #223's `pull_request` run was cancelled by a newer one that
+    skipped every job, its dispatched gate passed, and the pass sent a fixer at "1 check
+    failing" for the cancelled E2E. Asked what is green, the cancel still holds."""
+    cancelled = check("E2E", "CANCELLED", "2026-12-03T04:18:30Z")
+    skipped = check("E2E", "SKIPPED", "2026-12-03T04:18:40Z")
+    assert menu.current_checks([cancelled, skipped][::order], failing=True) == [skipped]
+    assert menu.failing_checks([cancelled, skipped][::order]) == 0
+    assert menu.broken_reason(pr(statusCheckRollup=[cancelled, skipped][::order])) == ""
+    assert menu.current_checks([cancelled, skipped][::order]) == [cancelled]
+    failed = check("E2E", "FAILURE", "2026-12-03T04:18:20Z")
+    assert menu.failing_checks([failed, cancelled, skipped][::order]) == 1
 
 
 def test_unnamed_nodes_are_each_counted():
