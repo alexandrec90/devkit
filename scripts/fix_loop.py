@@ -1136,6 +1136,18 @@ def retire_login(ctx: Context, signed_in: str) -> list[str]:
     return [f"retired [{item.id}] -- {note}" for item in stale]
 
 
+def login_refused(history: list[triage.Item] | None, host: str) -> bool:
+    """Whether `host` has an open `LOGIN_KIND` row in `history`, the ledger as
+    `triage.load` reads it (None reads as empty): its dispatched sessions die at their
+    first reply, so a send from it may not hold a claim another PC waits behind
+    (`fix_claims.Turn.held`)."""
+    marker = f"{LOGIN_KIND}: "
+    return any(
+        item.fields.get("detail", "").startswith(marker) and item.host == host
+        for item in triage.open_items(history or [], (fix_findings.FINDING,))
+    )
+
+
 def _open_untrusted(history: list[triage.Item]) -> list[triage.Item]:
     """Each open `UNTRUSTED_KIND` row in `history`, the ledger as `triage.load` reads it."""
     marker = f"{UNTRUSTED_KIND}: "

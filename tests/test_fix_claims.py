@@ -182,6 +182,30 @@ def test_a_claim_that_could_not_be_made_fails_open_and_says_so(tmp_path, monkeyp
     assert sending.note(session("other")) == ""
 
 
+def logged_out(root: Path, host: str) -> fix_claims.Turn:
+    os.environ[HOST_ENV] = host
+    return fix_claims.Turn(root, True, None, "", login_refused=True)
+
+
+def test_a_logged_out_machine_holds_no_claim_another_pc_waits_behind(pcs):
+    """Its sessions die at their first reply and are sent again every pass, so its
+    restamped claim kept d2-trader's main red for six hours (4184e87a)."""
+    a, b, remotes = pcs
+    assert turn(a, "pc-a").held(session()) == ""
+    sending = logged_out(a, "pc-a")
+    assert sending.held(session()) == "", "it still sends: the re-send shows the login back"
+    assert "unclaimed" in sending.note(session()) and "login" in sending.note(session())
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout == ""
+    assert turn(b, "pc-b").held(session()) == ""
+
+
+def test_a_logged_out_machine_still_claims_what_opens_no_session(pcs):
+    a, b, _ = pcs
+    update = fix_plan.Decision(fix_plan.UPDATE, "n", (red(),))
+    assert logged_out(a, "pc-a").held(update) == ""
+    assert turn(b, "pc-b").held(update).startswith(fix_claims.CLAIMED_BY)
+
+
 def test_a_won_claim_leaves_the_record_line_alone(pcs):
     a, _, _ = pcs
     sending = turn(a, "pc-a")
