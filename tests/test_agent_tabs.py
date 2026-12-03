@@ -228,6 +228,9 @@ def test_a_background_session_is_told_at_system_level_to_write_files_with_the_to
     at = argv.index("--append-system-prompt")
     assert argv[at + 1] == tabs.FILE_WRITES
     assert "Write and Edit" in tabs.FILE_WRITES and "heredoc" in tabs.FILE_WRITES
+    # 2fda8900: the ban, "overriding any other guidance", left a .env edit only a Read
+    # of its secrets or a regex; the rule names the helper that needs neither.
+    assert "scripts/hooks/env-keys.py" in tabs.FILE_WRITES
     assert at < argv.index("--disallowedTools")
 
 
