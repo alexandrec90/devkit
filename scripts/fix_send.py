@@ -333,6 +333,7 @@ def send_all(
         # owns where this machine's role is kept.
         role=machine_role.role_beside(ctx.devkit_dir),
         free_disk_mb=job_claims.free_disk_mb(ctx.root) if ctx.writes else None,
+        login_refused=fix_loop.login_refused(items, fix_claims.host_name()),
     )
     for decision in go:
         names = ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)

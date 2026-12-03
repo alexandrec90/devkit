@@ -676,6 +676,23 @@ def test_retire_login_with_no_sign_in_or_nothing_older_resolves_nothing(ctx):
     assert triage.open_items(triage.load(ctx.devkit_dir)) == []
 
 
+def test_login_refused_reads_only_this_machines_open_refusal():
+    """Each PC's login is its own: another PC's refusal, or one already retired, says
+    nothing about whether a send from here may hold a claim (`fix_claims.Turn.held`)."""
+    row = login_row(NOW - _dt.timedelta(hours=1)) + "\thost=pc-a"
+    history = [triage.parse_line(row)]
+    assert fix_loop.login_refused(history, "pc-a")
+    assert not fix_loop.login_refused(history, "pc-b")
+    assert not fix_loop.login_refused([], "pc-a")
+    assert not fix_loop.login_refused(None, "pc-a")
+    other = f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x\thost=pc-a"
+    assert not fix_loop.login_refused([triage.parse_line(other)], "pc-a")
+    resolved = triage.parse_line(
+        f"{NOW.isoformat()}\tevent=triage-resolved\tref={triage.item_id(row)}\tnote=back"
+    )
+    assert not fix_loop.login_refused([*history, resolved], "pc-a")
+
+
 def untrusted_row(ctx, project: str, when: _dt.datetime = NOW) -> str:
     """A `fixer-workspace-untrusted` ledger row, as `judge_dead` and `fix_send` file it."""
     detail = fix_loop.untrusted_detail(ctx.root / project)

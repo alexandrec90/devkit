@@ -16,7 +16,9 @@ and keeps its own `dispatch.json`. So before a send the pass claims it (`job_cla
 
 A machine holding its own claim goes ahead, restamping it: its ledger, not the claim, is
 what says whether this machine should send again. A claim another PC holds is a wait,
-and it ends on its own at the TTL.
+and it ends on its own at the TTL. **A machine whose Claude Code login is refused claims
+nothing** and gives back what it holds: its sessions die free and are sent again every
+pass, so its restamped claim would hold every other PC off for good (`Turn.held`).
 
 **A send that opens a session is a heavy job** (`machine_role.py`): below the disk floor
 it waits (`job_claims.disk_refusal`), and on a `workstation` it waits out
@@ -65,6 +67,8 @@ HARNESS_CLAIM = "harness"
 RELEASE_SECONDS = 20
 # The file a workstation keeps its first sight of each send in (`job_claims.Sightings`).
 SIGHTINGS = "fix"
+# Why a send from a machine whose login is refused went unclaimed (`Turn.held`).
+LOGIN_UNCLAIMED = "this machine's Claude Code login is refused, so another PC may take it"
 
 host_name = fix_findings.harness_events.host_name
 
@@ -110,6 +114,8 @@ class Turn:
     left: Callable[[], float] | None = None
     role: str = ""
     free_disk_mb: int | None = None
+    # This machine's Claude Code login is refused (`fix_loop.login_refused`).
+    login_refused: bool = False
     sightings: job_claims.Sightings = field(init=False)
     host: str = field(init=False)
     started: bool = field(init=False, default=False)
@@ -147,6 +153,16 @@ class Turn:
             return why
         self._first()
         git = sweep.git_for(self.root / repo_of(decision))
+        if self.login_refused and decision.action not in fix_plan.NO_SESSION:
+            # Its session dies at its first reply, and its re-send is free, so a claim
+            # restamped every pass held another PC off the same red for good: d2-trader's
+            # main sat red from 16:52 to 23:05 on 2026-12-02 behind desktop-900mt6f's
+            # logged-out sends (4184e87a). Send unclaimed -- the re-send is what shows
+            # the login is back -- and give back a claim already held.
+            with self._within(RELEASE_SECONDS):
+                job_claims.release(git, claim_id, self.host)
+            self.unclaimed[claim_id] = LOGIN_UNCLAIMED
+            return ""
         with self._within(job_claims.PUSH_SECONDS):
             attempt = job_claims.claim(git, claim_id, kind, self.host)
         if attempt.outcome == job_claims.LOST:
@@ -173,12 +189,12 @@ class Turn:
         claim_id = claim_of(decision, self.host)[0]
         alone = self.sightings.notes.get(claim_id)
         said = self.unclaimed.get(claim_id)
-        return "".join(
-            (
-                "" if alone is None else f" ({alone})",
-                "" if said is None else f" (claim failed open: {said[:120]})",
-            )
-        )
+        unclaimed = ""
+        if said == LOGIN_UNCLAIMED:
+            unclaimed = f" (unclaimed: {said})"
+        elif said is not None:
+            unclaimed = f" (claim failed open: {said[:120]})"
+        return ("" if alone is None else f" ({alone})") + unclaimed
 
     def failed(self, decision: fix_plan.Decision) -> None:
         """Hand back the claim of a send that did not open: nothing is on it."""
