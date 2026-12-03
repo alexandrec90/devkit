@@ -187,6 +187,37 @@ def test_a_skipped_twin_never_hides_the_run_that_judged(order):
     assert menu.current_checks([older_skip, newer_skip]) == [newer_skip]
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_cancelled_rerun_never_hides_the_run_that_judged(order):
+    """2ba2874c: personal-website #22 passed, then a run at the same head started by a
+    later event was cancelled by the merge, and the pass sent a fixer at "1 check failing"."""
+    passed = check("Lint", "SUCCESS", "2026-12-03T01:30:03Z")
+    cancelled = check("Lint", "CANCELLED", "2026-12-03T01:44:20Z")
+    assert menu.current_checks([passed, cancelled][::order], failing=True) == [passed]
+    assert menu.failing_checks([passed, cancelled][::order]) == 0
+    failed = check("Lint", "FAILURE", "2026-12-03T01:30:03Z")
+    assert menu.failing_checks([failed, cancelled][::order]) == 1
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_asked_what_is_green_a_cancelled_newest_run_still_decides(order):
+    """`adoption_prs._gate_green`: a newer run can be testing a moved base."""
+    passed = check("Lint", "SUCCESS", "2026-12-03T01:30:03Z")
+    cancelled = check("Lint", "CANCELLED", "2026-12-03T01:44:20Z")
+    assert menu.current_checks([passed, cancelled][::order]) == [cancelled]
+
+
+@pytest.mark.parametrize("failing", [False, True])
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_check_cancelled_in_every_run_is_still_red_and_outranks_a_skip(order, failing):
+    cancelled = check("E2E", "CANCELLED", "2026-12-03T01:30:00Z")
+    skipped = check("E2E", "SKIPPED", "2026-12-03T01:30:13Z")
+    assert menu.current_checks([cancelled, skipped][::order], failing) == [cancelled]
+    assert menu.failing_checks([cancelled, skipped][::order]) == 1
+    newer = check("E2E", "CANCELLED", "2026-12-03T01:44:20Z")
+    assert menu.current_checks([cancelled, newer][::order], failing) == [newer]
+
+
 def test_unnamed_nodes_are_each_counted():
     rollup = [{"conclusion": "FAILURE"}, {"conclusion": "FAILURE"}, {"state": "ERROR"}]
     assert menu.failing_checks(rollup) == 3

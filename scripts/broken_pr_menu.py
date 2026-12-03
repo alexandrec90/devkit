@@ -116,7 +116,7 @@ def failing_checks(rollup: object) -> int:
     if not isinstance(rollup, list):
         return 0
     failed = 0
-    for node in current_checks(rollup):
+    for node in current_checks(rollup, failing=True):
         if str(node.get("conclusion") or "").upper() in FAILED_CONCLUSIONS:
             failed += 1
         elif str(node.get("state") or "").upper() in FAILED_STATES:
@@ -124,7 +124,7 @@ def failing_checks(rollup: object) -> int:
     return failed
 
 
-def current_checks(rollup: list) -> list[dict]:
+def current_checks(rollup: list, failing: bool = False) -> list[dict]:
     """The rollup's dict nodes, with each named check run kept at its newest run only.
 
     The rollup holds every run of a check at the head commit, not just the latest: a
@@ -140,7 +140,16 @@ def current_checks(rollup: list) -> list[dict]:
     an `if:` skips on the `pull_request` event it does not serve, and that twin can start
     after the run that did: photolab #42's skipped "Pre-commit gate" hid its FAILURE, and
     the tripwire read the PR as green and waiting.
+
+    `failing` asks what is red rather than what is green: then a `CANCELLED` run never
+    replaces one that reached a verdict either. personal-website #22's gate passed, then
+    a later event started a run at the same head that the merge cancelled, and the pass
+    sent a fixer at "1 check failing" (2ba2874c). Asked what is green, a cancelled newest
+    run still holds, since a newer `pull_request` run can be testing a moved base
+    (`adoption_prs._gate_green`). Either way a check with nothing but cancelled runs is
+    red: a job no runner picked up is cancelled with no other run beside it.
     """
+    weight = _failing_weight if failing else _green_weight
     newest: dict[tuple[str, str], dict] = {}
     kept: list[dict] = []
     for node in rollup:
@@ -152,19 +161,31 @@ def current_checks(rollup: list) -> list[dict]:
             continue
         key = (str(node.get("workflowName") or ""), name)
         held = newest.get(key)
-        if held is None or _supersedes(node, held):
+        if held is None or _supersedes(node, held, weight):
             newest[key] = node
     return kept + list(newest.values())
 
 
-def _skipped(node: dict) -> bool:
-    return str(node.get("conclusion") or "").upper() == "SKIPPED"
+def _conclusion(node: dict) -> str:
+    return str(node.get("conclusion") or "").upper()
 
 
-def _supersedes(node: dict, held: dict) -> bool:
-    """Whether `node` is the run of its check to judge by instead of `held`."""
-    if _skipped(node) != _skipped(held):
-        return _skipped(held)
+def _green_weight(node: dict) -> int:
+    """A skip judged nothing; any other run -- cancelled, a verdict, still going -- does."""
+    return 0 if _conclusion(node) == "SKIPPED" else 1
+
+
+def _failing_weight(node: dict) -> int:
+    """As `_green_weight`, with a cancelled run between: stopped before it judged, so
+    below a verdict, yet red when it is all there is."""
+    return {"SKIPPED": 0, "CANCELLED": 1}.get(_conclusion(node), 2)
+
+
+def _supersedes(node: dict, held: dict, weight=_green_weight) -> bool:
+    """Whether `node` is the run of its check to judge by instead of `held`: the one that
+    says more by `weight`, and of two that say as much, the newer."""
+    if weight(node) != weight(held):
+        return weight(node) > weight(held)
     return _started(node) >= _started(held)
 
 
