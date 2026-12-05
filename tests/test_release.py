@@ -268,6 +268,33 @@ def test_an_unreadable_tag_list_is_refused_not_read_as_empty(capsys, monkeypatch
     )
 
 
+def test_said_or_exit_prefers_what_the_command_said():
+    result = subprocess.CompletedProcess([], 128, stdout="out\n", stderr="fatal: no\n")
+    assert release.said_or_exit(result) == "fatal: no\nout"
+
+
+def test_said_or_exit_names_the_exit_code_of_a_silent_failure():
+    result = subprocess.CompletedProcess([], 0x40010004, stdout="", stderr="  \n")
+    assert release.said_or_exit(result) == "exit 1073807364 (0x40010004) with no output"
+
+
+def test_a_silent_worktree_add_failure_still_names_a_cause(tmp_path):
+    """The 2026-12-04 run: git died at a logoff with no output, and the ledger row read
+    `prepare failed: ` -- nothing a fixer could act on."""
+
+    def run(cmd, env=None):
+        if "rev-parse" in cmd:  # no stale local release branch
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        if "add" in cmd:
+            return subprocess.CompletedProcess(cmd, 0x40010004, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    ok, detail = release.prepare(tmp_path, "v0.5.3", run, lambda _n: None)
+    assert not ok
+    assert detail.startswith("`git worktree add -b release/v0.5.3`: ")
+    assert "exit 1073807364 (0x40010004) with no output" in detail
+
+
 def test_phase_two_still_refuses_an_existing_tag():
     steps, refusal = release.tag_plan("v0.5.3", "v0.5.3", {"v0.5.3"})
     assert not steps

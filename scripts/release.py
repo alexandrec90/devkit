@@ -423,6 +423,17 @@ def unprovisioned_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def said_or_exit(result: subprocess.CompletedProcess[str]) -> str:
+    """What a failed command said, or its exit code when it said nothing.
+
+    A git killed mid-run -- a logoff ends it with 0x40010004 -- writes no output, and
+    the 2026-12-04 release then logged `prepare failed: ` with nothing after it, a
+    ledger row no fixer could read a cause from.
+    """
+    said = "\n".join(s.strip() for s in (result.stderr, result.stdout) if s and s.strip())
+    return said or f"exit {result.returncode} ({result.returncode:#x}) with no output"
+
+
 def prepare(
     devkit: Path, version: str, run: GitRunner, say: Callable[[str], None], base: str = MAIN
 ) -> tuple[bool, str]:
@@ -448,7 +459,7 @@ def prepare(
             env=unprovisioned_env(),
         )
         if add.returncode != 0:
-            return False, (add.stderr or add.stdout).strip()
+            return False, f"`git worktree add -b {branch}`: {said_or_exit(add)}"
         try:
             target = path / NEW_PROJECT.relative_to(REPO_ROOT)
             updated, previous = bump_fallback(target.read_text(encoding="utf-8"), version)
@@ -507,7 +518,7 @@ def bring_up_to(devkit: Path, branch: str, base: str, run: GitRunner) -> tuple[b
             env=unprovisioned_env(),
         )
         if add.returncode != 0:
-            return False, (add.stderr or add.stdout).strip()
+            return False, f"`git worktree add -B {branch}`: {said_or_exit(add)}"
         try:
             for step in (
                 ("merge", "--no-edit", "-m", f"Bring {branch} up to {base}", base),
