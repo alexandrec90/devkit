@@ -36,7 +36,7 @@ import re
 import sys
 import time
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,7 +72,7 @@ def markers_in_python(source: str) -> set[str]:
         tree = ast.parse(source)
     except SyntaxError:
         return set()
-    found = set()
+    found: set[str] = set()
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
@@ -86,7 +86,7 @@ def markers_in_python(source: str) -> set[str]:
 
 def tags_in_script(text: str) -> set[str]:
     """The `KINDS` a JS/TS spec tags, outside its line comments."""
-    found = set()
+    found: set[str] = set()
     for line in text.splitlines():
         stripped = line.lstrip()
         if stripped.startswith(("//", "*", "/*")):
@@ -117,7 +117,9 @@ def _read(path: Path) -> str:
 def found(root: Path, cfg: harness_config.Config) -> dict[str, list[str]]:
     """Each kind's tests, as repo-relative paths of the files that hold one."""
     where: dict[str, list[str]] = {kind: [] for kind in KINDS}
-    sources = [(p, markers_in_python) for p in _files(root / cfg.tests_dir, None)]
+    sources: list[tuple[Path, Callable[[str], set[str]]]] = [
+        (p, markers_in_python) for p in _files(root / cfg.tests_dir, None)
+    ]
     if cfg.frontend.enabled:
         sources += [(p, tags_in_script) for p in _files(root / cfg.frontend.dir, SPEC)]
     for path, read in sources:
@@ -132,15 +134,22 @@ def missing(root: Path, cfg: harness_config.Config) -> list[str]:
     if not cfg.dashboard.enabled:
         return []
     where = found(root, cfg)
-    places = f"`@pytest.mark.{{kind}}` under {cfg.tests_dir}"
-    if cfg.frontend.enabled:
-        places += f", or a spec tagged `{{tag}}` under {cfg.frontend.dir}"
     return [
         f"no {kind} test: [dashboard] enabled = true in .devkit.toml, so mark one "
-        + places.format(kind=kind, tag=TAGS[kind])
+        + _places(kind, cfg)
         for kind in KINDS
         if not where[kind]
     ]
+
+
+def _places(kind: str, cfg: harness_config.Config) -> str:
+    """Where a test of `kind` may live. Built per kind rather than as a `str.format`
+    pattern: a doubled brace in a vendored file reads as an unrendered template tag in
+    every generated project."""
+    places = f"`@pytest.mark.{kind}` under {cfg.tests_dir}"
+    if cfg.frontend.enabled:
+        places += f", or a spec tagged `{TAGS[kind]}` under {cfg.frontend.dir}"
+    return places
 
 
 # --- the timing half ------------------------------------------------------------------

@@ -859,21 +859,26 @@ class State:
         return thread
 
     def _work(self) -> None:
+        # Each read on a thread of its own: one that raises ends that thread, which
+        # `threading.excepthook` reports with its traceback, and never this loop.
         while True:
-            self.read_once()
+            reader = threading.Thread(target=self.read_once, daemon=True)
+            reader.start()
+            reader.join()
             self.wanted.wait(self.ttl)
             self.wanted.clear()
 
     def read_once(self) -> None:
-        """One full read into `value`. A read that raises keeps the last value and says
-        why in `failed`, rather than ending the worker and freezing the page."""
+        """One full read into `value`. A read that raises keeps the last value, says why
+        in `failed` for the page, and re-raises for the traceback."""
         try:
             self.value = self.read()
             self.failed = ""
         # Any exception, not `SECTION_ERRORS`: those a section already catches, and what
-        # reaches here is a bug that must show on the page, not end the worker silently.
+        # reaches here is a bug that must show on the page as well as in the log.
         except Exception as exc:
             self.failed = f"{type(exc).__name__}: {exc}"
+            raise
 
     def refresh(self) -> None:
         self.wanted.set()

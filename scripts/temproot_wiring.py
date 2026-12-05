@@ -108,7 +108,7 @@ def wire_pyproject(text: str) -> tuple[str, str]:
     if span is None:
         tail = "" if text.endswith("\n") else "\n"
         block = f'\n[tool.pytest.ini_options]\naddopts = "{LOAD}"\npythonpath = ["{PLUGIN_DIR}"]\n'
-        return _checked_pyproject(text + tail + block)
+        return _checked_pyproject(text, text + tail + block)
     start, end = span
     body = text[start:end]
     addopts = _key_line(body, "addopts")
@@ -124,7 +124,7 @@ def wire_pyproject(text: str) -> tuple[str, str]:
     body, why = _with_path(body)
     if why:
         return text, why
-    return _checked_pyproject(text[:start] + body + text[end:])
+    return _checked_pyproject(text, text[:start] + body + text[end:])
 
 
 def _with_path(body: str) -> tuple[str, str]:
@@ -147,15 +147,16 @@ def _with_path(body: str) -> tuple[str, str]:
     return body[: found.start()] + new + body[found.end() :], ""
 
 
-def _checked_pyproject(text: str) -> tuple[str, str]:
-    """`(text, "")` when it parses and its table loads the plugin; else why not."""
+def _checked_pyproject(original: str, edited: str) -> tuple[str, str]:
+    """`(edited, "")` when it parses and its table loads the plugin; else `(original,
+    why not)`, so a refused edit hands its input back untouched."""
     try:
-        options = tomllib.loads(text).get("tool", {}).get("pytest", {}).get("ini_options", {})
+        options = tomllib.loads(edited).get("tool", {}).get("pytest", {}).get("ini_options", {})
     except tomllib.TOMLDecodeError as error:
-        return text, f"the edited pyproject.toml does not parse: {error}"
+        return original, f"the edited pyproject.toml does not parse: {error}"
     if not loads_plugin(options.get("addopts", ""), options.get("pythonpath", [])):
-        return text, "the edited pyproject.toml does not load the plugin"
-    return text, ""
+        return original, "the edited pyproject.toml does not load the plugin"
+    return edited, ""
 
 
 def loads_plugin(addopts: object, pythonpath: object) -> bool:

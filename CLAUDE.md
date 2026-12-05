@@ -25,9 +25,9 @@ clauses, because a second copy is not drift-checked.
 
 ## The docs are vibe-coded too
 
-Every file here was written by an agent, this one included. Prose has no compiler and no
-test, and an instruction file is read as *authority*, so a stale paragraph talks the next
-agent out of a correct change.
+Every file here was written by an agent, this one included. Prose has no compiler, and
+an instruction file is read as *authority*, so a stale paragraph talks the next agent out
+of a correct change.
 
 **The code decides.** Where a document and the repo disagree, the document is the defect:
 fix it in the same change as the work that found it, and never let it veto a change you
@@ -42,9 +42,8 @@ Read the interpreter version and the dev tools off [`pyproject.toml`](pyproject.
 What is not readable there is that the empty runtime dependency list is a **constraint,
 not a state**: the vendored scripts and the git and pre-commit hooks run before a
 virtualenv exists, in a repo devkit does not control, so an import of anything installed
-breaks them on exactly the fresh clones they exist to guard. The same contract is why there is no stack here —
-no database, no frontend, no compose file — which is what lets CI run with no service
-containers and why `.devkit.toml` turns both of those tiers off.
+breaks them on exactly the fresh clones they exist to guard. It is also why there is no
+stack here, so CI needs no service containers and `.devkit.toml` turns both tiers off.
 
 ## One bad commit here reddens every consumer
 

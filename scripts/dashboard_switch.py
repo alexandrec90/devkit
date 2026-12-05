@@ -65,7 +65,8 @@ def switched_on(text: str) -> tuple[str, str]:
     if table is None:
         tail = "" if not text or text.endswith("\n") else "\n"
         gap = "\n" if text.strip() else ""
-        return _checked(text + tail + gap + BLOCK)
+        return _checked(text, text + tail + gap + BLOCK)
+    original = text
     newline = text.find("\n", table.end())
     if newline == -1:
         text += "\n"
@@ -79,18 +80,19 @@ def switched_on(text: str) -> tuple[str, str]:
         body = "enabled = true\n" + body
     else:
         body = body[: line.start()] + "enabled = true" + body[line.end() :]
-    return _checked(text[:start] + body + text[end:])
+    return _checked(original, text[:start] + body + text[end:])
 
 
-def _checked(text: str) -> tuple[str, str]:
-    """`(text, "")` when it parses and turns the switch on; else why not."""
+def _checked(original: str, edited: str) -> tuple[str, str]:
+    """`(edited, "")` when it parses and turns the switch on; else `(original, why
+    not)`, so a refused edit hands its input back untouched."""
     try:
-        parsed = tomllib.loads(text)
+        parsed = tomllib.loads(edited)
     except tomllib.TOMLDecodeError as error:
-        return text, f"the edited {MANIFEST} does not parse: {error}"
+        return original, f"the edited {MANIFEST} does not parse: {error}"
     if not harness_config.from_dict(parsed).dashboard.enabled:
-        return text, f"the edited {MANIFEST} still leaves [dashboard] enabled off"
-    return text, ""
+        return original, f"the edited {MANIFEST} still leaves [dashboard] enabled off"
+    return edited, ""
 
 
 def turn_on(root: Path, project: str, served_here: Iterable[str]) -> str:

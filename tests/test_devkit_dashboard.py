@@ -596,10 +596,33 @@ def test_a_read_that_raises_keeps_the_last_state_and_says_why():
 
     state = dash.State(read, ttl=3600)
     state.read_once()
-    state.read_once()
+    with pytest.raises(RuntimeError, match="scheduler gone"):
+        state.read_once()
     assert state.get() == {"n": 1, "worker_error": "RuntimeError: scheduler gone"}
     state.read_once()
     assert state.get() == {"n": 3}, "a good read clears it"
+
+
+def test_a_read_that_raises_is_logged_and_the_worker_reads_on(monkeypatch):
+    """`read_once` re-raises so the traceback is logged; the worker survives it because
+    each read runs on a thread of its own."""
+    answers = iter([RuntimeError("scheduler gone"), {"n": 2}])
+    second = threading.Event()
+
+    def read():
+        answer = next(answers, {"n": 2})
+        if isinstance(answer, Exception):
+            raise answer
+        state.ttl = 3600  # park the worker once the test has what it needs
+        second.set()
+        return answer
+
+    logged: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: logged.append(args.exc_value))
+    state = dash.State(read, ttl=0.01)
+    state.start()
+    assert second.wait(10), "the worker stopped reading after a read raised"
+    assert [type(e) for e in logged] == [RuntimeError]
 
 
 def test_a_quick_snapshot_leaves_the_slow_sections_pending(tmp_path, monkeypatch):
@@ -707,11 +730,15 @@ def test_every_tab_has_its_section_and_every_section_its_tab():
 
 
 def test_the_refresh_button_says_it_is_working_and_asks_for_a_fresh_read():
-    """A fresh read takes seconds; a button that showed nothing read as broken."""
+    """A fresh read takes seconds; a button that showed nothing read as broken. The
+    request asks the worker for a read (`?fresh=1`) and the page waits for one whose
+    `generated` moved, rather than holding a request open while it computes."""
     text = dash.PAGE.read_text(encoding="utf-8")
     handler = text.split('$("refresh").onclick', 1)[1].split("};", 1)[0]
-    assert "load(true)" in handler and "disabled = true" in handler
+    assert "await refresh()" in handler and "disabled = true" in handler
     assert "Refreshing" in handler
+    fresh = text.split("async function refresh()", 1)[1].split("\n}\n", 1)[0]
+    assert "?fresh=1" in fresh and "generated" in fresh
 
 
 # --- the other dashboards -----------------------------------------------------------------
