@@ -934,6 +934,41 @@ def test_a_missing_tier_in_many_projects_is_one_fixer_each_not_one_upstream_sess
     ]
 
 
+def test_owed_dashboard_tests_in_many_adoptions_are_one_fixer_each_not_one_upstream_session():
+    """The v0.11.116 adoption turned `[dashboard] enabled` on in five consumers, each red
+    on the vendored dashboard gate: byte-identical, yet only each project's own tests can
+    turn it green, so the shared-vendored fold must not send it to devkit."""
+    owed = tuple(sorted(fix_plan.OWED_TESTS))
+    reds = [
+        failure(
+            project=name, number=n, head="agent/auto/devkit-upgrade-v0-11-116-1204", signature=owed
+        )
+        for n, name in ((81, "d2-trader"), (140, "data-lake"))
+    ]
+    decisions = fix_plan.plan(reds, "v0.11.116", PREFIXES)
+    assert [(d.action, d.failures[0].project) for d in decisions] == [
+        (fix_plan.DISPATCH, "d2-trader"),
+        (fix_plan.DISPATCH, "data-lake"),
+    ]
+
+
+def test_owing_tests_is_every_id_being_owed_a_conflict_aside():
+    [owed] = fix_plan.OWED_TESTS
+    assert fix_plan.owes_its_own_tests((owed,))
+    assert fix_plan.owes_its_own_tests((owed, fix_plan.CONFLICT))
+    assert not fix_plan.owes_its_own_tests((owed, VENDORED_SIG[0]))
+    assert not fix_plan.owes_its_own_tests((fix_plan.CONFLICT,))
+    assert not fix_plan.owes_its_own_tests(())
+
+
+def test_folds_upstream_takes_a_shared_vendored_red_but_not_owed_tests():
+    assert fix_plan.folds_upstream(VENDORED_SIG, ["carameli", "roguelike"])
+    assert not fix_plan.folds_upstream(VENDORED_SIG, ["carameli", "carameli"])
+    assert not fix_plan.folds_upstream(("tests/test_x.py::test_y",), ["carameli", "roguelike"])
+    owed = tuple(sorted(fix_plan.OWED_TESTS))
+    assert not fix_plan.folds_upstream(owed, ["d2-trader", "data-lake"])
+
+
 def test_a_local_e2e_red_against_a_red_gate_waits_for_the_gates_fixer():
     """The gate's red is on the same commit; its fixer goes alone, as for a nightly."""
     gate = failure(kind=fix_plan.BRANCH, number=0, head="", workflow="PR Gate", url="u")
