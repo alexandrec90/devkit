@@ -133,13 +133,15 @@ def test_main_list_prints_names_not_values(tmp_path, capsys):
 
 def test_main_unset_writes_and_reports(tmp_path, capsys):
     path = tmp_path / ".env"
-    path.write_bytes(b"A=s1\r\nB=s2\r\n")
+    # The output names the file, whose tmp path holds random letters and digits, so
+    # a short value like "s1" can appear there by chance: use one no path can hold.
+    path.write_bytes(b"A=VALUE_OF_A_MUST_NOT_PRINT\r\nB=s2\r\n")
     assert env.main(["--file", str(path), "unset", "A", "Z"]) == 0
     assert path.read_bytes() == b"B=s2\r\n"
     out = capsys.readouterr().out
     assert "removed A" in out
     assert "absent  Z" in out
-    assert "s1" not in out
+    assert "VALUE_OF_A_MUST_NOT_PRINT" not in out
 
 
 def test_main_set_from_stdin_never_echoes(tmp_path, capsys):
