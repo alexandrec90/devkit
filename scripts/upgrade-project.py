@@ -81,6 +81,7 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import dashboard_switch
 import harness_events
 import policy_runtime
 import precommit_store
@@ -974,10 +975,14 @@ def _update_owned_files(name: str, box: Path, source: Path) -> None:
     The plugin the pull vendored loads only from the project's own pytest config
     (7f011bf8); anything short of a whole wiring leaves the tree as it was. And a
     template is a one-shot copy, so a project that never edited its copy would keep the
-    one it was generated with forever (114da279); its own edits are left alone.
+    one it was generated with forever (114da279); its own edits are left alone. A project
+    whose dashboard devkit serves, by the registry at the release adopted, gets its
+    `[dashboard]` switch on, so its own suite holds it to its dashboard tests.
     """
     print(f"upgrade: {name} -- temp-root plugin: {temproot_wiring.wire(box)}")
     print(f"upgrade: {name} -- pytest addopts: {temproot_wiring.unquiet(box)}")
+    switch = dashboard_switch.turn_on(box, name, dashboard_switch.served(source))
+    print(f"upgrade: {name} -- dashboard: {switch}")
     for line in template_refresh.refresh(box, source):
         print(f"upgrade: {name} -- {line}")
 

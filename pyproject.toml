@@ -63,6 +63,8 @@ markers = [
   "codex_live: paid opt-in smoke tests that launch an authenticated Codex CLI session",
   "paid: tests that may consume paid live infrastructure and are excluded by default",
   "local: needs this workstation, not a runner; deselected by addopts, run nightly by scripts/e2e.py",
+  "dashboard_e2e: a dashboard served end to end; owed by [dashboard] enabled (scripts/hooks/dashboard_tests.py)",
+  "dashboard_perf: a dashboard's requests held to [dashboard] budget_ms (scripts/hooks/dashboard_tests.py)",
 ]
 
 [tool.mypy]

@@ -211,6 +211,14 @@ runtime = "win-x64"
 enabled = false
 {{/desktop}}
 
+# A dashboard, once this project serves one (devkit's `projects.toml` declares it under
+# `devkit.dashboards`). On, the vendored `test_dashboard_tests.py` holds the suite to at
+# least one `dashboard_e2e` and one `dashboard_perf` test, and `budget_ms` is the most one
+# request to the awake dashboard may take (`.claude/rules/dashboards.md`).
+#[dashboard]
+#enabled = true
+#budget_ms = 1000
+
 # In a `[delivery]` table, `medium_tier` names the command the medium test tier runs at a
 # commit in place of `scripts/run-tests.py --all`; it is how a project with a database opts in.
 # `e2e = "ci"` there says no test of the end-to-end tier needs this PC: the gate's `E2E`

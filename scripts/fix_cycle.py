@@ -93,6 +93,16 @@ RATCHETS = frozenset(
     }
 )
 
+# Vendored tests red only because the project lacks tests it owes: the dashboard gate
+# (`.claude/rules/dashboards.md`), red until the project writes its own `dashboard_e2e`
+# and `dashboard_perf` tests. Unlike a ratchet, it stays the project's when several
+# consumers share it, and on the adoption that turned it on: each is its own missing
+# tests, as `e2e_results.is_missing` is its own missing script, and a devkit session can
+# write no project's tests.
+OWED_TESTS = frozenset(
+    {f"{fix_plan.VENDORED_TESTS}test_dashboard_tests.py::test_this_repo_keeps_its_dashboard_tests"}
+)
+
 # What a commit refused by the toolchain rather than by the change says. Every one of
 # these has happened: the fixer's interpreter missing from a fresh worktree, pre-commit
 # itself absent, a third-party hook's environment failing to build.
@@ -254,11 +264,22 @@ def checks_own_files(failure: fix_plan.Failure, shared: set[tuple[str, ...]]) ->
     )
 
 
+def owes_its_own_tests(failure: fix_plan.Failure) -> bool:
+    """Red only on `OWED_TESTS`: tests the project has not written yet, anywhere it runs."""
+    ids = [entry for entry in failure.signature if entry != fix_plan.CONFLICT]
+    return bool(ids) and all(entry in OWED_TESTS for entry in ids)
+
+
 def is_projects_own(
     failure: fix_plan.Failure, shared: set[tuple[str, ...]], prefixes: Iterable[str]
 ) -> bool:
-    """A vendored test red on what one project owns: its ratchet, or its own files."""
-    return is_own_ratchet(failure, shared, prefixes) or checks_own_files(failure, shared)
+    """A vendored test red on what one project owns: its ratchet, its own files, or the
+    tests it owes."""
+    return (
+        owes_its_own_tests(failure)
+        or is_own_ratchet(failure, shared, prefixes)
+        or checks_own_files(failure, shared)
+    )
 
 
 def classify(
@@ -466,9 +487,15 @@ def harness_explains(
             return f"{f.project}'s failure names nothing to tell apart from the harness"
         # A ratchet judges the project's own code; off an adoption (returned above) the
         # harness cannot have moved it, so it explains nothing. d2-trader's main, red on
-        # its own `send_rune_deals`, was held behind the harness on it (c1154bb3).
+        # its own `send_rune_deals`, was held behind the harness on it (c1154bb3). A test
+        # the project owes is the same: only the project's own tests can turn it green.
         vendored = next(
-            (entry for entry in ids if is_harness_entry(entry) and entry not in RATCHETS), ""
+            (
+                entry
+                for entry in ids
+                if is_harness_entry(entry) and entry not in RATCHETS | OWED_TESTS
+            ),
+            "",
         )
         if vendored:
             return f"{f.project} is red on the vendored {vendored}"

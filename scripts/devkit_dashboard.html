@@ -259,7 +259,7 @@ function renderTop(s) {
   // A quick read leaves the jobs out, so its colour is not the page's yet.
   o.className = s.partial ? "pill" : "pill " + s.overall;
   o.innerHTML = `<span class="dot"></span>${esc(s.partial ? "loading" : LABEL[s.overall])}`;
-  $("meta").textContent = `${s.host} · read ${new Date(s.generated).toLocaleTimeString()}` + (s.partial ? " · still reading jobs and fixers…" : "");
+  $("meta").textContent = `${s.host} · read ${new Date(s.generated).toLocaleTimeString()}` + (s.partial ? " · still reading jobs and fixers…" : "") + (s.worker_error ? " · last read failed: " + s.worker_error : "");
   document.title = s.partial ? "devkit" : `devkit — ${LABEL[s.overall]}`;
   const fx = s.fixers?.days || [], lg = s.ledger?.days || [], jobs = Array.isArray(s.jobs) ? s.jobs : [];
   const week = (rows) => (rows || []).slice(-7);
@@ -429,19 +429,35 @@ async function fetchState(query) {
   return res.json();
 }
 
-// The first load draws the quick read (everything but `SLOW`) while the full one runs,
-// so the page is never blank for the seconds the scheduler query takes.
-async function load(fresh) {
-  if (fresh) { render(await fetchState("?fresh=1")); return; }
-  let full = false;
-  if (!last) fetchState("?quick=1").then((s) => { if (!full) render(s); }).catch(() => {});
-  const s = await fetchState("");
-  full = true;
+// The server hands over what its worker last read and never reads on a request, so each
+// fetch answers at once. Until the worker's first full read lands the state is `partial`
+// (everything but `SLOW`): ask again every couple of seconds until it is not.
+const SETTLE_MS = 2000, SETTLE_TRIES = 90;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function load() {
+  let s = await fetchState("");
   render(s);
+  for (let i = 0; s.partial && i < SETTLE_TRIES; i++) {
+    await sleep(SETTLE_MS);
+    s = await fetchState("");
+    render(s);
+  }
+}
+
+// `?fresh=1` asks the worker for a read now and answers with the state it already had,
+// so wait for one whose `generated` moved.
+async function refresh() {
+  const before = (await fetchState("?fresh=1")).generated;
+  for (let i = 0; i < SETTLE_TRIES; i++) {
+    await sleep(SETTLE_MS);
+    const s = await fetchState("");
+    if (s.generated !== before && !s.partial) { render(s); return true; }
+  }
+  return false;
 }
 
 async function poll() {
-  try { await load(false); } catch (e) { $("meta").textContent = "could not reach the dashboard: " + e.message; }
+  try { await load(); } catch (e) { $("meta").textContent = "could not reach the dashboard: " + e.message; }
 }
 
 // A fresh read takes the scheduler query, several seconds: say so while it runs, and
@@ -451,7 +467,7 @@ $("refresh").onclick = async () => {
   button.disabled = true;
   button.textContent = "Refreshing…";
   try {
-    await load(true);
+    if (!(await refresh())) throw new Error("no new read came back");
     button.textContent = "Refreshed ✓";
   } catch (e) {
     $("meta").textContent = "refresh failed: " + e.message;

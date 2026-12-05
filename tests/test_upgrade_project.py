@@ -812,6 +812,28 @@ def test_an_untouched_template_is_refreshed_in_the_box_before_the_commit(tmp_pat
     assert seen == [(run.box, tmp_path / "src")]
 
 
+def test_a_served_dashboard_gets_its_switch_on_in_the_box_before_the_commit(tmp_path, monkeypatch):
+    """A project whose dashboard the registry at the adopted release declares gets
+    `[dashboard] enabled` on in the adoption, so its own suite, not devkit's, goes red
+    until it keeps its dashboard tests, and that red reaches the project's own fixer."""
+    run = BoxRun(tmp_path, monkeypatch)
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "projects.toml").write_text(
+        '[settings."devkit.dashboards".data-lake]\ncommand = ["x", "{port}"]\nport = 9000\n',
+        encoding="utf-8",
+    )
+    seen: list[tuple[Path, str, set[str]]] = []
+
+    def turn_on(box, project, served):
+        seen.append((box, project, set(served)))
+        assert ("add", "-A") not in run.git.calls, "switched after staging"
+        return up.dashboard_switch.TURNED_ON
+
+    monkeypatch.setattr(up.dashboard_switch, "turn_on", turn_on)
+    assert run.run(tmp_path).code == 0
+    assert seen == [(run.box, "data-lake", {"data-lake"})]
+
+
 def test_the_upgrade_pr_is_labelled_automerge(tmp_path, monkeypatch):
     """An upgrade PR is a vendored copy of an already-released tag, so a green gate
     is the whole review; the label is what lets `reconcile --merge` and the vendored

@@ -29,9 +29,11 @@ cannot disagree about the same machine.
 
 A fixer's tokens are counted once per API response (`fix-pass-supervise.output_tokens`
 says why), and transcripts are summarised once per size and mtime into
-`logs/devkit-dashboard.sessions.json`, so a reload reads only what changed. The page is
-drawn in two steps: everything but the `SLOW` sections first (`?quick=1`), then those
-once read, and the first full read starts as the server does (`State.warm`). Codex
+`logs/devkit-dashboard.sessions.json`, so a reload reads only what changed. **No request
+reads any of it** (`State`): a worker thread re-reads every `CACHE_SECONDS` and a request
+hands over its latest, which until the first full read is the cheap one without the
+`SLOW` sections; the page polls until those arrive. `tests/test_devkit_dashboard_served.py`
+holds every request to `[dashboard] budget_ms` in `.devkit.toml`. Codex
 fixers are not counted: their transcripts carry no per-response usage to dedupe on.
 
     devkit_dashboard.py --port N    # serve it: what the gateway runs on a wake
@@ -776,7 +778,8 @@ def overall(state: dict) -> str:
 
 
 # The sections that can take seconds: the scheduler query, and a first read of every new
-# fixer transcript. The page draws the rest first (`?quick=1`) and these as they come.
+# fixer transcript. `State.prime` reads the rest before the server listens, and the
+# worker's full read brings these.
 SLOW = frozenset({"fixers", "jobs"})
 PENDING = {"pending": True}
 
@@ -824,10 +827,14 @@ def quick_snapshot() -> dict:
 
 
 class State:
-    """`snapshot`, re-read at most every `CACHE_SECONDS` however many requests ask.
+    """What a worker thread last read; a request only ever hands that over.
 
-    `quick` is what a `?quick=1` request gets when no fresh full read is cached: it never
-    waits on the lock a full read holds, so the page has something to draw at once.
+    A dashboard reads, it does not compute (`.claude/rules/dashboards.md`): a full
+    `snapshot` takes seconds -- the scheduler query, every new fixer transcript -- and a
+    request that waited on one was a page that loaded for as long. So `prime` takes the
+    cheap `quick` read before the server listens, `start` runs the full read every `ttl`
+    seconds on a thread of its own, and `get` returns the latest without reading anything.
+    `refresh` asks the worker for a read now and does not wait for it.
     """
 
     def __init__(
@@ -838,29 +845,42 @@ class State:
     ):
         self.read, self.ttl = read, ttl
         self.quick = quick or read
-        self.lock = threading.Lock()
-        self.value: dict | None = None
-        self.at = 0.0
+        self.value: dict = {"partial": True}
+        self.failed = ""
+        self.wanted = threading.Event()
 
-    def warm(self) -> threading.Thread:
-        """Start the first full read now, so the page's first request finds it under way
-        rather than starting it: the gateway forwards that request only once this serves."""
-        thread = threading.Thread(target=self.get, daemon=True)
+    def prime(self) -> None:
+        """The quick read, so the first request has the page's cheap sections to draw."""
+        self.value = self.quick()
+
+    def start(self) -> threading.Thread:
+        thread = threading.Thread(target=self._work, daemon=True)
         thread.start()
         return thread
 
-    def get(self, fresh: bool = False, quick: bool = False) -> dict:
-        if quick and not fresh:
-            value = self.value
-            if value is not None and time.monotonic() - self.at <= self.ttl:
-                return value
-            return self.quick()
-        with self.lock:
-            value = self.value
-            if fresh or value is None or time.monotonic() - self.at > self.ttl:
-                value = self.value = self.read()
-                self.at = time.monotonic()
-            return value
+    def _work(self) -> None:
+        while True:
+            self.read_once()
+            self.wanted.wait(self.ttl)
+            self.wanted.clear()
+
+    def read_once(self) -> None:
+        """One full read into `value`. A read that raises keeps the last value and says
+        why in `failed`, rather than ending the worker and freezing the page."""
+        try:
+            self.value = self.read()
+            self.failed = ""
+        # Any exception, not `SECTION_ERRORS`: those a section already catches, and what
+        # reaches here is a bug that must show on the page, not end the worker silently.
+        except Exception as exc:
+            self.failed = f"{type(exc).__name__}: {exc}"
+
+    def refresh(self) -> None:
+        self.wanted.set()
+
+    def get(self) -> dict:
+        value = self.value
+        return {**value, "worker_error": self.failed} if self.failed else value
 
 
 def handler(state: State, page: Path = PAGE) -> type[BaseHTTPRequestHandler]:
@@ -870,8 +890,9 @@ def handler(state: State, page: Path = PAGE) -> type[BaseHTTPRequestHandler]:
             if path in ("/", "/index.html"):
                 self._send(200, "text/html; charset=utf-8", page.read_bytes())
             elif path == "/api/state":
-                read = state.get(fresh="fresh=1" in self.path, quick="quick=1" in self.path)
-                body = json.dumps(read).encode("utf-8")
+                if "fresh=1" in self.path:
+                    state.refresh()
+                body = json.dumps(state.get()).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/healthz":
                 self._send(200, "text/plain", b"ok")
@@ -917,8 +938,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     watch_parent()
     state = State(quick=quick_snapshot)
+    state.prime()
     server = ThreadingHTTPServer((HOST, args.port), handler(state))
-    state.warm()
+    state.start()
     print(f"devkit dashboard on http://{HOST}:{args.port}/", flush=True)
     server.serve_forever()
     return 0
