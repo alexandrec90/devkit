@@ -84,13 +84,24 @@ def test_no_dashboard_owes_nothing(tmp_path):
 
 def test_a_dashboard_with_no_tests_owes_both_kinds(tmp_path):
     problems = dt.missing(tmp_path, ON)
-    assert [p.split(":")[0] for p in problems] == ["no dashboard_e2e test", "no dashboard_perf test"]
+    assert [p.split(":")[0] for p in problems] == [
+        "no dashboard_e2e test",
+        "no dashboard_perf test",
+    ]
     assert "@pytest.mark.dashboard_e2e" in problems[0] and "spec" not in problems[0]
 
 
 def test_both_kinds_found_under_the_tests_dir_owe_nothing(tmp_path):
-    _write(tmp_path, "tests/e2e/test_page.py", "import pytest\n@pytest.mark.dashboard_e2e\ndef test_a(): pass\n")
-    _write(tmp_path, "tests/test_speed.py", "import pytest\n@pytest.mark.dashboard_perf\ndef test_b(): pass\n")
+    _write(
+        tmp_path,
+        "tests/e2e/test_page.py",
+        "import pytest\n@pytest.mark.dashboard_e2e\ndef test_a(): pass\n",
+    )
+    _write(
+        tmp_path,
+        "tests/test_speed.py",
+        "import pytest\n@pytest.mark.dashboard_perf\ndef test_b(): pass\n",
+    )
     assert dt.missing(tmp_path, ON) == []
     assert dt.found(tmp_path, ON) == {
         dt.E2E: ["tests/e2e/test_page.py"],
@@ -106,7 +117,11 @@ def test_a_mark_outside_the_tests_dir_or_in_a_venv_does_not_count(tmp_path):
 
 
 def test_a_frontend_spec_counts_only_where_the_frontend_is_on(tmp_path):
-    _write(tmp_path, "web/e2e/dashboard.spec.ts", "test('x', { tag: ['@dashboard-e2e', '@dashboard-perf'] }, f);\n")
+    _write(
+        tmp_path,
+        "web/e2e/dashboard.spec.ts",
+        "test('x', { tag: ['@dashboard-e2e', '@dashboard-perf'] }, f);\n",
+    )
     _write(tmp_path, "web/node_modules/pkg/a.spec.ts", "test('@dashboard-e2e')\n")
     assert dt.missing(tmp_path, ON_WITH_FRONTEND) == []
     assert dt.found(tmp_path, ON_WITH_FRONTEND)[dt.E2E] == ["web/e2e/dashboard.spec.ts"]

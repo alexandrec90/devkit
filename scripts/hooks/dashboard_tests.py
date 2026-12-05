@@ -186,7 +186,7 @@ def timed_get(url: str, timeout: float) -> Timing:
 
 
 def too_slow(url: str, budget: float, times: int = TIMES) -> str:
-    """"" when `times` GETs of `url` each answered within `budget` seconds, else the
+    """ "" when `times` GETs of `url` each answered within `budget` seconds, else the
     worst of them, said as a sentence a test can fail with."""
     timings = [timed_get(url, budget * TIMEOUT_FACTOR) for _ in range(times)]
     failed = next((t for t in timings if not t.ok), None)

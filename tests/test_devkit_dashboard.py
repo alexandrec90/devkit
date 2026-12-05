@@ -542,7 +542,9 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
 
 def test_a_request_never_reads_it_only_hands_over_the_last_read():
     reads = []
-    state = dash.State(lambda: reads.append(1) or {"n": len(reads)}, ttl=3600, quick=lambda: {"q": 1})
+    state = dash.State(
+        lambda: reads.append(1) or {"n": len(reads)}, ttl=3600, quick=lambda: {"q": 1}
+    )
     state.prime()
     assert state.get() == {"q": 1} and state.get() == {"q": 1} and reads == []
     state.read_once()
@@ -646,9 +648,7 @@ def primed(read):
 def test_the_server_serves_the_page_the_state_and_nothing_else(tmp_path):
     page = tmp_path / "page.html"
     page.write_text("<!doctype html><title>devkit</title>", encoding="utf-8")
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), dash.handler(primed(lambda: {"ok": 1}), page)
-    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), dash.handler(primed(lambda: {"ok": 1}), page))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         answers = {}

@@ -35,7 +35,17 @@ dash = load_script("scripts/devkit_dashboard.py")
 dt = load_script("scripts/hooks/dashboard_tests.py")
 
 # What the page reads off the state: each is a section it draws.
-SECTIONS = ("generated", "host", "partial", "passes", "fixers", "ledger", "jobs", "dashboards", "overall")
+SECTIONS = (
+    "generated",
+    "host",
+    "partial",
+    "passes",
+    "fixers",
+    "ledger",
+    "jobs",
+    "dashboards",
+    "overall",
+)
 # How long the real script may take to listen, and then to finish its first full read.
 LISTEN_SECONDS = 60
 SETTLE_SECONDS = 180
