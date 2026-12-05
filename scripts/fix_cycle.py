@@ -93,15 +93,12 @@ RATCHETS = frozenset(
     }
 )
 
-# Vendored tests red only because the project lacks tests it owes: the dashboard gate
-# (`.claude/rules/dashboards.md`), red until the project writes its own `dashboard_e2e`
-# and `dashboard_perf` tests. Unlike a ratchet, it stays the project's when several
-# consumers share it, and on the adoption that turned it on: each is its own missing
-# tests, as `e2e_results.is_missing` is its own missing script, and a devkit session can
-# write no project's tests.
-OWED_TESTS = frozenset(
-    {f"{fix_plan.VENDORED_TESTS}test_dashboard_tests.py::test_this_repo_keeps_its_dashboard_tests"}
-)
+# Vendored tests red only because the project lacks tests it owes (`fix_plan.OWED_TESTS`,
+# which `plan` reads too, before its shared-vendored fold). Unlike a ratchet, it stays
+# the project's when several consumers share it, and on the adoption that turned it on:
+# each is its own missing tests, as `e2e_results.is_missing` is its own missing script,
+# and a devkit session can write no project's tests.
+OWED_TESTS = fix_plan.OWED_TESTS
 
 # What a commit refused by the toolchain rather than by the change says. Every one of
 # these has happened: the fixer's interpreter missing from a fresh worktree, pre-commit
@@ -266,8 +263,7 @@ def checks_own_files(failure: fix_plan.Failure, shared: set[tuple[str, ...]]) ->
 
 def owes_its_own_tests(failure: fix_plan.Failure) -> bool:
     """Red only on `OWED_TESTS`: tests the project has not written yet, anywhere it runs."""
-    ids = [entry for entry in failure.signature if entry != fix_plan.CONFLICT]
-    return bool(ids) and all(entry in OWED_TESTS for entry in ids)
+    return fix_plan.owes_its_own_tests(failure.signature)
 
 
 def is_projects_own(

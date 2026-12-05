@@ -139,6 +139,31 @@ PROJECT_OWNED = (
     ".claude/settings.json",
 )
 
+# Vendored tests red only because the project lacks tests it owes: the dashboard gate
+# (`.claude/rules/dashboards.md`), red until the project writes its own `dashboard_e2e`
+# and `dashboard_perf` tests. Byte-identical everywhere, yet no devkit change can turn
+# it green: shared by every consumer an adoption turned the switch on in, it is still
+# one fixer per project, as `e2e_results.MISSING` is. `fix_cycle.classify` reads it too.
+# Here because `plan` folds a shared vendored red upstream before `classify` is asked:
+# on 2026-12-05 the v0.11.116 adoption turned it on in five consumers, and the fold
+# sent one devkit session at a red only those five could clear.
+OWED_TESTS = frozenset(
+    {f"{VENDORED_TESTS}test_dashboard_tests.py::test_this_repo_keeps_its_dashboard_tests"}
+)
+
+
+def owes_its_own_tests(sig: tuple[str, ...]) -> bool:
+    """Red only on `OWED_TESTS`: tests the project has not written yet, anywhere it runs."""
+    ids = [entry for entry in sig if entry != CONFLICT]
+    return bool(ids) and all(entry in OWED_TESTS for entry in ids)
+
+
+def folds_upstream(sig: tuple[str, ...], projects: Iterable[str]) -> bool:
+    """One vendored red in two or more projects is one devkit session, unless what is
+    red is tests each project owes: then no devkit change can turn any of them green."""
+    return is_vendored(sig) and len(set(projects)) >= 2 and not owes_its_own_tests(sig)
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # `release.py`'s branch namespace. The PR gate on one of these is red by design.
@@ -677,7 +702,7 @@ def plan(
 
     for sig, group in grouped.items():
         projects = sorted({f.project for f in group})
-        if is_vendored(sig) and len(projects) >= 2:
+        if folds_upstream(sig, projects):
             decisions.append(
                 Decision(
                     UPSTREAM,
