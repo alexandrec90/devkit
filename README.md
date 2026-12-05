@@ -1400,6 +1400,18 @@ The gateway's own log is `logs/dashboards.log`, and each dashboard's output from
 wake is in `logs/dashboards/<project>.log`. A wake that dies before serving names the line
 of that output saying why, in the log, the state file and the 503.
 
+**A dashboard serves what workers already computed, and keeps its own tests.** Under
+[`.claude/rules/dashboards.md`](.claude/rules/dashboards.md), a project whose
+`.devkit.toml` sets `[dashboard] enabled = true` must have at least one `dashboard_e2e`
+test and one `dashboard_perf` test, and the vendored `test_dashboard_tests.py` checks
+this in that project's own suite. A perf test holds each request to `[dashboard]
+budget_ms` (default in `harness_config.DashboardConfig`) while the worker's computation is still running, timed with
+`scripts/hooks/dashboard_tests.py`. Each adoption of a devkit release turns the switch on
+for every project declared here (`scripts/dashboard_switch.py`, run by
+`upgrade-project.py`). So a project without both kinds of test fails its own suite, and
+its own fixer adds them. devkit is not made red for another project's tests. devkit's own
+tests are in `tests/test_devkit_dashboard_served.py`.
+
 A host command runs under the Node its checkout's frontend asks for: `.nvmrc` or
 `.node-version`, else `engines.node` in its `package.json`. Where PATH's `node` falls
 short, `scripts/node_toolchain.py` provides a per-user copy under

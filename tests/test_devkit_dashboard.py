@@ -13,6 +13,7 @@ import http.client
 import json
 import re
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -539,24 +540,64 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     json.dumps(state)  # what the page is handed must serialise
 
 
-def test_the_state_is_read_again_only_once_it_is_stale():
+def test_a_request_never_reads_it_only_hands_over_the_last_read():
     reads = []
-    state = dash.State(lambda: reads.append(1) or {"n": len(reads)}, ttl=3600)
-    assert state.get() == {"n": 1} and state.get() == {"n": 1}
-    assert state.get(fresh=True) == {"n": 2}
+    state = dash.State(lambda: reads.append(1) or {"n": len(reads)}, ttl=3600, quick=lambda: {"q": 1})
+    state.prime()
+    assert state.get() == {"q": 1} and state.get() == {"q": 1} and reads == []
+    state.read_once()
+    assert state.get() == {"n": 1} and state.get() == {"n": 1} and reads == [1]
 
 
-def test_a_quick_read_never_waits_on_a_full_one_and_takes_it_once_cached():
+def test_the_worker_reads_at_once_and_again_when_asked():
+    reads = []
+    asked = threading.Event()
+
+    def read():
+        reads.append(1)
+        if len(reads) == 2:
+            asked.set()
+        return {"n": len(reads)}
+
+    state = dash.State(read, ttl=3600, quick=lambda: {"q": 1})
+    state.prime()
+    state.start()
+    deadline = time.monotonic() + 5
+    while state.get() == {"q": 1} and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert state.get() == {"n": 1}, "the first full read starts with the worker"
+    state.refresh()
+    assert asked.wait(5), "refresh wakes the worker before its ttl"
+
+
+def test_a_full_read_under_way_does_not_hold_a_request():
     gate = threading.Event()
     state = dash.State(lambda: gate.wait(5) and {"full": 1}, ttl=3600, quick=lambda: {"q": 1})
-    warming = state.warm()
-    while not state.lock.locked():
-        warming.join(0.01)
-    assert state.get(quick=True) == {"q": 1}, "answered while the full read holds the lock"
+    state.prime()
+    state.start()
+    assert state.get() == {"q": 1}, "answered while the full read is still running"
     gate.set()
-    warming.join(5)
-    assert state.get(quick=True) == {"full": 1}
-    assert state.get(quick=True, fresh=True) == {"full": 1}, "fresh is always a full read"
+    deadline = time.monotonic() + 5
+    while state.get() != {"full": 1} and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert state.get() == {"full": 1}
+
+
+def test_a_read_that_raises_keeps_the_last_state_and_says_why():
+    answers = iter([{"n": 1}, RuntimeError("scheduler gone"), {"n": 3}])
+
+    def read():
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    state = dash.State(read, ttl=3600)
+    state.read_once()
+    state.read_once()
+    assert state.get() == {"n": 1, "worker_error": "RuntimeError: scheduler gone"}
+    state.read_once()
+    assert state.get() == {"n": 3}, "a good read clears it"
 
 
 def test_a_quick_snapshot_leaves_the_slow_sections_pending(tmp_path, monkeypatch):
@@ -586,18 +627,27 @@ def test_quick_snapshot_is_the_snapshot_without_its_slow_sections(monkeypatch):
     assert calls == [{"skip": dash.SLOW}]
 
 
-def test_the_page_draws_the_quick_read_first_and_marks_what_is_pending():
+def test_the_page_asks_again_while_the_state_is_partial_and_marks_what_is_pending():
     text = dash.PAGE.read_text(encoding="utf-8")
-    loader = text.split("async function load(fresh)", 1)[1].split("\n}\n", 1)[0]
-    assert "?quick=1" in loader and "if (!full) render" in loader
+    loader = text.split("async function load()", 1)[1].split("\n}\n", 1)[0]
+    assert "s.partial" in loader and "render(s)" in loader
+    refresh = text.split("async function refresh()", 1)[1].split("\n}\n", 1)[0]
+    assert "?fresh=1" in refresh and "generated !== before" in refresh
     assert "pendingOf(s.jobs)" in text and "pendingOf(f)" in text
+    assert "?quick=1" not in text, "the server no longer reads per request; nothing to ask for"
+
+
+def primed(read):
+    state = dash.State(read)
+    state.prime()
+    return state
 
 
 def test_the_server_serves_the_page_the_state_and_nothing_else(tmp_path):
     page = tmp_path / "page.html"
     page.write_text("<!doctype html><title>devkit</title>", encoding="utf-8")
     server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), dash.handler(dash.State(lambda: {"ok": 1}), page)
+        ("127.0.0.1", 0), dash.handler(primed(lambda: {"ok": 1}), page)
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

@@ -57,3 +57,10 @@ enabled = false
 
 [frontend]
 enabled = false
+
+# devkit serves its own dashboard (`scripts/devkit_dashboard.py`), so it owes the tests
+# every dashboard does; they are in `tests/test_devkit_dashboard_served.py`. The budget is
+# the default, stated so a change to it in harness_config.py shows here as a diff.
+[dashboard]
+enabled = true
+budget_ms = 1000

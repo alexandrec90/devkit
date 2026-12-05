@@ -318,6 +318,22 @@ class ScheduleConfig:
 
 
 @dataclass(frozen=True)
+class DashboardConfig:
+    """This project serves a dashboard, and so owes its tests (`dashboard_tests.py`).
+
+    `enabled` is what the vendored `test_dashboard_tests.py` keys on: with it, the suite
+    must hold at least one test marked `dashboard_e2e` and one marked `dashboard_perf`.
+    devkit's own `local` tier checks every project its `projects.toml` gives a dashboard
+    says so here. `budget_ms` is the most one request to an awake dashboard may take --
+    the page or any data it fetches -- and what `dashboard_tests.budget_seconds` hands a
+    perf test. A wake is the gateway's `startSeconds`, not this.
+    """
+
+    enabled: bool = False
+    budget_ms: int = 1000
+
+
+@dataclass(frozen=True)
 class Config:
     """Shape of the project the harness scripts operate on."""
 
@@ -339,6 +355,7 @@ class Config:
     structure: StructureConfig = field(default_factory=StructureConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
 
     def env(self, suffix: str) -> str:
         """The prefixed control-env name, e.g. env("SKIP_STOP_VERIFY")."""
@@ -549,6 +566,17 @@ def _schedule_from(raw: dict[str, Any], default: ScheduleConfig) -> ScheduleConf
     return replace(default, tasks=tuple(t.strip() for t in tasks if t.strip()))
 
 
+def _dashboard_from(raw: dict[str, Any], default: DashboardConfig) -> DashboardConfig:
+    # `is True`, as `[desktop] enabled` reads it: this key adds a gate, and a typo must
+    # not switch one on. A budget that is not a positive whole number keeps the default.
+    budget = _int_or(raw.get("budget_ms"), default.budget_ms)
+    return replace(
+        default,
+        enabled=raw.get("enabled", default.enabled) is True,
+        budget_ms=budget if budget > 0 else default.budget_ms,
+    )
+
+
 def from_dict(data: dict[str, Any]) -> Config:
     """Build a Config from an already-parsed manifest dict. Pure; never raises."""
     default = Config()
@@ -566,6 +594,7 @@ def from_dict(data: dict[str, Any]) -> Config:
     st_raw = data.get("structure", {}) if isinstance(data.get("structure"), dict) else {}
     deliv_raw = data.get("delivery", {}) if isinstance(data.get("delivery"), dict) else {}
     sched_raw = data.get("schedule", {}) if isinstance(data.get("schedule"), dict) else {}
+    dash_raw = data.get("dashboard", {}) if isinstance(data.get("dashboard"), dict) else {}
     return Config(
         env_prefix=str(project.get("env_prefix", default.env_prefix)),
         app_dir=str(paths.get("app", default.app_dir)),
@@ -583,6 +612,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         structure=_structure_from(st_raw, default.structure),
         delivery=_delivery_from(deliv_raw, default.delivery),
         schedule=_schedule_from(sched_raw, default.schedule),
+        dashboard=_dashboard_from(dash_raw, default.dashboard),
     )
 
 

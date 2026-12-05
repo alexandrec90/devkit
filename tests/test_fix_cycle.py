@@ -259,6 +259,49 @@ def test_every_ratchet_names_a_live_vendored_test():
         assert f"\ndef {name}(" in (root / path).read_text(encoding="utf-8"), entry
 
 
+OWED = tuple(sorted(fix_cycle.OWED_TESTS))
+
+
+def test_every_owed_test_names_a_live_vendored_test():
+    """A renamed gate would silently send six projects' missing tests to devkit."""
+    root = Path(__file__).resolve().parents[1]
+    for entry in fix_cycle.OWED_TESTS:
+        path, _, name = entry.partition("::")
+        assert path in (fix_plan.vendored_paths() or ()), entry
+        assert f"\ndef {name}(" in (root / path).read_text(encoding="utf-8"), entry
+
+
+def test_missing_dashboard_tests_are_each_projects_own_shared_or_on_an_adoption():
+    """The dashboard gate is vendored and the same id in every consumer, so as a vendored
+    or shared signature it would fold into the devkit session, which can write no
+    project's tests. Each red is its own project's missing tests."""
+    adoption = "agent/auto/devkit-upgrade-v0-12-0-1202"
+    red = [
+        failure(project="lake", number=1, signature=OWED, head=adoption),
+        failure(project="photolab", number=2, signature=OWED, head=adoption),
+    ]
+    shared = fix_cycle.shared_signatures(red)
+    assert shared == {OWED}
+    for f in red:
+        assert fix_cycle.classify(f, shared, PREFIXES) == fix_cycle.PROJECT
+    on_main = failure(kind=fix_plan.BRANCH, project="lake", number=0, signature=OWED)
+    assert fix_cycle.classify(on_main, set(), PREFIXES) == fix_cycle.PROJECT
+
+
+def test_an_owed_test_beside_another_vendored_red_stays_the_harness():
+    mixed = failure(signature=(*OWED, *VENDORED))
+    assert not fix_cycle.owes_its_own_tests(mixed)
+    assert fix_cycle.classify(mixed, set(), PREFIXES) == fix_cycle.HARNESS
+    assert not fix_cycle.owes_its_own_tests(failure(signature=()))
+
+
+def test_a_red_harness_does_not_hold_a_project_that_owes_its_dashboard_tests():
+    owes = failure(project="lake", kind=fix_plan.BRANCH, head="", signature=OWED)
+    classes = fix_cycle.classify_all([owes])
+    explained = fix_cycle.harness_explains(decision(fix_plan.DISPATCH, owes), classes, frozenset())
+    assert explained == ""
+
+
 def test_a_signature_shared_by_two_projects_is_the_harness():
     red = [failure(project="a", number=1), failure(project="b", number=2)]
     shared = fix_cycle.shared_signatures(red)
