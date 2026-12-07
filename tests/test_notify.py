@@ -23,6 +23,100 @@ from support import REPO_ROOT, load_script
 notify = load_script("scripts/notify.py")
 
 
+@pytest.fixture(autouse=True)
+def _screen_on(monkeypatch):
+    """The screen reading is the PC's own; every test but those below pins it on."""
+    monkeypatch.setattr(notify, "quiet_now", lambda: False)
+
+
+def test_a_toast_makes_its_sound_by_default():
+    parsed = ElementTree.fromstring(notify.toast_xml("Alert", "body"))  # noqa: S314 - our own payload
+    assert parsed.find("audio") is None
+
+
+def test_a_silent_toast_is_well_formed_and_says_silent():
+    parsed = ElementTree.fromstring(notify.toast_xml("A & B", "body", silent=True))  # noqa: S314 - our own payload
+    assert parsed.find("audio").get("silent") == "true"
+    assert next(parsed.iter("text")).text == "A & B"
+
+
+@pytest.mark.parametrize(
+    ("idle", "timeout", "off"),
+    [
+        (0.0, 600.0, False),  # someone is at the desk
+        (599.0, 600.0, False),  # not yet timed out
+        (600.0, 600.0, True),  # the screen just went off
+        (8 * 3600.0, 600.0, True),  # the middle of the night
+        (8 * 3600.0, 0.0, False),  # a plan whose screen never turns off
+    ],
+)
+def test_the_screen_is_off_once_idle_reaches_the_display_timeout(idle, timeout, off):
+    assert notify.screen_is_off(idle, timeout) is off
+
+
+def test_a_toast_raised_with_the_screen_off_is_silent(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(notify.os.path, "exists", lambda _path: True)
+    monkeypatch.setattr(notify, "quiet_now", lambda: True)
+
+    def record(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(notify.subprocess, "run", record)
+    assert notify.notify("Overnight alert", "body") is True
+    assert "<audio silent='true'/>" in seen["env"]["DEVKIT_TOAST_XML"]
+
+
+def test_a_toast_raised_with_the_screen_on_keeps_its_sound(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(notify.os.path, "exists", lambda _path: True)
+
+    def record(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(notify.subprocess, "run", record)
+    assert notify.notify("Daytime alert", "body") is True
+    assert "audio" not in seen["env"]["DEVKIT_TOAST_XML"]
+
+
+def test_quiet_now_combines_idle_time_and_the_display_timeout(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(notify, "idle_seconds", lambda: 3600.0)
+    monkeypatch.setattr(notify, "display_timeout_seconds", lambda: 900.0)
+    assert notify.quiet_now() is True
+    monkeypatch.setattr(notify, "idle_seconds", lambda: 30.0)
+    assert notify.quiet_now() is False
+
+
+def test_an_unreadable_screen_state_keeps_the_sound_and_says_so(monkeypatch, capsys):
+    """A broken reading must not drop the toast, nor silence it without a word."""
+    monkeypatch.undo()
+
+    def broken():
+        raise OSError("powrprof refused")
+
+    monkeypatch.setattr(notify, "idle_seconds", lambda: 3600.0)
+    monkeypatch.setattr(notify, "display_timeout_seconds", broken)
+    assert notify.quiet_now() is False
+    assert "powrprof refused" in capsys.readouterr().err
+
+
+def test_the_readings_are_never_off_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert notify.idle_seconds() == 0.0
+    assert notify.display_timeout_seconds() == 0.0
+
+
+def test_the_power_setting_guid_parses_to_its_fields():
+    guid = notify._Guid.parse(notify.VIDEO_POWERDOWN_TIMEOUT)
+    assert (guid.data1, guid.data2, guid.data3) == (0x3C0BC021, 0xC8A8, 0x4E07)
+    assert bytes(guid.data4) == bytes.fromhex("a9736b14cbcb2b7e")
+
+
 def test_the_toast_needs_no_third_party_import():
     """The constraint that broke this, asserted directly rather than in prose.
 
