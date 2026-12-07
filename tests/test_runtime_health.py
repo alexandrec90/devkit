@@ -1,0 +1,238 @@
+"""`scripts/runtime_health.py`: what an installed program crashed on reaches its fixer."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import deploy_merged
+import e2e_results
+import fix_plan
+import runtime_health as rh
+
+NOON = _dt.datetime(2026, 12, 7, 12, 0)
+TIP = "b72fa83aaaaabbbbccccdddd"
+CRASH = "FAILED health::crash::kodi.exe - kodi.exe stopped (0xc0000005)\n"
+
+
+def fake_git(*, fetch: int = 0, contract: bool = True, tip: str = TIP):
+    def git(*args):
+        out, code = "", 0
+        if args[0] == "fetch":
+            code = fetch
+        elif args[0] == "symbolic-ref":
+            out = "refs/remotes/origin/main"
+        elif args[0] == "rev-parse":
+            out, code = tip, 0 if tip else 1
+        elif args[0] == "cat-file":
+            code = 0 if contract else 1
+        return subprocess.CompletedProcess(args, code, f"{out}\n", "fatal: said so" if code else "")
+
+    return git
+
+
+class Runner:
+    """Records each argv. The contract exits `code`, prints `out` and, given `evidence`,
+    writes it where the project's script writes its artifact; everything else succeeds."""
+
+    def __init__(self, code: int = 0, out: str = "", evidence: str = "", cut: int = 0):
+        self.code, self.out, self.evidence, self.cut = code, out, evidence, cut
+        self.calls: list[tuple[list[str], dict]] = []
+
+    def __call__(self, argv, _timeout, **kwargs):
+        self.calls.append((list(argv), kwargs))
+        if "add" in argv:
+            return subprocess.CompletedProcess(argv, self.cut, "", "fatal: no" if self.cut else "")
+        if argv[-1].endswith("health.py"):
+            if self.evidence:
+                artifact = Path(kwargs["cwd"]) / rh.ARTIFACT
+                artifact.parent.mkdir(parents=True, exist_ok=True)
+                artifact.write_text(self.evidence, encoding="utf-8")
+            return subprocess.CompletedProcess(argv, self.code, self.out, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def contract_runs(self) -> list[tuple[list[str], dict]]:
+        return [(a, k) for a, k in self.calls if a[-1].endswith("health.py")]
+
+
+def _check(tmp_path: Path, runner: Runner, **git) -> e2e_results.Result | None:
+    checkout = tmp_path / "tvshell"
+    checkout.mkdir(exist_ok=True)
+    return rh.check_project(
+        "tvshell",
+        checkout,
+        root=tmp_path / "devkit",
+        git_for=lambda _p: fake_git(**git),
+        runner=runner,
+        now=lambda: NOON,
+    )
+
+
+def test_a_healthy_program_is_recorded_green_at_origins_tip(tmp_path):
+    runner = Runner(out="healthy: nothing since 2026-12-07T11:00\n")
+    result = _check(tmp_path, runner)
+    assert result is not None
+    assert (result.status, result.sha, result.signature) == (e2e_results.PASSED, TIP, ())
+    assert e2e_results.read("tvshell", tmp_path / "devkit", rh.TIER) == result
+
+
+def test_the_check_runs_in_a_tree_at_the_tip_never_the_persons_checkout(tmp_path):
+    runner = Runner()
+    _check(tmp_path, runner)
+
+    def verb(argv: list[str]) -> str:
+        return argv[4] if argv[:1] == ["git"] else "contract"
+
+    assert [verb(argv) for argv, _ in runner.calls] == ["add", "contract", "remove"]
+    [(_argv, kwargs)] = runner.contract_runs()
+    assert kwargs["cwd"] == str(rh.path_for(tmp_path / "tvshell", TIP))
+    assert kwargs["env"][rh.ENV_FLAG] == "1"
+
+
+def test_a_crash_is_red_signed_by_its_project_with_its_evidence_kept(tmp_path):
+    runner = Runner(code=1, out=CRASH, evidence='{"findings": [1]}')
+    result = _check(tmp_path, runner)
+    assert result is not None and result.status == e2e_results.FAILED
+    assert result.signature == ("tvshell::health::crash::kodi.exe",)
+    kept = e2e_results.result_dir("tvshell", tmp_path / "devkit", rh.TIER) / rh.EVIDENCE_FILE
+    assert kept.read_text(encoding="utf-8") == '{"findings": [1]}'
+
+
+def test_a_green_run_after_a_red_drops_the_old_evidence(tmp_path):
+    _check(tmp_path, Runner(code=1, out=CRASH, evidence="{}"))
+    _check(tmp_path, Runner())
+    kept = e2e_results.result_dir("tvshell", tmp_path / "devkit", rh.TIER) / rh.EVIDENCE_FILE
+    assert not kept.exists(), "a fixer must not read the evidence of a crash that is over"
+
+
+def test_a_crash_that_comes_back_keeps_where_it_was_first_seen(tmp_path):
+    """The ledger's key stays still while the tip moves, so a crash the merged fix has not
+    yet reached through a deploy sends no second fixer."""
+    _check(tmp_path, Runner(code=1, out=CRASH))
+    again = _check(tmp_path, Runner(code=1, out=CRASH), tip="c0ffee" * 4)
+    assert again is not None and again.first_red == TIP
+
+
+def test_a_check_that_names_nothing_is_signed_by_its_exit_code_once(tmp_path):
+    result = _check(tmp_path, Runner(code=2, out="Traceback: boom\n"))
+    assert result is not None
+    [line] = result.signature
+    assert line.startswith("tvshell: scripts/health.py exited 2"), "not prefixed twice"
+
+
+def test_a_hung_check_is_red_and_says_it_timed_out(tmp_path):
+    result = _check(tmp_path, Runner(code=rh.sweep.TIMED_OUT))
+    assert result is not None and (result.status, result.reason) == (e2e_results.FAILED, "timed out")
+
+
+def test_a_tree_that_cannot_be_cut_is_red_and_runs_nothing(tmp_path):
+    runner = Runner(cut=1)
+    result = _check(tmp_path, runner)
+    assert result is not None and result.status == e2e_results.FAILED
+    assert runner.contract_runs() == []
+
+
+@pytest.mark.parametrize("git", [{"contract": False}, {"fetch": 1}, {"tip": ""}])
+def test_no_check_on_origin_or_no_origin_records_nothing(tmp_path, git):
+    """Optional: a project with nothing running has no result, never a missing-tier red."""
+    runner = Runner()
+    assert _check(tmp_path, runner, **git) is None
+    assert runner.calls == []
+    assert e2e_results.read("tvshell", tmp_path / "devkit", rh.TIER) is None
+
+
+def test_a_check_removed_after_a_red_stops_the_red_standing(tmp_path):
+    _check(tmp_path, Runner(code=1, out=CRASH))
+    result = _check(tmp_path, Runner(), contract=False)
+    assert result is not None and result.status == e2e_results.SKIPPED
+    assert e2e_results.read("tvshell", tmp_path / "devkit", rh.TIER).status == e2e_results.SKIPPED
+    assert _check(tmp_path, Runner(), contract=False) is None, "said once"
+
+
+def test_the_window_opens_at_this_machines_last_clean_install(tmp_path):
+    root = tmp_path / "devkit"
+    assert rh.since("tvshell", root) == ""
+    deployed = deploy_merged.Deployed("tvshell", TIP, deploy_merged.FAILED, "2026-12-07T10:00:00")
+    deploy_merged.write(deployed, "", root)
+    assert rh.since("tvshell", root) == "", "a red install changed nothing installed"
+    good = deploy_merged.Deployed("tvshell", TIP, deploy_merged.PASSED, "2026-12-07T11:00:00")
+    deploy_merged.write(good, "", root)
+    assert rh.since("tvshell", root) == "2026-12-07T11:00:00"
+    runner = Runner()
+    _check(tmp_path, runner)
+    [(_argv, kwargs)] = runner.contract_runs()
+    assert kwargs["env"][rh.SINCE_ENV] == "2026-12-07T11:00:00"
+
+
+def test_no_install_on_record_hands_no_window_whatever_the_shell_had(tmp_path, monkeypatch):
+    monkeypatch.setenv(rh.SINCE_ENV, "1999-01-01T00:00:00")
+    runner = Runner()
+    _check(tmp_path, runner)
+    [(_argv, kwargs)] = runner.contract_runs()
+    assert rh.SINCE_ENV not in kwargs["env"]
+
+
+def test_run_contract_clears_a_killed_runs_tree_first_and_hands_back_the_evidence(tmp_path):
+    checkout = tmp_path / "tvshell"
+    leftover = rh.path_for(checkout, "0ld" * 4)
+    leftover.mkdir(parents=True)
+    runner = Runner(code=1, out=CRASH, evidence="{}")
+    code, output, evidence = rh.run_contract(checkout, TIP, runner)
+    removed = [argv[-1] for argv, _ in runner.calls if "remove" in argv]
+    assert str(leftover) in removed, "what a killed run left goes first (clear_leftovers)"
+    assert (code, evidence) == (1, "{}") and "kodi.exe" in output
+    rh.clear_leftovers(tmp_path / "nowhere", runner)
+
+
+def test_keep_evidence_writes_it_or_takes_the_old_one_away(tmp_path):
+    rh.keep_evidence("tvshell", "{}", tmp_path)
+    kept = e2e_results.result_dir("tvshell", tmp_path, rh.TIER) / rh.EVIDENCE_FILE
+    assert kept.read_text(encoding="utf-8") == "{}"
+    rh.keep_evidence("tvshell", "", tmp_path)
+    assert not kept.exists()
+    rh.keep_evidence("never-checked", "", tmp_path)
+
+
+def test_check_all_reads_only_what_its_seams_protocol_names():
+    assert {"root", "git_for", "runner", "now"} <= set(dir(rh.Seams))
+
+
+def test_signed_prefixes_each_id_once():
+    assert rh.signed(["a::b", "tvshell::c"], "tvshell") == ("tvshell::a::b", "tvshell::c")
+
+
+def test_a_red_reaches_the_fix_pass_as_a_local_of_its_own_workflow(tmp_path):
+    _check(tmp_path, Runner(code=1, out=CRASH))
+    root = tmp_path / "devkit"
+    (tmp_path / "tvshell").mkdir(exist_ok=True)
+    [failure] = e2e_results.collect(
+        tmp_path, ["tvshell"], lambda _p: fake_git(), root=root, tier=rh.TIER
+    )
+    assert (failure.kind, failure.workflow) == (fix_plan.LOCAL, fix_plan.RUNTIME_HEALTH)
+    assert fix_plan.local_name(failure) == "runtime health"
+    assert failure.tip == TIP
+
+
+def test_check_all_checks_each_checkout_there_is_and_says_what_it_found(tmp_path, capsys):
+    (tmp_path / "tvshell").mkdir()
+    seams = SimpleNamespace(
+        root=tmp_path / "devkit",
+        git_for=lambda _p: fake_git(),
+        runner=Runner(code=1, out=CRASH),
+        now=lambda: NOON,
+    )
+    ran = rh.check_all(tmp_path, ["tvshell", "absent"], seams)
+    assert [result.project for result in ran] == ["tvshell"]
+    assert "health tvshell: FAILED" in capsys.readouterr().out
+
+
+def test_the_prefix_is_its_own_so_no_other_job_s_tree_is_cleared():
+    assert rh.PREFIX not in (deploy_merged.PREFIX,)
+    assert rh.TIER.results_dir != e2e_results.E2E.results_dir
+    assert rh.TIER.results_dir != e2e_results.MEDIUM.results_dir

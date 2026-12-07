@@ -962,7 +962,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | Job | Installer | Cadence | Its record |
 | --- | --- | --- | --- |
 | `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min | `logs/reconcile.log` |
-| `devkit-local-e2e` | `scripts/install-e2e-schedule.py` | every 30 min, what moved, only while the PC is idle | `logs/scheduled-local-e2e.log`, results under `logs/e2e/` |
+| `devkit-local-e2e` | `scripts/install-e2e-schedule.py` | every 30 min: deploys and the runtime health check whatever the person is doing, then what moved, only while the PC is idle | `logs/scheduled-local-e2e.log`, results under `logs/e2e/` and `logs/health/` |
 | `devkit-medium-tier` | `scripts/install-tier-schedule.py` | every 15 min, whatever the person is doing, behind `devkit.fixPass` being `dispatch` | `logs/scheduled-medium-tier.log`, results under `logs/medium-tier/` |
 | `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release from `green`, the newest commit whose gate passed, whatever main's tip is doing (`scripts/fix_release.py`, `RELEASING.md`) | `logs/scheduled-devkit-release.log` |
 | `devkit-upgrade-projects` | `scripts/install-upgrade-schedule.py` | daily 03:00 | `logs/upgrade.log` |
@@ -1949,6 +1949,8 @@ ten minutes (an hour, for a tier that opens windows), and a red one reaches the 
 | `scripts/e2e-pass.py run --due` | Ends at once on a PC in use; else, for each project whose tip moved, fast-forwards each static checkout to `origin/<default>` (skipping, with the reason, one a person is working in), runs its `scripts/e2e.py`, writes `logs/e2e/<project>/result.json` and `output.log` in devkit. Exits 0 on a red result. |
 | `scripts/e2e_results.py` | Turns a red result into a `fix_plan.LOCAL` failure, read by `fix_red.collect_red`. A result older than the tip is held until the next run re-tests it. A finished red starts a fix pass within two minutes (`scripts/fix_trigger.py`). |
 | `scripts/e2e-pass.py status` | Each project's last result. |
+| `scripts/health.py` in a project | **The runtime health contract**, optional: what the project's installed programs crashed on or logged as an error since this PC last installed them, one `FAILED <id>` line per cause. `scripts/runtime_health.py` runs it on every fire, after the deploy and before the idle wait, in a tree at origin's tip, and records it under `logs/health/<project>/`; a red one sends the project's fixer to write the test that should have failed. A Python program gets the whole contract from the vendored `scripts/hooks/runtime_errors.py`. `.claude/rules/local-e2e.md` has the contract. |
+| a checkout off its default branch | Skipped with the reason for a day, then the job fails naming it, which files it on the events ledger for the devkit session (`SKIP_CEILING` in `scripts/e2e-pass.py`). |
 | `devkit.localE2e` in `projects.toml` | **Which PC tests which project.** `hosts` takes `devkit.remoteControl`'s shape: one machine name, or `{"*": "pc-a", "carameli": "pc-b"}`. Every PC registers the job and tests only what this assigns it, so moving the job is editing this value. |
 
 devkit's own `scripts/e2e.py` runs every test marked `local`; one that needs this

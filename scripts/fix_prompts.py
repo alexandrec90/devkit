@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_worktrees as aw
 from e2e_results import CONTRACT as E2E_CONTRACT
-from e2e_results import MEDIUM_CONTRACT, is_missing
+from e2e_results import HEALTH_CONTRACT, MEDIUM_CONTRACT, is_missing
 from fix_plan import (
     ALERT_ENTRY,
     COMMIT,
@@ -36,6 +36,7 @@ from fix_plan import (
     MEDIUM_TIER,
     PR,
     PROJECT_OWNED,
+    RUNTIME_HEALTH,
     UNFETCHABLE_ENTRY,
     Failure,
     describe,
@@ -333,7 +334,11 @@ def _local_logs(failure: Failure) -> str:
 
 def _rerun(failure: Failure) -> str:
     """How this `LOCAL` red is reproduced, by the tier it came from."""
-    return MEDIUM_RERUN if failure.workflow == MEDIUM_TIER else LOCAL_RERUN
+    if failure.workflow == MEDIUM_TIER:
+        return MEDIUM_RERUN
+    if failure.workflow == RUNTIME_HEALTH:
+        return HEALTH_RERUN
+    return LOCAL_RERUN
 
 
 # What a scheduled tier's tests ran with that an agent shell lacks. Both tiers run under
@@ -354,6 +359,7 @@ MEDIUM_ENV = WRAPPER_ENV | {
     "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
 }
 LOCAL_ENV = WRAPPER_ENV | {"DEVKIT_E2E": "1", "PYTHONUTF8": "1"}
+HEALTH_ENV = WRAPPER_ENV | {"DEVKIT_HEALTH": "1", "PYTHONUTF8": "1"}
 
 
 def env_said(env: dict[str, str]) -> str:
@@ -388,6 +394,18 @@ MEDIUM_RERUN = (
     f"say in the intent what it printed.{env_said(MEDIUM_ENV)} The PR gate runs on Linux, "
     "so its green is no "
     "evidence about a failure on Windows; the scheduled tier re-tests once the fix merges."
+)
+
+
+# The runtime health check's (`runtime_health.py`): no test ran, a program in use failed,
+# and the check stays red until the fix is installed, which no fixer can show in its tree.
+HEALTH_RERUN = (
+    " The check ran on this machine, in a disposable tree at that commit, as python "
+    f"{HEALTH_CONTRACT} under the machine Python; run it the same way in the worktree you fix "
+    f"it in, to read what it reads now.{env_said(HEALTH_ENV)} It reads what the installed "
+    "programs logged since the code installed now was installed, so it stays red until your "
+    "fix is merged and deployed, which the scheduled job does on this machine after the "
+    "merge: its green is not yours to show, and a test that fails without your fix is."
 )
 
 
@@ -692,6 +710,8 @@ def local_prompt(failure: Failure, branch: str) -> str:
     all (`e2e_results.MISSING`) is sent to write one instead. The medium tier's own red
     has its own shape (`medium_body`).
     """
+    if failure.workflow == RUNTIME_HEALTH:
+        return _framed(health_body(failure, branch))
     medium = failure.workflow == MEDIUM_TIER
     if is_missing(failure.signature):
         return _framed(missing_medium(failure, branch) if medium else missing_tier(failure, branch))
@@ -703,6 +723,39 @@ def local_prompt(failure: Failure, branch: str) -> str:
         f"{failure.sha[:12] or 'its head'}. Failing: {_ids(failure.signature)}. "
         f"{_logs(failure)} This worktree is on the fresh branch {branch} off "
         f"origin/{failure.base}. Fix what the run is failing on. {FINISH}"
+    )
+
+
+def health_body(failure: Failure, branch: str) -> str:
+    """The body of a fixer's prompt for a runtime health red: a program failed in use.
+
+    No test is red, so the fixer writes the one that should have been, and is told not to
+    quiet the check, which is the cheap way to a green. No quotes or backticks, for
+    `_unfetchable_note`'s reason.
+    """
+    evidence = Path(failure.evidence) if failure.evidence else None
+    if evidence is not None and (evidence / "runtime-health.json").is_file():
+        where = (
+            f"Its evidence is in {EVIDENCE_DIR}/ in this worktree: read runtime-health.json "
+            "there first, each finding with what was logged around it, then output.log."
+        )
+    elif evidence is not None:
+        where = f"Its output is in {EVIDENCE_DIR}/ in this worktree: read output.log there first."
+    else:
+        where = "Its output did not come down."
+    return (
+        f"The {failure.workflow} check in {failure.project} -- what its programs, installed on "
+        "this machine and in use, crashed on or logged as an error -- is red on "
+        f"origin/{failure.base} at {failure.sha[:12] or 'its head'}. Findings: "
+        f"{_ids(failure.signature)}. {where}{HEALTH_RERUN} This is a defect in running code, "
+        f"not in a test. Find its cause in the code at origin/{failure.base}, write a test "
+        "that fails on it the way the program did -- the crash, the exception, the error it "
+        "logged -- and make that test pass. Never quiet the check instead: change what "
+        f"{HEALTH_CONTRACT} reports only where a finding is no defect of this project at all, "
+        "a third-party program failing on its own, and then say why in the intent. Where the "
+        "evidence is not enough to find the cause, make the program log what would have "
+        "named it, and say so in the intent. This worktree is on the fresh branch "
+        f"{branch} off origin/{failure.base}. {FINISH}"
     )
 
 

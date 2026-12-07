@@ -81,6 +81,9 @@ LOCAL = "local"
 # project's own tests here rather than its end-to-end script. Spelled here because
 # `e2e_results` imports this module, and `local_name` reads it.
 MEDIUM_TIER = "Medium Tier"
+# The `workflow` of a `LOCAL` from the runtime health check (`runtime_health.py`): what
+# the project's installed programs crashed on or logged as an error on this machine.
+RUNTIME_HEALTH = "Runtime Health"
 # The harness-defect ledger's open backlog (`harness_triage.py`), as one failure for the
 # devkit session: every entry on it is a devkit defect, whichever project filed it.
 LEDGER = "ledger"
@@ -589,7 +592,11 @@ LOCAL_E2E_NAME = "local e2e"
 
 def local_name(failure: Failure) -> str:
     """Which scheduled local tier a `LOCAL` came from, as a record and a tab title name it."""
-    return "medium tier" if failure.workflow == MEDIUM_TIER else LOCAL_E2E_NAME
+    if failure.workflow == MEDIUM_TIER:
+        return "medium tier"
+    if failure.workflow == RUNTIME_HEALTH:
+        return "runtime health"
+    return LOCAL_E2E_NAME
 
 
 def is_dependabot(failure: Failure) -> bool:

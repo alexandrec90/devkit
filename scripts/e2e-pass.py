@@ -30,7 +30,13 @@ checkouts beside it, which `support.live_checkouts` reads). So each checkout mus
 no tracked edit, and is fast-forwarded to `origin/<default>` -- `merge --ff-only`, the
 same move `sweep.py --sync` makes, which never rewrites anything. A checkout that is not
 in that state is skipped with the reason written to its result: a person is working in
-it, and it is theirs.
+it, and it is theirs. **A skip that lasts a day is a failure of the job** (`SKIP_CEILING`):
+a checkout left off its default branch is no longer a person working, it is a tier that
+has stopped running, and only the job's exit code reaches the events ledger.
+
+**The runtime health check runs on every fire too** (`runtime_health.py`), right after
+the deploy and before the idle wait: it reads what the installed programs logged, in a
+tree at origin's tip, so neither a PC in use nor a checkout off its branch stops it.
 
 **Every project owes `scripts/e2e.py`** (`e2e_results.CONTRACT`). One whose
 `origin/<default>` has none is recorded red as a missing tier (`record_missing`), which
@@ -62,7 +68,8 @@ marks its claim finished (`finished`), so the other PC never re-tests the commit
 TTL. Either way, no run starts below the disk floor (`job_claims.disk_refusal`).
 
 Exits 0 whenever every project reached a verdict, red included; non-zero only when the
-pass itself broke, which `log-wrap.py` files on the ledger as a harness defect.
+pass itself broke, or a checkout has refused the tier for a day, which `log-wrap.py`
+files on the ledger as a harness defect.
 
 Tested in `tests/test_e2e_pass.py`.
 """
@@ -70,8 +77,10 @@ Tested in `tests/test_e2e_pass.py`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import datetime as _dt
+import json
 import os
 import sys
 import time
@@ -89,6 +98,7 @@ import job_claims
 import low_priority
 import machine_role
 import rc_config
+import runtime_health
 import sweep
 import task_branch as tb
 
@@ -284,6 +294,7 @@ def run_project(
     )
     sha, why = prepare(git, base)
     if why:
+        note_skip(name, why, seams.root, clock())
         result = replace(result, reason=why, finished=stamp())
         last = e2e_results.read(name, seams.root)
         # A red stays on record until a run says otherwise: a person's dirty checkout is
@@ -291,6 +302,7 @@ def run_project(
         if last is None or last.status != e2e_results.FAILED:
             e2e_results.write(result, seams.root)
         return result
+    clear_skip(name, seams.root)
     if runs_in_ci(project_dir):
         # Recorded at the tip, so a red this PC wrote before the move is not left standing.
         result = replace(result, sha=sha, reason=IN_CI, finished=stamp())
@@ -308,6 +320,68 @@ def run_project(
     result = e2e_results.verdict(ended, code, output, reason=why)
     e2e_results.record(result, output, seams.root)
     return result
+
+
+# --- a checkout the tier cannot run in ------------------------------------------------------
+
+# Beside each project's result: since when its checkout has refused the tier, and why.
+# Its own file because a skip never replaces a red result (`run_project`), and the red's
+# record must stay exactly what the run said.
+SKIP_FILE = "skipped.json"
+# How long a checkout may refuse the tier before the job says so as a failure. A day is
+# a person's branch left overnight; tvshell's checkout sat on a merged `land/` branch for
+# eleven, every skip a quiet status line, while its runtime health test went unrun.
+SKIP_CEILING = _dt.timedelta(days=1)
+# The job's last line when one has: `log-wrap.py` files it on the events ledger, whose
+# devkit session puts the checkout back. Names the kind first, for the ledger's grouping.
+STUCK = "error: the local e2e tier could not run for a day"
+
+
+def _skip_path(name: str, root: Path) -> Path:
+    return e2e_results.result_dir(name, root) / SKIP_FILE
+
+
+def note_skip(name: str, why: str, root: Path, now: _dt.datetime) -> None:
+    """Record that `name`'s checkout refused the tier, keeping when it first did."""
+    since, _ = skipped_since(name, root)
+    path = _skip_path(name, root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = (since or now).isoformat(timespec="seconds")
+    path.write_text(json.dumps({"since": stamp, "reason": why}) + "\n", encoding="utf-8")
+
+
+def clear_skip(name: str, root: Path) -> None:
+    """The checkout took the tier again: whatever refused it is over."""
+    with contextlib.suppress(OSError):
+        _skip_path(name, root).unlink()
+
+
+def skipped_since(name: str, root: Path) -> tuple[_dt.datetime | None, str]:
+    """`(since, reason)` of the refusal on record; `(None, "")` for none or unreadable."""
+    try:
+        record = json.loads(_skip_path(name, root).read_text(encoding="utf-8"))
+        return _dt.datetime.fromisoformat(record["since"]), str(record.get("reason", ""))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None, ""
+
+
+def stuck(names: Iterable[str], root: Path, now: _dt.datetime) -> list[str]:
+    """`<name> (<reason>)` for each of `names` refused the tier for `SKIP_CEILING`."""
+    found = []
+    for name in names:
+        since, why = skipped_since(name, root)
+        if since is not None and now - since >= SKIP_CEILING:
+            found.append(f"{name} ({why}, since {since.isoformat(timespec='minutes')})")
+    return found
+
+
+def exit_for(names: Iterable[str], root: Path, now: _dt.datetime) -> int:
+    """0, or 1 with `STUCK` said when a checkout has refused the tier for a day."""
+    found = stuck(names, root, now)
+    if not found:
+        return 0
+    print(f"{STUCK}: {'; '.join(found)}", file=sys.stderr, flush=True)
+    return 1
 
 
 def record_missing(
@@ -494,22 +568,26 @@ def run_due(
     seams: Seams | None = None,
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
     deploy: Callable[[Path, list[str], Seams], object] = deploy_merged.deploy_all,
+    health: Callable[[Path, list[str], Seams], object] = runtime_health.check_all,
 ) -> int:
     """What the scheduled job runs, every half hour: what merged deployed, whoever is at
-    the PC (`deploy_merged.py`), then each project owed a run, for as long as the PC
-    stays idle.
+    the PC (`deploy_merged.py`), the installed programs' health read
+    (`runtime_health.py`), then each project owed a run, for as long as the PC stays
+    idle.
 
     Nothing waits here. A PC in use is the next fire's, a half hour on, so a red is
     re-tested the first time its person steps away rather than the next night. Idle is
     asked again before each project, and before the first, so a fire at a PC in use
-    tests nothing.
+    tests nothing. The health check follows the deploy, so a fix installed this fire
+    starts its window.
     """
     seams = seams or Seams()
     names = tested_here(registered(), seams.host, seams.root, seams.alive(seams.root, seams.host))
     deploy(checkouts, names, seams)
+    health(checkouts, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
-        return 0
+        return exit_for(names, seams.root, seams.now())
     role = shared(checkouts, seams)
     due = []
     tips: dict[str, str] = {}
@@ -536,7 +614,7 @@ def run_due(
         print(line_for(result), flush=True)
         if role:
             finished(checkouts / name, job, seams.git_for, seams.host)
-    return 0
+    return exit_for(names, seams.root, seams.now())
 
 
 # --- across machines, with no `hosts` ---------------------------------------------------------
