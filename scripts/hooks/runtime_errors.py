@@ -235,7 +235,9 @@ def install(app: str, path: Path | None = None, level: int = logging.ERROR) -> P
 
     def thread_crashed(args):
         if args.exc_type is not None and not issubclass(args.exc_type, SystemExit):
-            event = from_exception(app, THREAD_CRASH, args.exc_type, args.exc_value, args.exc_traceback)
+            event = from_exception(
+                app, THREAD_CRASH, args.exc_type, args.exc_value, args.exc_traceback
+            )
             append(event, path)
         before_thread(args)
 
@@ -321,7 +323,10 @@ def report(
         artifact.parent.mkdir(parents=True, exist_ok=True)
         artifact.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     for finding in found:
-        print(f"FAILED {finding.id} - {finding.summary} (x{finding.count}, last {finding.last})", file=out)
+        print(
+            f"FAILED {finding.id} - {finding.summary} (x{finding.count}, last {finding.last})",
+            file=out,
+        )
     if not found:
         print(f"healthy: nothing recorded since {record['since']}", file=out)
     return 1 if found else 0

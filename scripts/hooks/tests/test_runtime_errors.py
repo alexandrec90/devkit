@@ -93,7 +93,9 @@ def test_a_logged_error_is_named_by_its_template_not_its_arguments():
     log = logging.getLogger("tv.player")
 
     def record(*args):
-        return log.makeRecord("tv.player", logging.ERROR, __file__, 1, "lost %s", args, None, "play")
+        return log.makeRecord(
+            "tv.player", logging.ERROR, __file__, 1, "lost %s", args, None, "play"
+        )
 
     one, two = re_.from_record("tv", record("stream 1")), re_.from_record("tv", record("stream 2"))
     assert one.fingerprint == two.fingerprint
@@ -208,7 +210,11 @@ def test_one_finding_per_cause_with_how_often_and_the_newest_detail():
     )
     assert [f.id for f in found] == ["health::tv::crash::abc", "health::tv::crash::def"]
     crash = found[0]
-    assert (crash.count, crash.first, crash.last) == (3, "2026-12-07T12:01:00", "2026-12-07T12:09:00")
+    assert (crash.count, crash.first, crash.last) == (
+        3,
+        "2026-12-07T12:01:00",
+        "2026-12-07T12:09:00",
+    )
     assert crash.summary == "ValueError: newest"
     assert re_.finding_id("my app", "error", "x") == "health::my-app::error::x", "no whitespace"
 
@@ -232,7 +238,9 @@ def test_nothing_found_is_healthy_and_says_since_when(tmp_path):
 
 
 def test_the_window_is_the_install_devkit_hands_over(monkeypatch):
-    assert re_.since_from_env({re_.SINCE_ENV: "2026-12-07T11:00:00"}) == _dt.datetime(2026, 12, 7, 11)
+    assert re_.since_from_env({re_.SINCE_ENV: "2026-12-07T11:00:00"}) == _dt.datetime(
+        2026, 12, 7, 11
+    )
     assert re_.since_from_env({re_.SINCE_ENV: "not a time"}) is None
     assert re_.since_from_env({}) is None
 

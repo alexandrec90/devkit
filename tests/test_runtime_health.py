@@ -128,7 +128,10 @@ def test_a_check_that_names_nothing_is_signed_by_its_exit_code_once(tmp_path):
 
 def test_a_hung_check_is_red_and_says_it_timed_out(tmp_path):
     result = _check(tmp_path, Runner(code=rh.sweep.TIMED_OUT))
-    assert result is not None and (result.status, result.reason) == (e2e_results.FAILED, "timed out")
+    assert result is not None and (result.status, result.reason) == (
+        e2e_results.FAILED,
+        "timed out",
+    )
 
 
 def test_a_tree_that_cannot_be_cut_is_red_and_runs_nothing(tmp_path):

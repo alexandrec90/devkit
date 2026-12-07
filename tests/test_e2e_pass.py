@@ -482,7 +482,9 @@ def test_an_unreadable_skip_record_is_no_skip(tmp_path):
 
 def test_the_scheduled_fire_fails_on_a_checkout_stuck_for_a_day_idle_or_not(tmp_path):
     root = tmp_path / "devkit"
-    e2e_pass.note_skip("carameli", "checkout is on land/x, not main", root, NOON - _dt.timedelta(days=2))
+    e2e_pass.note_skip(
+        "carameli", "checkout is on land/x, not main", root, NOON - _dt.timedelta(days=2)
+    )
     assert _due_run(tmp_path, ["carameli"], idle=2)[0] == 1, "a PC in use still says so"
     assert e2e_pass.STUCK.startswith("error:"), "log-wrap reads the cause from the error line"
 
