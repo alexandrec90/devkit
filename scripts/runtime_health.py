@@ -40,6 +40,7 @@ Tested in `tests/test_runtime_health.py`.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import os
 import sys
@@ -121,6 +122,10 @@ def run_contract(
         env.pop(SINCE_ENV, None)
         if window:
             env[SINCE_ENV] = window
+        # An ignored `logs/` survives a tree that could not be removed, and `add --force`
+        # reuses its path: an artifact left there is an earlier run's, not this one's.
+        with contextlib.suppress(OSError):
+            (tree / ARTIFACT).unlink(missing_ok=True)
         argv = [sweep.console_python(), str(tree / CONTRACT)]
         done = runner(argv, TIMEOUT, cwd=str(tree), env=env)
         try:

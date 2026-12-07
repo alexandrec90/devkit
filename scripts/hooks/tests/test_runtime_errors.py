@@ -231,6 +231,27 @@ def test_report_says_each_problem_as_a_failed_line_and_writes_the_evidence(tmp_p
     assert record["findings"][0]["id"] == "health::tv::crash::abc"
 
 
+def test_a_program_in_another_language_reports_findings_it_built_itself(tmp_path):
+    """The rule's road for a non-Python program: its script reads its own log and hands
+    `report` a `Finding` it built, with no `Event` behind it."""
+    out = io.StringIO()
+    artifact = tmp_path / "runtime-health.json"
+    built = re_.Finding(
+        "health::kodi::crash::kodi.exe",
+        "kodi.exe stopped (0xc0000005)",
+        count=3,
+        last="2026-12-07T12:05:00",
+        evidence={"dump": "kodi_crashlog.txt"},
+    )
+    assert re_.report([built], NOON, artifact, out=out) == 1
+    assert out.getvalue().splitlines() == [
+        "FAILED health::kodi::crash::kodi.exe - kodi.exe stopped (0xc0000005)"
+        " (x3, last 2026-12-07T12:05:00)"
+    ]
+    [kept] = json.loads(artifact.read_text(encoding="utf-8"))["findings"]
+    assert kept["evidence"] == {"dump": "kodi_crashlog.txt"} and kept["first"] == ""
+
+
 def test_nothing_found_is_healthy_and_says_since_when(tmp_path):
     out = io.StringIO()
     assert re_.report([], NOON, tmp_path / "a.json", out=out) == 0
