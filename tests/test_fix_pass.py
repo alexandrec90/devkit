@@ -1035,8 +1035,9 @@ def test_collect_red_gathers_prs_and_default_branches_and_the_backlog_is_read_ap
     assert fix_pass.fix_red.backlog_failure(world["root"]) == backlog
 
 
-def test_collect_red_reads_both_local_tiers(world, monkeypatch):
-    """A medium tier red reaches the pass by the road a local end-to-end red takes."""
+def test_collect_red_reads_every_local_tier(world, monkeypatch):
+    """A medium tier red and a runtime health red reach the pass by the road a local
+    end-to-end red takes."""
     results = fix_pass.fix_red.e2e_results
     world["failures"], world["branches"] = [], {}
     asked = []
@@ -1047,8 +1048,12 @@ def test_collect_red_reads_both_local_tiers(world, monkeypatch):
 
     monkeypatch.setattr(results, "collect", collect)
     failures, _, _ = fix_pass.fix_red.collect_red(world["root"], ["carameli"], [])
-    assert asked == [results.E2E, results.MEDIUM]
-    assert [f.workflow for f in failures] == ["Local E2E", fix_plan.MEDIUM_TIER]
+    assert asked == [results.E2E, results.MEDIUM, results.HEALTH]
+    assert [f.workflow for f in failures] == [
+        "Local E2E",
+        fix_plan.MEDIUM_TIER,
+        fix_plan.RUNTIME_HEALTH,
+    ]
 
 
 def test_an_unreadable_devkit_main_is_re_gated_and_holds_nothing_meanwhile(world, monkeypatch):
