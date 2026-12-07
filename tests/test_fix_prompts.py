@@ -246,6 +246,54 @@ def test_the_environment_a_tier_ran_in_is_the_wrappers_and_its_runners():
     assert fix_prompts.WRAPPER_ENV == wrapper
     assert fix_prompts.MEDIUM_ENV == wrapper | load_script("scripts/tier-pass.py").RUN_ENV
     assert fix_prompts.LOCAL_ENV == wrapper | load_script("scripts/e2e-pass.py").RUN_ENV
+    assert fix_prompts.HEALTH_ENV == wrapper | load_script("scripts/runtime_health.py").RUN_ENV
+
+
+def _health_red(evidence: str = "") -> fix_plan.Failure:
+    return local_red(
+        project="tvshell",
+        workflow=fix_plan.RUNTIME_HEALTH,
+        signature=("tvshell::health::crash::kodi.exe",),
+        evidence=evidence,
+    )
+
+
+def test_a_runtime_health_fixer_writes_the_test_that_should_have_been_red(tmp_path):
+    """No test is red: a program failed in use, so the fixer reproduces it as a test and
+    is told the check itself stays red until the fix is installed."""
+    (tmp_path / "runtime-health.json").write_text("{}", encoding="utf-8")
+    text = fix_prompts.local_prompt(_health_red(str(tmp_path)), "agent/fix-crash")
+    for expected in (
+        "Runtime Health check in tvshell",
+        "tvshell::health::crash::kodi.exe",
+        "read runtime-health.json there first",
+        "python scripts/health.py",
+        "DEVKIT_HEALTH=1",
+        "stays red until your fix is merged and deployed",
+        "write a test that fails on it the way the program did",
+        "Never quiet the check",
+        "agent/fix-crash",
+    ):
+        assert expected in text, expected
+    assert fix_prompts.LOCAL_RERUN.strip() not in text
+    assert "bisect" not in text
+
+
+def test_a_runtime_health_red_with_no_artifact_points_at_its_output_or_says_none_came():
+    assert "read output.log there first" in fix_prompts.health_body(_health_red("x"), "b")
+    assert "did not come down" in fix_prompts.health_body(_health_red(), "b")
+
+
+def test_the_health_prompt_crosses_a_wt_command_line(tmp_path):
+    (tmp_path / "runtime-health.json").write_text("{}", encoding="utf-8")
+    body = fix_prompts.health_body(_health_red(str(tmp_path)), "b")
+    own = body.removesuffix(fix_prompts.FINISH)
+    assert own != body
+    assert not set("`'\"") & set(own), own
+
+
+def test_a_health_red_folded_upstream_is_told_how_its_check_is_run():
+    assert fix_prompts._rerun(_health_red()) is fix_prompts.HEALTH_RERUN
 
 
 def test_each_tiers_prompt_names_the_environment_to_reproduce_it_under():

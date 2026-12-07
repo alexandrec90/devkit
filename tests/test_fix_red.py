@@ -96,6 +96,8 @@ def test_collect_red_reads_only_this_machines_heavy_tier_and_every_medium_one(
     assert asked == {
         fix_red.e2e_results.E2E.workflow: [],
         fix_red.e2e_results.MEDIUM.workflow: ["carameli"],
+        # Read where the heavy tier is, since it runs in that tier's job.
+        fix_red.e2e_results.HEALTH.workflow: [],
     }
 
 

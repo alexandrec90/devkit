@@ -1,0 +1,23 @@
+# Move tvshell's runtime health check onto the new `scripts/health.py` contract once a
+# devkit release carries `runtime_health.py`. Today it runs only as a test inside
+# tvshell's local e2e tier, which waits for an idle PC and a checkout on main.
+when = "released"
+agent = """
+devkit now runs each project's optional scripts/health.py every half hour, after the
+deploy and whatever the person is doing, and sends the project's fixer at a red one
+(scripts/runtime_health.py in devkit; the contract is the runtime health section of
+.claude/rules/local-e2e.md). tvshell already has the logic, in tvshell/health.py, but
+runs it only through tests/test_health.py inside its local e2e tier.
+
+Queue the move in tvshell, not here: commit, in tvshell's repository, a task file
+.devkit-queue/health-contract.toml with when = "adopted:<the devkit commit of the release
+that carries scripts/runtime_health.py>" and an agent prompt telling that session to:
+add tvshell's scripts/health.py, which runs tvshell.health's check and exits as the
+contract says (stdlib only, cwd a detached tree at origin's tip, run with the machine's
+Python, so it puts the tree on sys.path itself); print each finding as a FAILED line
+whose id is the kind and where, never a time or count; cut the window at
+DEVKIT_HEALTH_SINCE when set, else at the helper's build time as it does now; keep
+writing logs/runtime-health.json; and drop tests/test_health.py from the e2e tier so the
+same crash is not sent twice. Finished means tvshell's default branch carries
+scripts/health.py and devkit's logs/health/tvshell/result.json shows a run.
+"""

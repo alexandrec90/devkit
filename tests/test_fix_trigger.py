@@ -182,9 +182,14 @@ def test_a_red_local_run_is_a_signal_whichever_tier_found_it(tmp_path):
     red = results.Result("p", results.FAILED, sha="abc", signature=("t::x",))
     results.write(red, tmp_path)
     results.write(red, tmp_path, results.MEDIUM)
+    results.write(red, tmp_path, results.HEALTH)
     results.write(results.Result("q", results.PASSED, sha="abc"), tmp_path)
     found = trigger.local_signals(tmp_path, ["p", "q", "absent"])
-    assert {key.split("@")[0] for key in found} == {"local:e2e/p", "local:medium-tier/p"}
+    assert {key.split("@")[0] for key in found} == {
+        "local:e2e/p",
+        "local:medium-tier/p",
+        "local:health/p",
+    }
     again = results.Result("p", results.FAILED, sha="abc", signature=("t::x",), finished="later")
     results.write(again, tmp_path)
     assert trigger.local_signals(tmp_path, ["p"]) == found, "the same red, re-run"

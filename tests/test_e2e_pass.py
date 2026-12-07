@@ -407,11 +407,19 @@ def _due_run(tmp_path, names, idle: float):
         now=lambda: NOON,
         git_for=lambda _path: fake_git(log=log),
     )
-    deployed: list = []
+    order: list = []
     code = e2e_pass.run_due(
-        checkouts, _args(due=True), seams, run_one, deploy=lambda _c, n, _s: deployed.append(n)
+        checkouts,
+        _args(due=True),
+        seams,
+        run_one,
+        deploy=lambda _c, n, _s: order.append(("deploy", n)),
+        health=lambda _c, n, _s: order.append(("health", n)),
     )
-    assert deployed == [names], "what merged is deployed on every fire, before anything else"
+    assert order == [("deploy", names), ("health", names)], (
+        "what merged is deployed on every fire, then the installed programs are read, "
+        "before anything else"
+    )
     return code, ran, log
 
 
@@ -420,11 +428,63 @@ def test_a_pc_in_use_is_left_alone_without_so_much_as_a_fetch(tmp_path, capsys):
     assert "the PC is in use" in capsys.readouterr().out
 
 
-def test_the_deploy_is_the_real_one_by_default():
+def test_the_deploy_and_the_health_check_are_the_real_ones_by_default():
     import inspect
 
-    default = inspect.signature(e2e_pass.run_due).parameters["deploy"].default
-    assert default is e2e_pass.deploy_merged.deploy_all
+    parameters = inspect.signature(e2e_pass.run_due).parameters
+    assert parameters["deploy"].default is e2e_pass.deploy_merged.deploy_all
+    assert parameters["health"].default is e2e_pass.runtime_health.check_all
+
+
+# --- a checkout that refuses the tier for a day -----------------------------------------
+
+
+def test_a_skip_is_noted_with_when_it_began_and_kept_across_fires(tmp_path, monkeypatch):
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    _project(tmp_path, git=fake_git(branch="land/x"))
+    root = tmp_path / "devkit"
+    assert e2e_pass.skipped_since("carameli", root) == (NIGHT, "checkout is on land/x, not main")
+    later = NIGHT + _dt.timedelta(hours=5)
+    e2e_pass.note_skip("carameli", "checkout has uncommitted changes", root, later)
+    since, why = e2e_pass.skipped_since("carameli", root)
+    assert since == NIGHT, "the refusal began at the first skip, whatever the reason now"
+    assert why == "checkout has uncommitted changes"
+
+
+def test_a_run_that_happens_clears_the_skip(tmp_path, monkeypatch):
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    _project(tmp_path, git=fake_git(branch="land/x"))
+    _project(tmp_path)
+    assert e2e_pass.skipped_since("carameli", tmp_path / "devkit") == (None, "")
+    e2e_pass.clear_skip("carameli", tmp_path / "devkit")  # nothing on record: no error
+    assert e2e_pass.stuck(["carameli"], tmp_path / "devkit", NIGHT + _dt.timedelta(days=9)) == []
+
+
+def test_a_skip_under_a_day_is_a_status_line_and_over_one_fails_the_job(tmp_path, capsys):
+    """tvshell's checkout sat on a merged `land/` branch for eleven days, each night a
+    quiet skip, while the health test in its tier went unrun."""
+    root = tmp_path / "devkit"
+    e2e_pass.note_skip("tvshell", "checkout is on land/x, not main", root, NIGHT)
+    almost = NIGHT + e2e_pass.SKIP_CEILING - _dt.timedelta(minutes=1)
+    assert e2e_pass.exit_for(["tvshell"], root, almost) == 0
+    assert e2e_pass.exit_for(["tvshell"], root, NIGHT + e2e_pass.SKIP_CEILING) == 1
+    said = capsys.readouterr().err
+    assert said.startswith(e2e_pass.STUCK) and "tvshell (checkout is on land/x, not main" in said
+    assert e2e_pass.exit_for(["carameli"], root, NIGHT + _dt.timedelta(days=30)) == 0
+
+
+def test_an_unreadable_skip_record_is_no_skip(tmp_path):
+    path = results.result_dir("tvshell", tmp_path) / e2e_pass.SKIP_FILE
+    path.parent.mkdir(parents=True)
+    path.write_text("not json", encoding="utf-8")
+    assert e2e_pass.skipped_since("tvshell", tmp_path) == (None, "")
+
+
+def test_the_scheduled_fire_fails_on_a_checkout_stuck_for_a_day_idle_or_not(tmp_path):
+    root = tmp_path / "devkit"
+    e2e_pass.note_skip("carameli", "checkout is on land/x, not main", root, NOON - _dt.timedelta(days=2))
+    assert _due_run(tmp_path, ["carameli"], idle=2)[0] == 1, "a PC in use still says so"
+    assert e2e_pass.STUCK.startswith("error:"), "log-wrap reads the cause from the error line"
 
 
 def test_a_tier_that_opens_windows_waits_for_a_pc_that_was_left(tmp_path):

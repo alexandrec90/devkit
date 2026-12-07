@@ -45,6 +45,10 @@ everything here takes the `Tier` it is reading. The two differ in one thing, whi
 `carried`: this tier tests only the tip, every few minutes on a busy repo, so its run
 history is what says where a failure began and that a tip has had its second run.
 
+**A third reads the same way, and is optional** (`HEALTH`, `runtime_health.py`): what a
+project's installed programs crashed on, on this machine. No project owes the script, so
+it has no missing tier.
+
 Stdlib plus `fix_plan`. Tested in `tests/test_e2e_results.py`.
 """
 
@@ -100,6 +104,18 @@ MEDIUM = Tier(
     MEDIUM_CONTRACT,
     fix_plan.MEDIUM_TIER,
     f"{MEDIUM_CONTRACT} is missing: no medium test tier",
+)
+
+# The runtime health check (`runtime_health.py`): what the project's installed programs
+# crashed on or logged as an error on this machine. **Optional**, unlike the two test
+# tiers -- a library has nothing running to watch -- so `missing` is never recorded: a
+# project without the script has no result at all.
+HEALTH_CONTRACT = "scripts/health.py"
+HEALTH = Tier(
+    Path("logs") / "health",
+    HEALTH_CONTRACT,
+    fix_plan.RUNTIME_HEALTH,
+    f"{HEALTH_CONTRACT} is missing: no runtime health check",
 )
 
 PASSED = "passed"

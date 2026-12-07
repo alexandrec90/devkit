@@ -406,6 +406,10 @@ ALLOWED_MISSING = {
     "known-fixes.md": "a consumer's project-owned sibling that retirement must not delete",
     "scripts/deploy.py": "the optional install contract `deploy_merged.py` runs in a "
     "consumer (tvshell's); devkit installs nothing, so it has none",
+    "scripts/health.py": "the optional runtime health contract `runtime_health.py` runs "
+    "in a consumer; devkit runs no program to watch, so it has none",
+    "logs/runtime-health.json": "the evidence a consumer's `scripts/health.py` writes in "
+    "the tree it runs in; under the ignored `logs/`",
     "writing-conventions.md": "an illustrative filename in the progressive-disclosure "
     "example, not a file",
     "pyvenv.cfg": "the file that makes a directory a virtualenv, named as the thing "

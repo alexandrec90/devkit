@@ -18,7 +18,7 @@ refuses to send twice at one problem, so a signal too many costs a pass that sen
 | `ready:` a commit of devkit passed: a release may be owed, and this machine's copy is old | GitHub |
 | `conflict:` an open PR stopped merging | GitHub |
 | `pr-red:` an open PR's checks failed: the PRs that do wait for a gate | GitHub |
-| `local:` a local end-to-end or medium tier run came back red | `logs/e2e`, `logs/medium-tier` |
+| `local:` a local end-to-end, medium tier or runtime health run came back red | `logs/e2e`, `logs/medium-tier`, `logs/health` |
 | `tree:` a session reported a blocker or friction, or its ship was refused | each worktree's `logs/` |
 | `event:` a scheduled job or collector failed, or an agent reported a defect | the events ledger |
 | `revert-due:` a direct-flow red reached its revert grace or ceiling (`fix_revert.py`) | `logs/red-seen` |
@@ -303,7 +303,7 @@ def local_signals(devkit: Path, projects: Iterable[str]) -> set[str]:
     """Each local tier's red, at its commit and signature: the run that finished is the
     event, so the fixer goes while that commit is still the tip."""
     found = set()
-    for tier in (e2e_results.E2E, e2e_results.MEDIUM):
+    for tier in (e2e_results.E2E, e2e_results.MEDIUM, e2e_results.HEALTH):
         for project in projects:
             result = e2e_results.read(project, devkit, tier)
             if result is not None and result.status == e2e_results.FAILED:
