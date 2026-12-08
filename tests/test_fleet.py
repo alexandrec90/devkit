@@ -448,7 +448,9 @@ def test_refusal_passes_a_destination_that_can_take_it():
 
 def test_move_argv_runs_here_when_this_machine_owns_it(here: Path):
     argv = fleet.move_argv("cheap", HERE, FAR, HERE, here)
-    assert argv[0] == sys.executable
+    # The console interpreter, not `sys.executable`: under the scheduler that is
+    # `pythonw.exe`, and its children would each get a visible console.
+    assert argv[0] == fleet.sweep.console_python()
     assert argv[2:] == ["move", "cheap", "--to", FAR]
 
 
@@ -645,8 +647,43 @@ def test_spawn_reports_a_missing_program():
 
 def test_inherit_returns_the_exit_code(monkeypatch: pytest.MonkeyPatch):
     done: subprocess.CompletedProcess[str] = subprocess.CompletedProcess([], 7)
-    monkeypatch.setattr(fleet.subprocess, "run", lambda argv, check: done)
+    seen: dict[str, Any] = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return done
+
+    monkeypatch.setattr(fleet.subprocess, "run", run)
     assert fleet.inherit(["x"]) == 7
+    assert seen["creationflags"] == fleet.sweep.NO_WINDOW and seen["check"] is False
+
+
+def test_spawn_is_window_less(monkeypatch: pytest.MonkeyPatch):
+    """`fleet-audit.py` gathers through it under the scheduler."""
+    seen: dict[str, Any] = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 1, "", "refused")
+
+    monkeypatch.setattr(fleet.subprocess, "run", run)
+    assert fleet.spawn(["ssh", "x"], 5) == (1, "refused")
+    assert seen["creationflags"] == fleet.sweep.NO_WINDOW
+
+
+def test_inherited_streams_names_real_streams_and_skips_the_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    class Captured:
+        def fileno(self):
+            raise OSError("not a real descriptor")
+
+    with (tmp_path / "out.txt").open("w", encoding="utf-8") as handle:
+        monkeypatch.setattr(fleet.sys, "stdout", handle)
+        monkeypatch.setattr(fleet.sys, "stderr", Captured())
+        assert fleet.inherited_streams() == {"stdout": handle}
+        monkeypatch.setattr(fleet.sys, "stdout", None)
+        assert fleet.inherited_streams() == {}
 
 
 # --- the declaration ---------------------------------------------------------------
