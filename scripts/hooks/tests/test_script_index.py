@@ -121,7 +121,9 @@ def test_switched_off_only_the_entries_themselves_are_checked(tmp_path):
     _write(tmp_path, "scripts/tool.py")
     assert si.problems(tmp_path, cfg.Config()) == []
     off = cfg.from_dict({"scripts": {"run": [_entry(description="")]}})
-    assert si.problems(tmp_path, off) == ["[[scripts.run]] 'tool': give it a one-line `description`"]
+    assert si.problems(tmp_path, off) == [
+        "[[scripts.run]] 'tool': give it a one-line `description`"
+    ]
 
 
 def test_an_unlisted_script_is_named(tmp_path):
@@ -140,7 +142,9 @@ def test_an_exemption_needs_a_reason_and_a_match(tmp_path):
     _write(tmp_path, "scripts/install-a.py")
     _write(tmp_path, "scripts/install-b.py")
     assert si.problems(tmp_path, _config(exempt={"scripts/install-*.py": "scheduled"})) == []
-    said = si.problems(tmp_path, _config(exempt={"scripts/install-*.py": " ", "scripts/gone.py": "x"}))
+    said = si.problems(
+        tmp_path, _config(exempt={"scripts/install-*.py": " ", "scripts/gone.py": "x"})
+    )
     assert said == [
         "[scripts.exempt] 'scripts/install-*.py': an exemption names its reason",
         "[scripts.exempt] 'scripts/gone.py': matches no script; delete it",
@@ -158,7 +162,10 @@ def test_the_scripts_devkits_jobs_run_need_no_entry(tmp_path):
     [
         (_entry(name="Bad Name"), "a name must be unique"),
         (_entry(command=[]), "`command` must be a list"),
-        (_entry(command=["{python}", "scripts/gone.py"]), "names scripts/gone.py, which does not exist"),
+        (
+            _entry(command=["{python}", "scripts/gone.py"]),
+            "names scripts/gone.py, which does not exist",
+        ),
         (_entry(args=[{"name": "x", "kind": "date"}]), "kind must be one of"),
         (_entry(args=[{"name": "x", "kind": "choice"}]), "a choice needs its `choices`"),
         (

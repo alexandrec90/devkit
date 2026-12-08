@@ -1251,9 +1251,11 @@ def test_the_scripts_page_runs_a_listed_script_without_waking_the_dashboard(tmp_
         assert status == 200 and b"t0ken" in page and b"p scripts" in page
         body = b'{"name": "tool", "values": {}}'
         post = (
-            b"POST /.devkit-gateway/scripts/run HTTP/1.1\r\n" + host
+            b"POST /.devkit-gateway/scripts/run HTTP/1.1\r\n"
+            + host
             + b"X-Devkit-Token: t0ken\r\nContent-Type: application/json\r\n"
-            + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
         )
         status, said = exchange(port, post)
         assert status == 202, said

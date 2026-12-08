@@ -129,7 +129,7 @@ def test_the_scripts_table_is_switched_on_beside_the_dashboard_one():
 
 def test_a_scripts_table_keeps_its_entries_and_exemptions():
     text = (
-        "[scripts]\nenabled = false\n\n[scripts.exempt]\n\"scripts/x.py\" = \"why\"\n\n"
+        '[scripts]\nenabled = false\n\n[scripts.exempt]\n"scripts/x.py" = "why"\n\n'
         '[[scripts.run]]\nname = "a"\ndescription = "d"\ncommand = ["scripts/a.py"]\n'
     )
     new, why = switch.switched_on(text, switch.SCRIPTS)
