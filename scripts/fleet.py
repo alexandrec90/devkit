@@ -108,7 +108,11 @@ Mover = Callable[[Sequence[str]], int]
 
 
 def spawn(argv: Sequence[str], timeout: int) -> tuple[int, str]:
-    """Exit code and stdout. Stderr joins it only on failure, where it is the reason."""
+    """Exit code and stdout. Stderr joins it only on failure, where it is the reason.
+
+    Window-less, because a scheduled job reaches it: `fleet-audit.py` gathers every PC
+    through it under the scheduler (`windowless-jobs.md`), where each `tailscale` and
+    `ssh` would otherwise flash a console. It captures, so the flag costs no output."""
     try:
         done = subprocess.run(
             list(argv),
@@ -118,15 +122,33 @@ def spawn(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             errors="replace",
             timeout=timeout,
             check=False,
+            creationflags=sweep.NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 124, f"{type(exc).__name__}: {exc}"
     return done.returncode, done.stdout if done.returncode == 0 else done.stderr or done.stdout
 
 
+def inherited_streams() -> dict[str, Any]:
+    """This process's stdout and stderr, named, so a window-less child still writes to
+    them rather than to the console the flag gives it (`docker-maint.inherited_streams`,
+    `windowless-jobs.md`). One with no real descriptor -- None under `pythonw.exe`, a
+    capture object under pytest -- is left to inherit."""
+    streams: dict[str, Any] = {}
+    for key, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+        try:
+            stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            continue
+        streams[key] = stream
+    return streams
+
+
 def inherit(argv: Sequence[str]) -> int:
     """Run a move with its output on this terminal: it can take an hour, and says why."""
-    return subprocess.run(list(argv), check=False).returncode
+    return subprocess.run(
+        list(argv), check=False, creationflags=sweep.NO_WINDOW, **inherited_streams()
+    ).returncode
 
 
 @dataclass(frozen=True)
@@ -374,7 +396,7 @@ def move_argv(project: str, source: str, dest: str, here: str, root: Path) -> li
     """`collectors.py move` as it has to run: on the machine that owns the collector."""
     args = ("move", project, "--to", dest)
     if source == here:
-        return [sys.executable, str(config.home(root) / "scripts" / "collectors.py"), *args]
+        return [sweep.console_python(), str(config.home(root) / "scripts" / "collectors.py"), *args]
     return remote_script(source, root, "collectors.py", *args)
 
 

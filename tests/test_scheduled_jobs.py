@@ -364,6 +364,8 @@ UNATTENDED: dict[str, str] = {
     "scripts/schedule_health.py": "the schtasks the dashboard spawns every read, and the status pass",
     "scripts/project_tasks.py": "the fix pass reads each project's merged claim with git show",
     "scripts/workspace-status.py": "devkit-workspace-status runs it daily, and it spawns git",
+    "scripts/fleet-audit.py": "devkit-fleet-audit runs it daily; it spawns tailscale, ssh and claude --bg",
+    "scripts/fleet.py": "the tailscale and ssh fleet-audit.py gathers every PC through",
     "scripts/installers.py": "devkit-installers runs it daily and at logon; it spawns every installer",
     "scripts/fix-pass-watchdog.py": "devkit-fix-pass runs it every half hour; it spawns the pass",
     "scripts/fix-pass.py": "the watchdog spawns it every half hour, behind the workspace switch",
@@ -436,6 +438,7 @@ DELEGATES_ITS_SPAWNS: dict[str, str] = {
     "scripts/disposable_tree.py": "scripts/sweep.py",
     "scripts/fix_trigger.py": "scripts/sweep.py",
     "scripts/notify-listen.py": "scripts/notify.py",
+    "scripts/fleet-audit.py": "scripts/fleet.py",
 }
 
 SPAWN_ATTRS = frozenset({"run", "Popen", "call", "check_call", "check_output"})

@@ -973,6 +973,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-rc-servers` | `scripts/install-rc-schedule.py` | every 15 min | `logs/rc-servers.log` |
 | `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min | `logs/reap-stale.log` |
 | `devkit-installers` | `scripts/install-installers-schedule.py` | daily 08:45, and at logon | `logs/installers.log` |
+| `devkit-fleet-audit` | `scripts/install-fleet-audit.py` | daily 06:30, on every PC; one PC whose fix pass dispatches claims the day, gathers every PC's state over SSH and GitHub's, and sends one auditor session (`scripts/fleet-audit.py`) | `logs/scheduled-fleet-audit.log`, the line in `logs/fleet-audit.log` |
 | `devkit-workspace-status` | `scripts/install-workspace-status.py` | daily 09:00 | `logs/scheduled-workspace-status.log` |
 | `devkit-fix-pass` | `scripts/install-fix-pass-task.py` | every 30 min, and whenever `devkit-fix-trigger` starts it, behind `devkit.fixPass` | `logs/fix-pass.log` |
 | `devkit-fix-trigger` | `scripts/install-fix-trigger.py` | every 2 min; starts the fix pass when something is newly red or a devkit commit passed, moves `green`, and starts the checkout sync and collectors for what moved (`scripts/fix_trigger.py`) | `logs/scheduled-fix-trigger.log` |
