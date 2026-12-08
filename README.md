@@ -1412,6 +1412,18 @@ for every project declared here (`scripts/dashboard_switch.py`, run by
 its own fixer adds them. devkit is not made red for another project's tests. devkit's own
 tests are in `tests/test_devkit_dashboard_served.py`.
 
+**Every script a project keeps runs from its dashboard.** The gateway answers
+`/.devkit-gateway/scripts` on each dashboard's port itself, awake or asleep. The page
+shows one card per script listed under `[[scripts.run]]` in the project's `.devkit.toml`,
+with its inputs as fields, a Run button and the output as it streams. A run is started in
+the background (`scripts/script_runs.py`) and the request returns at once. Only a listed
+command with its declared inputs can run, and only from the page's own origin on
+loopback, carrying the token this gateway put in it. With `[scripts] enabled`, the
+vendored `test_script_index.py` fails the project's suite on any script under `scripts/`
+neither listed nor exempted with a reason under `[scripts.exempt]`. The same adoption step
+turns it on beside `[dashboard]`. `python scripts/dashboards.py scripts PROJECT` opens the page,
+and `python scripts/hooks/script_index.py list` prints the same index for an agent.
+
 A host command runs under the Node its checkout's frontend asks for: `.nvmrc` or
 `.node-version`, else `engines.node` in its `package.json`. Where PATH's `node` falls
 short, `scripts/node_toolchain.py` provides a per-user copy under

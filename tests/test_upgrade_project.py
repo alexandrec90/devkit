@@ -814,24 +814,28 @@ def test_an_untouched_template_is_refreshed_in_the_box_before_the_commit(tmp_pat
 
 def test_a_served_dashboard_gets_its_switch_on_in_the_box_before_the_commit(tmp_path, monkeypatch):
     """A project whose dashboard the registry at the adopted release declares gets
-    `[dashboard] enabled` on in the adoption, so its own suite, not devkit's, goes red
-    until it keeps its dashboard tests, and that red reaches the project's own fixer."""
+    `[dashboard] enabled` and `[scripts] enabled` on in the adoption, so its own suite,
+    not devkit's, goes red until it keeps its dashboard tests and lists its scripts, and
+    that red reaches the project's own fixer."""
     run = BoxRun(tmp_path, monkeypatch)
     (tmp_path / "src").mkdir(exist_ok=True)
     (tmp_path / "src" / "projects.toml").write_text(
         '[settings."devkit.dashboards".data-lake]\ncommand = ["x", "{port}"]\nport = 9000\n',
         encoding="utf-8",
     )
-    seen: list[tuple[Path, str, set[str]]] = []
+    seen: list[tuple[Path, str, set[str], str]] = []
 
-    def turn_on(box, project, served):
-        seen.append((box, project, set(served)))
+    def turn_on(box, project, served, table):
+        seen.append((box, project, set(served), table))
         assert ("add", "-A") not in run.git.calls, "switched after staging"
-        return up.dashboard_switch.TURNED_ON
+        return up.dashboard_switch.turned_on(table)
 
     monkeypatch.setattr(up.dashboard_switch, "turn_on", turn_on)
     assert run.run(tmp_path).code == 0
-    assert seen == [(run.box, "data-lake", {"data-lake"})]
+    assert seen == [
+        (run.box, "data-lake", {"data-lake"}, "dashboard"),
+        (run.box, "data-lake", {"data-lake"}, "scripts"),
+    ]
 
 
 def test_the_upgrade_pr_is_labelled_automerge(tmp_path, monkeypatch):

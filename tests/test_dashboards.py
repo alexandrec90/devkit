@@ -17,6 +17,7 @@ import pytest
 from support import REPO_ROOT, load_script
 
 dashboards = load_script("scripts/dashboards.py")
+script_runs = load_script("scripts/script_runs.py")
 Dashboard = dashboards.Dashboard
 Head = dashboards.Head
 
@@ -677,9 +678,10 @@ def test_only_a_browser_navigating_is_a_page_load(raw, page_load):
     assert request is not None and dashboards.is_page_load(request) is page_load
 
 
-def test_a_request_is_read_up_to_its_query_and_anything_else_is_none():
+def test_a_request_is_read_with_its_query_apart_and_anything_else_is_none():
     request = dashboards.parse_request(b"GET /a/b?c=1 HTTP/1.1\r\nX-Thing:  y \r\n\r\nbody")
-    assert request == dashboards.Request("GET", "/a/b", {"x-thing": "y"})
+    assert request == dashboards.Request("GET", "/a/b", {"x-thing": "y"}, "c=1")
+    assert dashboards.parse_request(b"GET /a HTTP/1.1\r\n\r\n").query == ""
     assert dashboards.parse_request(b"\x16\x03\x01 TLS hello") is None
     assert dashboards.parse_request(b"") is None
 
@@ -1181,3 +1183,167 @@ def test_main_status_and_open(tmp_path, monkeypatch, capsys):
     assert opened == ["http://127.0.0.1:9100/"]
     assert dashboards.main(["open", "q"]) == 2
     assert "declares no dashboard" in capsys.readouterr().out
+    assert dashboards.main(["scripts", "p"]) == 0
+    assert opened[-1] == "http://127.0.0.1:9100/.devkit-gateway/scripts"
+    assert dashboards.main(["scripts", "q"]) == 2
+
+
+# --- the scripts page, answered by the gateway itself ----------------------------------
+
+
+class ScriptsBackend(FakeBackend):
+    """A backend whose port serves a scripts page; it must never be woken for one."""
+
+    def __init__(self, scripts):
+        super().__init__(error="woken for a scripts request")
+        self.scripts = scripts
+
+
+def scripts_runner(tmp_path, port, started):
+    checkout = tmp_path / "p"
+    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "scripts" / "tool.py").write_text("print('hi')\n", encoding="utf-8")
+    (checkout / ".devkit.toml").write_text(
+        '[[scripts.run]]\nname = "tool"\ndescription = "says hi"\n'
+        'command = ["{python}", "scripts/tool.py"]\n',
+        encoding="utf-8",
+    )
+
+    def start(argv, cwd, output):
+        started.append(argv)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("hi\n", encoding="utf-8")
+        return subprocess.Popen([sys.executable, "-c", "pass"])
+
+    return script_runs.ScriptRunner(
+        script_runs.Place("p", checkout, port, tmp_path / "out"),
+        python="py",
+        token="t0ken",
+        machinery=script_runs.RunMachinery(start=start),
+    )
+
+
+def exchange(port, raw: bytes) -> tuple[int, bytes]:
+    """Send `raw`, its body (if any) a moment after its head, and read the whole answer:
+    a body the gateway must wait for, as a browser's POST often is."""
+    head, mark, body = raw.partition(b"\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(head + mark + body[:3])
+        if body[3:]:
+            time.sleep(0.05)
+            sock.sendall(body[3:])
+        answer = b""
+        while chunk := sock.recv(65536):
+            answer += chunk
+    status, _, payload = answer.partition(b"\r\n\r\n")
+    return int(status.split(b" ")[1]), payload
+
+
+def test_the_scripts_page_runs_a_listed_script_without_waking_the_dashboard(tmp_path):
+    started: list[list[str]] = []
+    server = dashboards.listen(0)
+    port = server.getsockname()[1]
+    backend = ScriptsBackend(scripts_runner(tmp_path, port, started))
+    serve_on(server, backend)
+    host = f"Host: 127.0.0.1:{port}\r\n".encode()
+    try:
+        status, page = exchange(port, b"GET /.devkit-gateway/scripts HTTP/1.1\r\n" + host + b"\r\n")
+        assert status == 200 and b"t0ken" in page and b"p scripts" in page
+        body = b'{"name": "tool", "values": {}}'
+        post = (
+            b"POST /.devkit-gateway/scripts/run HTTP/1.1\r\n" + host
+            + b"X-Devkit-Token: t0ken\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+        )
+        status, said = exchange(port, post)
+        assert status == 202, said
+        assert started == [["py", "scripts/tool.py"]]
+        forged = post.replace(b"t0ken", b"guess")
+        assert exchange(port, forged)[0] == 403
+        rebound = post.replace(host, b"Host: evil.example:80\r\n")
+        assert exchange(port, rebound)[0] == 403
+    finally:
+        server.close()
+    assert backend.wakes == 0
+
+
+def serve_on(server, backend):
+    """`gateway_for`, on a listener opened before the backend was built."""
+
+    def accept():
+        while True:
+            try:
+                client, _address = server.accept()
+            except OSError:
+                return
+            threading.Thread(
+                target=dashboards.serve_connection, args=(client, backend), daemon=True
+            ).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+
+
+def test_serve_scripts_answers_on_the_socket_it_is_handed(tmp_path):
+    """`serve_scripts` alone, over a socket pair: the answer, then nothing woken."""
+    started: list[list[str]] = []
+    backend = ScriptsBackend(scripts_runner(tmp_path, 9100, started))
+    raw = b"GET /.devkit-gateway/scripts/state HTTP/1.1\r\nHost: 127.0.0.1:9100\r\n\r\n"
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        dashboards.serve_scripts(ours, raw, dashboards.parse_request(raw), backend)
+        ours.shutdown(socket.SHUT_WR)
+        answer = b""
+        while chunk := theirs.recv(65536):
+            answer += chunk
+    assert answer.startswith(b"HTTP/1.1 200 OK") and b'"name": "tool"' in answer
+    assert backend.wakes == 0 and started == []
+    assert Dashboard(project="p", port=9100).scripts_url == (
+        "http://127.0.0.1:9100/.devkit-gateway/scripts"
+    )
+
+
+def test_a_port_with_no_runner_has_no_scripts_page():
+    backend = FakeBackend(error="woken for a scripts request")
+    backend.scripts = None
+    server = gateway_for(backend)
+    try:
+        status, _body = get(server.getsockname()[1], "/.devkit-gateway/scripts")
+    finally:
+        server.close()
+    assert status == 404 and backend.wakes == 0
+
+
+class Peer:
+    """A socket that hands back `chunks`, then end of stream."""
+
+    def __init__(self, *chunks):
+        self.chunks = list(chunks)
+
+    def recv(self, _size):
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+def test_a_body_is_read_past_the_first_chunk_up_to_its_length():
+    first = b"POST /x HTTP/1.1\r\nContent-Length: 6\r\n\r\nab"
+    request = dashboards.parse_request(first)
+    assert dashboards.read_body(Peer(b"cd", b"efgh"), first, request) == b"abcdef"
+    assert dashboards.read_body(Peer(), first, request) is None
+    big = b"POST /x HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % (dashboards.BODY_MAX + 1)
+    assert dashboards.read_body(Peer(), big, dashboards.parse_request(big)) is None
+    bare = b"GET /x HTTP/1.1\r\n\r\n"
+    assert dashboards.read_body(Peer(), bare, dashboards.parse_request(bare)) == b""
+
+
+def test_the_gateway_never_retires_while_a_script_runs(tmp_path):
+    started: list[list[str]] = []
+    runner = scripts_runner(tmp_path, 9100, started)
+    backend = Machine().backend(HOST_DASHBOARD, tmp_path)
+    backend.scripts = runner
+    gateway = quiet_gateway(backend, lambda: True)
+    try:
+        runner.busy = lambda: True
+        assert not gateway.retiring()
+        runner.busy = lambda: False
+        assert gateway.retiring()
+    finally:
+        gateway.close()

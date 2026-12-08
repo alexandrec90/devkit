@@ -64,3 +64,10 @@ enabled = false
 [dashboard]
 enabled = true
 budget_ms = 1000
+
+# The scripts page (`scripts/script_runs.py`) serves devkit's port like every other, but
+# the gate is off here until devkit's own ~100 entry points -- mostly scheduled jobs and
+# their installers -- are listed or exempted, which is a change of its own. Consumers get
+# it on at adoption (`dashboard_switch.SCRIPTS`).
+[scripts]
+enabled = false

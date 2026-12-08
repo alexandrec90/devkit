@@ -46,6 +46,12 @@ nothing but a person's browser ever sees that page. A dashboard's own output fro
 `logs/dashboards/<project>.log`, and a wake that dies before serving names the line of it
 that says why (`build_cause`).
 
+**Every port also serves its project's scripts page**, `script_runs.SCRIPTS_PATH`, whether
+the dashboard is awake or asleep: each script the project lists under `[[scripts.run]]` in
+its `.devkit.toml`, run with a button and its output followed on the page. The gateway
+answers it itself and never wakes the dashboard for it; `script_runs.py` says how a run is
+started and who may start one.
+
 A host command runs under the Node its checkout's frontend asks for
 (`node_toolchain.ensure`): PATH's when it satisfies the pin or `engines.node`, else a
 per-user copy, fetched once. When none can be had the 503 says `node <have> < <need>`.
@@ -64,6 +70,7 @@ so a dashboard never outlives its gateway holding memory on a port nothing forwa
     dashboards.py                 # status: each dashboard's URL, and whether it is awake
     dashboards.py serve           # the gateway: what `devkit-dashboards` runs at logon
     dashboards.py open PROJECT    # its page in the browser, which wakes it
+    dashboards.py scripts PROJECT # its scripts page in the browser, which wakes nothing
 
 `install-dashboards.py` registers the task. Tested in `tests/test_dashboards.py`.
 """
@@ -79,6 +86,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -94,6 +102,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_ports
 import node_toolchain
 import project_registry
+import script_runs
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +158,10 @@ class Dashboard:
     @property
     def url(self) -> str:
         return f"http://{HOST}:{self.port}{self.path}"
+
+    @property
+    def scripts_url(self) -> str:
+        return f"http://{HOST}:{self.port}{script_runs.SCRIPTS_PATH}"
 
 
 # --- the setting -----------------------------------------------------------------------
@@ -440,6 +453,7 @@ class Request:
     method: str
     path: str
     headers: Mapping[str, str]
+    query: str = ""
 
 
 def parse_request(first: bytes) -> Request | None:
@@ -455,7 +469,50 @@ def parse_request(first: bytes) -> Request | None:
         name, colon, value = line.partition(":")
         if colon:
             headers[name.strip().lower()] = value.strip()
-    return Request(parts[0].upper(), parts[1].split("?", 1)[0], headers)
+    path, _mark, query = parts[1].partition("?")
+    return Request(parts[0].upper(), path, headers, query)
+
+
+# The most of a request body the gateway reads for itself: a scripts-page POST is a name
+# and a few values.
+BODY_MAX = 64 * 1024
+
+
+def read_body(client: socket.socket, first: bytes, request: Request) -> bytes | None:
+    """The request's body, read past `first` up to its `Content-Length`; None when it is
+    larger than `BODY_MAX` or the connection ends first."""
+    length_said = request.headers.get("content-length", "0")
+    length = int(length_said) if length_said.isdigit() else 0
+    if length > BODY_MAX:
+        return None
+    body = first.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in first else b""
+    while len(body) < length:
+        try:
+            more = client.recv(CHUNK)
+        except OSError:
+            return None
+        if not more:
+            return None
+        body += more
+    return body[:length]
+
+
+def serve_scripts(client: socket.socket, first: bytes, request: Request, backend: Backend) -> None:
+    """Answer one request under `script_runs.SCRIPTS_PATH` from the backend's runner."""
+    runner = backend.scripts
+    if runner is None:
+        answer = respond("404 Not Found", "text/plain", b"no scripts page on this port\n")
+    else:
+        body = read_body(client, first, request)
+        if body is None:
+            answer = respond("413 Content Too Large", "text/plain", b"request body refused\n")
+        else:
+            status, kind, payload = runner.handle(
+                request.method, request.path, request.query, request.headers, body
+            )
+            answer = respond(status, kind, payload)
+    with contextlib.suppress(OSError):
+        client.sendall(answer)
 
 
 def is_page_load(request: Request) -> bool:
@@ -824,6 +881,8 @@ class Backend:
     ):
         machinery = machinery or Machinery()
         run = machinery.run
+        # The port's scripts page, which `serve` hands each backend; None serves none.
+        self.scripts: script_runs.ScriptRunner | None = None
         self.dashboard = dashboard
         self.checkout = checkout
         self.python = python
@@ -1081,6 +1140,9 @@ def serve_connection(
         if not first:
             return
         request = parse_request(first)
+        if request is not None and request.path.startswith(script_runs.SCRIPTS_PATH):
+            serve_scripts(client, first, request, backend)
+            return
         if request is not None and request.path == WAKE_PATH:
             body = json.dumps(backend.progress()).encode()
             with contextlib.suppress(OSError):
@@ -1220,9 +1282,11 @@ class Gateway:
             self.state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     def retiring(self) -> bool:
-        """Whether to stop for merged gateway code: never while a dashboard is awake,
-        since stopping would cut off whoever is using it (module docstring)."""
+        """Whether to stop for merged gateway code: never while a dashboard is awake or a
+        script runs, since stopping would cut off whoever is using it (module docstring)."""
         if self.stale is None or any(backend.awake for backend in self.backends):
+            return False
+        if any(backend.scripts is not None and backend.scripts.busy() for backend in self.backends):
             return False
         try:
             return self.stale()
@@ -1291,6 +1355,8 @@ def build_parser() -> argparse.ArgumentParser:
     verbs.add_parser("serve", help="run the gateway until stopped")
     opener = verbs.add_parser("open", help="open a dashboard in the browser, waking it")
     opener.add_argument("project")
+    lister = verbs.add_parser("scripts", help="open a project's scripts page in the browser")
+    lister.add_argument("project")
     return parser
 
 
@@ -1303,21 +1369,35 @@ def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> 
     if why:
         log(f"note: children may outlive this gateway: {why}")
     python = sweep.console_python()
+    # One token per gateway: the scripts page carries it, and a POST without it is refused
+    # (`script_runs.refused`). A gateway restart makes an open page say to reload.
+    token = secrets.token_hex(16)
     backends = []
     for dashboard in dashboards:
         checkout = checkout_of(dashboard.project, root)
         if not checkout.is_dir():
             log(f"{dashboard.project}: no checkout on this PC; skipped")
             continue
-        backends.append(
-            Backend(
-                dashboard,
-                checkout,
-                python=python,
-                log=log,
-                output=root / OUTPUT_DIR / f"{dashboard.project}.log",
-            )
+        place = script_runs.Place(
+            dashboard.project,
+            checkout,
+            dashboard.port,
+            root / script_runs.OUTPUT_DIR / dashboard.project,
         )
+        backend = Backend(
+            dashboard,
+            checkout,
+            python=python,
+            log=log,
+            output=root / OUTPUT_DIR / f"{dashboard.project}.log",
+        )
+        backend.scripts = script_runs.ScriptRunner(
+            place,
+            python=python,
+            token=token,
+            machinery=script_runs.RunMachinery(stop=kill_tree),
+        )
+        backends.append(backend)
     if not backends:
         log("nothing to serve on this PC")
         return 0
@@ -1339,14 +1419,15 @@ def main(argv: list[str] | None = None) -> int:
     dashboards, notes = declared(root)
     if args.verb == "serve":
         return serve(root, dashboards, notes)
-    if args.verb == "open":
+    if args.verb in ("open", "scripts"):
         match = next((d for d in dashboards if d.project == args.project), None)
         if match is None:
             known = ", ".join(d.project for d in dashboards) or "none"
             print(f"dashboards: {args.project} declares no dashboard (declared: {known})")
             return 2
-        webbrowser.open(match.url)
-        print(f"opening {match.url}")
+        url = match.url if args.verb == "open" else match.scripts_url
+        webbrowser.open(url)
+        print(f"opening {url}")
         return 0
     for line in status_lines(dashboards, read_state(root / STATE)):
         print(line)

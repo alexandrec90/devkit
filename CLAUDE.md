@@ -15,7 +15,7 @@ it does today. This tier carries only what neither of those can.
 | [`.claude/rules/authoring.md`](.claude/rules/authoring.md) | writing rules, skills and instruction files |
 | [`.claude/rules/session-scope.md`](.claude/rules/session-scope.md) | what a session leaves to the fix pass: commit, push, PR, the full suite |
 | [`.claude/rules/local-e2e.md`](.claude/rules/local-e2e.md) | tests only this workstation can run |
-| [`.claude/rules/dashboards.md`](.claude/rules/dashboards.md) | a dashboard serves what workers computed, and keeps its e2e and perf tests |
+| [`.claude/rules/dashboards.md`](.claude/rules/dashboards.md) | a dashboard serves what workers computed, keeps its e2e and perf tests, and runs every script |
 | [`.claude/fixer.md`](.claude/fixer.md) | a fix-pass session, where it differs from the rules above |
 | [`scripts/CLAUDE.md`](scripts/CLAUDE.md) | vendoring, the two channels, boxes, scheduled jobs, loading a module by path |
 

@@ -219,6 +219,22 @@ enabled = false
 #enabled = true
 #budget_ms = 1000
 
+# Every script under `scripts/`, runnable from the dashboard's scripts page
+# (`/.devkit-gateway/scripts` on its port). On, the vendored `test_script_index.py` fails
+# the suite on a script neither listed under `[[scripts.run]]` nor exempted with a reason
+# (`.claude/rules/dashboards.md`; schema in `scripts/hooks/script_index.py`).
+#[scripts]
+#enabled = true
+#
+#[[scripts.run]]
+#name = "backfill"
+#description = "Re-ingest a date range from the vendor API"
+#command = ["{python}", "scripts/backfill.py"]
+#args = [{ name = "days", kind = "text", flag = "--days", default = "7" }]
+#
+#[scripts.exempt]
+#"scripts/bootstrap.ps1" = "provisions the interpreter, so it runs before any dashboard"
+
 # In a `[delivery]` table, `medium_tier` names the command the medium test tier runs at a
 # commit in place of `scripts/run-tests.py --all`; it is how a project with a database opts in.
 # `e2e = "ci"` there says no test of the end-to-end tier needs this PC: the gate's `E2E`
