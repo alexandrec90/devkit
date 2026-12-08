@@ -124,9 +124,18 @@ def trusted_env(environ: Mapping[str, str], root: Path, value: str | None = None
 
 
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args], capture_output=True, text=True, check=False, creationflags=NO_WINDOW
-    )
+    """`git *args`; a git that cannot be started is a failed run, never a raise.
+
+    385d7096: `Scheduled: Ship` died at 2026-12-05 05:06 on `FileNotFoundError` from the
+    `git version` probe in `adopt`, with git absent from the job's PATH for that fire.
+    Every caller already reads a non-zero exit (`reads_leading_path` as a git that cannot
+    say), so the pass carries on and says so instead of losing the run."""
+    try:
+        return subprocess.run(
+            ["git", *args], capture_output=True, text=True, check=False, creationflags=NO_WINDOW
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(["git", *args], 127, "", f"git did not start: {exc}")
 
 
 def _said(done: subprocess.CompletedProcess[str]) -> str:

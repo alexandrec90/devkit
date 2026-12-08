@@ -138,6 +138,18 @@ def test_persist_says_a_failure_rather_than_raising():
     assert second.endswith("error: could not lock config file")
 
 
+def test_a_git_that_cannot_start_is_a_failed_run_not_a_raise(monkeypatch):
+    """385d7096: `Scheduled: Ship` died on `FileNotFoundError` from the version probe."""
+
+    def missing(*_args, **_kwargs):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(git_trust.subprocess, "run", missing)
+    done = git_trust._git("version")
+    assert done.returncode != 0 and "git did not start" in done.stderr
+    assert git_trust.reads_leading_path(git_trust._git) is False
+
+
 def test_adopt_writes_only_when_asked():
     environ: dict[str, str] = {}
     git = FakeGit([])
