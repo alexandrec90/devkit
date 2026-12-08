@@ -106,6 +106,31 @@ def test_a_manifest_that_is_missing_or_broken_excuses_nothing(tmp_path):
     assert si.vendored(tmp_path) == frozenset()
     _write(tmp_path, "scripts/devkit_manifest.py", "raise RuntimeError('no')\n")
     assert si.vendored(tmp_path) == frozenset()
+    _write(tmp_path, "scripts/devkit_manifest.py", "MANIFEST = (\n")
+    assert si.vendored(tmp_path) == frozenset()
+    _write(tmp_path, "scripts/devkit_manifest.py", "MANIFEST = tuple(compute())\n")
+    assert si.vendored(tmp_path) == frozenset()
+
+
+def test_the_manifest_is_read_not_run(tmp_path):
+    """A project's copy is never executed: its body's side effects do not happen."""
+    marker = tmp_path / "ran"
+    _write(
+        tmp_path,
+        "scripts/devkit_manifest.py",
+        f"open({str(marker)!r}, 'w').close()\nMANIFEST: tuple[str, ...] = ('a',)\n",
+    )
+    assert si.vendored(tmp_path) == {"a"}
+    assert not marker.exists()
+
+
+def test_a_malformed_gated_tier_is_ignored_not_raised(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/devkit_manifest.py",
+        'MANIFEST = ("a",)\nGATED_MANIFEST = {"desktop": 3, "notify": ("n",)}\n',
+    )
+    assert si.vendored(tmp_path) == {"a", "n"}
 
 
 def test_other_dirs_can_be_named(tmp_path):

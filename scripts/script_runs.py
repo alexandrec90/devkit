@@ -50,7 +50,7 @@ import harness_config
 import script_index
 
 SCRIPTS_PATH = "/.devkit-gateway/scripts"
-TOKEN_HEADER = "x-devkit-token"
+TOKEN_HEADER = "x-devkit-token"  # noqa: S105 - the header's name, not a credential
 OUTPUT_DIR = Path("logs/scripts")
 # The most of a run's output one poll hands back.
 OUTPUT_CHUNK = 64 * 1024

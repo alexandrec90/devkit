@@ -50,7 +50,6 @@ from __future__ import annotations
 
 import ast
 import fnmatch
-import importlib.util
 import re
 import sys
 from collections.abc import Iterable, Mapping
@@ -113,23 +112,39 @@ def _is_entry_point(path: Path) -> bool:
         return False
 
 
+def _manifest_literal(tree: ast.Module, name: str) -> object:
+    """The module-level literal bound to `name`, plain or annotated; `None` if absent
+    or not a literal."""
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        value = getattr(node, "value", None)
+        if value is None or not any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            continue
+        try:
+            return ast.literal_eval(value)
+        except ValueError:
+            return None
+    return None
+
+
 def vendored(root: Path) -> frozenset[str]:
     """Every path devkit vendors into the project at `root`, by its `devkit_manifest.py`.
-    Empty where that file is missing or does not load: nothing is excused then."""
+
+    Read off the source as literals, the way `structure_check` reads them, never
+    executed: a project's copy is not code this listing should run. Empty where the
+    file is missing, does not parse or binds no literal: nothing is excused then."""
     path = root / "scripts" / "devkit_manifest.py"
-    spec = importlib.util.spec_from_file_location("devkit_manifest_for_scripts", path)
-    if spec is None or spec.loader is None or not path.is_file():
-        return frozenset()
-    module = importlib.util.module_from_spec(spec)
-    # Anything its body raises: a project's copy that does not load excuses nothing.
     try:
-        spec.loader.exec_module(module)
-    except Exception:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
         return frozenset()
-    gated = getattr(module, "GATED_MANIFEST", {}) or {}
-    paths = set(getattr(module, "MANIFEST", ()) or ())
-    for group in gated.values():
-        paths.update(group)
+    manifest = _manifest_literal(tree, "MANIFEST")
+    gated = _manifest_literal(tree, "GATED_MANIFEST")
+    paths = set(manifest) if isinstance(manifest, (list, tuple)) else set()
+    if isinstance(gated, dict):
+        for group in gated.values():
+            if isinstance(group, (list, tuple)):
+                paths.update(group)
     return frozenset(str(p) for p in paths)
 
 

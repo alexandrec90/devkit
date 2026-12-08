@@ -68,8 +68,9 @@ unfixable = ["RUF100"]
 # Hook-script tests: asserts (S101) and hardcoded test passwords (S105).
 "scripts/hooks/tests/**/*.py" = ["S101", "S105"]
 # devkit's own tests (generator, registry, renderer) — same allowances, plus S603
-# because some drive real `git` in a throwaway repo to test the git-backed helpers.
-"tests/**/*.py" = ["S101", "S105", "S603", "S607"]
+# because some drive real `git` in a throwaway repo to test the git-backed helpers,
+# and S106: a stand-in token handed as a keyword is the same fake password as S105's.
+"tests/**/*.py" = ["S101", "S105", "S106", "S603", "S607"]
 
 [format]
 quote-style = "double"
