@@ -63,7 +63,8 @@ class Harness:
     def start(self, argv, _cwd, output):
         self.started.append(argv)
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text("line one\nline two\n", encoding="utf-8")
+        # Bytes, as a child writes them: `write_text` would make them CRLF on Windows.
+        output.write_bytes(b"line one\nline two\n")
         self.process = FakeProcess()
         return self.process
 
