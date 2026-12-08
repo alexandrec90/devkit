@@ -45,6 +45,11 @@ revert conflicts in the ordinary case. The next post-merge tidy formats again.
 **One revert per sha, ever.** A branch already there says so, on origin or here, where
 the intent may still be waiting for the ship task. A merged PR says so too: merging can
 delete the branch, and a second revert of a commit already gone would only conflict.
+Across PCs it is a claim (`revert_claim`, `job_claims.REVERT`) taken before the tree is
+cut, and failing closed: the branch is not on origin until the ship task pushes it, so two
+PCs at one red each cut their own. tvshell's 419e85f was reverted by both within a second;
+the twins' re-land prompts differed by the minutes each had waited, one merged as #75,
+and the other's push was refused on the retired name on every pass after (3942938c).
 
 **The re-land cycle ends at one.** The queue task asks for a `Reland-of: <sha>` trailer. A
 commit carrying one that goes red is reverted once more, with nothing queued, and filed
@@ -79,6 +84,7 @@ import fix_plan
 import fix_reports
 import fix_trees
 import gate_evidence
+import job_claims
 import red_seen
 import ship_intent
 import sweep
@@ -548,6 +554,21 @@ def reverted_before(checkout: Path, commit: Commit) -> bool:
         return True
 
 
+def revert_claim(checkout: Path, commit: Commit) -> str:
+    """ "" when this machine holds `commit`'s revert claim, else the record line's tail
+    saying why it goes no further this pass. A claim that cannot be made is not taken:
+    a commit reverted twice is the incident the claim exists to stop, and the next pass
+    asks again."""
+    host = fix_findings.harness_events.host_name()
+    git = sweep.git_for(checkout)
+    attempt = job_claims.claim(git, f"revert-{commit.sha[:12]}", job_claims.REVERT, host)
+    if attempt.won:
+        return ""
+    if attempt.outcome == job_claims.LOST:
+        return f"claimed by {attempt.holder or 'another PC'}, which reverts it"
+    return f"could not claim its revert ({attempt.said}); a later pass tries again"
+
+
 def discard(checkout: Path, tree: Path, branch: str) -> str:
     """The disposable tree gone, a half-done revert with it, and its branch too, so a later
     pass can try again: "", or the tail of a record line saying why not."""
@@ -649,7 +670,9 @@ def revert_range(
     for commit in reversed(named):
         if reverted_before(checkout, commit):
             continue
-        if ctx.writes:
+        if ctx.writes and (held := revert_claim(checkout, commit)):
+            lines.append(f"{project} {commit.short} -- {held}")
+        elif ctx.writes:
             lines.append(revert_one(project, checkout, commit, failure, journal, ctx.now - seen))
         else:
             lines.append(f"{project} {commit.short} -- would revert: {commit.subject}")
