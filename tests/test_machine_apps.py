@@ -53,8 +53,12 @@ class Machine:
         codes: dict[str, int] | None = None,
         online: bool = True,
         processes: str | None = '"python.exe","1","Console","1","1 K"\r\n',
+        pwsh: bool = True,
     ):
         self.processes = processes
+        self.on_path = {"winget": WINGET, "docker": DOCKER}
+        if pwsh:
+            self.on_path["pwsh"] = r"C:\Program Files\PowerShell\7\pwsh.exe"
         self.listing, self.listing_code = listing, listing_code
         self.engine, self.containers, self.idle_for = engine, containers, idle
         self.worker_says, self.request, self.codes = worker_says, request, codes or {}
@@ -100,7 +104,7 @@ class Machine:
     def host(self):
         return apps.Host(
             run=self.run,
-            which={"winget": WINGET, "docker": DOCKER}.get,
+            which=self.on_path.get,
             idle=lambda: self.idle_for,
             ask=self.ask,
             read_log=lambda: self.log,
@@ -309,6 +313,62 @@ def test_nothing_behind_asks_nobody_and_says_so():
     report = run(machine)
     assert machine.asks == []
     assert report.lines == ["  every listed app is current"]
+
+
+def test_a_missing_pwsh_is_installed_per_user_from_the_store():
+    """7745458d: a PC without PowerShell 7 ran none of agent-terminal's tab tests, and
+    nothing installed it."""
+    machine = Machine(pwsh=False)
+    report = run(machine)
+    store = [call for call in machine.calls if "install" in call]
+    assert store == [list(apps.install_argv(WINGET, "9MZ1SNWT0N5D", "msstore"))]
+    assert "  installed 9MZ1SNWT0N5D: pwsh was not on PATH" in report.lines
+    assert not report.failed
+
+
+def test_a_pwsh_already_on_path_is_left_alone():
+    machine = Machine()
+    run(machine)
+    assert not any("install" in call for call in machine.calls)
+
+
+def test_a_dry_run_says_it_would_install_pwsh_and_installs_nothing():
+    machine = Machine(pwsh=False)
+    report = run(machine, yes=False)
+    assert not any("install" in call for call in machine.calls)
+    assert "  would install 9MZ1SNWT0N5D: pwsh is not on PATH" in report.lines
+
+
+def test_a_failed_pwsh_install_is_a_failure_that_names_it():
+    machine = Machine(pwsh=False, codes={"9MZ1SNWT0N5D": 1})
+    report = run(machine)
+    assert report.failed
+    assert "  FAILED to install 9MZ1SNWT0N5D for pwsh: installer failed" in report.lines
+
+
+def test_install_missing_installs_only_what_is_absent_and_says_each():
+    machine = Machine(pwsh=False)
+    report = apps.Report()
+    apps.install_missing(WINGET, True, report, machine.host)
+    assert report.lines == ["  installed 9MZ1SNWT0N5D: pwsh was not on PATH"]
+    report = apps.Report()
+    apps.install_missing(WINGET, True, report, Machine().host)
+    assert report.lines == []
+
+
+def test_the_install_is_unattended_and_names_its_source():
+    argv = apps.install_argv("winget.exe", "9MZ1SNWT0N5D", "msstore")
+    assert argv[:7] == (
+        "winget.exe",
+        "install",
+        "--id",
+        "9MZ1SNWT0N5D",
+        "--exact",
+        "--source",
+        "msstore",
+    )
+    assert "--silent" in argv and "--accept-package-agreements" in argv
+    assert "--disable-interactivity" in argv
 
 
 def test_worker_lines_are_this_verbs_since_the_request():

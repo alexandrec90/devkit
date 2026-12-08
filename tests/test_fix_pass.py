@@ -354,6 +354,8 @@ def world(tmp_path, monkeypatch):
         "main",
         lambda argv: table["installers"].append(list(argv)) or table["installers_code"],
     )
+    # Nor its disk: a send held by the floor runs `reclaim.py --yes`, which deletes.
+    monkeypatch.setattr(fix_pass, "reclaim_disk", lambda capped, journal: None)
     monkeypatch.setattr(fix_pass.fix_send.host_memory, "available_mb", lambda: table["memory"])
     # The machine's real boot: a runner started minutes ago would read every stamped
     # session before it as stopped by a restart.
@@ -731,6 +733,65 @@ def test_a_failed_installer_is_filed_for_the_devkit_session(world, monkeypatch, 
     world["installers_code"] = 1  # stale, and repaired: nothing to file
     assert fix_pass.refresh_installers(journal) == 1
     assert len(journal.findings) == 1
+
+
+def _disk_held(free_mb: int = 7930) -> list:
+    return [(object(), fix_pass.job_claims.disk_refusal(free_mb))]
+
+
+def test_a_send_held_for_disk_runs_the_machine_reclaim(tmp_path):
+    """e41a8eac, 459923c3: productivity-tracker #43 and the devkit session filed about it
+    were held for disk for 14 hours, and nothing freed any."""
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, "freed 3.1 GB\n", "")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 0
+    ((argv, kwargs),) = calls
+    assert argv[1:] == [str(fix_pass.RECLAIM_SCRIPT), "--yes", "--keep-stacks"]
+    assert kwargs["timeout"] == fix_pass.RECLAIM_SECONDS
+    assert (tmp_path / fix_pass.RECLAIM_ARTIFACT).read_text(encoding="utf-8") == "freed 3.1 GB\n"
+    assert journal.findings == []
+
+
+def test_no_disk_hold_runs_no_reclaim(tmp_path):
+    def run(*args, **kwargs):
+        pytest.fail("nothing was held for disk")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk([], journal, run) is None
+    assert fix_pass.reclaim_disk([(object(), "held for memory: 900 MB free")], journal, run) is None
+    assert not (tmp_path / fix_pass.RECLAIM_ARTIFACT).exists()
+
+
+def test_held_for_disk_reads_only_the_disk_floor_refusal():
+    assert fix_pass.held_for_disk(_disk_held())
+    assert not fix_pass.held_for_disk([])
+    assert not fix_pass.held_for_disk([(object(), "held for memory: 900 MB free")])
+
+
+def test_a_reclaim_that_fails_is_filed_with_its_output(tmp_path):
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "  [failed] search index\n")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 1
+    (finding,) = journal.findings
+    assert finding.kind == "reclaim-failed" and finding.project == "devkit"
+    assert "search index" in Path(finding.evidence).read_text(encoding="utf-8")
+
+
+def test_a_reclaim_that_hangs_is_a_failure_not_a_crash(tmp_path):
+    def run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 1
+    assert "did not finish" in (tmp_path / fix_pass.RECLAIM_ARTIFACT).read_text(encoding="utf-8")
+    assert [f.kind for f in journal.findings] == ["reclaim-failed"]
 
 
 def test_a_pass_whose_code_moved_under_it_sends_no_one_and_asks_to_be_rerun(world, monkeypatch):
@@ -1655,7 +1716,7 @@ def test_a_pass_out_of_time_still_writes_its_record_and_leaves_the_rest(world, t
     assert world["installers"] == [] and world["upkeep"] == []
     [late] = [line for line in artifact(world).splitlines() if line.startswith("late")]
     assert late.startswith(f"late     {fix_pass.LATE}: ship, merge, read-back, collect")
-    assert late.endswith("current, installers, drift, issues, migrate, revert"), (
+    assert late.endswith("current, installers, reclaim, drift, issues, migrate, revert"), (
         "the send runs regardless"
     )
     assert history.is_file()

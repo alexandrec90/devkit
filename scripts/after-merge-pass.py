@@ -202,6 +202,23 @@ def session_state(tree: Path, now: float) -> str:
     return state or fix_reports.NO_OUTCOME
 
 
+def login_refused_here(devkit_dir: Path) -> bool:
+    """Whether this machine's Claude Code login is refused, as the fix pass reads it off
+    the ledger (`fix_loop.login_refused`); `fix_loop.retire_login` clears it once a
+    session reaches an outcome again. The host is the one the ledger stamps a row with
+    (`harness_events.host_name`), which is the one `_machine_died` filed it under."""
+    host = fix_findings.harness_events.host_name()
+    return fix_loop.login_refused(fix_loop.triage.load(devkit_dir), host)
+
+
+# Deaths that are the machine's, not the task's (`fix_loop.MACHINE_DEATHS`), bar the
+# untrusted checkout, which `_untrusted` answers: the task is offered again with no
+# attempt spent. Six tasks were failed for good on 2026-12-01..07, each after three
+# sessions that died at their first reply to a lapsed login, with nothing wrong with any
+# of them (d512611d, 82f4bec5, e0c7ba83, 8e5f9434, 48decf7f, cc2e90ae).
+NOT_THE_TASKS = frozenset(fix_loop.MACHINE_DEATHS) - {fix_reports.UNTRUSTED}
+
+
 def stop_idle_in(tree: Path) -> list[str]:
     """Stop the idle background session left in `tree`, as `fix_loop` does for a fixer's
     (`bg_sessions.stop_finished`): `(id in tree)` for each one stopped."""
@@ -233,6 +250,8 @@ class Seams:
     # This PC published for SSH and its peers configured here (`fleet_ssh.scheduled`). A
     # seam because the real one writes `~/.ssh` and may make a key.
     fleet: Callable[[Path, sweep.Git], fleet_ssh.Joined] = fleet_ssh.scheduled
+    # Read off the devkit checkout's ledger, so a test's is never the live one.
+    login_refused: Callable[[Path], bool] = login_refused_here
 
 
 # --- what is kept on this machine ---------------------------------------------------------------
@@ -391,6 +410,8 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
         return why
     if task.kind == after_merge.ELEVATED and not cycle.seams.spool.is_dir():
         return _no_worker(task, cycle)
+    if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
+        return "held: this machine's Claude Code login is refused"
     if task.kind == after_merge.RUN and (why := _trust_refusal(board, cycle)):
         detail = f"{task.project}: task {task.name} refused: {why}"
         cycle.journal.add(Finding("after-merge-untrusted", task.project, detail))
@@ -655,8 +676,22 @@ def _read_back(task: Task, board: Board, cycle: Cycle) -> None:
         _untrusted(task, board, cycle)
     if _waits(task, held, result, board, cycle):
         return
-    _spent_attempt(task, held, board, outcome, cycle)
+    if (state := outcome.removeprefix("its session ")) in NOT_THE_TASKS:
+        _machine_died(task, held, board, state, cycle)
+    else:
+        _spent_attempt(task, held, board, outcome, cycle)
     _bury(result, outcome)
+
+
+def _machine_died(
+    task: Task, held: after_merge.Handed, board: Board, state: str, cycle: Cycle
+) -> None:
+    """A session the machine killed: offered again with this attempt given back. A lapsed
+    login is filed as the fix pass files it (`fix_loop.LOGIN_KIND`), one group awaiting a
+    person, which also holds every agent task here until a session works again."""
+    if state == fix_reports.LOGGED_OUT:
+        cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
+    _offer(task, max(held.attempts - 1, 0), board, f"its session {state}", cycle)
 
 
 def _let_go(task: Task, result: dict, cycle: Cycle) -> None:

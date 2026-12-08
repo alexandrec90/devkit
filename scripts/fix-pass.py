@@ -92,6 +92,7 @@ import fix_visibility
 import gate_evidence
 import git_trust
 import installers
+import job_claims
 import precommit_store
 import projects_root
 import ship_intent
@@ -337,6 +338,62 @@ def refresh_installers(journal: Journal | None = None) -> int:
     return code
 
 
+RECLAIM_SCRIPT = REPO_ROOT / "scripts" / "reclaim.py"
+RECLAIM_ARTIFACT = Path("logs") / "reclaim-disk.log"
+# The reclaim walks temp trees, caches and superseded installs: minutes, not hours.
+RECLAIM_SECONDS = 15 * 60
+
+
+def held_for_disk(capped: list[tuple[fix_plan.Decision, str]]) -> bool:
+    """Whether any send this pass was held by the disk floor (`job_claims.disk_refusal`)."""
+    return any(why.startswith(job_claims.HELD_FOR_DISK) for _, why in capped)
+
+
+def reclaim_disk(
+    capped: list[tuple[fix_plan.Decision, str]],
+    journal: Journal,
+    run: Callable[..., subprocess.CompletedProcess[str]] = sweep.run_windowless,
+) -> int | None:
+    """`reclaim.py --yes --keep-stacks` when the disk floor held a send; its exit code,
+    or None when nothing was held for disk.
+
+    The floor only ever held: productivity-tracker #43 waited 14 hours on 7.9 GB free
+    against 8 GB, and so did the devkit session the stall was filed for, since it is a
+    heavy job too (e41a8eac, 459923c3). The machine reclaim frees the temp trees, caches
+    and superseded tool versions nothing else clears; the containers are left running,
+    since a stack stopped under a person costs more than the CPU it gives back. A failed
+    reclaim is filed with its output, so the devkit session sees what it could not free.
+    """
+    if not held_for_disk(capped):
+        return None
+    try:
+        done = run(
+            [sweep.console_python(), str(RECLAIM_SCRIPT), "--yes", "--keep-stacks"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=RECLAIM_SECONDS,
+            creationflags=sweep.NO_WINDOW,
+        )
+        code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        code, output = 1, f"reclaim.py did not finish: {exc}\n"
+    artifact = journal.devkit_dir / RECLAIM_ARTIFACT
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text(output, encoding="utf-8")
+    if code != 0:
+        fix_loop.fix_findings.file(
+            journal,
+            "reclaim-failed",
+            fix_cycle.DEVKIT,
+            "reclaim-failed: a send was held for disk and reclaim.py could not free it",
+            fix_loop.fix_findings.kept(artifact, journal.devkit_dir, "reclaim-disk"),
+        )
+    return code
+
+
 def _ship_and_merge(
     root: Path, projects: list[str], mode: str, journal: Journal
 ) -> tuple[list[str], list[fix_plan.Failure], bool, list[str]]:
@@ -570,13 +627,13 @@ def run(
     # and the next fire routes a click's.
     go, held, moved = step("current", fix_send.hold_if_moved, go, held, ctx, default=(go, held, ""))
     items = fix_loop.triage.load(devkit_dir)
-    # Run past the deadline too, holding each session it would launch out loud: a pass
-    # that skipped it would leave its decisions out of the record altogether.
+    # Past the deadline too, holding each launch out loud, or its decisions go unrecorded.
     sent, capped, worst = step(
         "send", send_all, go, ctx, launch, journal, closed, items, default=UNSENT, always=True
     )
     if mode == fix_cycle.DISPATCH:
         step("installers", refresh_installers, journal, default=2)
+        step("reclaim", reclaim_disk, capped, journal, default=None)
     drift, issues, migrated, reverted = tend(root, ctx, journal, failures)
     filed += fix_loop.record(ctx, journal)
     account = fix_cycle.Account(

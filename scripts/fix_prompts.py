@@ -690,14 +690,34 @@ OWN_DIFF = (
 )
 
 
-def branch_prompt(failure: Failure, branch: str) -> str:
-    """A default branch whose own gate is red: fix on a fresh branch, off that red base."""
+def _cut_at(failure: Failure, branch: str, cut: str) -> str:
+    """Where the fresh tree was cut, against the red run's commit.
+
+    4fb406da: the prompt said the failure reproduces here while the tree was cut at a
+    merge past the red run that had already fixed three of its four failures. A tree cut
+    at the red commit itself is the one case that claim holds.
+    """
+    red = failure.sha[:12]
+    where = f"This worktree is on the fresh branch {branch} off origin/{failure.base}"
+    if cut and red and (cut.startswith(red) or failure.sha.startswith(cut[:12])):
+        return f"{where}, cut at {red} itself, so the failure reproduces here."
+    at = f", cut at {cut[:12]}" if cut else ""
+    since = f"git log {red}..HEAD" if red else "git log"
+    return (
+        f"{where}{at}, which may be past the red run: read {since} and run the failing "
+        "tests before changing anything, since a merge since may already fix some of "
+        "them -- one that no longer fails is fixed already, and the intent says by what."
+    )
+
+
+def branch_prompt(failure: Failure, branch: str, cut: str = "") -> str:
+    """A default branch whose own gate is red: fix on a fresh branch, off that red base.
+    `cut` is the commit the tree was cut at, when the caller knows it."""
     return _framed(
         f"The {failure.workflow} workflow in {failure.project} is red on "
         f"origin/{failure.base} itself, at {failure.sha[:12] or 'its head'} ({failure.url}). "
         f"Failing: {_ids(failure.signature)}. {_logs(failure)} "
-        f"This worktree is on the fresh branch {branch} off origin/{failure.base}, "
-        "so the failure reproduces here. Fix it; every PR against this base is red until "
+        f"{_cut_at(failure, branch, cut)} Fix it; every PR against this base is red until "
         f"the fix lands. {FINISH}"
     )
 

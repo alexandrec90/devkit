@@ -340,19 +340,26 @@ def dispatch_fresh(
             # The tracker issue the prompt names, in this same repo: the PR closes it.
             fix_reports.note_on_stamp(tree, fix_reports.CLOSES, str(first.number))
     print(f"  worktree {tree} on {branch}")
-    prompt, title = fresh_prompt(decision, root, branch)
+    cut = sweep.git_for(tree)("rev-parse", "HEAD")
+    prompt, title = fresh_prompt(
+        decision, root, branch, cut.stdout.strip() if cut.returncode == 0 else ""
+    )
     return open_session(launch, tree, branch, tab_safe(prompt), title, runner)
 
 
-def fresh_prompt(decision: fix_plan.Decision, root: Path, branch: str) -> tuple[str, str]:
-    """`(prompt, tab title)` for a fresh-branch session, by the shape of its first failure."""
+def fresh_prompt(
+    decision: fix_plan.Decision, root: Path, branch: str, cut: str = ""
+) -> tuple[str, str]:
+    """`(prompt, tab title)` for a fresh-branch session, by the shape of its first failure.
+    `cut` is the commit the tree was cut at, which a red default branch's prompt weighs
+    against the red run's."""
     first = decision.failures[0]
     if decision.action == fix_plan.UPSTREAM:
         failures = fix_prompts.with_trees(decision.failures, root, sweep.git_for)
         return fix_prompts.upstream_prompt(failures, branch), f"devkit {branch}"
     project = first.project
     if first.kind == fix_plan.BRANCH:
-        return fix_prompts.branch_prompt(first, branch), f"{project} {first.base}"
+        return fix_prompts.branch_prompt(first, branch, cut), f"{project} {first.base}"
     if first.kind == fix_plan.LOCAL:
         return fix_prompts.local_prompt(first, branch), f"{project} {fix_plan.local_name(first)}"
     if first.kind == fix_plan.DEPENDABOT:
