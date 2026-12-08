@@ -339,7 +339,8 @@ it solves.** What stays per machine, and is not papered over:
   twice. A PC with `devkit.fixPass` off drains nothing, so a finding the queue files there
   waits for pooling or for that switch.
 - **The pass's other writes.** `merge_green_adoptions`, `cut_release` and `tend` take no
-  claim.
+  claim, bar `tend`'s revert, which claims each commit (`fix_revert.revert_claim`): two
+  PCs once reverted one commit within a second, and the twin's push failed every pass.
 
 **Which PC takes a heavy job is a per-machine role, not a race** (`machine_role.py`,
 `devkit.machineRole` in `<projects-root>/.devkit-machine.json` beside `devkit.fixPass` and

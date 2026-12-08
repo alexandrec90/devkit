@@ -838,6 +838,59 @@ def test_one_revert_per_sha_after_its_merged_branch_was_deleted(world):
     assert world.tend() == []
 
 
+def test_one_revert_per_sha_when_another_pc_claimed_it_first(world):
+    """Two PCs at one red each cut a tree before either pushed: tvshell's 419e85f was
+    reverted twice within a second, and the twin's push failed every pass (3942938c)."""
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad)
+    git = fix_revert.sweep.git_for(world.checkout)
+    other = fix_revert.job_claims.claim(git, f"revert-{bad[:12]}", "revert", "other-pc")
+    assert other.won
+    [line] = world.tend()
+    assert "claimed by other-pc" in line and "FAILED" not in line
+    assert world.no_tree_was_cut()
+
+
+def test_the_revert_claim_is_taken_on_origin_and_held_against_another_pc(world):
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad)
+    [line] = world.tend()
+    assert f"agent/revert-{bad[:7]}" in line
+    git = fix_revert.sweep.git_for(world.checkout)
+    late = fix_revert.job_claims.claim(git, f"revert-{bad[:12]}", "revert", "other-pc")
+    assert late.outcome == fix_revert.job_claims.LOST
+
+
+def test_revert_claim_is_held_again_by_its_own_host_and_refused_to_another(world, monkeypatch):
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    commit = fix_revert.Commit(bad, "Break a thing (#1)", 0.0)
+    assert fix_revert.revert_claim(world.checkout, commit) == ""
+    assert fix_revert.revert_claim(world.checkout, commit) == "", "a holder gets it back"
+    monkeypatch.setattr(fix_revert.fix_findings.harness_events, "host_name", lambda: "other")
+    assert "claimed by" in fix_revert.revert_claim(world.checkout, commit)
+
+
+def test_a_claim_that_cannot_be_made_reverts_nothing(world, monkeypatch):
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad)
+    failed = fix_revert.job_claims.Attempt(fix_revert.job_claims.FAILED, said="no network")
+    monkeypatch.setattr(fix_revert.job_claims, "claim", lambda *_a, **_k: failed)
+    [line] = world.tend()
+    assert "could not claim" in line and "no network" in line and "FAILED" not in line
+    assert world.no_tree_was_cut()
+
+
+def test_a_plan_takes_no_revert_claim(world, monkeypatch):
+    bad = world.write("a.txt", "two\n", "Break a thing (#1)")
+    world.fail(bad)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("a plan claimed")
+
+    monkeypatch.setattr(fix_revert.job_claims, "claim", refuse)
+    assert world.tend(mode=fix_cycle.PLAN)
+
+
 def test_a_gh_that_cannot_say_reverts_nothing(world):
     bad = world.write("a.txt", "two\n", "Break a thing (#1)")
     world.fail(bad)
