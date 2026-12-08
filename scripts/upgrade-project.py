@@ -977,12 +977,15 @@ def _update_owned_files(name: str, box: Path, source: Path) -> None:
     template is a one-shot copy, so a project that never edited its copy would keep the
     one it was generated with forever (114da279); its own edits are left alone. A project
     whose dashboard devkit serves, by the registry at the release adopted, gets its
-    `[dashboard]` switch on, so its own suite holds it to its dashboard tests.
+    `[dashboard]` and `[scripts]` switches on, so its own suite holds it to its
+    dashboard tests and to listing every script its dashboard's scripts page runs.
     """
     print(f"upgrade: {name} -- temp-root plugin: {temproot_wiring.wire(box)}")
     print(f"upgrade: {name} -- pytest addopts: {temproot_wiring.unquiet(box)}")
-    switch = dashboard_switch.turn_on(box, name, dashboard_switch.served(source))
-    print(f"upgrade: {name} -- dashboard: {switch}")
+    served = dashboard_switch.served(source)
+    for table in (dashboard_switch.DASHBOARD, dashboard_switch.SCRIPTS):
+        switch = dashboard_switch.turn_on(box, name, served, table)
+        print(f"upgrade: {name} -- {table}: {switch}")
     for line in template_refresh.refresh(box, source):
         print(f"upgrade: {name} -- {line}")
 

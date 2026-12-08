@@ -953,11 +953,19 @@ def test_owed_dashboard_tests_in_many_adoptions_are_one_fixer_each_not_one_upstr
 
 
 def test_owing_tests_is_every_id_being_owed_a_conflict_aside():
-    [owed] = fix_plan.OWED_TESTS
-    assert fix_plan.owes_its_own_tests((owed,))
-    assert fix_plan.owes_its_own_tests((owed, fix_plan.CONFLICT))
-    assert not fix_plan.owes_its_own_tests((owed, VENDORED_SIG[0]))
+    for owed in fix_plan.OWED_TESTS:
+        assert fix_plan.owes_its_own_tests((owed,))
+        assert fix_plan.owes_its_own_tests((owed, fix_plan.CONFLICT))
+        assert not fix_plan.owes_its_own_tests((owed, VENDORED_SIG[0]))
+    assert fix_plan.owes_its_own_tests(tuple(sorted(fix_plan.OWED_TESTS)))
     assert not fix_plan.owes_its_own_tests((fix_plan.CONFLICT,))
+
+
+def test_an_unlisted_script_is_owed_by_its_project():
+    """The scripts gate turns on in every served project on the same adoption, so it is
+    as shared as the dashboard gate, and as much each project's own to clear."""
+    gate = "scripts/hooks/tests/test_script_index.py::test_this_repo_lists_every_script"
+    assert gate in fix_plan.OWED_TESTS
     assert not fix_plan.owes_its_own_tests(())
 
 

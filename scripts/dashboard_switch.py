@@ -18,6 +18,11 @@ the commit, as it wires the temp-root plugin. It is a text edit: the project's
 the gateway serving the dashboard is the fact and the switch only says so. What it
 cannot edit with certainty it leaves as it was and says why.
 
+**`[scripts] enabled` is joined the same way** (`turn_on(..., table=SCRIPTS)`): a project
+devkit serves a dashboard for gets the gateway's scripts page on that dashboard's port, so
+from then on the vendored `test_script_index.py` fails its suite until every script it
+keeps is listed there or exempted with a reason.
+
 Tested in `tests/test_dashboard_switch.py`.
 """
 
@@ -28,6 +33,7 @@ import sys
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
@@ -36,6 +42,9 @@ import harness_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ".devkit.toml"
+
+DASHBOARD = "dashboard"
+SCRIPTS = "scripts"
 
 TURNED_ON = "turned [dashboard] enabled on"
 ALREADY = "[dashboard] enabled already"
@@ -47,9 +56,29 @@ BLOCK = (
     "[dashboard]\n"
     "enabled = true\n"
 )
-_TABLE = re.compile(r"^[ \t]*\[dashboard\][ \t]*(?:#.*)?$", re.M)
+SCRIPTS_BLOCK = (
+    "# devkit serves this project's dashboard, and its scripts page runs every script\n"
+    "# listed here; each one is listed or exempted: .claude/rules/dashboards.md.\n"
+    "[scripts]\n"
+    "enabled = true\n"
+)
+BLOCKS = {DASHBOARD: BLOCK, SCRIPTS: SCRIPTS_BLOCK}
 _NEXT_TABLE = re.compile(r"^[ \t]*\[", re.M)
 _ENABLED = re.compile(r"^[ \t]*enabled[ \t]*=.*$", re.M)
+
+
+def _header(table: str) -> re.Pattern[str]:
+    return re.compile(rf"^[ \t]*\[{table}\][ \t]*(?:#.*)?$", re.M)
+
+
+def turned_on(table: str) -> str:
+    """What `turn_on` says when it switched `table` on."""
+    return TURNED_ON.replace(DASHBOARD, table)
+
+
+def already(table: str) -> str:
+    """What `turn_on` says when `table` was on before it looked."""
+    return ALREADY.replace(DASHBOARD, table)
 
 
 def served(registry: Path = REPO_ROOT) -> set[str]:
@@ -58,14 +87,14 @@ def served(registry: Path = REPO_ROOT) -> set[str]:
     return {dashboard.project for dashboard in found}
 
 
-def switched_on(text: str) -> tuple[str, str]:
-    """`text` with `[dashboard] enabled = true`: `(new text, "")`, or `(text, why not)`.
+def switched_on(text: str, name: str = DASHBOARD) -> tuple[str, str]:
+    """`text` with `[<name>] enabled = true`: `(new text, "")`, or `(text, why not)`.
     The table is appended when there is none; an `enabled` line in it is replaced."""
-    table = _TABLE.search(text)
+    table = _header(name).search(text)
     if table is None:
         tail = "" if not text or text.endswith("\n") else "\n"
         gap = "\n" if text.strip() else ""
-        return _checked(text, text + tail + gap + BLOCK)
+        return _checked(text, text + tail + gap + BLOCKS[name], name)
     original = text
     newline = text.find("\n", table.end())
     if newline == -1:
@@ -80,24 +109,29 @@ def switched_on(text: str) -> tuple[str, str]:
         body = "enabled = true\n" + body
     else:
         body = body[: line.start()] + "enabled = true" + body[line.end() :]
-    return _checked(original, text[:start] + body + text[end:])
+    return _checked(original, text[:start] + body + text[end:], name)
 
 
-def _checked(original: str, edited: str) -> tuple[str, str]:
+def _is_on(parsed: dict[str, Any], name: str) -> bool:
+    return bool(getattr(harness_config.from_dict(parsed), name).enabled)
+
+
+def _checked(original: str, edited: str, name: str) -> tuple[str, str]:
     """`(edited, "")` when it parses and turns the switch on; else `(original, why
     not)`, so a refused edit hands its input back untouched."""
     try:
         parsed = tomllib.loads(edited)
     except tomllib.TOMLDecodeError as error:
         return original, f"the edited {MANIFEST} does not parse: {error}"
-    if not harness_config.from_dict(parsed).dashboard.enabled:
-        return original, f"the edited {MANIFEST} still leaves [dashboard] enabled off"
+    if not _is_on(parsed, name):
+        return original, f"the edited {MANIFEST} still leaves [{name}] enabled off"
     return edited, ""
 
 
-def turn_on(root: Path, project: str, served_here: Iterable[str]) -> str:
-    """`root`'s `.devkit.toml` with the switch on when `project` is in `served_here`:
-    `TURNED_ON`, `ALREADY`, `NOT_SERVED`, or why it was left as it was."""
+def turn_on(root: Path, project: str, served_here: Iterable[str], table: str = DASHBOARD) -> str:
+    """`root`'s `.devkit.toml` with `[table]`'s switch on when `project` is in
+    `served_here`: `turned_on(table)`, `already(table)`, `NOT_SERVED`, or why it was
+    left as it was."""
     if project not in set(served_here):
         return NOT_SERVED
     path = root / MANIFEST
@@ -107,11 +141,11 @@ def turn_on(root: Path, project: str, served_here: Iterable[str]) -> str:
         current = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         return f"left off: {MANIFEST} does not parse: {error}"
-    if harness_config.from_dict(current).dashboard.enabled:
-        return ALREADY
-    new, why = switched_on(text)
+    if _is_on(current, table):
+        return already(table)
+    new, why = switched_on(text, table)
     if why:
         return f"left off: {why}"
     ending = b"\r\n" if b"\r\n" in raw else b"\n"
     path.write_bytes(new.encode("utf-8").replace(b"\n", ending))
-    return TURNED_ON
+    return turned_on(table)

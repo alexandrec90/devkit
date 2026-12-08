@@ -149,9 +149,13 @@ PROJECT_OWNED = (
 # one fixer per project, as `e2e_results.MISSING` is. `fix_cycle.classify` reads it too.
 # Here because `plan` folds a shared vendored red upstream before `classify` is asked:
 # on 2026-12-05 the v0.11.116 adoption turned it on in five consumers, and the fold
-# sent one devkit session at a red only those five could clear.
+# sent one devkit session at a red only those five could clear. The scripts gate is the
+# same shape: red until the project lists its own scripts, which no devkit change can do.
 OWED_TESTS = frozenset(
-    {f"{VENDORED_TESTS}test_dashboard_tests.py::test_this_repo_keeps_its_dashboard_tests"}
+    {
+        f"{VENDORED_TESTS}test_dashboard_tests.py::test_this_repo_keeps_its_dashboard_tests",
+        f"{VENDORED_TESTS}test_script_index.py::test_this_repo_lists_every_script",
+    }
 )
 
 

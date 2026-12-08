@@ -111,3 +111,43 @@ def test_devkit_serves_its_own_dashboard_and_already_has_the_switch_on():
 def test_the_block_points_at_a_rule_that_exists():
     assert (REPO_ROOT / ".claude" / "rules" / "dashboards.md").is_file()
     assert ".claude/rules/dashboards.md" in switch.BLOCK
+    assert ".claude/rules/dashboards.md" in switch.SCRIPTS_BLOCK
+
+
+# --- the scripts switch -----------------------------------------------------------------
+
+
+def scripts_on(text: str) -> bool:
+    return harness_config.from_dict(tomllib.loads(text)).scripts.enabled
+
+
+def test_the_scripts_table_is_switched_on_beside_the_dashboard_one():
+    text = "[dashboard]\nenabled = true\n"
+    new, why = switch.switched_on(text, switch.SCRIPTS)
+    assert not why and new.endswith(switch.SCRIPTS_BLOCK) and scripts_on(new) and enabled(new)
+
+
+def test_a_scripts_table_keeps_its_entries_and_exemptions():
+    text = (
+        "[scripts]\nenabled = false\n\n[scripts.exempt]\n\"scripts/x.py\" = \"why\"\n\n"
+        '[[scripts.run]]\nname = "a"\ndescription = "d"\ncommand = ["scripts/a.py"]\n'
+    )
+    new, why = switch.switched_on(text, switch.SCRIPTS)
+    parsed = tomllib.loads(new)
+    assert not why and new.count("enabled") == 1 and scripts_on(new)
+    assert parsed["scripts"]["exempt"] == {"scripts/x.py": "why"}
+    assert parsed["scripts"]["run"][0]["name"] == "a"
+
+
+def test_a_served_project_gets_the_scripts_switch_on_once(tmp_path):
+    (tmp_path / ".devkit.toml").write_text("[dashboard]\nenabled = true\n", encoding="utf-8")
+    said = switch.turn_on(tmp_path, "lake", {"lake"}, switch.SCRIPTS)
+    assert said == switch.turned_on("scripts") == "turned [scripts] enabled on"
+    assert harness_config.load(tmp_path).scripts.enabled
+    assert switch.turn_on(tmp_path, "lake", {"lake"}, switch.SCRIPTS) == switch.already("scripts")
+    assert switch.turn_on(tmp_path, "lake", {"x"}, switch.SCRIPTS) == switch.NOT_SERVED
+
+
+def test_the_dashboard_words_are_unchanged_for_the_dashboard_table():
+    assert switch.turned_on(switch.DASHBOARD) == switch.TURNED_ON
+    assert switch.already(switch.DASHBOARD) == switch.ALREADY
