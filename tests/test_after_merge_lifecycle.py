@@ -200,6 +200,50 @@ def test_attempts_are_counted_on_the_remote_and_then_it_fails_visibly(world):
     assert any("failed after" in line and "job" in line for line in world.findings())
 
 
+def test_a_logged_out_session_spends_no_attempt_and_holds_agents_until_the_login_works(world):
+    """d512611d, 82f4bec5, e0c7ba83, 8e5f9434, 48decf7f, cc2e90ae: six tasks were failed
+    for good, each after three sessions killed at their first reply by a lapsed login."""
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.LOGGED_OUT
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert len(world.launches) == 1, "held while the login is refused"
+    assert not world.on_remote(jc.failed_ref(task))
+    marker = f"{after_merge_pass.fix_loop.LOGIN_KIND}: "
+    rows = [i for i in triage.load(world.devkit) if i.fields.get("detail", "").startswith(marker)]
+    assert rows and triage.PERSON_STEP in rows[0].fields["detail"]
+    # What `fix_loop.retire_login` does once a session reaches an outcome again.
+    triage.resolve([row.id for row in rows], "the login works again", root=world.devkit)
+    world.session = fix_reports.WORKING
+    world.run()
+    assert len(world.launches) == 2
+    assert world.result(task)["attempt"] == 1, "the logged-out session gave its attempt back"
+
+
+@pytest.mark.parametrize(
+    "state", [fix_reports.INTERRUPTED, fix_reports.OFFLINE, fix_reports.HOOK_BLOCKED]
+)
+def test_a_session_the_machine_killed_never_fails_the_task(world, state):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = state
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert not world.on_remote(jc.failed_ref(task))
+    assert not any("failed after" in line for line in world.findings())
+
+
+def test_a_dead_session_of_its_own_still_spends_the_attempt(world):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.NO_OUTCOME
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert world.result(task)["attempt"] == 2
+
+
 WAITED = "https://github.com/alexandrec90/devkit/pull/813"
 
 
