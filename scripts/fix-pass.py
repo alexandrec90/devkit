@@ -352,7 +352,7 @@ def held_for_disk(capped: list[tuple[fix_plan.Decision, str]]) -> bool:
 def reclaim_disk(
     capped: list[tuple[fix_plan.Decision, str]],
     journal: Journal,
-    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    run: Callable[..., subprocess.CompletedProcess[str]] = sweep.run_windowless,
 ) -> int | None:
     """`reclaim.py --yes --keep-stacks` when the disk floor held a send; its exit code,
     or None when nothing was held for disk.
@@ -368,7 +368,7 @@ def reclaim_disk(
         return None
     try:
         done = run(
-            [sys.executable, str(RECLAIM_SCRIPT), "--yes", "--keep-stacks"],
+            [sweep.console_python(), str(RECLAIM_SCRIPT), "--yes", "--keep-stacks"],
             capture_output=True,
             text=True,
             encoding="utf-8",
