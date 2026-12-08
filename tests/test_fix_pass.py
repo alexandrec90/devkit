@@ -767,6 +767,12 @@ def test_no_disk_hold_runs_no_reclaim(tmp_path):
     assert not (tmp_path / fix_pass.RECLAIM_ARTIFACT).exists()
 
 
+def test_held_for_disk_reads_only_the_disk_floor_refusal():
+    assert fix_pass.held_for_disk(_disk_held())
+    assert not fix_pass.held_for_disk([])
+    assert not fix_pass.held_for_disk([(object(), "held for memory: 900 MB free")])
+
+
 def test_a_reclaim_that_fails_is_filed_with_its_output(tmp_path):
     def run(argv, **kwargs):
         return subprocess.CompletedProcess(argv, 1, "", "  [failed] search index\n")
@@ -1710,7 +1716,7 @@ def test_a_pass_out_of_time_still_writes_its_record_and_leaves_the_rest(world, t
     assert world["installers"] == [] and world["upkeep"] == []
     [late] = [line for line in artifact(world).splitlines() if line.startswith("late")]
     assert late.startswith(f"late     {fix_pass.LATE}: ship, merge, read-back, collect")
-    assert late.endswith("current, installers, drift, issues, migrate, revert"), (
+    assert late.endswith("current, installers, reclaim, drift, issues, migrate, revert"), (
         "the send runs regardless"
     )
     assert history.is_file()

@@ -221,6 +221,17 @@ def test_a_logged_out_session_spends_no_attempt_and_holds_agents_until_the_login
     assert world.result(task)["attempt"] == 1, "the logged-out session gave its attempt back"
 
 
+def test_login_refused_here_reads_this_machines_open_login_row(tmp_path):
+    fl = after_merge_pass.fix_loop
+    assert not after_merge_pass.login_refused_here(tmp_path)
+    found = after_merge_pass.Finding(fl.LOGIN_KIND, "devkit", fl.LOGIN_DETAIL)
+    after_merge_pass.fix_findings.record_all([found], [], tmp_path, code=())
+    assert after_merge_pass.login_refused_here(tmp_path)
+    [row] = triage.open_items(triage.load(tmp_path))
+    triage.resolve([row.id], "signed in", root=tmp_path)
+    assert not after_merge_pass.login_refused_here(tmp_path)
+
+
 @pytest.mark.parametrize(
     "state", [fix_reports.INTERRUPTED, fix_reports.OFFLINE, fix_reports.HOOK_BLOCKED]
 )

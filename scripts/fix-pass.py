@@ -627,8 +627,7 @@ def run(
     # and the next fire routes a click's.
     go, held, moved = step("current", fix_send.hold_if_moved, go, held, ctx, default=(go, held, ""))
     items = fix_loop.triage.load(devkit_dir)
-    # Run past the deadline too, holding each session it would launch out loud: a pass
-    # that skipped it would leave its decisions out of the record altogether.
+    # Past the deadline too, holding each launch out loud, or its decisions go unrecorded.
     sent, capped, worst = step(
         "send", send_all, go, ctx, launch, journal, closed, items, default=UNSENT, always=True
     )
