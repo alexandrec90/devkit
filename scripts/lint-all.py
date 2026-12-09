@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -442,12 +443,26 @@ def report(sections: str) -> int:
         return 1
 
     if sections:
+        echo_in_ci(ARTIFACT)
         print(f"\nlint-all: FAILED — details in {ARTIFACT.relative_to(REPO_ROOT)}")
         return 1
     print(f"\nlint-all: {clean_word()} (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
     if unchecked := unchecked_note():
         print(unchecked)
     return 0
+
+
+def echo_in_ci(artifact: Path) -> None:
+    """Print the artifact into a GitHub Actions log, folded; elsewhere, nothing.
+
+    `run-tests.py`'s twin: a CI log saying only "details in logs/lint-errors.log" left
+    a fixer reading `gh run view --log-failed` with no finding to work (1f45577b).
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    print(f"::group::{artifact.name}")
+    print(artifact.read_text(encoding="utf-8", errors="replace").rstrip("\n"))
+    print("::endgroup::")
 
 
 def clean_word() -> str:

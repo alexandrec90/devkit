@@ -990,3 +990,48 @@ def test_the_default_branch_is_origins_head_then_main_or_master(tmp_path):
     assert run_tests.default_branch(tmp_path, run) == "master"
     run, _seen = git_answers({})
     assert run_tests.default_branch(tmp_path, run) == "main"
+
+
+@pytest.mark.parametrize("in_ci", [True, False])
+def test_a_failure_prints_the_artifact_into_a_ci_log_only(
+    either_runner, tmp_path, monkeypatch, capsys, in_ci
+):
+    """`gh run view --log-failed` showed only "details in logs/test-failures.log" (1f45577b):
+    in GitHub Actions the artifact's text goes into the log, folded; on a PC it does not."""
+    monkeypatch.setattr(either_runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(either_runner, "ARTIFACT", tmp_path / "test-failures.log")
+    if in_ci:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    else:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    assert either_runner._finish(["FAILED tests/test_b.py::test_b_thing - assert 1 == 2"]) == 1
+    out = capsys.readouterr().out
+    assert ("FAILED tests/test_b.py::test_b_thing" in out) is in_ci
+    assert ("::group::test-failures.log" in out) is in_ci
+    assert out.rstrip().splitlines()[-1].startswith("run-tests: FAILED")
+
+
+def test_echo_in_ci_folds_the_file_only_under_github_actions(
+    either_runner, tmp_path, monkeypatch, capsys
+):
+    artifact = tmp_path / "test-failures.log"
+    artifact.write_text("FAILED tests/test_b.py::x\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    either_runner.echo_in_ci(artifact)
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    either_runner.echo_in_ci(artifact)
+    assert (
+        capsys.readouterr().out
+        == "::group::test-failures.log\nFAILED tests/test_b.py::x\n::endgroup::\n"
+    )
+
+
+def test_a_pass_prints_no_artifact_into_a_ci_log(either_runner, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(either_runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(either_runner, "ARTIFACT", tmp_path / "test-failures.log")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    assert either_runner._finish([]) == 0
+    assert "::group::" not in capsys.readouterr().out

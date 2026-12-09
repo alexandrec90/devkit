@@ -611,3 +611,38 @@ def test_no_secrets_keeps_the_stop_hooks_turn_free_of_the_pass(tmp_path):
     result = run_secrets_lint(root, tmp_path, "--paths", "notes.md", "--no-secrets")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "nothing to do" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_echo_in_ci_folds_the_file_only_under_github_actions(which, tmp_path, monkeypatch, capsys):
+    module = lint_all if which == "devkit" else _template_lint_all()
+    artifact = tmp_path / "lint-errors.log"
+    artifact.write_text("x.py:1:1: F401\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    module.echo_in_ci(artifact)
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    module.echo_in_ci(artifact)
+    assert capsys.readouterr().out == "::group::lint-errors.log\nx.py:1:1: F401\n::endgroup::\n"
+
+
+@pytest.mark.parametrize("in_ci", [True, False])
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_a_finding_is_printed_into_a_ci_log_only(which, in_ci, tmp_path, monkeypatch, capsys):
+    """`gh run view --log-failed` showed only "details in logs/lint-errors.log" (1f45577b):
+    in GitHub Actions the artifact's text goes into the log, folded; on a PC it does not."""
+    module = lint_all if which == "devkit" else _template_lint_all()
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(module, "ARTIFACT", tmp_path / "logs" / "lint-errors.log")
+    monkeypatch.setattr(module, "_SKIPPED", [])
+    if in_ci:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    else:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    finish = module.report if which == "devkit" else module._finish
+    assert finish("== ruff ==\nx.py:1:1: F401 `os` imported but unused\n") == 1
+    out = capsys.readouterr().out
+    assert ("F401 `os` imported but unused" in out) is in_ci
+    assert ("::group::lint-errors.log" in out) is in_ci
+    assert out.rstrip().splitlines()[-1].startswith("lint-all: FAILED")
