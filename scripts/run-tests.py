@@ -627,8 +627,25 @@ def _finish(failures: list[str]) -> int:
         print(f"run-tests: passed (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
         return 0
     ARTIFACT.write_text("\n\n".join(failures) + "\n", encoding="utf-8")
+    echo_in_ci(ARTIFACT)
     print(f"run-tests: FAILED — details in {ARTIFACT.relative_to(REPO_ROOT)}")
     return 1
+
+
+def echo_in_ci(artifact: Path) -> None:
+    """Print the artifact into a GitHub Actions log, folded; elsewhere, nothing.
+
+    A CI run's own log is the evidence a fixer reads (`gh run view --log-failed`), and
+    the artifact is an upload it has to know to fetch: a reland fixer found only
+    "details in logs/test-failures.log" there and had to reproduce Linux-only failures
+    on Windows (1f45577b). On a workstation the file is on disk and the terminal stays a
+    status line.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    print(f"::group::{artifact.name}")
+    print(artifact.read_text(encoding="utf-8", errors="replace").rstrip("\n"))
+    print("::endgroup::")
 
 
 if __name__ == "__main__":
