@@ -442,6 +442,20 @@ def test_a_pc_short_of_disk_claims_nothing_heavy(world):
     assert world.done(task)
 
 
+def test_the_world_never_reads_this_pcs_own_drive(world):
+    """A PC under the disk floor turned 47 of these tests red, every one held for disk:
+    the world faked memory and left the drive on `job_claims.disk_here`."""
+    probes = {
+        name: field.default
+        for name, field in after_merge_pass.Seams.__dataclass_fields__.items()
+        if name in {"free_mb", "disk"}
+    }
+    seams = world.seams()
+    assert set(probes) == {"free_mb", "disk"}
+    assert all(getattr(seams, name) is not real for name, real in probes.items())
+    assert seams.disk() >= jc.DISK_FLOOR_MB
+
+
 def test_a_worker_says_it_is_alive_on_devkit_and_a_workstation_does_not(world):
     world.add_project("devkit")
     world.run(role=lambda _root: "workstation")

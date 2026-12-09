@@ -24,6 +24,7 @@ triage = after_merge_pass.triage
 fix_reports = after_merge_pass.fix_reports
 
 PLENTY = 32 * 1024
+PLENTY_DISK = jc.DISK_FLOOR_MB * 8
 DAY = 86_400.0
 TOUCH = 'run = "echo ran>> ran.txt"\nwhen = "merged"\n'
 
@@ -47,6 +48,9 @@ class World:
         self.trees: list[Path] = []
         self.launch_code = 0
         self.free_mb: int | None = PLENTY
+        # The drive is a seam like memory: read for real, every heavy task in the suite
+        # was held for disk on a PC under the floor, and 47 tests went red with it.
+        self.free_disk_mb: int | None = PLENTY_DISK
         self.docker = False
         self.slept: list[float] = []
         self.merged_prs: set[tuple[str, int]] = set()
@@ -171,6 +175,7 @@ class World:
             sleep=self.slept.append,
             gh_for=self.gh_for,
             free_mb=lambda: self.free_mb,
+            disk=lambda: self.free_disk_mb,
             docker=lambda: self.docker,
             launch=self.launch,
             session_of=lambda tree, now: self.session,
