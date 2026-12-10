@@ -53,6 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deploy_merged
 import disposable_tree
 import e2e_results
+import fix_plan
 import sweep
 import task_branch as tb
 
@@ -82,6 +83,41 @@ def since(name: str, root: Path = REPO_ROOT) -> str:
     if deployed is None or deployed.status != deploy_merged.PASSED:
         return ""
     return deployed.finished
+
+
+def deployed_after(name: str, started: str, root: Path = REPO_ROOT) -> str:
+    """The commit this machine deployed cleanly after `started`; "" when none was, or
+    either time cannot be read. A red read before that install is not about the code
+    installed now: its window was cut by the deploy (`SINCE_ENV`)."""
+    deployed = deploy_merged.read(name, root)
+    if deployed is None or deployed.status != deploy_merged.PASSED or not started:
+        return ""
+    try:
+        installed = _dt.datetime.fromisoformat(deployed.finished)
+        later = installed > _dt.datetime.fromisoformat(started)
+    except (TypeError, ValueError):
+        return ""
+    return deployed.sha if later else ""
+
+
+def redeployed(
+    failures: Iterable[fix_plan.Failure], root: Path = REPO_ROOT
+) -> list[fix_plan.Failure]:
+    """`failures`, each runtime health red marked with the deploy that came after it
+    (`fix_plan.Failure.redeployed`), which the plan holds for the next health run.
+
+    tvshell's #92 fixed two crash ids and was deployed, and the pass still sent a second
+    fixer at the red read before that install; it found the check reading zero (2e7700f0).
+    """
+    marked = []
+    for failure in failures:
+        if failure.kind == fix_plan.LOCAL and failure.workflow == fix_plan.RUNTIME_HEALTH:
+            result = e2e_results.read(failure.project, root, TIER)
+            started = result.started if result is not None else ""
+            if since_red := deployed_after(failure.project, started, root):
+                failure = replace(failure, redeployed=since_red)
+        marked.append(failure)
+    return marked
 
 
 def signed(signature: Iterable[str], project: str) -> tuple[str, ...]:

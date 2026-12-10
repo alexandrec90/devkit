@@ -222,6 +222,41 @@ def test_a_red_reaches_the_fix_pass_as_a_local_of_its_own_workflow(tmp_path):
     assert failure.tip == TIP
 
 
+def test_a_red_read_before_a_newer_clean_deploy_is_marked_with_that_deploy(tmp_path):
+    """2e7700f0: the red tvshell's #92 fixed went to a second fixer after #92 deployed."""
+    _check(tmp_path, Runner(code=1, out=CRASH))
+    root = tmp_path / "devkit"
+    (tmp_path / "tvshell").mkdir(exist_ok=True)
+    red = e2e_results.collect(tmp_path, ["tvshell"], lambda _p: fake_git(), root=root, tier=rh.TIER)
+    started = e2e_results.read("tvshell", root, rh.TIER).started
+    assert rh.redeployed(red, root) == red, "nothing installed since: sent as it is"
+    early = _dt.datetime.fromisoformat(started) - _dt.timedelta(minutes=5)
+    before = deploy_merged.Deployed("tvshell", TIP, deploy_merged.PASSED, early.isoformat())
+    deploy_merged.write(before, "", root)
+    assert rh.redeployed(red, root) == red, "the install the red was read under"
+    late = (_dt.datetime.fromisoformat(started) + _dt.timedelta(minutes=5)).isoformat()
+    deploy_merged.write(
+        deploy_merged.Deployed("tvshell", "f1x", deploy_merged.FAILED, late), "", root
+    )
+    assert rh.redeployed(red, root) == red, "a failed install changed nothing installed"
+    deploy_merged.write(
+        deploy_merged.Deployed("tvshell", "f1x", deploy_merged.PASSED, late), "", root
+    )
+    [marked] = rh.redeployed(red, root)
+    assert marked.redeployed == "f1x"
+    assert fix_plan.plan([marked], "", ())[0].action == fix_plan.HOLD
+    other = fix_plan.Failure(fix_plan.LOCAL, "tvshell", 0, "t", "", workflow="Local E2E")
+    assert rh.redeployed([other], root) == [other], "only a health red is marked"
+
+
+def test_deployed_after_reads_no_time_it_cannot_parse(tmp_path):
+    deploy_merged.write(
+        deploy_merged.Deployed("tvshell", TIP, deploy_merged.PASSED, "soon"), "", tmp_path
+    )
+    assert rh.deployed_after("tvshell", "2026-12-10T10:00:00", tmp_path) == ""
+    assert rh.deployed_after("tvshell", "", tmp_path) == ""
+
+
 def test_check_all_checks_each_checkout_there_is_and_says_what_it_found(tmp_path, capsys):
     (tmp_path / "tvshell").mkdir()
     seams = SimpleNamespace(

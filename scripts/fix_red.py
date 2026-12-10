@@ -33,6 +33,7 @@ import fix_loop
 import fix_plan
 import gate_evidence
 import rc_config
+import runtime_health
 import sweep
 import task_branch as tb
 
@@ -74,8 +75,10 @@ def collect_red(
     # beside the local end-to-end tier and on the same machines.
     failures += e2e_results.collect(root, e2e_here(projects), sweep.git_for)
     failures += e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM)
-    failures += e2e_results.collect(
-        root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH
+    # A health red read before a newer deploy is marked, and the plan holds it.
+    failures += runtime_health.redeployed(
+        e2e_results.collect(root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH),
+        root / fix_cycle.DEVKIT,
     )
     green, _ = branches.get(fix_cycle.DEVKIT, (None, None))
     unread = [name for name, (verdict, _) in branches.items() if verdict is None]

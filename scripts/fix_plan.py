@@ -310,6 +310,10 @@ class Failure:
     # end of that range and what the ledger keys it under; `sha` stays the run the hold
     # compares with `tip`. "" for a red seen once.
     first_seen: str = ""
+    # LOCAL, runtime health only: the commit this machine deployed cleanly after the red
+    # run started (`runtime_health.redeployed`), whose install cut the window the red was
+    # read in; "" when nothing was installed since.
+    redeployed: str = ""
     # BRANCH only: when the gate last passed on the branch (`gate_evidence.last_green`),
     # ISO, among the runs read; "" when none of them did. Sessions sent at this problem
     # before then were at another failure that was fixed (`fix_budget.since`).
@@ -783,10 +787,22 @@ def _place(
         return Decision(HOLD, held_note(failure), (failure,))
     if failure.kind == NIGHTLY and failure.tip_running:
         return Decision(HOLD, tip_note(failure, "a run at the tip is in progress"), (failure,))
+    return local_hold(failure) or runner_rerun(failure)
+
+
+def local_hold(failure: Failure) -> Decision | None:
+    """The `HOLD` a local red gets when what it read is no longer what runs; else None.
+
+    A test tier's red at a commit the tip has moved past waits for the re-test
+    (`is_stale_local`); a runtime health red waits for the health run after a deploy that
+    came since (`Failure.redeployed`), whose window is the only one about the code now.
+    """
+    if failure.workflow == RUNTIME_HEALTH and failure.redeployed:
+        return Decision(HOLD, redeployed_note(failure), (failure,))
     if is_stale_local(failure):
         why = "the next scheduled local run re-tests the tip"
         return Decision(HOLD, tip_note(failure, why), (failure,))
-    return runner_rerun(failure)
+    return None
 
 
 def is_stale_local(failure: Failure) -> bool:
@@ -799,10 +815,11 @@ def is_stale_local(failure: Failure) -> bool:
     tip is not a moved one, so a run whose base git cannot read is still dispatched. The
     medium tier's red inherits this, and re-tests within minutes, not at night.
 
-    A runtime health red (`RUNTIME_HEALTH`) is never stale: it is not a test of the commit
-    it names but what the installed programs did in use, and only a deploy ends its
-    window. Held for a re-test of a tip an unrelated merge moved, tvshell's red waited
-    until the next deploy cut the window and nothing was sent (271fa7fc).
+    A runtime health red (`RUNTIME_HEALTH`) is never stale this way: it is not a test of
+    the commit it names but what the installed programs did in use, and only a deploy ends
+    its window. Held for a re-test of a tip an unrelated merge moved, tvshell's red waited
+    until the next deploy cut the window and nothing was sent (271fa7fc). A deploy since
+    the red run does end it, and `_place` holds that one (`Failure.redeployed`).
     """
     return (
         failure.kind == LOCAL
@@ -871,6 +888,20 @@ def tip_note(failure: Failure, what: str) -> str:
     return (
         f"{describe(failure)}; its red run is at {at}, origin/{failure.base} at "
         f"{failure.tip[:9]}: {what}"
+    )
+
+
+def redeployed_note(failure: Failure) -> str:
+    """A runtime health red read before this machine installed newer code.
+
+    tvshell's #92 fixed two crash ids and was deployed, and the pass sent a second fixer
+    at the red read before that install, which found the check already reading zero
+    problems (2e7700f0). The next health run reads only the window the deploy opened.
+    """
+    return (
+        f"{describe(failure)}; its red run is at {failure.sha[:9] or 'an older commit'}, "
+        f"and {failure.redeployed[:9]} was deployed cleanly since: the next health run "
+        "reads only what happened after that install"
     )
 
 
