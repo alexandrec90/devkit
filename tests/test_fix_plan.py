@@ -924,6 +924,23 @@ def test_a_runtime_health_red_is_sent_however_far_the_tip_has_moved():
     assert decision.action == fix_plan.DISPATCH
 
 
+def test_a_runtime_health_red_read_before_a_newer_deploy_is_held_for_the_next_run():
+    """2e7700f0: tvshell's #92 fixed two crash ids and was deployed, and a second fixer
+    went at the red read before that install, to find the check already reading zero."""
+    stale = _local(workflow=fix_plan.RUNTIME_HEALTH, redeployed="2c4cdc1aaaaa")
+    [decision] = fix_plan.plan([stale], "v0-11-23", PREFIXES)
+    assert decision.action == fix_plan.HOLD
+    assert decision.note.endswith(
+        "its red run is at 59a4ef5aa, and 2c4cdc1aa was deployed cleanly since: "
+        "the next health run reads only what happened after that install"
+    )
+    assert decision.note == fix_plan.redeployed_note(stale)
+    other = _local(redeployed="2c4cdc1aaaaa")
+    assert fix_plan.local_hold(other) is None, "only a health red's window is a deploy's"
+    [sent] = fix_plan.plan([other], "v0-11-23", PREFIXES)
+    assert sent.action == fix_plan.DISPATCH
+
+
 def test_a_local_e2e_red_whose_tip_git_cannot_read_is_still_dispatched():
     """An unknown tip is not a moved one: holding it would hold it forever."""
     assert not fix_plan.is_stale_local(_local(tip=""))
