@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -108,6 +109,35 @@ def test_the_harness_session_is_one_claim_in_devkit_whatever_its_failures(pcs):
     assert jc.claim_ref(fix_claims.HARNESS_CLAIM) in found
 
 
+def ledger_only() -> fix_plan.Decision:
+    ledger = fix_plan.Failure(fix_plan.LEDGER, "devkit", 0, "ledger", "", signature=("l",))
+    return fix_plan.Decision(fix_plan.UPSTREAM, "n", (ledger,))
+
+
+def test_a_session_at_a_machines_own_ledger_is_claimed_by_that_machine_alone(pcs):
+    """Each PC files to its own shard, so another PC's session cannot drain it: one PC
+    restamping the shared claim held the other's ledger for nine hours (d61eb2e4)."""
+    a, b, _ = pcs
+    assert fix_claims.claim_of(ledger_only(), "pc-a") == (
+        fix_claims.own_ledger_claim("pc-a"),
+        jc.HARNESS,
+    )
+    assert fix_claims.claim_of(ledger_only()) == (fix_claims.HARNESS_CLAIM, jc.HARNESS)
+    assert fix_claims.claim_of(harness(), "pc-a")[0] == fix_claims.HARNESS_CLAIM, "a gate is shared"
+    assert turn(a, "pc-a").held(harness()) == ""
+    assert turn(b, "pc-b").held(ledger_only()) == "", "pc-a's session cannot drain pc-b's"
+    assert turn(b, "pc-b").held(harness()).startswith(fix_claims.CLAIMED_BY)
+
+
+def test_a_machines_own_ledger_claim_goes_back_once_its_session_has_finished(pcs):
+    a, _, remotes = pcs
+    assert turn(a, "pc-a").held(ledger_only()) == ""
+    ref = jc.claim_ref(fix_claims.own_ledger_claim("pc-a"))
+    assert ref in run_git(remotes / "devkit.git", "for-each-ref", jc.CLAIM).stdout
+    turn(a, "pc-a", busy="").held(session("two"))
+    assert ref not in run_git(remotes / "devkit.git", "for-each-ref", jc.CLAIM).stdout
+
+
 def test_the_harness_claim_goes_back_once_that_machines_session_has_finished(pcs):
     """Or the other PC would sit out the TTL for a session that ended hours ago."""
     a, b, _ = pcs
@@ -150,6 +180,30 @@ def test_a_claim_that_could_not_be_made_fails_open_and_says_so(tmp_path, monkeyp
     assert sending.held(session()) == ""
     assert "claim failed open" in sending.note(session())
     assert sending.note(session("other")) == ""
+
+
+def logged_out(root: Path, host: str) -> fix_claims.Turn:
+    os.environ[HOST_ENV] = host
+    return fix_claims.Turn(root, True, None, "", login_refused=True)
+
+
+def test_a_logged_out_machine_holds_no_claim_another_pc_waits_behind(pcs):
+    """Its sessions die at their first reply and are sent again every pass, so its
+    restamped claim kept d2-trader's main red for six hours (4184e87a)."""
+    a, b, remotes = pcs
+    assert turn(a, "pc-a").held(session()) == ""
+    sending = logged_out(a, "pc-a")
+    assert sending.held(session()) == "", "it still sends: the re-send shows the login back"
+    assert "unclaimed" in sending.note(session()) and "login" in sending.note(session())
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout == ""
+    assert turn(b, "pc-b").held(session()) == ""
+
+
+def test_a_logged_out_machine_still_claims_what_opens_no_session(pcs):
+    a, b, _ = pcs
+    update = fix_plan.Decision(fix_plan.UPDATE, "n", (red(),))
+    assert logged_out(a, "pc-a").held(update) == ""
+    assert turn(b, "pc-b").held(update).startswith(fix_claims.CLAIMED_BY)
 
 
 def test_a_won_claim_leaves_the_record_line_alone(pcs):
@@ -201,6 +255,95 @@ def test_the_claims_push_respects_the_deadline(pcs, monkeypatch):
 def test_a_wait_on_another_pcs_claim_is_no_stale_wait():
     """It ends on its own at the TTL."""
     assert fix_stall.tracked(f"{fix_claims.CLAIMED_BY} pc-a, which sent it")
+
+
+def test_a_workstation_leaves_a_fixer_to_a_live_worker_and_pushes_nothing_meanwhile(
+    pcs, monkeypatch
+):
+    """The worker on `dispatch` sends it first; the workstation's window closing is the
+    fallback for a worker that beats and never claims."""
+    a, b, remotes = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    beat = jc.sweep.git_for(b / fix_cycle.DEVKIT)
+    assert jc.worker_beat(beat, [], "pc-b", time.time())
+    os.environ[HOST_ENV] = "pc-a"
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
+    held = desk.held(session())
+    assert held.startswith(jc.HELD_FOR_WORKER) and "pc-b" in held, "it names the worker"
+    found = run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout
+    assert found == "", "a held send claims nothing"
+    assert (a / fix_cycle.DEVKIT / jc.SIGHTINGS_DIR / f"{fix_claims.SIGHTINGS}.json").is_file()
+    laptop = turn(b, "pc-b")
+    laptop.role = "worker"
+    assert laptop.held(session()) == ""
+
+
+def test_a_workstation_sends_a_runtime_health_red_at_once_with_a_worker_beating(pcs, monkeypatch):
+    """32cf95b6: its evidence is on the PC that ran the check, so a worker cannot read
+    it, and a person's mark waited half an hour "held for a worker"."""
+    a, b, remotes = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    assert jc.worker_beat(jc.sweep.git_for(b / fix_cycle.DEVKIT), [], "pc-b", time.time())
+    os.environ[HOST_ENV] = "pc-a"
+    health = fix_plan.Failure(
+        fix_plan.LOCAL,
+        "carameli",
+        0,
+        "",
+        "",
+        base="main",
+        sha="abc",
+        workflow=fix_plan.RUNTIME_HEALTH,
+        signature=("carameli::helper-down",),
+    )
+    decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (health,))
+    assert fix_claims.on_this_machine(decision)
+    assert not fix_claims.on_this_machine(session())
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
+    assert desk.held(decision) == ""
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout, "claimed"
+
+
+def test_a_workstation_with_no_worker_beating_sends_at_once_and_says_why(pcs, monkeypatch):
+    """The regression: the only worker offline for two weeks, and the devkit session at
+    a red main held half an hour on the workstation all the same."""
+    a, _, remotes = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    os.environ[HOST_ENV] = "pc-a"
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
+    decision = session()
+    assert desk.held(decision) == ""
+    assert "no worker to wait for" in desk.note(decision)
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout, "claimed"
+
+
+def test_a_workstation_does_not_wait_for_its_own_old_worker_beat(pcs, monkeypatch):
+    """A PC switched from worker to workstation keeps its ref until it ages out."""
+    a, _, _ = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    jc.worker_beat(jc.sweep.git_for(a / fix_cycle.DEVKIT), [], "pc-a", time.time())
+    os.environ[HOST_ENV] = "pc-a"
+    assert fix_claims.Turn(a, True, None, "tree", role="workstation").held(session()) == ""
+
+
+def test_an_update_or_a_rerun_is_never_held_for_a_worker_or_for_disk(pcs):
+    a, _, _ = pcs
+    os.environ[HOST_ENV] = "pc-a"
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation", free_disk_mb=1)
+    for action in fix_plan.NO_SESSION:
+        assert desk.held(fix_plan.Decision(action, "n", (red(action),))) == ""
+
+
+def test_a_machine_short_of_disk_sends_no_session(pcs):
+    a, _, _ = pcs
+    os.environ[HOST_ENV] = "pc-a"
+    short = fix_claims.Turn(a, True, None, "tree", free_disk_mb=jc.DISK_FLOOR_MB - 1)
+    assert short.held(session()).startswith(jc.HELD_FOR_DISK)
+
+
+def test_a_wait_for_a_worker_is_no_stale_wait():
+    """It ends on its own when `job_claims.WORKER_FIRST` closes."""
+    assert fix_stall.tracked(jc.worker_first("workstation", 0.0, 0.0, {"pc-b": 0.0}))
 
 
 def test_the_wait_for_a_turn_is_taken_once_a_pass_and_stops_at_the_deadline(pcs, monkeypatch):

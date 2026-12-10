@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from support import REPO_ROOT
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -74,11 +75,19 @@ class FakeGit:
     """Global config as a safe.directory list and a proactiveAuth value; each call
     recorded."""
 
-    def __init__(self, listed: list[str], auth: str = "", add_fails: bool = False) -> None:
-        self.listed, self.auth, self.add_fails = listed, auth, add_fails
+    def __init__(
+        self,
+        listed: list[str],
+        auth: str = "",
+        add_fails: bool = False,
+        said: str = "git version 2.47.1.windows.1",
+    ) -> None:
+        self.listed, self.auth, self.add_fails, self.said = listed, auth, add_fails, said
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
+        if args == ("version",):
+            return subprocess.CompletedProcess(args, 0 if self.said else 1, self.said, "")
         self.calls.append(args)
         if "--get-all" in args:
             code = 0 if self.listed else 1
@@ -87,6 +96,9 @@ class FakeGit:
             )
         if "--get" in args:
             return subprocess.CompletedProcess(args, 0 if self.auth else 1, self.auth, "")
+        if "--unset-all" in args:
+            self.listed = [value for value in self.listed if value != args[-1]]
+            return subprocess.CompletedProcess(args, 0, "", "")
         if self.add_fails:
             return subprocess.CompletedProcess(args, 255, "", "error: could not lock config file")
         if "--add" in args:
@@ -126,6 +138,18 @@ def test_persist_says_a_failure_rather_than_raising():
     assert second.endswith("error: could not lock config file")
 
 
+def test_a_git_that_cannot_start_is_a_failed_run_not_a_raise(monkeypatch):
+    """385d7096: `Scheduled: Ship` died on `FileNotFoundError` from the version probe."""
+
+    def missing(*_args, **_kwargs):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(git_trust.subprocess, "run", missing)
+    done = git_trust._git("version")
+    assert done.returncode != 0 and "git did not start" in done.stderr
+    assert git_trust.reads_leading_path(git_trust._git) is False
+
+
 def test_adopt_writes_only_when_asked():
     environ: dict[str, str] = {}
     git = FakeGit([])
@@ -135,6 +159,117 @@ def test_adopt_writes_only_when_asked():
         "git-trust: added"
     )
     assert environ["GIT_CONFIG_COUNT"] == "2"
+
+
+@pytest.mark.parametrize(
+    ("said", "leading"),
+    [
+        ("git version 2.46.0", True),
+        ("git version 2.47.1.windows.1", True),
+        ("git version 3.0.0", True),
+        ("git version 2.40.0.windows.1", False),
+        ("git version 2.45.2", False),
+        ("", False),
+        ("not git", False),
+    ],
+)
+def test_only_a_git_from_2_46_reads_the_leading_path_form(said, leading):
+    assert git_trust.reads_leading_path(FakeGit([], said=said)) is leading
+
+
+def test_version_reads_major_and_minor_or_none():
+    assert git_trust.version("git version 2.40.0.windows.1") == (2, 40)
+    assert git_trust.version("git: command not found") is None
+
+
+def test_an_older_git_is_trusted_with_everything_in_the_passs_own_scope_only():
+    """2026-11-20: this machine's git 2.40 read `C:/Users/alexa/vs-code/*` as matching
+    nothing, so the pass's ship of an elevated session's tree failed its first `git
+    status` and the scheduled pass exited 1. The global entry stays the narrow one."""
+    environ: dict[str, str] = {}
+    git = FakeGit([], said="git version 2.40.0.windows.1")
+    lines = git_trust.adopt(
+        ROOT / "nowhere", write=True, environ=environ, git=git, probe=Probe({})
+    ).splitlines()
+    assert environ["GIT_CONFIG_VALUE_0"] == git_trust.EVERYTHING
+    assert git.listed == ["C:/Users/alexa/vs-code/nowhere/*"], "never `*` globally"
+    assert lines[-1].startswith("git-trust: this git predates safe.directory's `/*` form")
+    assert git_trust.adopt(ROOT, write=False, environ={}, git=FakeGit([])) == ""
+
+
+class Probe:
+    """git refusing each tree in `foreign` over the directories it lists, in order, until
+    the `-c safe.directory=` scope holds each."""
+
+    def __init__(self, foreign: dict[str, list[str]]) -> None:
+        self.foreign = foreign
+
+    def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
+        trusted = {arg.split("=", 1)[1] for arg in args if arg.startswith("safe.directory=")}
+        tree = args[args.index("-C") + 1]
+        for value in self.foreign.get(tree, []):
+            if value not in trusted:
+                said = f"fatal: detected dubious ownership in repository at '{value}'\n"
+                return subprocess.CompletedProcess(args, 128, "", said)
+        return subprocess.CompletedProcess(args, 0, ".git\n", "")
+
+
+def test_refused_names_every_directory_git_refuses_a_tree_over():
+    tree = "C:/ws/devkit/.claude/worktrees/x"
+    probe = Probe({str(Path(tree)): [tree, "C:/ws/devkit"]})
+    assert git_trust.refused(Path(tree), probe) == [tree, "C:/ws/devkit"]
+    assert git_trust.refused(Path("C:/ws/mine"), probe) == [], "the user's own tree"
+
+
+def test_an_old_git_trusts_each_foreign_tree_by_its_own_path_and_drops_gone_ones(tmp_path):
+    """d2f2c4b0, 7a8de777, 46d64a5a: on git 2.40 the `/*` entry trusts nothing, so a fixer
+    in an elevated session's tree failed every bare git call and six of its tests."""
+    root = tmp_path / "ws"
+    mine = root / "devkit"
+    theirs = mine / ".claude" / "worktrees" / "fix-0928"
+    box = root / ".worktrees" / "carameli--x"
+    for tree in (mine, theirs, box):
+        (tree / ".git").mkdir(parents=True)
+    (root / "notes").mkdir()
+    assert git_trust.trees(root) == [box, mine, theirs]
+    gone = (root / "devkit" / ".claude" / "worktrees" / "old").as_posix()
+    git = FakeGit([gone, "D:/elsewhere", git_trust.pattern(root)])
+    probe = Probe({str(theirs): [theirs.as_posix()], str(box): [box.as_posix()]})
+    lines = git_trust.persist_exact(root, git, probe).splitlines()
+    assert git.listed == [
+        "D:/elsewhere",
+        git_trust.pattern(root),
+        box.as_posix(),
+        theirs.as_posix(),
+    ]
+    assert lines[0] == f"git-trust: dropped {gone} from git's global safe.directory: it is gone"
+    assert lines[1].startswith(f"git-trust: added {box.as_posix()} to git's global")
+    assert git_trust.persist_exact(root, git, probe) == "", "nothing twice"
+
+
+def test_a_pass_that_does_not_write_touches_no_global_entry_on_an_old_git(tmp_path):
+    git = FakeGit([], said="git version 2.40.0.windows.1")
+
+    def probe(*args):
+        raise AssertionError("no write, no probe")
+
+    git_trust.adopt(tmp_path, write=False, environ={}, git=git, probe=probe)
+    assert git.calls == []
+
+
+def test_the_probe_carries_none_of_the_passs_own_scope(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "*")
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(git_trust.subprocess, "run", run)
+    git_trust._bare_git("version")
+    assert not [key for key in seen if key.startswith("GIT_CONFIG_")]
 
 
 def test_git_reads_the_proactive_auth_the_env_carries(tmp_path):
@@ -184,5 +319,8 @@ def test_git_honours_the_trusted_env_over_a_dubious_owner(tmp_path):
 
     refused = status(base)
     assert refused.returncode != 0 and "dubious ownership" in refused.stderr
-    assert status(git_trust.trusted_env(base, tmp_path / "ws")).returncode == 0
-    assert status(git_trust.trusted_env(base, tmp_path / "other")).returncode != 0
+    adopted = dict(base)
+    git_trust.adopt(tmp_path / "ws", write=False, environ=adopted)
+    assert status(adopted).returncode == 0, "whichever git this machine has"
+    if git_trust.reads_leading_path(git_trust._git):
+        assert status(git_trust.trusted_env(base, tmp_path / "other")).returncode != 0

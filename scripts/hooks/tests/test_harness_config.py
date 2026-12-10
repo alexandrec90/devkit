@@ -21,11 +21,57 @@ from conftest import REPO_ROOT, load_module
 cfg = load_module("scripts/hooks/harness_config.py")
 
 
+def test_schedule_claims_no_task_by_default_and_only_named_ones():
+    assert cfg.Config().schedule == cfg.ScheduleConfig(())
+    claimed = cfg.from_dict({"schedule": {"tasks": ["Pool", "  Guard ", ""]}})
+    assert claimed.schedule.tasks == ("Pool", "Guard")
+    for bad in (
+        {"schedule": ["Pool"]},
+        {"schedule": {"tasks": "Pool"}},
+        {"schedule": {"tasks": [1]}},
+    ):
+        assert cfg.from_dict(bad).schedule.tasks == (), bad
+
+
 def test_delivery_defaults_to_the_gated_flow_and_takes_only_a_name_it_knows():
     assert cfg.Config().delivery == cfg.DeliveryConfig("gated")
     assert cfg.from_dict({"delivery": {"flow": "direct"}}).delivery.flow == "direct"
     for bad in ({"delivery": "direct"}, {"delivery": {"flow": "drect"}}, {"delivery": {"flow": 1}}):
         assert cfg.from_dict(bad).delivery.flow == "gated", bad
+
+
+def test_delivery_guarded_is_a_list_of_paths_and_nothing_else():
+    """The paths that transact money; empty by default, so nothing is guarded by accident
+    and nothing reads a misspelt value as "guard everything"."""
+    assert cfg.Config().delivery.guarded == ()
+    raw = {"delivery": {"flow": "direct", "guarded": ["src/execution/", " ", "x/*.js "]}}
+    assert cfg.from_dict(raw).delivery == cfg.DeliveryConfig("direct", ("src/execution/", "x/*.js"))
+    for bad in ("src/", ["src/", 3], None):
+        assert cfg.from_dict({"delivery": {"guarded": bad}}).delivery.guarded == (), bad
+
+
+def test_delivery_e2e_moves_the_tier_to_ci_only_by_its_one_word():
+    """`ci` hands the end-to-end tier to the gate's `E2E` job; anything else, a typo
+    included, keeps it on the PC, where a red is still found."""
+    assert cfg.Config().delivery.e2e == ""
+    assert cfg.from_dict({"delivery": {"e2e": "ci"}}).delivery.e2e == "ci"
+    for bad in ("CI", "local", "", 1, ["ci"], None):
+        assert cfg.from_dict({"delivery": {"e2e": bad}}).delivery.e2e == "", bad
+
+
+def test_dashboard_is_off_by_default_and_on_only_by_a_real_true():
+    """It adds a gate, so a typo must not switch one on."""
+    assert cfg.Config().dashboard == cfg.DashboardConfig(False, 1000)
+    assert cfg.from_dict({"dashboard": {"enabled": True}}).dashboard.enabled is True
+    for bad in ("true", 1, "yes", None, ["x"]):
+        assert cfg.from_dict({"dashboard": {"enabled": bad}}).dashboard.enabled is False, bad
+    assert cfg.from_dict({"dashboard": True}).dashboard == cfg.DashboardConfig()
+
+
+def test_dashboard_budget_is_a_positive_whole_number_or_the_default():
+    assert cfg.from_dict({"dashboard": {"budget_ms": 250}}).dashboard.budget_ms == 250
+    for bad in (0, -5, True, "fast", None, [1]):
+        assert cfg.from_dict({"dashboard": {"budget_ms": bad}}).dashboard.budget_ms == 1000, bad
 
 
 def test_defaults_are_a_minimal_neutral_harness():
@@ -361,6 +407,22 @@ def test_the_desktop_tier_turns_on_only_for_the_literal_true():
 
 def test_a_desktop_table_of_the_wrong_shape_is_ignored():
     assert cfg.from_dict({"desktop": ["enabled"]}).desktop == cfg.DesktopConfig()
+
+
+# --- [notify]: the one sender, vendored into the app package --------------------
+
+
+def test_the_notify_tier_is_off_unless_the_manifest_turns_it_on():
+    """The key vendors code into the app package; a project that never says so gets none."""
+    assert cfg.Config().notify.enabled is False
+    assert cfg.from_dict({}).notify.enabled is False
+    assert cfg.from_dict({"notify": {"enabled": True}}).notify.enabled is True
+
+
+def test_the_notify_tier_turns_on_only_for_the_literal_true():
+    for junk in ("yes", "true", 1, [True], None):
+        assert cfg.from_dict({"notify": {"enabled": junk}}).notify.enabled is False
+    assert cfg.from_dict({"notify": ["enabled"]}).notify == cfg.NotifyConfig()
 
 
 # --- [worktree]: the `.env` values a box must derive for itself -----------------

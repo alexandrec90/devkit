@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fix pass's decisions: harness first, project fixers held, every dispatch capped.
+"""The fix pass's decisions: harness first, what it explains held, every dispatch capped.
 
 `fix_plan.py` decides what one red thing gets; this decides the *order* and the
 *budget* across all of them, which is what turns a click into something that can run
@@ -13,13 +13,16 @@ unattended. Three rules, each pure and tested in `tests/test_fix_cycle.py`:
   file that one project owns (`checks_own_files`), and `UNKNOWN` when there is no evidence to point anywhere. Unknown goes to the project
   bucket, where the fixer will say "upstream" and stop; guessing the other way sends a
   devkit session at a project bug.
-- **Hold every project fixer while the harness is red.** Nearly every red PR of the last
-  month was a devkit fan-out, and a project fixer sent at one fixes a symptom eight
+- **Hold what the red harness could explain, and only that.** Nearly every red PR of
+  one month was a devkit fan-out, and a project fixer sent at one fixes a symptom eight
   times. So while any harness failure exists, or devkit's own default branch is red,
-  the pass sends **one** devkit session at the whole harness set and holds the rest,
-  saying so loudly -- a quiet pass has to read as "everything is blocked", never as
-  "nothing to do". devkit's own PRs are not held: one may be the fix. A release still
-  being adopted holds only that project's other PRs, behind its adoption.
+  the pass sends **one** devkit session at the whole harness set and holds each project
+  decision the harness could be the cause of (`harness_explains`): an adoption of a
+  release, a failure in the vendored tier or its drift check, one red on an entry the
+  harness is red on too, or one with nothing to read. The rest go: a project's gate
+  pins a devkit tag, so a red devkit main cannot by itself turn it red. Each hold says
+  why that project was held. devkit's own PRs are not held: one may be the fix. A
+  release still being adopted holds only that project's other PRs, behind its adoption.
 - **Escalate what makes no progress; never park it.** The ledger stops a second
   dispatch at the same commit. A failure `fix_ledger.ATTEMPTS` fixers left unchanged
   is filed on the harness-defect ledger (`fix_budget.py`), where the devkit session takes it
@@ -28,9 +31,10 @@ unattended. Three rules, each pure and tested in `tests/test_fix_cycle.py`:
   sessions (`fix_budget.DEPENDABOT_DAILY`) -- and nothing else: the supervisor's spend
   watch does that job, with a person reading it.
 
-The switch is the workspace file: `"devkit.fixPass"` under `settings`, `off` (the
-default), `plan` (write what would happen, do nothing) or `dispatch`. The scheduled job
-reads it on every pass; the VS Code task passes `dispatch` explicitly. Wired to be fully
+The switch is this PC's machine file, `<projects-root>/.devkit-machine.json`
+(`project_registry.MACHINE_KEYS`; nothing else is read):
+`"devkit.fixPass"`, `off` (the default), `plan` (write what would happen, do nothing) or
+`dispatch`. The scheduled job reads it on every pass; `--mode` overrides it by hand. Wired to be fully
 automatic, and off until a week of manual passes has read right.
 """
 
@@ -44,16 +48,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import devkit_jsonc
 import e2e_results
 import fix_ledger
 import fix_plan
+import project_registry
 
 HARNESS = "harness"
 PROJECT = "project"
 UNKNOWN = "unknown"
 
-# The switch, under `"settings"` in the workspace file.
+# The switch, a `project_registry.MACHINE_KEYS` setting.
 SETTING = "devkit.fixPass"
 OFF = "off"
 PLAN = "plan"
@@ -89,6 +93,13 @@ RATCHETS = frozenset(
     }
 )
 
+# Vendored tests red only because the project lacks tests it owes (`fix_plan.OWED_TESTS`,
+# which `plan` reads too, before its shared-vendored fold). Unlike a ratchet, it stays
+# the project's when several consumers share it, and on the adoption that turned it on:
+# each is its own missing tests, as `e2e_results.is_missing` is its own missing script,
+# and a devkit session can write no project's tests.
+OWED_TESTS = fix_plan.OWED_TESTS
+
 # What a commit refused by the toolchain rather than by the change says. Every one of
 # these has happened: the fixer's interpreter missing from a fresh worktree, pre-commit
 # itself absent, a third-party hook's environment failing to build.
@@ -112,6 +123,10 @@ HARNESS_REFUSALS = (
 # A `RERUN` is a `gh workflow run` or `gh run rerun` call, and goes as itself for the
 # same reason.
 BRANCH_SHAPED = (fix_plan.UPDATE, fix_plan.RERUN, fix_plan.RESOLVE)
+# How `phase` words a project decision it holds behind something else the pass works:
+# the red harness, or that project's open adoption. `fix_stall.TRACKED` names both.
+HELD_FOR_HARNESS = "held until the harness is clean"
+HELD_FOR_ADOPTION = "held until the newest release is adopted in"
 
 
 @dataclass(frozen=True)
@@ -123,20 +138,28 @@ class Harness:
     # else's. As a fleet-wide hold, one red carameli adoption (#389) held every PR in
     # every consumer and devkit's own for a day, behind a fixer rationed to one a day.
     adopting: tuple[str, ...] = ()
+    # Each harness-classed failure behind "N harness failure(s) open", by project, what
+    # is red and its signature (`harness_named`). The count alone, with devkit's gate
+    # green, left a fixer re-deriving the classes by hand (58f1b1e6).
+    named: tuple[str, ...] = ()
 
 
 # --- the switch -----------------------------------------------------------------------
 
 
-def mode_from_workspace(text: str) -> str:
-    """`devkit.fixPass` off the workspace file; `OFF` for anything absent or misspelt."""
+def mode_value(value: object) -> str:
+    """A stored `devkit.fixPass` as a mode; `OFF` for anything absent or misspelt."""
+    return value if isinstance(value, str) and value in MODES else OFF
+
+
+def mode_here(root: Path) -> str:
+    """`devkit.fixPass` on the machine whose projects root is `root`, off its machine
+    file (`project_registry.setting`). `OFF` for anything absent, misspelt or
+    unreadable -- a malformed machine file included."""
     try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
+        return mode_value(project_registry.setting(SETTING, root=root))
+    except (project_registry.RegistryError, OSError):
         return OFF
-    settings = payload.get("settings") if isinstance(payload, dict) else None
-    value = settings.get(SETTING) if isinstance(settings, dict) else None
-    return value if value in MODES else OFF
 
 
 # --- classification -------------------------------------------------------------------
@@ -149,6 +172,30 @@ def shared_signatures(failures: Iterable[fix_plan.Failure]) -> set[tuple[str, ..
         if failure.signature:
             seen.setdefault(failure.signature, set()).add(failure.project)
     return {sig for sig, projects in seen.items() if len(projects) >= 2}
+
+
+def is_ratchet_only(signature: tuple[str, ...]) -> bool:
+    """Every entry is a vendored ratchet: a test that measures the project's own code."""
+    return bool(signature) and all(entry in RATCHETS for entry in signature)
+
+
+def coincident_ratchets(
+    failures: Iterable[fix_plan.Failure], prefixes: Iterable[str]
+) -> set[tuple[str, ...]]:
+    """Ratchet-only signatures no adoption carries: shared by coincidence, not by cause.
+
+    A ratchet's test id is the same whatever code it finds over the limit, so two projects
+    each growing their own function past it share a signature and nothing else. A
+    consumer's ratchet only moves when it adopts a release, so off an adoption the two
+    are each their own project's. On 2026-12-01 data-lake's untested dashboard and
+    d2-trader's seven-parameter `send_rune_deals` shared one, were classed the harness,
+    held every project fixer behind it for hours, and sent devkit sessions at a red that
+    had nothing in devkit to fix (c1154bb3).
+    """
+    named = tuple(prefixes)
+    listed = list(failures)
+    moved = {f.signature for f in listed if fix_plan.adoption_tag(f.head, named) and f.signature}
+    return {f.signature for f in listed if is_ratchet_only(f.signature)} - moved
 
 
 def _harness_shaped(failure: fix_plan.Failure, shared: set[tuple[str, ...]]) -> bool:
@@ -186,12 +233,12 @@ def is_own_ratchet(
 
     Then the ratchet measured that change's own code against the project's own baseline
     (carameli #395), and the fix is on its head. Shared -- `shared` is the signatures seen
-    in two or more projects -- or on an adoption, the ratchet itself may be what moved,
-    as in the v0.11.21 fan-out, and that is devkit's.
+    in two or more projects, an adoption among them (`coincident_ratchets`) -- or on an
+    adoption, the ratchet itself may be what moved, as in the v0.11.21 fan-out, and that
+    is devkit's.
     """
     return (
-        bool(failure.signature)
-        and all(entry in RATCHETS for entry in failure.signature)
+        is_ratchet_only(failure.signature)
         and failure.signature not in shared
         and not fix_plan.adoption_tag(failure.head, tuple(prefixes))
     )
@@ -214,11 +261,21 @@ def checks_own_files(failure: fix_plan.Failure, shared: set[tuple[str, ...]]) ->
     )
 
 
+def owes_its_own_tests(failure: fix_plan.Failure) -> bool:
+    """Red only on `OWED_TESTS`: tests the project has not written yet, anywhere it runs."""
+    return fix_plan.owes_its_own_tests(failure.signature)
+
+
 def is_projects_own(
     failure: fix_plan.Failure, shared: set[tuple[str, ...]], prefixes: Iterable[str]
 ) -> bool:
-    """A vendored test red on what one project owns: its ratchet, or its own files."""
-    return is_own_ratchet(failure, shared, prefixes) or checks_own_files(failure, shared)
+    """A vendored test red on what one project owns: its ratchet, its own files, or the
+    tests it owes."""
+    return (
+        owes_its_own_tests(failure)
+        or is_own_ratchet(failure, shared, prefixes)
+        or checks_own_files(failure, shared)
+    )
 
 
 def classify(
@@ -254,16 +311,32 @@ def classify_all(
     """Class per failure, keyed the way the ledger keys them. `prefixes` are the
     adoption branch stems (`adoption_prs.adoption_prefixes`)."""
     listed = list(failures)
-    shared = shared_signatures(listed)
     named = tuple(prefixes)
+    shared = shared_signatures(listed) - coincident_ratchets(listed, named)
     return {fix_ledger.failure_key(f): classify(f, shared, named) for f in listed}
 
 
 # --- the phase gate -------------------------------------------------------------------
 
 
+NAMED_ENTRIES = 3
+
+
+def harness_named(failure: fix_plan.Failure) -> str:
+    """One harness-classed failure as the record names it: `<project> <kind> <target>:
+    <signature>`, the signature cut to `NAMED_ENTRIES` entries."""
+    ids = list(failure.signature)
+    shown = "; ".join(ids[:NAMED_ENTRIES]) or "no signature"
+    if len(ids) > NAMED_ENTRIES:
+        shown += f" (+{len(ids) - NAMED_ENTRIES} more)"
+    return f"{failure.project} {failure.kind} {fix_ledger.target(failure)}: {shown}"
+
+
 def harness_state(
-    classes: dict[str, str], devkit_green: bool | str | None, pending_adoptions: Iterable[str]
+    classes: dict[str, str],
+    devkit_green: bool | str | None,
+    pending_adoptions: Iterable[str],
+    failures: Iterable[fix_plan.Failure] = (),
 ) -> Harness:
     """Clean only when nothing harness-shaped is red; the adoptions still open ride along.
 
@@ -273,28 +346,34 @@ def harness_state(
     the verdict before it stands, and holding on it held every project fixer for the
     pass after every merge to devkit main.
 
+    `failures` are the failures `classes` was keyed from; each one counted is named in
+    `Harness.named`, so the record says which they are and not only how many.
+
     The harness-defect ledger's backlog is harness-shaped and rides in the devkit
     session when one goes, but does not by itself make one go: one unresolved hook
     event anywhere was holding every project fixer.
 
     devkit's local end-to-end red (`fix_plan.LOCAL`) gets its devkit session and holds
-    no one either: that tier judges this workstation's tooling -- a picker over budget,
-    a task VS Code cannot resolve -- not the harness a project fixer runs under.
+    no one either: that tier judges this workstation's tooling -- the elevated worker on
+    real Win32, the projects' state on origin -- not the harness a project fixer runs
+    under.
     """
     reasons = []
     unholding = (fix_plan.LEDGER, fix_plan.LOCAL)
-    red = sum(
-        1
+    holding = {
+        key
         for key, cls in classes.items()
         if cls == HARNESS and fix_ledger.key_kind(key) not in unholding
-    )
+    }
+    red = len(holding)
+    named = sorted({harness_named(f) for f in failures if fix_ledger.failure_key(f) in holding})
     if red:
         reasons.append(f"{red} harness failure(s) open")
     if devkit_green is None:
         reasons.append("devkit's default-branch gate could not be read")
     elif devkit_green is False:
         reasons.append("devkit's default-branch gate is red")
-    return Harness(not reasons, tuple(reasons), tuple(sorted(set(pending_adoptions))))
+    return Harness(not reasons, tuple(reasons), tuple(sorted(set(pending_adoptions))), tuple(named))
 
 
 def decision_class(decision: fix_plan.Decision, classes: dict[str, str]) -> str:
@@ -315,9 +394,11 @@ def phase(
 
     Skips are never in either list; a `HOLD` the plan made -- a PR behind a red base --
     is held with the plan's own note, clean or not. While the harness is red, every
-    *foldable* harness decision becomes one devkit session and every project one is
-    held -- except a devkit PR, which is red on its own diff and may be the harness
-    fix itself: held behind the harness, the fix is what never lands. A project with
+    *foldable* harness decision becomes one devkit session, and a project one is held
+    only when the harness could explain it (`harness_explains`), with that reason; an
+    unrelated project failure goes. A devkit PR is never held: it is red on its own
+    diff and may be the harness fix itself, and held behind the harness, the fix is
+    what never lands. A project with
     its adoption still open holds its other PRs behind that adoption, which goes.
     Updates go first (free, and they may turn the PR green by themselves), then
     conflicts: a conflicted PR's gate cannot run, so nothing else about it is knowable.
@@ -330,18 +411,109 @@ def phase(
     go = _harness_first(harness_ones)
     held: list[tuple[fix_plan.Decision, str]] = []
     sent: list[fix_plan.Decision] = []
-    red = "held until the harness is clean: " + "; ".join(harness.reasons)
+    named = tuple(prefixes)
+    reds = harness_entries(harness_ones)
     for d in project_ones:
-        adopting = sorted({f.project for f in d.failures} & set(harness.adopting))
-        if is_devkit_pr(d):
-            sent.append(d)
-        elif not harness.clean:
-            held.append((d, red))
-        elif adopting and not fix_plan.is_adoption(d, prefixes):
-            held.append((d, f"held until the newest release is adopted in {', '.join(adopting)}"))
+        reason = project_hold(d, classes, harness, reds, named)
+        if reason:
+            held.append((d, reason))
         else:
             sent.append(d)
     return go + sorted(sent, key=lambda d: RANK.get(d.action, 2)), held + planned_holds
+
+
+def project_hold(
+    d: fix_plan.Decision,
+    classes: dict[str, str],
+    harness: Harness,
+    reds: frozenset[str],
+    named: tuple[str, ...],
+) -> str:
+    """Why `phase` holds project decision `d`, or "" when it goes."""
+    if is_devkit_pr(d):
+        return ""
+    explained = "" if harness.clean else harness_explains(d, classes, reds, named)
+    if explained:
+        return f"{HELD_FOR_HARNESS}: {explained}, and {'; '.join(harness.reasons)}"
+    # A red default branch is never held behind its adoption: the plan holds every PR
+    # against that base, the adoption among them, until the base's fixer has gone, so
+    # each waited on the other. data-lake and ibkr_trader sat so all of 2026-12-01.
+    adopting = sorted(
+        {f.project for f in d.failures if f.kind != fix_plan.BRANCH} & set(harness.adopting)
+    )
+    if adopting and not fix_plan.is_adoption(d, named):
+        return f"{HELD_FOR_ADOPTION} {', '.join(adopting)}"
+    return ""
+
+
+def harness_entries(harness_ones: Iterable[fix_plan.Decision]) -> frozenset[str]:
+    """Every signature entry the harness decisions are red on, a conflict aside."""
+    return frozenset(
+        entry
+        for d in harness_ones
+        for f in d.failures
+        for entry in f.signature
+        if entry != fix_plan.CONFLICT
+    )
+
+
+def harness_explains(
+    decision: fix_plan.Decision,
+    classes: dict[str, str],
+    reds: frozenset[str],
+    prefixes: Iterable[str] = (),
+) -> str:
+    """Why a red harness could be what this project decision is red on; "" if it cannot.
+
+    A generated project's gate pins a devkit tag, never `main`, so a red devkit main
+    cannot by itself turn a project red: agent-terminal's own failure sat held for hours
+    behind an unrelated devkit red. What a red harness can explain is an adoption of a
+    release, a failure in the vendored tier or its drift check, and one red on an entry
+    a harness decision is red on too. A failure with nothing to read -- unknown, or a
+    conflict alone -- is held: that is the fail-safe answer this replaces.
+    """
+    named = tuple(prefixes)
+    if fix_plan.is_adoption(decision, named):
+        return f"{_projects(decision)} adopts a devkit release"
+    if not decision.failures:
+        return "it names no failure to tell apart from the harness"
+    for f in decision.failures:
+        ids = [entry for entry in f.signature if entry != fix_plan.CONFLICT]
+        if classes.get(fix_ledger.failure_key(f), UNKNOWN) == UNKNOWN or not ids:
+            return f"{f.project}'s failure names nothing to tell apart from the harness"
+        # A ratchet judges the project's own code; off an adoption (returned above) the
+        # harness cannot have moved it, so it explains nothing. d2-trader's main, red on
+        # its own `send_rune_deals`, was held behind the harness on it (c1154bb3). A test
+        # the project owes is the same: only the project's own tests can turn it green.
+        vendored = next(
+            (
+                entry
+                for entry in ids
+                if is_harness_entry(entry) and entry not in RATCHETS | OWED_TESTS
+            ),
+            "",
+        )
+        if vendored:
+            return f"{f.project} is red on the vendored {vendored}"
+        common = sorted(set(ids) & reds)
+        if common:
+            return f"{f.project} is red on {common[0]}, as the harness is"
+    return ""
+
+
+# What a gate's drift check names when it is the step that failed, rather than a test.
+DRIFT_MARKERS = ("sync-devkit", "devkit-drift", "devkit_version")
+
+
+def is_harness_entry(entry: str) -> bool:
+    """The entry names a file devkit ships, or the drift check that compares them."""
+    return fix_plan.in_vendored_tier(entry, HARNESS_PATHS) or any(
+        marker in entry.lower() for marker in DRIFT_MARKERS
+    )
+
+
+def _projects(decision: fix_plan.Decision) -> str:
+    return ", ".join(sorted({f.project for f in decision.failures}))
 
 
 def is_devkit_pr(decision: fix_plan.Decision) -> bool:
@@ -434,7 +606,8 @@ class Account:
     # `fix_release.cut_release`'s one line: a release started, would start, or why not.
     # Empty when main carries nothing a tag owes a consumer.
     release: str = ""
-    # Default branches with no verdict at the tip, whose gate the pass re-ran.
+    # Default branches with no verdict at the tip, whose gate the pass re-ran, and the
+    # merge sweeps it dispatched for a green PR waiting (`fix_tripwires.sweep_stalled`).
     regated: tuple[str, ...] = ()
     # What this pass filed on the harness-defect ledger, and how much is open there:
     # the loop's own state, so a record that sends nothing still says what is owed.
@@ -456,7 +629,7 @@ class Account:
     reverted: tuple[str, ...] = ()
     # What a pass past its send deadline left to the next one (`fix-pass.LATE`).
     late: tuple[str, ...] = ()
-    # The tray's half (`tray_state.fix_pass_states`): the fixer trees with a session at
+    # The dashboard's half (`devkit_dashboard.passes_view`): the fixer trees with a session at
     # work, each person's step the ledger awaits (`fix_loop.person_steps`), and the open
     # groups a fixer is owed. `backlog` counts rows, and counts the person's groups too,
     # so "owed and nothing sent" cannot be read off it.
@@ -477,6 +650,7 @@ def render(account: Account) -> str:
     lines.append(
         "harness  clean" if harness.clean else "harness  RED -- " + "; ".join(harness.reasons)
     )
+    lines += labelled("harness", [f"  {name}" for name in harness.named])
     if harness.adopting:
         lines.append(
             f"adopting {', '.join(harness.adopting)} -- the newest release; "
@@ -520,6 +694,8 @@ def history_line(account: Account, now: _dt.datetime) -> str:
             "when": now.isoformat(timespec="seconds"),
             "mode": account.mode,
             "harness": "clean" if harness.clean else list(harness.reasons),
+            # Which failures the count in `harness` is: by project, target and signature.
+            "harness_failures": list(harness.named),
             "adopting": list(harness.adopting),
             "sent": list(account.sent),
             "held": len(account.held),

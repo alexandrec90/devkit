@@ -25,8 +25,11 @@ worker and a private interpreter (36 MB or so, stdlib only) in
 `C:\\ProgramData\\devkit\\elevated\\`, so a merged change cannot rewrite what runs as admin,
 and neither can anything that writes to the user's Python.
 
-Its `<Command>` is a literal path, never `%windir%`, and the task runs in the user's
-session and so with their environment, so the interpreter takes two guards. They are not
+It runs as SYSTEM (`PRINCIPALS` says why), and its spool is granted to the account whose
+jobs ask, `--for-user` when that is not the one installing: a standard account's PC is
+installed from an administrator's. Its `<Command>` is a literal path, never `%windir%`,
+and the interpreter takes two guards, kept from when the task ran in the user's session
+with their environment. They are not
 redundant: `-I -S` ignores `PYTHONPATH`, `PYTHONHOME` and `PYTHONINSPECT` (probed), while a
 `._pth` file alone still honours `PYTHONINSPECT` (probed: it sat at a prompt). The `._pth`
 pins `sys.path`, and is documented to shut out the registry's `PythonPath` too, which
@@ -67,6 +70,7 @@ import argparse
 import ctypes
 import ntpath
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -146,7 +150,7 @@ PYTHON = INTERPRETER + r"\python.exe"
 # Isolated, no `site`, no bytecode. The module docstring has why each of the first two.
 INTERPRETER_FLAGS = ("-I", "-S", "-B")
 # What the worker imports, tried once on the copy before any task points at it.
-SMOKE = "import ctypes, json, re, subprocess, dataclasses, stat, traceback"
+SMOKE = "import base64, binascii, ctypes, json, re, subprocess, dataclasses, stat, traceback"
 
 # The private interpreter is the DLLs, `DLLs\` and `Lib\`, minus everything below.
 INTERPRETER_FILES = ("python.exe", "pythonw.exe", "python3*.dll", "vcruntime*.dll")
@@ -162,24 +166,36 @@ LEFT_BEHIND = (
 )
 
 ADMINISTRATORS = "S-1-5-32-544"
-USERS = "S-1-5-32-545"
 # `ROOT` from its first instant: owned by Administrators, protected, so nothing of
 # `C:\ProgramData`'s `Users:(CI)(WD,AD,WEA,WA)` or `CREATOR OWNER` is inherited.
 ROOT_DESCRIPTOR = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
 # `CreateDirectoryW`'s errors, and the one `make_protected` answers off Windows.
 ERROR_ALREADY_EXISTS = 183
 ERROR_NOT_SUPPORTED = 50
-# The principal: whoever is logged on, at the highest level their token holds. The shape
-# of Windows' own `SilentCleanup`. A group rather than a user, so nothing depends on which
-# account the elevated terminal belonged to.
+SYSTEM = "S-1-5-18"
+# The principal: SYSTEM. Not whoever is logged on at the highest level their token holds,
+# the shape of `SilentCleanup` this once had: a standard account's highest level is itself,
+# unelevated, so on a PC whose job user is no administrator the worker never ran elevated
+# (da2db431). SYSTEM is an administrator on every PC, runs with nobody logged on, and still
+# names no account, so the document is one string everywhere. No verb reads a user's own
+# state: every path is literal, and `wsl --list` asks only whether WSL answers.
 PRINCIPALS = (
     "  <Principals>\n"
     '    <Principal id="Author">\n'
-    f"      <GroupId>{USERS}</GroupId>\n"
+    f"      <UserId>{SYSTEM}</UserId>\n"
     "      <RunLevel>HighestAvailable</RunLevel>\n"
     "    </Principal>\n"
     "  </Principals>\n"
 )
+# How `schtasks /Query /XML` spells that principal back. `Registration` compares no
+# principal, so `check` reads this itself: a worker registered as the logged-on user keeps
+# working where that user is an administrator, and `--check` calls it stale.
+RUNS_AS_SYSTEM = re.compile(
+    r"<UserId>\s*(?:S-1-5-18|(?:NT AUTHORITY\\)?SYSTEM)\s*</UserId>", re.IGNORECASE
+)
+# A `--for-user` the spool may name: a local or `DOMAIN\` account, nothing icacls would
+# read as more of the grant.
+ACCOUNT = re.compile(r"[\w][\w .-]*(?:\\[\w][\w .-]*)?")
 # Administrators and SYSTEM may change it; everyone else may read it, so the unelevated
 # `--check` and `schedule_health` can. See the module docstring for why not `secured`.
 SECURITY = "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;AU)"
@@ -259,11 +275,35 @@ def own_argv(path: str) -> list[str]:
     return ["icacls", path, "/setowner", f"*{ADMINISTRATORS}", "/T", "/C", "/L"]
 
 
-def spool_argv(path: str, sid: str) -> list[str]:
+def spool_argv(path: str, who: str) -> list[str]:
     """The user may add a file to the spool and nothing else: no subfolders, so no
     junctions, and no delete, so not the sentinel. No `(OI)`, so the grant stays on the
-    folder and reaches no file in it."""
-    return ["icacls", path, "/grant", f"*{sid}:(WD)"]
+    folder and reaches no file in it. `who` is a SID, or the account `--for-user` named."""
+    grantee = f"*{who}" if who.startswith("S-1-") else who
+    return ["icacls", path, "/grant", f"{grantee}:(WD)"]
+
+
+def principal_problem(document: str) -> str:
+    """Why the registered task, off `schtasks /Query /XML`, does not run as SYSTEM; ""."""
+    if RUNS_AS_SYSTEM.search(document):
+        return ""
+    return (
+        "it runs as the logged-on user, which is elevated only where that user is an "
+        "administrator; it now runs as SYSTEM"
+    )
+
+
+def registered_principal_problem(run: installer_cli.Runner) -> str:
+    """`principal_problem` of the task as the scheduler holds it now."""
+    held = run(devkit_schtasks.query_xml_argv(TASK_NAME))
+    return principal_problem(held.stdout or "")
+
+
+def for_user_problem(name: str) -> str:
+    """Why `--for-user` cannot name the spool's grantee; "" when it can."""
+    if ACCOUNT.fullmatch(name):
+        return ""
+    return f"--for-user {name!r} is not an account name: a name, or DOMAIN\\name"
 
 
 def make_protected(path: str, sddl: str) -> int:
@@ -413,7 +453,7 @@ def _clear_and_retry(remover: Callable, path: str, _error: BaseException) -> Non
     remover(path)
 
 
-def install_files(source: Path, sid: str, run: installer_cli.Runner) -> str:
+def install_files(source: Path, who: str, run: installer_cli.Runner) -> str:
     """Everything under `ROOT`, owners set. "" when it worked. Runs nothing from there."""
     home = Path(HOME)
     spool = Path(SPOOL)
@@ -425,7 +465,7 @@ def install_files(source: Path, sid: str, run: installer_cli.Runner) -> str:
         shutil.rmtree(INTERPRETER, onexc=_clear_and_retry)
     copy_interpreter(source, Path(INTERPRETER))
     shutil.copyfile(REPO_ROOT / "scripts" / WORKER_NAME, home / WORKER_NAME)
-    return _each(run, (own_argv(ROOT), spool_argv(SPOOL, sid)))
+    return _each(run, (own_argv(ROOT), spool_argv(SPOOL, who)))
 
 
 def register_task(run: installer_cli.Runner) -> str:
@@ -462,9 +502,14 @@ def refused(problems: Sequence[str]) -> int:
     return 1
 
 
-def install(run: installer_cli.Runner = _run_argv) -> int:
+def install(run: installer_cli.Runner = _run_argv, for_user: str = "") -> int:
     """`--yes`. Nothing is run from `ROOT`, and nothing is scheduled, until all of it has
-    been read back, on a reinstall as on a first."""
+    been read back, on a reinstall as on a first. `for_user` is the account whose jobs ask
+    for verbs, when that is not the one running this: a standard account's PC is
+    installed from an administrator's."""
+    if for_user and (bad := for_user_problem(for_user)):
+        print(bad, file=sys.stderr)
+        return 1
     claimed = claim_root()
     if claimed:
         print(claimed, file=sys.stderr)
@@ -472,12 +517,12 @@ def install(run: installer_cli.Runner = _run_argv) -> int:
     found = tree_problems()
     if found:
         return refused(found)
-    sid = devkit_schtasks.user_sid(run)
-    if not sid:
+    who = for_user or devkit_schtasks.user_sid(run)
+    if not who:
         print("could not read this user's SID, so the spool cannot name them", file=sys.stderr)
         return 1
     try:
-        failed = install_files(Path(windowless(sys.executable)).parent, sid, run)
+        failed = install_files(Path(windowless(sys.executable)).parent, who, run)
     except OSError as exc:
         # The likeliest is the worker mid-run, holding its interpreter open.
         print(f"{exc}. If the worker was running, re-run in a minute.", file=sys.stderr)
@@ -503,6 +548,10 @@ def check(run: installer_cli.Runner = _run_argv) -> int:
     if code:
         print(message, file=sys.stderr)
         return code
+    runs_as = registered_principal_problem(run)
+    if runs_as:
+        print(f"{TASK_NAME}: {runs_as}. Re-run with --yes, elevated.", file=sys.stderr)
+        return devkit_schtasks.CHECK_STALE
     state, why = elevated_request.state(REPO_ROOT, run)
     if state != elevated_request.CURRENT:
         print(f"{TASK_NAME} is {state}: {why}.", file=sys.stderr)
@@ -532,10 +581,10 @@ def plan() -> str:
         f"  make       {ROOT}, admin-only from its first instant\n"
         f"  copy       this interpreter's stdlib to {INTERPRETER}\n"
         f"  copy       scripts/{WORKER_NAME} to {HOME}\n"
-        f"  make       {SPOOL}, where this user may add a file and nothing else\n"
+        f"  make       {SPOOL}, where this user, or the --for-user account,\n"
+        f"             may add a file and nothing else\n"
         f"  verify     the owner and ACL of everything there, before running any of it\n"
-        f"  register   {TASK_NAME}, every {INTERVAL_MINUTES} minutes, at the highest run level,\n"
-        f"             as whoever is logged on, with no window\n"
+        f"  register   {TASK_NAME}, every {INTERVAL_MINUTES} minutes, as SYSTEM, with no window\n"
         f"  records    {ARTIFACT}\n\n"
         f"This reads the checkout and this Python, both of which this user can write, so it\n"
         f"assumes a clean machine right now. Nothing needs you to run it unless a request is\n"
@@ -557,6 +606,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="report whether this PC's task, copy and folders are current; needs no elevation",
     )
     parser.add_argument("--yes", dest="apply", action="store_true", help="actually do it")
+    parser.add_argument(
+        "--for-user",
+        default="",
+        metavar="NAME",
+        help="the account whose jobs may ask for a verb, when it is not the one running this",
+    )
     return parser
 
 
@@ -602,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     if why:
         print(why, file=sys.stderr)
         return 1
-    return uninstall() if args.uninstall else install()
+    return uninstall() if args.uninstall else install(for_user=args.for_user)
 
 
 if __name__ == "__main__":

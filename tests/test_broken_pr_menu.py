@@ -127,6 +127,117 @@ def test_a_rollup_shape_this_does_not_know_counts_as_zero(rollup):
     assert menu.failing_checks(rollup) == 0
 
 
+def check(name: str, conclusion: str, started: str, workflow: str = "PR Gate") -> dict:
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "workflowName": workflow,
+        "conclusion": conclusion,
+        "startedAt": started,
+        "completedAt": started,
+    }
+
+
+def test_a_cancelled_run_superseded_by_a_green_one_is_not_failing():
+    """devkit #888: a run cancelled by `cancel-in-progress` stays in the rollup beside the
+    run that replaced it, and was sent to a fixer as "9 checks failing"."""
+    rollup = [
+        check("Lint", "CANCELLED", "2026-11-28T13:03:17Z"),
+        check("Lint", "SUCCESS", "2026-11-28T13:03:19Z"),
+        check("Tests", "SUCCESS", "2026-11-28T13:03:19Z"),
+        check("Tests", "CANCELLED", "2026-11-28T13:03:18Z"),
+    ]
+    assert menu.failing_checks(rollup) == 0
+    assert menu.broken_reason(pr(statusCheckRollup=rollup)) == ""
+
+
+def test_the_newest_run_of_a_check_decides_even_when_it_is_red():
+    rollup = [
+        check("Lint", "SUCCESS", "2026-11-28T13:03:17Z"),
+        check("Lint", "FAILURE", "2026-11-28T13:03:19Z"),
+    ]
+    assert menu.failing_checks(rollup) == 1
+
+
+def test_the_same_job_name_in_two_workflows_is_two_checks():
+    rollup = [
+        check("Lint", "SUCCESS", "2026-11-28T13:03:19Z", workflow="PR Gate"),
+        check("Lint", "FAILURE", "2026-11-28T13:03:17Z", workflow="Nightly"),
+    ]
+    assert menu.failing_checks(rollup) == 1
+
+
+def test_current_checks_keeps_the_newest_run_and_every_unnamed_node():
+    newer = check("Lint", "SUCCESS", "2026-11-28T13:03:19Z")
+    legacy = {"state": "SUCCESS"}
+    rollup = [check("Lint", "CANCELLED", "2026-11-28T13:03:17Z"), None, legacy, newer]
+    assert menu.current_checks(rollup) == [legacy, newer]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_skipped_twin_never_hides_the_run_that_judged(order):
+    """photolab #42: the gate's skipped twin started after the run whose Pre-commit gate
+    failed, and the failure read as green."""
+    failed = check("Pre-commit gate", "FAILURE", "2026-11-30T22:54:26Z")
+    skipped = check("Pre-commit gate", "SKIPPED", "2026-11-30T22:54:31Z")
+    assert menu.current_checks([failed, skipped][::order]) == [failed]
+    assert menu.failing_checks([failed, skipped][::order]) == 1
+    older_skip = check("E2E", "SKIPPED", "2026-11-30T22:54:20Z")
+    newer_skip = check("E2E", "SKIPPED", "2026-11-30T22:54:31Z")
+    assert menu.current_checks([older_skip, newer_skip]) == [newer_skip]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_cancelled_rerun_never_hides_the_run_that_judged(order):
+    """2ba2874c: personal-website #22 passed, then a run at the same head started by a
+    later event was cancelled by the merge, and the pass sent a fixer at "1 check failing"."""
+    passed = check("Lint", "SUCCESS", "2026-12-03T01:30:03Z")
+    cancelled = check("Lint", "CANCELLED", "2026-12-03T01:44:20Z")
+    assert menu.current_checks([passed, cancelled][::order], failing=True) == [passed]
+    assert menu.failing_checks([passed, cancelled][::order]) == 0
+    failed = check("Lint", "FAILURE", "2026-12-03T01:30:03Z")
+    assert menu.failing_checks([failed, cancelled][::order]) == 1
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_asked_what_is_green_a_cancelled_newest_run_still_decides(order):
+    """`adoption_prs._gate_green`: a newer run can be testing a moved base."""
+    passed = check("Lint", "SUCCESS", "2026-12-03T01:30:03Z")
+    cancelled = check("Lint", "CANCELLED", "2026-12-03T01:44:20Z")
+    assert menu.current_checks([passed, cancelled][::order]) == [cancelled]
+
+
+@pytest.mark.parametrize("failing", [False, True])
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_check_cancelled_in_every_run_is_still_red_and_outranks_an_older_skip(order, failing):
+    skipped = check("E2E", "SKIPPED", "2026-12-03T01:30:00Z")
+    cancelled = check("E2E", "CANCELLED", "2026-12-03T01:30:13Z")
+    assert menu.current_checks([cancelled, skipped][::order], failing) == [cancelled]
+    assert menu.failing_checks([cancelled, skipped][::order]) == 1
+    newer = check("E2E", "CANCELLED", "2026-12-03T01:44:20Z")
+    assert menu.current_checks([cancelled, newer][::order], failing) == [newer]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_cancelled_run_a_newer_skip_replaced_is_not_failing(order):
+    """0a43ee71: ibkr_trader #223's `pull_request` run was cancelled by a newer one that
+    skipped every job, its dispatched gate passed, and the pass sent a fixer at "1 check
+    failing" for the cancelled E2E. Asked what is green, the cancel still holds."""
+    cancelled = check("E2E", "CANCELLED", "2026-12-03T04:18:30Z")
+    skipped = check("E2E", "SKIPPED", "2026-12-03T04:18:40Z")
+    assert menu.current_checks([cancelled, skipped][::order], failing=True) == [skipped]
+    assert menu.failing_checks([cancelled, skipped][::order]) == 0
+    assert menu.broken_reason(pr(statusCheckRollup=[cancelled, skipped][::order])) == ""
+    assert menu.current_checks([cancelled, skipped][::order]) == [cancelled]
+    failed = check("E2E", "FAILURE", "2026-12-03T04:18:20Z")
+    assert menu.failing_checks([failed, cancelled, skipped][::order]) == 1
+
+
+def test_unnamed_nodes_are_each_counted():
+    rollup = [{"conclusion": "FAILURE"}, {"conclusion": "FAILURE"}, {"state": "ERROR"}]
+    assert menu.failing_checks(rollup) == 3
+
+
 # --- the source ------------------------------------------------------------------
 
 
@@ -209,6 +320,125 @@ def test_settled_conflicts_and_drafts_need_no_refresh(monkeypatch, tmp_path):
     assert menu.broken_prs(tmp_path) == entries[:1]
 
 
+# --- a gate the rollup cannot show ---------------------------------------------------
+
+
+def unstable(**fields) -> dict:
+    """carameli #527's shape: UNSTABLE, an empty rollup, a head a lock repair pushed."""
+    shape = {
+        "mergeStateStatus": "UNSTABLE",
+        "statusCheckRollup": [],
+        "headRefName": "dependabot/pip/x",
+        "headRefOid": "9f379b2",
+    }
+    return pr(**{**shape, **fields})
+
+
+class RunsGh:
+    """A `gh` answering every call with `runs`, recording each argv in `calls`."""
+
+    def __init__(self, runs: object, code: int = 0):
+        self.runs, self.code = runs, code
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append(args)
+        return subprocess.CompletedProcess([], self.code, json.dumps(self.runs), "")
+
+
+def runs_gh(runs: object, code: int = 0) -> RunsGh:
+    return RunsGh(runs, code)
+
+
+URL = "https://github.com/x/y/actions/runs/44749839977"
+
+
+def test_a_failed_dispatched_gate_at_the_head_is_a_failing_check():
+    gh = runs_gh(
+        [
+            {"headSha": "9f379b2", "conclusion": "failure", "url": URL},
+            {"headSha": "4ebfa09", "conclusion": "success", "url": "u"},
+        ]
+    )
+    node = menu.dispatched_gate(gh, unstable())
+    assert node == {"name": "pr-gate.yml (dispatched)", "conclusion": "FAILURE", "detailsUrl": URL}
+    asked = gh.calls[0]
+    assert asked[:4] == ("run", "list", "--branch", "dependabot/pip/x")
+    assert ("--event", "workflow_dispatch") == asked[6:8]
+    assert ("--workflow", menu.GATE_WORKFLOW) == asked[4:6]
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        [{"headSha": "9f379b2", "conclusion": "success", "url": URL}],
+        [{"headSha": "9f379b2", "conclusion": "", "url": URL}],  # still running
+        [{"headSha": "older", "conclusion": "failure", "url": URL}],  # a superseded push
+        [],
+        "not a list",
+    ],
+)
+def test_a_dispatched_gate_that_did_not_fail_at_the_head_adds_nothing(runs):
+    assert menu.dispatched_gate(runs_gh(runs), unstable()) == {}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pr(mergeStateStatus="CLEAN", statusCheckRollup=[], headRefOid="9f379b2"),
+        unstable(isDraft=True),
+        unstable(headRefOid=""),
+        pr(
+            mergeStateStatus="UNSTABLE",
+            headRefOid="9f379b2",
+            statusCheckRollup=[{"conclusion": "FAILURE"}],
+        ),
+    ],
+)
+def test_only_an_unstable_pr_the_rollup_calls_clean_costs_a_call(entry):
+    """A green PR, a draft, and one already red in its rollup need no second look."""
+    assert menu.dispatched_gate(lambda *_a: pytest.fail("unnecessary call"), entry) == {}
+
+
+def test_a_gh_that_cannot_list_runs_adds_nothing():
+    assert menu.dispatched_gate(runs_gh([], code=1), unstable()) == {}
+
+    def raising(*_args):
+        raise OSError("no gh")
+
+    assert menu.dispatched_gate(raising, unstable()) == {}
+
+
+def test_the_scan_lists_a_pr_whose_only_red_is_a_dispatched_gate(monkeypatch, tmp_path):
+    """The regression: carameli #527 was UNSTABLE with an empty rollup, so it was never
+    broken here and the fix pass never sent anyone at it."""
+    entry = unstable(mergeable="MERGEABLE")
+    runs = [{"headSha": "9f379b2", "conclusion": "failure", "url": URL}]
+
+    def gh(*args):
+        payload = [entry] if args[:2] == ("pr", "list") else runs
+        return subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(menu.sweep, "gh_for", lambda _path: gh)
+    found = menu.broken_prs(tmp_path)
+    assert [menu.broken_reason(row) for row in found] == ["1 check failing"]
+    assert found[0]["statusCheckRollup"][-1]["detailsUrl"] == URL
+
+
+def test_add_dispatched_gates_appends_to_the_rollup_it_finds(monkeypatch, tmp_path):
+    """Appended, not replaced: `run_ids_from_rollup` reads the run id off the new node, and
+    a rollup that was not a list is replaced by one holding just the node."""
+    runs = [{"headSha": "9f379b2", "conclusion": "timed_out", "url": URL}]
+    monkeypatch.setattr(menu.sweep, "gh_for", lambda _path: runs_gh(runs))
+    kept = unstable(statusCheckRollup=[{"conclusion": "SUCCESS"}])
+    odd = unstable(statusCheckRollup=None)
+    green = pr()
+    menu.add_dispatched_gates(tmp_path, [kept, odd, green])
+    assert [n.get("conclusion") for n in kept["statusCheckRollup"]] == ["SUCCESS", "TIMED_OUT"]
+    assert [n["detailsUrl"] for n in odd["statusCheckRollup"]] == [URL]
+    assert green["statusCheckRollup"] == pr()["statusCheckRollup"]
+
+
 @pytest.mark.parametrize("fields", [menu.PR_LIST_FIELDS, menu.PR_VIEW_FIELDS])
 def test_both_queries_request_both_conflict_signals(fields):
     assert {"mergeable", "mergeStateStatus"} <= set(fields.split(","))
@@ -242,36 +472,31 @@ def test_a_pr_view_that_cannot_be_read_is_empty_rather_than_a_traceback(
 
 
 def test_the_scan_covers_the_registry_not_just_the_stack_projects(monkeypatch, tmp_path):
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(menu.devkit_project, "known_projects", lambda _text: ["a", "b"])
+    """And off the project registry, whatever is on disk under the root it is handed."""
+    monkeypatch.setattr(menu.devkit_project, "known_projects", lambda: ["a", "b"])
     monkeypatch.setattr(menu, "broken_prs", lambda _dir: [])
-    assert sorted(menu.scan(workspace)) == ["a", "b"]
+    assert sorted(menu.scan(tmp_path / "missing")) == ["a", "b"]
 
 
 def test_the_scan_asks_every_checkout_at_once_and_keeps_the_answers_paired(monkeypatch, tmp_path):
     """A person is waiting on this now, so the calls run concurrently -- and a pool hands
     results back in completion order, which would pair the wrong PRs with the wrong
     checkout if the mapping were built from that."""
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(menu.devkit_project, "known_projects", lambda _text: ["slow", "fast"])
+    monkeypatch.setattr(menu.devkit_project, "known_projects", lambda: ["slow", "fast"])
     monkeypatch.setattr(
         menu,
         "broken_prs",
         lambda project_dir: [pr(number=1 if project_dir.name == "slow" else 2)],
     )
-    found = menu.scan(workspace)
+    found = menu.scan(tmp_path)
     assert found["slow"][0]["number"] == 1
     assert found["fast"][0]["number"] == 2
 
 
 def test_an_empty_registry_scans_to_nothing_rather_than_an_empty_pool(tmp_path):
-    """`ThreadPoolExecutor` refuses `max_workers=0`, so a workspace with no checkouts has
-    to be answered before the pool is built."""
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text("{}", encoding="utf-8")
-    assert menu.scan(workspace, projects=[]) == {}
+    """`ThreadPoolExecutor` refuses `max_workers=0`, so a root with no checkouts has to
+    be answered before the pool is built."""
+    assert menu.scan(tmp_path, projects=[]) == {}
 
 
 def test_a_pick_is_a_checkout_and_a_number():

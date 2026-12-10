@@ -24,8 +24,8 @@ harness-defect ledger, where the devkit session picks it up on the next pass:
   (`friction_pending`).
 - **What has sat too long** (`fix_stall.py`): a hold, a cap or a skip past a day.
 - **What the machine's own jobs say**: a scheduled job the scheduler reports failing
-  (`job_findings`), and an ingestion collector the tray shows as anything but OK
-  (`collector_findings`). The tray is the only other reader of either, and a row only a
+  (`job_findings`), and an ingestion collector the dashboard shows as anything but OK
+  (`collector_findings`). The dashboard is the only other reader of either, and a row only a
   person sees is the ending the pass exists to rule out.
 
 Outside `dispatch` mode nothing is written -- not the ledger, not a tree, not the
@@ -55,10 +55,12 @@ import fix_findings
 import fix_ledger
 import fix_reports
 import fix_stall
+import fix_tripwires
 import fix_verify
 import friction_pending
 import ship_intent
 import harness_triage as triage
+import project_tasks
 import schedule_health
 import session_friction
 import sweep
@@ -94,6 +96,9 @@ class Closed:
     # What `fix_verify` and the rechecks decided on the ledger: `verified` rows, never
     # `blocked` ones -- a retirement read as a stuck session in a record read for those.
     verified: list[str] = field(default_factory=list)
+    # The merge sweeps dispatched for a green PR waiting (`fix_tripwires.sweep_stalled`):
+    # `regate` rows, beside the gates the pass re-ran.
+    swept: list[str] = field(default_factory=list)
     # A devkit session still working the harness, by tree: a second one is held, since
     # two sessions at one backlog was a waste the ledger alone could not see.
     harness_busy: str = ""
@@ -103,7 +108,8 @@ class Closed:
     stamped: dict[str, str] = field(default_factory=dict)
     # (project, branch) -> a tree some session other than the pass's is working in. A
     # fixer is never sent in beside it: the first supervised run sent one into the tree
-    # an interactive session was editing, which only went well because it sat idle.
+    # an interactive session was editing, which only went well because it sat idle. An
+    # idle one whose tree is clean and pushed holds nothing to race (`left_nothing`).
     busy: dict[tuple[str, str], str] = field(default_factory=dict)
     # Trees whose stamped session is done or dead, and the idle sessions stopped in them.
     finished: list[str] = field(default_factory=list)
@@ -159,6 +165,8 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
             "signed-in", retire_login, ctx, closed.signed_in, default=[]
         )
         closed.verified += journal.step("trusted", retire_trusted, ctx, default=[])
+        closed.verified += journal.step("job-passed", retire_passed_jobs, ctx, default=[])
+        closed.verified += journal.step("unstalled", retire_unstalled, ctx, default=[])
         runner = ship_intent.run_quiet
         closed.stopped = journal.step(
             "stop", bg_sessions.stop_finished, closed.finished, runner, default=[]
@@ -167,6 +175,22 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
     closed.devkit_fixes = journal.step("devkit-fixes", devkit_fixes, ctx, default=())
     history = fix_stall.read_history(ctx.history_path)
     journal.add(*journal.step("stall", fix_stall.stalled, history, ctx.now, default=[]))
+    trips = journal.step(
+        "tripwires",
+        fix_tripwires.tripped,
+        ctx.root,
+        ctx.projects,
+        ctx.ledger_path,
+        ctx.now,
+        default=None,
+    )
+    if trips is not None:
+        journal.add(*trips.findings)
+        if ctx.writes:
+            closed.verified += journal.step("untripped", retire_untripped, ctx, trips, default=[])
+            closed.swept += journal.step(
+                "sweep-stalled", fix_tripwires.sweep_stalled, trips, default=[]
+            )
     return closed
 
 
@@ -300,6 +324,27 @@ def went_out(tree: Path, runner=ship_intent.run_quiet) -> bool:
     return status.returncode == 0 and not (status.stdout or "").strip()
 
 
+def left_nothing(rows: list[dict], tree: Path, branch: str, runner=ship_intent.run_quiet) -> bool:
+    """Whether the sessions in `tree` hold nothing a fixer could race: each one listed
+    there is idle, and the tree is clean at the very commit origin has for `branch`.
+
+    `/land` hands a conflict to the pass and its session stays open, idle, in the PR's
+    tree. Read as present, it held d2-trader #32 for hours on 2026-11-25, its transcript
+    restarting `QUIET_AFTER` when the idle session was compacted, while the PR it had
+    promised the pass would resolve sat conflicted. An empty listing cannot say who is
+    idle, and an unreadable tree cannot say it is pushed: either reads as present.
+    """
+    here = [row for row in bg_sessions.in_tree(rows, tree) if bg_sessions.alive(row)]
+    if not here or any(bg_sessions.status(row) != "idle" for row in here):
+        return False
+    status = runner(["git", "status", "--porcelain"], cwd=tree)
+    if status.returncode != 0 or (status.stdout or "").strip():
+        return False
+    heads = runner(["git", "rev-parse", "HEAD", f"refs/remotes/origin/{branch}"], cwd=tree)
+    shas = (heads.stdout or "").split()
+    return heads.returncode == 0 and len(shas) == 2 and shas[0] == shas[1]
+
+
 def _judge_session(
     ctx: Context, tree: fix_reports.Tree, where: str, journal: fix_findings.Journal, closed: Closed
 ) -> bool:
@@ -317,11 +362,13 @@ def _judge_session(
     # own transcript held six branches while this very pass shipped their intents. A
     # session listed busy in the tree is at work whoever it is, intent or no intent.
     running = bg_sessions.busy_in(closed.working, tree.path)
-    if tree.branch and (running or (live and str(live) != transcript)):
+    present = running or (live is not None and str(live) != transcript)
+    if tree.branch and present and not left_nothing(closed.listing, tree.path, tree.branch):
         closed.busy[(tree.project, tree.branch)] = str(tree.path)
+    at_work = state == fix_reports.WORKING or running
     if state in fix_reports.DEAD:
         closed.lines.extend(judge_dead(ctx, tree, where, state, transcript, journal))
-    elif (state == fix_reports.WORKING or running) and fix_ledger.is_upstream(key):
+    elif at_work and fix_ledger.is_upstream(key):
         closed.harness_busy = str(tree.path)
     return running or live is not None
 
@@ -346,6 +393,20 @@ LOGIN_DETAIL = (
 # project, filed alike by the dispatch the launcher refused (`fix_send`) and by the dead
 # session it leaves, which were two groups for one refusal (10a9810d, 18e737b9).
 UNTRUSTED_KIND = "fixer-workspace-untrusted"
+# A hook refusing every dispatched session's prompt (`fix_reports.HOOK_BLOCKED`): the
+# machine's settings, so one group whichever tree it hit, signed by the hook's own line.
+# A fixer sent at it would be refused the same way, so it awaits a person.
+HOOK_KIND = "fixer-prompt-blocked"
+
+
+def hook_detail(said: str) -> str:
+    """The finding's detail for a prompt refused by the hook `said` names."""
+    return (
+        f"dispatched sessions end before their first reply, a UserPromptSubmit hook refusing "
+        f"the prompt: {said} -- {triage.PERSON_STEP} remove or repair that hook in the "
+        "Claude Code settings that wire it on this machine (~/.claude/settings.json, or "
+        "the checkout's .claude/settings.json); devkit wires no agent hook"
+    )
 
 
 def untrusted_detail(checkout: Path) -> str:
@@ -355,6 +416,48 @@ def untrusted_detail(checkout: Path) -> str:
         f"it was never told to trust -- {triage.PERSON_STEP} run `claude` in {checkout} "
         "once and accept the trust prompt"
     )
+
+
+# The deaths that are the machine's, not the fixer's (`judge_machine_death`).
+MACHINE_DEATHS = (
+    fix_reports.INTERRUPTED,
+    fix_reports.LOGGED_OUT,
+    fix_reports.UNTRUSTED,
+    fix_reports.OFFLINE,
+    fix_reports.HOOK_BLOCKED,
+)
+
+
+def judge_machine_death(
+    ctx: Context,
+    tree: fix_reports.Tree,
+    where: str,
+    state: str,
+    transcript: str,
+    journal: fix_findings.Journal,
+) -> list[str]:
+    """The machine went down under it or lost its network, nobody was logged in, a hook
+    refused its prompt, or nobody trusted the checkout: no attempt spent, only a re-send,
+    which finds a PR's tree as the session left it. The last is held until someone does
+    (`fix_send._untrusted`). The lines for the record."""
+    if ctx.writes:
+        fix_ledger.mark_interrupted(ctx.ledger_path, str(tree.stamp.get("key", "")), state)
+    if state == fix_reports.LOGGED_OUT:
+        # The machine's login, not the fixer: one group whichever tree it hit, awaiting
+        # a person -- the re-send is what shows the login is back.
+        journal.add(Finding(LOGIN_KIND, "devkit", LOGIN_DETAIL, evidence=transcript))
+    elif state == fix_reports.HOOK_BLOCKED:
+        said = fix_reports.hook_refusal(Path(transcript)) if transcript else ""
+        detail = hook_detail(said or "a UserPromptSubmit hook refused the prompt")
+        journal.add(Finding(HOOK_KIND, "devkit", detail, evidence=transcript))
+    elif state == fix_reports.UNTRUSTED:
+        if ctx.writes and fix_reports.trust(ctx.root / tree.project):
+            return [f"{where} -- {state}; trusted {tree.project}, sent again"]
+        detail = untrusted_detail(ctx.root / tree.project)
+        cited = str(tree.path / fix_reports.LAUNCH_FILE)
+        journal.add(Finding(UNTRUSTED_KIND, tree.project, detail, evidence=cited))
+        return [f"{where} -- {state}; held until {tree.project} is trusted"]
+    return [f"{where} -- {state}; sent again"]
 
 
 def judge_dead(
@@ -376,28 +479,8 @@ def judge_dead(
         return [f"{where} -- {state}; the after-merge queue offers it again"]
     if ctx.writes:
         fix_reports.note_on_stamp(tree.path, "dead", state)
-    if state in (
-        fix_reports.INTERRUPTED,
-        fix_reports.LOGGED_OUT,
-        fix_reports.UNTRUSTED,
-        fix_reports.OFFLINE,
-    ):
-        # The machine went down under it or lost its network, nobody was logged in, or
-        # nobody trusted the checkout: no attempt spent, only a re-send, which finds a
-        # PR's tree as the session left it. The last is held until someone does
-        # (`fix_send._untrusted`).
-        if ctx.writes:
-            fix_ledger.mark_interrupted(ctx.ledger_path, key, state)
-        if state == fix_reports.LOGGED_OUT:
-            # The machine's login, not the fixer: one group whichever tree it hit, awaiting
-            # a person -- the re-send is what shows the login is back.
-            journal.add(Finding(LOGIN_KIND, "devkit", LOGIN_DETAIL, evidence=transcript))
-        elif state == fix_reports.UNTRUSTED:
-            detail = untrusted_detail(ctx.root / tree.project)
-            cited = str(tree.path / fix_reports.LAUNCH_FILE)
-            journal.add(Finding(UNTRUSTED_KIND, tree.project, detail, evidence=cited))
-            return [f"{where} -- {state}; held until {tree.project} is trusted"]
-        return [f"{where} -- {state}; sent again"]
+    if state in MACHINE_DEATHS:
+        return judge_machine_death(ctx, tree, where, state, transcript, journal)
     # No key: a dead session is re-sent at once, not parked behind the finding. One
     # that never started is cited by what its launcher said, when it left a record.
     # A launcher's answer is the signature, and the branch -- new every dispatch --
@@ -484,7 +567,7 @@ def outran_intent(tree: Path, now: _dt.datetime, runner=ship_intent.run_quiet) -
     return ""
 
 
-# A scheduled job's own failure, read off the scheduler. Every job but the resident tray
+# A scheduled job's own failure, read off the scheduler. Every job but the resident ones
 # now runs under `log-wrap.py --always`, which files each failed run itself, so what is
 # left here is what only the scheduler can say -- disabled, stale, never ran -- plus a
 # failed run of a job that runs bare (a collector's task, an installer not yet re-run).
@@ -497,6 +580,24 @@ JOB_FAILED_RUN = ": last run failed ("
 OWN_TASK = "devkit-fix-pass"
 # The run's time and count, kept out of the detail: a group must survive its recurrences.
 _JOB_WHEN = re.compile(r" (?:at|since) \d{4}-\d\d-\d\d \d\d:\d\d| \(\d+ intervals ago\)")
+# `schedule_health.job_problem`'s head for a disabled job.
+JOB_DISABLED = ": disabled"
+
+
+def claimed_disabled(task: str) -> str:
+    """The detail for a disabled task a project claims: a person's step, not a fixer's.
+
+    devkit can stand its own jobs down and remembers doing it (`stood_down`), so one of
+    its jobs found disabled is a fault. A project's task has no such ledger, so devkit
+    cannot tell an accident from a person's choice, and re-enabling it is that choice
+    made by a fixer. Nor can a fixer always make it: data-lake's pool task, registered
+    from an elevated prompt, answers an unelevated `schtasks /Change` with "Access is
+    denied" (68385718), so the fixer sent at it could only re-check it."""
+    return (
+        f"{task}{JOB_DISABLED} -- {triage.PERSON_STEP} re-enable it if it should run"
+        f' (schtasks /Change /TN "{task}" /ENABLE, from an elevated prompt if refused), or'
+        " drop it from its project's [schedule] tasks if it is retired"
+    )
 
 
 def job_findings(
@@ -504,6 +605,8 @@ def job_findings(
     jobs: list[schedule_health.Job] | None = None,
     git=ship_intent.run_quiet,
     tasks: dict[str, str] | None = None,
+    owners: dict[str, str] | None = None,
+    unowned: list[str] | None = None,
 ) -> list[Finding]:
     """A finding per devkit job the scheduler says needs attention, bar one it is only
     remembering: a line whose group was resolved after the run it reports. The scheduler
@@ -511,35 +614,73 @@ def job_findings(
     Nor one that ran code older than its group's fix (`_ran_before_fix`).
 
     The scheduled collectors (`collectors.scheduled_tasks`, `{task: log}`) are asked about
-    in the same query, as the tray asks: their tasks carry no `devkit-` prefix, so a
-    failing host collector was red in the tray and absent here. Each is filed against
+    in the same query, as the dashboard asks: their tasks carry no `devkit-` prefix, so a
+    failing host collector was red in the tray this replaced and absent here. Each is filed against
     its own project, which is its task's name -- and so is one this machine runs whose
     task the scheduler does not have, which the query can only omit
-    (`tray_state.collector_task_states` paints the same row red)."""
+    (`devkit_dashboard.jobs_view` paints the same row red).
+
+    So are the tasks a project claims in its `.devkit.toml` (`project_tasks.declared`,
+    `{task: project}`), each filed against the project claiming it. And a hand-made task
+    no project claims (`project_tasks.unowned_on_machine`) is filed against devkit as
+    `UNOWNED_KIND`, so a task nobody registered with a project is a finding rather than a
+    job no pass ever looks at. A fire skipped in the hour after the machine booted or
+    woke (`schedule_health.awake_local`, read off the machine as `stood_down` is) is its
+    catch-up, not a finding (`schedule_health.catching_up`)."""
+    live = jobs is None
     if tasks is None:
-        tasks = collectors.scheduled_tasks(ctx.devkit_dir) if jobs is None else {}
-    jobs = schedule_health.query(also=frozenset(tasks)) if jobs is None else jobs
+        tasks = collectors.scheduled_tasks(ctx.devkit_dir) if live else {}
+    if owners is None:
+        owners = project_tasks.declared(ctx.root, ctx.projects) if live else {}
+    claimed = frozenset(owners)
+    # A collector's task is named after its project, so it owns itself.
+    owners = {**owners, **{name: name for name in tasks}}
+    if jobs is None:
+        jobs = schedule_health.query(also=frozenset(owners))
     artifacts = {**schedule_health.ARTIFACTS, **tasks}
     by_name = {job.name: job for job in jobs}
     items = triage.load(ctx.devkit_dir)
     found: list[Finding] = []
     local_now = ctx.now.astimezone().replace(tzinfo=None)  # the scheduler speaks local time
     deliberate = schedule_health.stood_down()
+    awake = schedule_health.awake_local(ctx.now.timestamp())
     lines = schedule_health.problems(
-        jobs, local_now, deliberate, root=ctx.devkit_dir, artifacts=artifacts
+        jobs, local_now, deliberate, root=ctx.devkit_dir, artifacts=artifacts, awake=awake
     )
     for line in lines:
         name, head = line.split(":", 1)[0], line.split(" -- ", 1)[0]
         job = by_name.get(name)
+        detail = _JOB_WHEN.sub("", head)
+        if name in claimed and detail == name + JOB_DISABLED:
+            detail = claimed_disabled(name)
         finding = Finding(
             JOB_KIND,
-            name if name in tasks else fix_cycle.DEVKIT,
-            _JOB_WHEN.sub("", head),
+            owners.get(name, fix_cycle.DEVKIT),
+            detail,
             command=line[:300],
         )
         if not _filed_elsewhere(ctx, line, job, finding, items, git):
             found.append(finding.at(_job_evidence(ctx, name, artifacts, job)))
-    return found + unscheduled(ctx, tasks, frozenset(by_name))
+    if unowned is None:
+        unowned = project_tasks.unowned_on_machine(owners) if live else []
+    return found + unscheduled(ctx, tasks, frozenset(by_name)) + unowned_findings(unowned)
+
+
+# A hand-made scheduled task no registered project claims (`project_tasks.unowned`).
+UNOWNED_KIND = "scheduled-job-unowned"
+UNOWNED = (
+    "no project claims this scheduled task -- claim it in the [schedule] tasks of the"
+    " .devkit.toml of the project whose code it runs, moving its script into one first"
+)
+
+
+def unowned_findings(names: list[str]) -> list[Finding]:
+    """One devkit finding per unowned task: giving it an owner is a change to a project's
+    manifest, which is the harness's to make, not any one project's."""
+    return [
+        Finding(UNOWNED_KIND, fix_cycle.DEVKIT, f"{name}: {UNOWNED}", command="project_tasks.py")
+        for name in names
+    ]
 
 
 def _job_evidence(
@@ -589,20 +730,21 @@ def _filed_elsewhere(
 
 
 def _covered_by_this_pass(ctx: Context, job: schedule_health.Job) -> bool:
-    """`job` is the pass's own task, refused at a fire this pass began at or after, inside
-    that fire's half hour: the half hour got its pass, and the pass is the one reading.
+    """`job` is the pass's own task, refused at a fire within a half hour of this pass
+    beginning: the half hour got its pass, and the pass is the one reading.
 
     c4192c14 came back three times this way. On 2026-11-03 the pass that began at 22:00:58
     read its own task as "a run was still going at 22:00" sixteen minutes in, and its
     record, written only when it ends, as an earlier run's: a defect report about itself.
-    A pass begun *before* the refused fire did outlive it, and is still filed; a run
-    stopped at the bound is the watchdog's `pass-hung`."""
+    A fire refused *during* this pass is ordinary too, since `fix_trigger.py` starts a pass
+    at any minute and the clock's own fire then finds it running. A run that really hung
+    is the watchdog's `pass-hung`, at its bound."""
     if job.name != OWN_TASK or job.last_result not in schedule_health.OVERLAPPING:
         return False
     if job.last_run is None or job.interval is None:
         return False
     began = ctx.now.astimezone().replace(tzinfo=None)  # the scheduler speaks local time
-    return _dt.timedelta(0) <= began - job.last_run < job.interval
+    return abs(began - job.last_run) < job.interval
 
 
 def _run_began(ctx: Context, finding: Finding, job: schedule_health.Job) -> _dt.datetime | None:
@@ -644,7 +786,7 @@ def unscheduled(ctx: Context, tasks: dict[str, str], listed: frozenset[str]) -> 
     ]
 
 
-# A container collector the tray shows amber or red. Its health check failing is "the
+# A container collector the dashboard shows amber or red. Its health check failing is "the
 # project's verdict, not a failure" to `collectors.py`, so `devkit-collectors` exits 0 and
 # the scheduler reports nothing: ibkr_trader's check failed for a day -- its reddit job
 # 39 runs in, on credentials never set -- with the tray the only thing that knew.
@@ -659,7 +801,7 @@ def collector_findings(
     rows: list[tuple[str, str, str]] | None = None,
     health: dict[str, dict] | None = None,
 ) -> list[Finding]:
-    """A finding per collector row (`collectors.tray_rows`) that is not OK, against the
+    """A finding per collector row (`collectors.status_rows`) that is not OK, against the
     collector's own project, citing `collectors.py`'s log, which holds the health output.
     Bar a failing health verdict taken from code older than its group's fix
     (`_verdict_predates_fix`) or one failing on name lookups lately
@@ -673,7 +815,7 @@ def collector_findings(
     20:19 on 2026-10-08, the first before the checkout moved onto the revive, the second
     during the very restart that brought the engine back at 20:15."""
     if rows is None:
-        rows = collectors.tray_rows(ctx.devkit_dir)
+        rows = collectors.status_rows(ctx.devkit_dir)
         if health is None:
             home = collectors.config.home(ctx.devkit_dir)
             health = collectors.load_health(home / collectors.HEALTH)
@@ -684,19 +826,31 @@ def collector_findings(
             continue
         project = name.removeprefix(collectors.ROW_PREFIX)
         state = _COLLECTOR_PARTICULARS.split(detail, maxsplit=1)[0]
+        verdict = (health or {}).get(project, {})
         finding = Finding(
             COLLECTOR_KIND,
             project,
-            f"{project}: {state}",
+            f"{project}: {state}{_offline_peer_step(state, verdict)}",
             evidence=str(ctx.devkit_dir / collectors.ARTIFACT),
             command=f"{name}: {detail}"[:300],
         )
-        verdict = (health or {}).get(project, {})
         stale = _verdict_predates_fix(finding, items, verdict, ctx.now)
         held = stale or _unresolved_lately(verdict, ctx.now)
         if not (state.startswith(collectors.HEALTH_FAILING) and held):
             found.append(finding)
     return found
+
+
+def _offline_peer_step(state: str, verdict: dict) -> str:
+    """` -- <PERSON_STEP> <step>` for a failing verdict that names an offline tailnet peer
+    (`collectors.OFFLINE_PEER_STEP`), else "". The step is in the detail, where
+    `triage.person_step` reads it, so the group awaits the person who can bring the peer
+    back: ibkr_trader's `social` job, failing on desktop-b9fc8vp being off, drew a fixer
+    after every retirement of its group (30c7c9d5)."""
+    step = verdict.get(collectors.OFFLINE_PEER_STEP)
+    if not (state.startswith(collectors.HEALTH_FAILING) and isinstance(step, str) and step):
+        return ""
+    return f" -- {triage.PERSON_STEP} {step}"
 
 
 def _unresolved_lately(verdict: dict, now: _dt.datetime) -> bool:
@@ -982,6 +1136,18 @@ def retire_login(ctx: Context, signed_in: str) -> list[str]:
     return [f"retired [{item.id}] -- {note}" for item in stale]
 
 
+def login_refused(history: list[triage.Item] | None, host: str) -> bool:
+    """Whether `host` has an open `LOGIN_KIND` row in `history`, the ledger as
+    `triage.load` reads it (None reads as empty): its dispatched sessions die at their
+    first reply, so a send from it may not hold a claim another PC waits behind
+    (`fix_claims.Turn.held`)."""
+    marker = f"{LOGIN_KIND}: "
+    return any(
+        item.fields.get("detail", "").startswith(marker) and item.host == host
+        for item in triage.open_items(history or [], (fix_findings.FINDING,))
+    )
+
+
 def _open_untrusted(history: list[triage.Item]) -> list[triage.Item]:
     """Each open `UNTRUSTED_KIND` row in `history`, the ledger as `triage.load` reads it."""
     marker = f"{UNTRUSTED_KIND}: "
@@ -1014,8 +1180,94 @@ def retire_trusted(ctx: Context) -> list[str]:
     return lines
 
 
-# Between a person's step and the command that retires its group: the tray cuts there
-# (`tray_state.RESOLVE_TAIL`), showing the step and leaving the command to the record.
+# What `log-wrap.failure_message` names an unattended job's row after, and the header
+# `log-wrap.artifact_body` writes on every `--always` run, a passing one included, into
+# `logs/<log-wrap.slug(title)>.log` -- a hyphenated script, so spelled here.
+UNATTENDED_FAILED = re.compile(r"""^unattended task (['"])(?P<title>.+)\1 failed$""")
+RUN_HEADER = re.compile(
+    r"^# when: (?P<when>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\n# exit: (?P<code>-?\d+)$", re.M
+)
+
+
+def _job_slug(title: str) -> str:
+    """`log-wrap.slug`: the stem of a task's per-run artifact."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "task"
+
+
+def last_pass(checkout: Path, title: str) -> _dt.datetime | None:
+    """When the job `title` last passed in `checkout`, as its per-run artifact says (aware,
+    UTC); None when its newest run failed or the file cannot say."""
+    try:
+        text = (checkout / "logs" / f"{_job_slug(title)}.log").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = RUN_HEADER.search(text)
+    if found is None or found["code"] != "0":
+        return None
+    # `log-wrap._now`: the scheduler's local wall clock, naive.
+    return _dt.datetime.fromisoformat(found["when"]).astimezone(_dt.UTC)
+
+
+def retire_passed_jobs(ctx: Context) -> list[str]:
+    """Retire each group of failed runs awaiting a person whose job has passed since its
+    newest row on this machine; lines for the record.
+
+    The step is a person's and so is its resolution, which nobody comes back to write:
+    f26e1145 ("start Docker Desktop", 246 rows) sat in the morning toast for a month
+    after its last failure on 2026-10-25, while `devkit-collectors` passed every fifteen
+    minutes. `retire_trusted`'s reason -- the job's own artifact is the proof the step
+    asked for, so the group goes as of that run, and a later failure files afresh.
+    """
+    items = triage.open_items(triage.load(ctx.devkit_dir))
+    awaiting = triage.awaiting_person(items)
+    host = triage.harness_events.host_name()
+    lines = []
+    for signature, bucket in triage.groups(items):
+        named = UNATTENDED_FAILED.match(bucket[0].fields.get("message", ""))
+        if signature not in awaiting or named is None:
+            continue
+        mine = [item for item in bucket if item.event == FAILED_RUN_EVENT and item.host == host]
+        if len(mine) != len(bucket):
+            continue  # another machine's runs, which this one's artifact cannot speak for
+        passed = last_pass(ctx.root / bucket[0].project, named["title"])
+        try:
+            newest = max(_dt.datetime.fromisoformat(item.stamp) for item in bucket)
+        except ValueError:  # a stamp no ledger writer produces
+            continue
+        if passed is None or passed <= newest:
+            continue
+        note = f"{named['title']} passed at {passed.isoformat()}, after its last failure"
+        triage.resolve([item.id for item in bucket], note, root=ctx.devkit_dir)
+        lines.append(f"retired [{bucket[0].id}] -- {note}")
+    return lines
+
+
+def retire_untripped(ctx: Context, trips: fix_tripwires.Trips) -> list[str]:
+    """Retire each open tripwire this pass could judge and no longer trips; lines for
+    the record (`fix_tripwires.cleared`). A project `gh` could not read retires nothing."""
+    open_items = triage.open_items(triage.load(ctx.devkit_dir), (fix_findings.FINDING,))
+    gone = fix_tripwires.cleared(trips, open_items)
+    note = "the tripwire no longer trips: the outcome it named has moved"
+    if gone:
+        triage.resolve([item.id for item in gone], note, root=ctx.devkit_dir)
+    return [f"retired [{item.id}] -- {note}" for item in gone]
+
+
+def retire_unstalled(ctx: Context) -> list[str]:
+    """Retire each open stall whose wait the last pass no longer made; lines for the
+    record (`fix_stall.ended`). A stall's wait ends when its cause is fixed, and nothing
+    else retires the row: six that a pass on the code before #787 filed went on to the
+    ledger sweep after the waits had gone."""
+    open_items = triage.open_items(triage.load(ctx.devkit_dir), (fix_findings.FINDING,))
+    gone = fix_stall.ended(fix_stall.read_history(ctx.history_path), open_items)
+    note = "the wait it names is gone: the fix pass no longer makes it"
+    if gone:
+        triage.resolve([item.id for item in gone], note, root=ctx.devkit_dir)
+    return [f"retired [{item.id}] -- {note}" for item in gone]
+
+
+# Between a person's step and the command that retires its group: devkit's dashboard
+# cuts there (`devkit_dashboard.RESOLVE_TAIL`), showing the step, the command beneath it.
 PERSON_RESOLVE_TAIL = " -- then: "
 
 

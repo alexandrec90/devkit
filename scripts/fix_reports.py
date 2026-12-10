@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 import sys
 from collections.abc import Callable, Iterator
@@ -45,8 +46,8 @@ STAMP_FILE = Path("logs") / "fix-dispatch.json"
 LAUNCH_FILE = Path("logs") / "fix-launch.json"
 BLOCKED_FILE = Path("logs") / "fix-blocked.md"
 FRICTION_FILE = Path("logs") / "friction.md"
-# The mark of a tree the fix pass cut for a fixer, which makes its PR merge itself once
-# green (`ship_intent.labels_for`). Only what the pass authored carries it.
+# The mark of a tree the fix pass cut for a fixer, which makes its PR the pass's own to
+# close (`ship_intent.pass_owned`). Only what the pass authored carries it.
 ORIGIN_FILE = Path("logs") / "fix-origin"
 CHECKOUT = Path(__file__).resolve().parents[1]
 # The message a refused intent was being shipped with, set aside by the pass at
@@ -242,19 +243,65 @@ def untrusted(said: str) -> bool:
     return UNTRUSTED_SAID in said
 
 
-# Where Claude Code keeps the answer to its trust prompt, per directory.
-CLAUDE_CONFIG = Path.home() / ".claude.json"
+TRUST_KEY = "hasTrustDialogAccepted"
+
+
+def claude_config() -> Path:
+    """Where Claude Code keeps the answer to its trust prompt, per directory: `.claude.json`
+    under `CLAUDE_CONFIG_DIR` when that is set, as Claude Code reads it, else in home."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    return (Path(base) if base else Path.home()) / ".claude.json"
+
+
+def trust(checkout: Path, config: Path | None = None) -> bool:
+    """Answer Claude Code's trust prompt yes for `checkout`, as a person running `claude`
+    there would, and say whether it is trusted now.
+
+    It was a person's step -- "run `claude` in <checkout> once and accept the trust
+    prompt" -- that stood on the tray for eight passes, for checkouts the pass itself
+    registered. Only a git checkout is answered for, and nothing is written over a config
+    that cannot be read. The rest of the file is kept, and the write is a rename, so a
+    session reading it sees the old file or the new one. A running Claude Code that
+    rewrites the file from its own copy can drop the answer; the next pass finds the
+    checkout untrusted again and answers again."""
+    path = config or claude_config()
+    if trusted(checkout, path):
+        return True
+    if not (checkout / ".git").exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    projects = data.get("projects")
+    if not isinstance(projects, dict):
+        projects = data["projects"] = {}
+    key = checkout.as_posix()
+    entry = projects.get(key)
+    projects[key] = {**(entry if isinstance(entry, dict) else {}), TRUST_KEY: True}
+    scratch = path.with_name(f"{path.name}.devkit-{os.getpid()}.tmp")
+    try:
+        scratch.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(scratch, path)
+    except OSError:
+        scratch.unlink(missing_ok=True)
+        return False
+    return trusted(checkout, path)
 
 
 def trusted(checkout: Path, config: Path | None = None) -> bool:
-    """Whether Claude Code holds a yes to its trust prompt for `checkout` or a parent.
+    """Whether Claude Code holds a yes to its trust prompt for `checkout` itself.
 
-    A parent's yes covers what is under it, and an entry's own `False` is only what any
-    first visit writes, so only a yes says anything. A file that cannot say is not a yes:
+    Its own yes covers the session trees cut under it; a parent's does not. This read
+    once took 'C:/Users/alexa/vs-code' accepted as covering every checkout beside devkit,
+    and Claude Code 2.1.330 refused four sessions in host-scripts, which had no entry of
+    its own, while the pass called it trusted. A file that cannot say is not a yes:
     the hold this feeds (`fix_send._untrusted`) lasts while a refusal is open, and the
     person's documented step of resolving that group still ends it."""
     try:
-        text = (config or CLAUDE_CONFIG).read_text(encoding="utf-8")
+        text = (config or claude_config()).read_text(encoding="utf-8")
         projects = json.loads(text).get("projects")
     except (OSError, ValueError, AttributeError):
         return False
@@ -263,9 +310,9 @@ def trusted(checkout: Path, config: Path | None = None) -> bool:
     accepted = {
         Path(key)
         for key, entry in projects.items()
-        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+        if isinstance(entry, dict) and entry.get(TRUST_KEY) is True
     }
-    return checkout in accepted or not accepted.isdisjoint(checkout.parents)
+    return checkout in accepted
 
 
 def launch_untrusted(tree: Path) -> bool:
@@ -293,14 +340,36 @@ def read_stamp(tree: Path) -> dict:
     return loaded if isinstance(loaded, dict) else {}
 
 
+# `harness_triage.PERSON_STEP`, spelled here because that module's readers import this
+# one; a test holds the two equal, as `collectors.PERSON_STEP` is held.
+PERSON_STEP = "a person's step:"
+# The same marker as `fix_prompts.STOP` can spell it: no quote crosses a `wt` line, so
+# the prompt names this one and `blocked_reason` reads it as `PERSON_STEP`. Unmarked,
+# three data-lake fixers each stopped on one admin step and a fourth was due (31f7fe5f).
+PROMPT_PERSON_STEP = "Person step:"
+
+
 def blocked_reason(tree: Path) -> str:
-    """The report's text as one line, cut to `REASON_LIMIT`; "" when there is none."""
+    """The report's text as one line, cut to `REASON_LIMIT`; "" when there is none.
+
+    A person's step is kept whole and the text before it is what gets cut: the step is
+    a command someone pastes, and a cut one is worse than none. The host-scripts
+    repoint fixer of 2026-11-22 found its admin command cut mid-word at 400 and spent
+    four calls rewording the report to fit."""
     try:
         text = (tree / BLOCKED_FILE).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
     words = " ".join(line.strip().lstrip("#").strip() for line in text.splitlines()).split()
-    return " ".join(words)[:REASON_LIMIT]
+    joined = " ".join(words)
+    if PERSON_STEP not in joined:
+        joined = joined.replace(PROMPT_PERSON_STEP, PERSON_STEP, 1)
+    head, marker, step = joined.partition(PERSON_STEP)
+    if not marker or len(joined) <= REASON_LIMIT:
+        return joined[:REASON_LIMIT]
+    tail = f"{marker}{step}"
+    room = max(REASON_LIMIT - len(tail) - 1, 0)
+    return f"{head[:room].rstrip()} {tail}".lstrip()
 
 
 # The line a blocked report carries when its fix is another PR's merge, in any repository.
@@ -315,12 +384,23 @@ def waits_on(tree: Path) -> str:
     no more merge #66 than the fixer could -- and resolving it sent a fresh fixer at the
     same wall. A wait is not a defect: the pass holds the problem until that PR closes.
     """
+    return _waits_in(tree / BLOCKED_FILE)
+
+
+def _waits_in(report: Path) -> str:
+    """The last PR `report` says it waits on: a filed report is appended to."""
     try:
-        text = (tree / BLOCKED_FILE).read_text(encoding="utf-8", errors="replace")
+        text = report.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    found = WAITS_LINE.search(text)
-    return found.group(1) if found else ""
+    found = WAITS_LINE.findall(text)
+    return found[-1] if found else ""
+
+
+def waited_on(tree: Path) -> str:
+    """`waits_on`, whether or not the fix pass has filed the report away: what the
+    after-merge queue, which reads the tree on its own clock, asks of its session's."""
+    return waits_on(tree) or _waits_in(tree / filed(BLOCKED_FILE))
 
 
 def agent_trees(
@@ -401,7 +481,7 @@ def friction_lines(tree: Path) -> tuple[str, ...]:
 
 
 # How a session says it fixed what a friction line reports, in the tree that wrote it:
-# the spelling `fix_prompts.FINISH` and the ship skill ask for, and its near variants.
+# the spelling `fix_prompts.FINISH` and `.claude/ship-intent.md` ask for, and its near variants.
 FIXED_HERE = re.compile(r"\bfixed (?:it )?(?:on|in) this (?:branch|tree)\b", re.I)
 
 
@@ -510,6 +590,48 @@ def api_unreachable(path: Path) -> bool:
     return False
 
 
+# What Claude Code records when a `UserPromptSubmit` hook refuses a session's prompt: a
+# `system` row whose `promptSubmitEnding` is this kind, and whose content opens with
+# `HOOK_REFUSED_SAID` and then names the hook and what it printed. On 2026-12-01 twenty
+# dispatched fixers in eight projects ended that way, before a single reply, because the
+# machine's user settings wired `task_slug.py` from a checkout this user cannot read --
+# each filed as `fixer-no-outcome` against its fresh branch (2a1ea923, 31ba56f2 and 18 more).
+HOOK_REFUSED = "blocked_by_hook"
+HOOK_REFUSED_SAID = "operation blocked by hook"
+
+
+def hook_refusal(path: Path) -> str:
+    """The hook's own line -- its command and what it printed -- when a transcript ends on a
+    hook refusing the prompt before any reply; "" otherwise."""
+    for line in reversed(_tail(path) or []):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "assistant":
+            return ""
+        if record.get("type") == "system":
+            said = refused_by_hook(record)
+            if said:
+                return said
+    return ""
+
+
+def refused_by_hook(record: dict) -> str:
+    """The hook's line from a `system` row recording a prompt a hook refused, else ""."""
+    content = record.get("content")
+    content = content if isinstance(content, str) else ""
+    ending = record.get("promptSubmitEnding")
+    kind = ending.get("ending", {}).get("kind") if isinstance(ending, dict) else None
+    if kind != HOOK_REFUSED and HOOK_REFUSED_SAID not in content.split("\n", 1)[0]:
+        return ""
+    lines = [part.strip() for part in content.splitlines()[1:] if part.strip()]
+    said = lines[0] if lines and not lines[0].startswith("Original prompt:") else ""
+    return said[:300] or "a UserPromptSubmit hook refused the prompt"
+
+
 def newest_transcript(tree: Path, projects_root: Path | None = None) -> Path | None:
     dated = [
         (when, path)
@@ -565,7 +687,12 @@ def active_transcript(
 
 # A background task a session started, and the notification that it ended. Read as
 # text, not parsed: both are in the transcript verbatim, a JSON escape or two aside.
-_TASK_LAUNCHED = re.compile(r"running in background with ID: ([A-Za-z0-9_-]+)")
+# The second wording is a foreground call Claude Code took out of the foreground, held to
+# the start of a result: a session reading these tests quotes it inside one.
+_TASK_LAUNCHED = re.compile(
+    r'(?:running in background with ID: |"(?:content|text)":\s?"Command [^"\\]{0,60}?'
+    r"moved to the background \(ID: )([A-Za-z0-9_-]+)"
+)
 _TASK_NOTIFIED = re.compile(r"<task-id>([A-Za-z0-9_-]+)</task-id>")
 
 
@@ -623,7 +750,11 @@ UNTRUSTED = "refused as an untrusted workspace"
 # this way during a night without DNS, each filed as `fixer-no-outcome`, so like a
 # restart its send is taken back and nothing is filed.
 OFFLINE = "cut off from the API"
-DEAD = (NEVER_STARTED, NO_OUTCOME, INTERRUPTED, LOGGED_OUT, UNTRUSTED, OFFLINE)
+# Refused its prompt by a `UserPromptSubmit` hook (`hook_refusal`): the machine's settings,
+# not the session, which never got to reply -- so, like a lapsed login, its send is taken
+# back and the hook is filed once, for a person.
+HOOK_BLOCKED = "refused its prompt by a hook"
+DEAD = (NEVER_STARTED, NO_OUTCOME, INTERRUPTED, LOGGED_OUT, UNTRUSTED, OFFLINE, HOOK_BLOCKED)
 
 
 def booted_at(now: _dt.datetime | None = None) -> _dt.datetime | None:
@@ -677,7 +808,8 @@ def session_state(
     `DONE` once it left an intent or a report and has no background task still out,
     `WORKING` while its transcript moves (or it is still inside `START_GRACE`), one of
     `DEAD` otherwise: `LOGGED_OUT` when its last reply was the login's refusal,
-    `OFFLINE` when it was the API being unreachable,
+    `OFFLINE` when it was the API being unreachable, `HOOK_BLOCKED` when a hook refused
+    its prompt before any reply,
     `UNTRUSTED` when its launcher refused the checkout as untrusted, and
     `INTERRUPTED` when the machine started (`booted`, from `booted_at`) after the session
     was last heard from, with no wait. `""` for a tree with no
@@ -713,6 +845,8 @@ def _heard(
         return LOGGED_OUT
     if api_unreachable(transcript):
         return OFFLINE
+    if hook_refusal(transcript):
+        return HOOK_BLOCKED
     if _restarted(touched, booted, now):
         return INTERRUPTED
     return NO_OUTCOME if now - touched > QUIET_AFTER else WORKING

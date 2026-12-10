@@ -1,0 +1,279 @@
+"""`scripts/fix_tripwires.py`: outcomes that mean the loop is not closing, filed at once."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import fix_ledger
+import fix_tripwires as tw
+
+NOW = _dt.datetime(2026, 12, 1, 20, 0, tzinfo=_dt.UTC)
+
+
+def ago(hours: float) -> str:
+    return (NOW - _dt.timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+
+
+def check(name, conclusion, started, workflow="PR Gate"):
+    return {
+        "workflowName": workflow,
+        "name": name,
+        "conclusion": conclusion,
+        "startedAt": started,
+        "completedAt": started,
+    }
+
+
+def pr(number=183, hours=3.0, labels=("automerge",), rollup=None, **extra):
+    row = {
+        "number": number,
+        "title": "Adopt devkit v0.11.111",
+        "createdAt": ago(hours),
+        "isDraft": False,
+        "labels": [{"name": name} for name in labels],
+        "mergeable": "MERGEABLE",
+        "statusCheckRollup": rollup
+        if rollup is not None
+        else [check("Tests", "SUCCESS", ago(2.9))],
+    }
+    row.update(extra)
+    return row
+
+
+# --- open PRs ---------------------------------------------------------------------------
+
+
+def test_a_green_labelled_pr_unmerged_past_two_hours_trips():
+    """2026-12-01: roguelike #183, green at its newest run beside a superseded cancelled
+    one, sat unmerged from 07:50 into the night."""
+    rollup = [check("Tests", "CANCELLED", ago(2.95)), check("Tests", "SUCCESS", ago(2.9))]
+    [found] = tw.pr_trips("roguelike", [pr(rollup=rollup)], NOW)
+    assert (found.kind, found.project) == ("tripwire", "roguelike")
+    assert found.detail.startswith("roguelike #183 green and labelled automerge, unmerged past 2h")
+    assert tw.ASK in found.detail
+
+
+def test_a_green_pr_younger_than_the_threshold_does_not_trip():
+    assert tw.pr_trips("roguelike", [pr(hours=1.5)], NOW) == []
+
+
+def test_any_pr_open_past_twelve_hours_trips_whatever_its_colour():
+    red = pr(number=124, hours=13, labels=(), rollup=[check("Tests", "FAILURE", ago(12))])
+    [found] = tw.pr_trips("data-lake", [red], NOW)
+    assert found.detail.startswith("data-lake #124 open past 12h -- ")
+
+
+def test_red_unlabelled_conflicting_or_draft_prs_wait_for_the_twelve_hours():
+    rows = [
+        pr(number=1, labels=()),
+        pr(number=2, rollup=[check("Tests", "FAILURE", ago(2.9))]),
+        pr(number=3, mergeable="CONFLICTING"),
+        pr(number=4, isDraft=True),
+        pr(number=5, rollup=[]),
+    ]
+    assert tw.pr_trips("p", rows, NOW) == []
+
+
+def test_a_persons_hold_never_trips():
+    assert tw.pr_trips("p", [pr(hours=100, labels=("automerge", "hold"))], NOW) == []
+
+
+def test_the_detail_is_stable_across_passes():
+    """Filed only when no open finding shares its detail: no ages or counts in it."""
+    early = tw.pr_trips("p", [pr(hours=13, labels=())], NOW)
+    late = tw.pr_trips("p", [pr(hours=40, labels=())], NOW)
+    assert [f.detail for f in early] == [f.detail for f in late]
+
+
+def test_junk_rows_are_skipped():
+    assert tw.pr_trips("p", [None, "x", {"number": 1, "createdAt": "not a time"}], NOW) == []
+
+
+# --- the default branch -----------------------------------------------------------------
+
+
+def run(conclusion, hours, status="completed"):
+    return {"conclusion": conclusion, "status": status, "createdAt": ago(hours)}
+
+
+def test_red_since_is_the_first_red_run_of_the_unbroken_streak():
+    runs = [
+        run("", 0.1, status="in_progress"),
+        run("failure", 1),
+        run("cancelled", 2),
+        run("failure", 7),
+        run("success", 8),
+        run("failure", 9),
+    ]
+    assert tw.red_since(runs) == ago(7)
+    assert tw.red_since([run("success", 1), run("failure", 2)]) == ""
+    assert tw.red_since([]) == ""
+
+
+def test_a_default_branch_red_past_six_hours_trips_once():
+    runs = [run("failure", 1), run("failure", 7)]
+    [found] = tw.red_main_trip("data-lake", "main", runs, NOW)
+    assert found.detail.startswith("data-lake main red past 6h -- ")
+    assert tw.red_main_trip("data-lake", "main", [run("failure", 5)], NOW) == []
+
+
+# --- spiralling fixers ------------------------------------------------------------------
+
+PROBLEM = "red:ibkr_trader:0:abc123def456"
+
+
+def test_one_problem_sent_four_fixers_in_two_days_trips():
+    ledger = {
+        "red:ibkr_trader:0:sha1:abc123def456": {"when": ago(30), "sent": 2, "problem": PROBLEM},
+        "red:ibkr_trader:0:sha2:abc123def456": {"when": ago(2), "sent": 2, "problem": PROBLEM},
+        "red:other:0:sha:fff": {"when": ago(1), "sent": 1, "problem": "red:other:0:fff"},
+    }
+    [found] = tw.spiral_trips(ledger, NOW)
+    assert found.project == "ibkr_trader"
+    assert found.detail.startswith(f"{PROBLEM} sent 4+ fixers in 48h without going green")
+
+
+def test_the_devkit_ledger_session_resent_at_each_new_backlog_is_no_spiral():
+    """Six ledger sessions on 2026-12-01, each a different defect, each merged."""
+    ledger = {
+        f"upstream:{n}:d{n}": {"when": ago(n), "sent": 1, "problem": "upstream:devkit"}
+        for n in range(6)
+    }
+    ledger["ledger:devkit:0:abc:def"] = {
+        "when": ago(1),
+        "sent": 5,
+        "problem": "ledger:devkit:0:def",
+    }
+    assert tw.spiral_trips(ledger, NOW) == []
+
+
+def test_sends_older_than_the_window_do_not_count():
+    ledger = {
+        "red:ibkr_trader:0:sha1:abc123def456": {"when": ago(60), "sent": 3, "problem": PROBLEM},
+        "red:ibkr_trader:0:sha2:abc123def456": {"when": ago(2), "sent": 1, "problem": PROBLEM},
+        "junk": "not an entry",
+    }
+    assert tw.spiral_trips(ledger, NOW) == []
+
+
+# --- reading GitHub, and retiring -------------------------------------------------------
+
+
+def gh_answering(prs, runs, code=0):
+    def gh_for(_path):
+        def gh(*args):
+            payload = prs if args[:2] == ("pr", "list") else runs
+            return subprocess.CompletedProcess(["gh", *args], code, json.dumps(payload), "")
+
+        return gh
+
+    return gh_for
+
+
+def test_tripped_reads_every_checkout_and_devkit(tmp_path, monkeypatch):
+    for name in ("devkit", "roguelike"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    gh_for = gh_answering([pr()], [run("failure", 7)])
+    trips = tw.tripped(tmp_path, ["roguelike", "gone"], tmp_path / "d.json", NOW, gh_for)
+    assert trips.read == {"devkit", "roguelike", tw.SPIRAL}
+    assert sorted(f.project for f in trips.findings) == [
+        "devkit",
+        "devkit",
+        "roguelike",
+        "roguelike",
+    ]
+
+
+def test_read_project_judges_prs_and_the_default_branch_together(tmp_path, monkeypatch):
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "trunk")
+    found = tw.read_project(
+        tmp_path / "data-lake", NOW, gh_answering([pr(hours=1)], [run("failure", 9)])
+    )
+    assert [f.detail.split(" -- ")[0] for f in found] == ["data-lake trunk red past 6h"]
+
+
+def test_wants_sweep_from_half_an_hour_and_never_for_a_hold_a_draft_or_a_red():
+    """2026-12-01: photolab #37 and sports_betting #134/#135, green, sat past the tripwire
+    because GitHub ran their hourly sweep every eight to ten hours."""
+    assert tw.wants_sweep([pr(hours=0.6)], NOW)
+    assert not tw.wants_sweep([pr(hours=0.2)], NOW), "the gate's own sweep is still due"
+    assert not tw.wants_sweep([pr(labels=("automerge", "hold"))], NOW)
+    assert not tw.wants_sweep([pr(isDraft=True), pr(labels=())], NOW)
+    assert not tw.wants_sweep([pr(rollup=[check("Tests", "FAILURE", ago(2.9))])], NOW)
+    assert not tw.wants_sweep(["junk", pr(mergeable="CONFLICTING")], NOW)
+
+
+def test_tripped_names_the_checkouts_whose_sweep_is_due(tmp_path, monkeypatch):
+    (tmp_path / "roguelike").mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    trips = tw.tripped(tmp_path, ["roguelike"], tmp_path / "d.json", NOW, gh_answering([pr()], []))
+    assert trips.sweep == [tmp_path / "roguelike"]
+    quiet = tw.tripped(tmp_path, ["roguelike"], tmp_path / "d.json", NOW, gh_answering([], []))
+    assert quiet.sweep == []
+
+
+def test_sweep_stalled_dispatches_the_merge_sweep_and_says_a_refusal(tmp_path):
+    calls = []
+
+    def gh_for(project_dir):
+        def gh(*args):
+            calls.append((project_dir.name, args))
+            code = 0 if project_dir.name == "photolab" else 1
+            return subprocess.CompletedProcess(["gh", *args], code, "", "HTTP 403: no\n")
+
+        return gh
+
+    trips = tw.Trips(sweep=[tmp_path / "photolab", tmp_path / "sports_betting"])
+    lines = tw.sweep_stalled(trips, gh_for)
+    assert calls == [
+        ("photolab", ("workflow", "run", tw.SWEEP_WORKFLOW)),
+        ("sports_betting", ("workflow", "run", tw.SWEEP_WORKFLOW)),
+    ]
+    assert lines[0] == f"photolab: dispatched {tw.SWEEP_WORKFLOW} for a green PR waiting"
+    assert lines[1].endswith("could not dispatch dependabot-automerge.yml: HTTP 403: no")
+    assert tw.sweep_stalled(tw.Trips(), gh_for) == []
+
+
+def test_the_sweep_workflow_is_the_vendored_one():
+    root = Path(__file__).resolve().parents[1]
+    assert (root / ".github" / "workflows" / tw.SWEEP_WORKFLOW).is_file()
+
+
+def test_a_project_gh_cannot_read_is_not_read(tmp_path, monkeypatch):
+    (tmp_path / "roguelike").mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    trips = tw.tripped(tmp_path, ["roguelike"], tmp_path / "d.json", NOW, gh_answering([], [], 1))
+    assert trips.read == {tw.SPIRAL} and trips.findings == []
+
+
+class Row:
+    def __init__(self, project: str, detail: str):
+        self.fields = {"project": project, "detail": detail}
+
+
+def test_cleared_retires_only_what_this_pass_could_judge_and_no_longer_trips():
+    still = tw.pr_trips("roguelike", [pr()], NOW)[0]
+    trips = tw.Trips(findings=[still], read={"roguelike", tw.SPIRAL})
+    kept = Row("roguelike", still.headline)
+    moved = Row("roguelike", "tripwire: roguelike #9 open past 12h -- x")
+    unread = Row("data-lake", "tripwire: data-lake #124 open past 12h -- x")
+    spiral = Row(
+        "ibkr_trader", f"tripwire: {PROBLEM} sent 4+ fixers in 48h without going green -- x"
+    )
+    other = Row("roguelike", "stalled: blocking since x: roguelike adoption -- y")
+    assert tw.cleared(trips, [kept, moved, unread, spiral, other]) == [moved, spiral]
+
+
+def test_ledger_round_trip_counts_sends_under_one_problem(tmp_path):
+    path = tmp_path / "dispatch.json"
+    for sha in ("s1", "s2"):
+        for _ in range(2):
+            fix_ledger.record(path, f"red:p:0:{sha}:dig", "n", NOW, problem="red:p:0:dig")
+    [found] = tw.spiral_trips(fix_ledger.read_ledger(path), NOW)
+    assert found.project == "p"

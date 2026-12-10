@@ -103,7 +103,8 @@ PROFILE: dict[str, Any] = {
 ELEVATION_NOTE = (
     '\n  note: Windows Terminal opens elevated windows here ("elevate" on the default'
     "\n  profile) and this process is not elevated, so the tab gets a window of its own --"
-    "\n  -w 0 cannot cross that split. Run VS Code elevated, or unelevate the profile."
+    "\n  -w 0 cannot cross that split. Launch from an elevated terminal, or unelevate the"
+    " profile."
 )
 
 SETTINGS_RELATIVE = (
@@ -316,7 +317,14 @@ ELEVATED_DEFAULT_LINE = (
 )
 
 
-def status_lines(local_app_data: str | os.PathLike[str] | None = None) -> list[str]:
-    """`[ELEVATED_DEFAULT_LINE]` when this machine's default profile elevates, else []."""
-    settings = read_settings(settings_path(local_app_data))
+def lines_for(settings: dict) -> list[str]:
+    """`[ELEVATED_DEFAULT_LINE]` when `settings`, Windows Terminal's parsed settings,
+    make the default profile elevate, else []."""
     return [ELEVATED_DEFAULT_LINE] if default_elevates(settings) else []
+
+
+def status_lines(*, local_app_data: str | os.PathLike[str] | None = None) -> list[str]:
+    """`lines_for` this machine's own settings file, read under `local_app_data`
+    (`%LOCALAPPDATA%` when None). Keyword-only: handed a settings dict positionally, it
+    used to die inside `pathlib` with "not 'dict'" (ac2b6b93) -- `lines_for` takes one."""
+    return lines_for(read_settings(settings_path(local_app_data)))

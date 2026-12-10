@@ -1,30 +1,42 @@
 #!/usr/bin/env python3
 """Run every registered project's local end-to-end tests, once you are away from the PC.
 
-The tests no hosted runner can run -- the live workspace file, VS Code itself, a Docker
-stack, a browser, a credential -- run here, on the workstation that has all of them, and
+The tests no hosted runner can run -- the checkouts beside this one, a Docker stack, a
+browser, a credential -- run here, on the workstation that has all of them, and
 what they find reaches the fix pass as a red default branch (`e2e_results.py` owns that
 half and says why it is a result file rather than this job's exit code).
 
-    e2e-pass.py run [PROJECT ...]     # what `devkit-local-e2e` runs every night
+    e2e-pass.py run --due             # what `devkit-local-e2e` runs every half hour,
+                                      # after deploying what merged (`deploy_merged.py`)
+    e2e-pass.py run [PROJECT ...]     # by hand: these, once the PC is idle
     e2e-pass.py run --no-wait devkit  # now, by hand, whoever is at the keyboard
     e2e-pass.py status                # each project's last result
 
-**Night, and idle.** The scheduled task fires at night (`install-e2e-schedule.py`), and
-a run that opens a VS Code window under someone's cursor is worse than a run a night
-late. So before each project the pass waits until the keyboard and mouse have been
-still for `--idle-minutes`, and gives up at `--until`, leaving the last result in place.
-The wait is ours rather than the scheduler's `RunOnlyIfIdle`: the scheduler's idle wait
+**Only while the PC is idle, behind everything else on it.** The scheduled fire
+(`install-e2e-schedule.py`) runs each project whose tip moved since its last verdict
+(`is_due`), and only while the keyboard and mouse have been still for `--idle-minutes`,
+or far longer for a tier that opens windows (`OPENS_WINDOWS`): a window under someone's
+cursor is worse than a run an hour late. A PC in use is the next fire's. Once a night was
+too slow for a tip that moves a hundred times a day: the fix pass holds a red whose commit
+the tip has passed, so a night's red was moot by the time it was read. Everything runs at
+below-normal priority (`low_priority.py`). By hand without `--due`, the pass waits for
+that stillness itself and gives up at `--until`. The wait is ours rather than the scheduler's `RunOnlyIfIdle`: the scheduler's idle wait
 is a setting no test can drive and that newer Windows versions document as ignored,
 while `GetLastInputInfo` is one stdlib call a test can replace.
 
 **What is tested is origin's tip, from the static checkout.** A box would be cut fresh
-and could not answer the checks whose whole subject is the static checkout (the live
-workspace file is rendered from it). So each checkout must be on its default branch with
+and could not answer the checks whose whole subject is the static checkout (the
+checkouts beside it, which `support.live_checkouts` reads). So each checkout must be on its default branch with
 no tracked edit, and is fast-forwarded to `origin/<default>` -- `merge --ff-only`, the
 same move `sweep.py --sync` makes, which never rewrites anything. A checkout that is not
 in that state is skipped with the reason written to its result: a person is working in
-it, and it is theirs.
+it, and it is theirs. **A skip that lasts a day is a failure of the job** (`SKIP_CEILING`):
+a checkout left off its default branch is no longer a person working, it is a tier that
+has stopped running, and only the job's exit code reaches the events ledger.
+
+**The runtime health check runs on every fire too** (`runtime_health.py`), right after
+the deploy and before the idle wait: it reads what the installed programs logged, in a
+tree at origin's tip, so neither a PC in use nor a checkout off its branch stops it.
 
 **Every project owes `scripts/e2e.py`** (`e2e_results.CONTRACT`). One whose
 `origin/<default>` has none is recorded red as a missing tier (`record_missing`), which
@@ -33,7 +45,13 @@ person is working in may lag, and the tier a fixer just merged must stop the red
 next night, whatever branch the static checkout is on. No idle wait comes first, since
 nothing runs.
 
-**One machine tests each project** (`SETTING`'s `hosts`). The workspace file is the same
+**A tier that needs nothing of this PC runs in CI, not here.** A project whose
+`.devkit.toml` says `e2e = "ci"` under `[delivery]` runs `scripts/e2e.py` in its `PR Gate`
+on the default branch, so its checkout is still brought to the tip and the run is
+recorded as a skip naming that (`runs_in_ci`), never run and never red here. The script is
+still owed: CI runs it.
+
+**One machine tests each project** (`SETTING`'s `hosts`). `projects.toml` is the same
 on every PC and every PC registers the job, so with several of them each would test
 every project, write its own result and send its own fixer at the same red. `hosts`
 names the machine, in `devkit.remoteControl`'s shape (`rc_config.parse_hosts`): one
@@ -41,8 +59,17 @@ name for every project, or `{"*": "pc-a", "carameli": "pc-b"}` to spread them. M
 the job is editing that value; each PC reads it at fire time, so nothing is re-registered.
 Absent, every machine tests its own checkouts, which is right while there is one.
 
+**With no `hosts` and a role, the machines claim each run instead** (`machine_role.py`):
+`e2e-<project>-<sha12>` through `job_claims`, which a `worker` takes as soon as it is
+idle and a `workstation` only once `job_claims.WORKER_FIRST` has passed with nobody
+claiming it -- or at once when no worker's heartbeat is fresh (`job_claims.live_workers`),
+so a worker that is off leaves the tier running on time. A run that happened
+marks its claim finished (`finished`), so the other PC never re-tests the commit at the
+TTL. Either way, no run starts below the disk floor (`job_claims.disk_refusal`).
+
 Exits 0 whenever every project reached a verdict, red included; non-zero only when the
-pass itself broke, which `log-wrap.py` files on the ledger as a harness defect.
+pass itself broke, or a checkout has refused the tier for a day, which `log-wrap.py`
+files on the ledger as a harness defect.
 
 Tested in `tests/test_e2e_pass.py`.
 """
@@ -50,21 +77,28 @@ Tested in `tests/test_e2e_pass.py`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import datetime as _dt
 import json
 import os
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import devkit_jsonc
+import deploy_merged
 import devkit_project
+import disposable_tree
 import e2e_results
+import job_claims
+import low_priority
+import machine_role
 import rc_config
+import runtime_health
 import sweep
 import task_branch as tb
 
@@ -80,14 +114,20 @@ ENV_FLAG = "DEVKIT_E2E"
 # (`fix_prompts.LOCAL_ENV`, which a test holds to this).
 RUN_ENV = {ENV_FLAG: "1", "PYTHONUTF8": "1"}
 
-# The workspace setting that assigns each project's nightly run to one machine.
-SETTING = "devkit.localE2e"
+# What a project's `.devkit.toml` says, under `[delivery]`, when no test in its tier needs
+# this PC: its `PR Gate` runs `scripts/e2e.py` on the default branch instead
+# (`runs_in_ci`). Read off the file rather than `harness_config`, as `medium_tier` is.
+DEVKIT_TOML = ".devkit.toml"
+CI_TIER = ("e2e", "ci")
+IN_CI = "runs in CI: [delivery] e2e = 'ci', so the PR Gate's E2E job is this tier"
+
+# The shared setting that assigns each project's nightly run to one machine.
+SETTING = rc_config.LOCAL_E2E_SETTING
 
 DEFAULT_IDLE_MINUTES = 10
 DEFAULT_UNTIL = "06:30"
-# One project's ceiling. devkit's own tier drives every workspace task twice in a real
-# VS Code, which is most of half an hour; a hung editor is the likely way to reach this,
-# and the run is ended with its whole process tree and recorded red, naming the timeout.
+# One project's ceiling. A hung browser or stack is the likely way to reach it, and the
+# run is ended with its whole process tree and recorded red, naming the timeout.
 DEFAULT_TIMEOUT_MINUTES = 60
 # How often the idle wait looks again.
 POLL_SECONDS = 120
@@ -178,6 +218,38 @@ def prepare(git: Git, base: str) -> tuple[str, str]:
     return out(git("rev-parse", "HEAD")), ""
 
 
+def runs_in_ci(project_dir: Path) -> bool:
+    """Whether the checkout's `.devkit.toml` hands its whole tier to CI (`CI_TIER`).
+
+    A project whose end-to-end tests need nothing of this PC runs `scripts/e2e.py` in its
+    `PR Gate` on the default branch, where a red reaches the fix pass the way any gate red
+    does. Running it here as well would spend the PC on a second verdict for the same
+    commit, and the red would be filed twice. Unreadable or absent is "no": the PC runs it.
+    """
+    try:
+        manifest = tomllib.loads((project_dir / DEVKIT_TOML).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    delivery = manifest.get("delivery")
+    return isinstance(delivery, dict) and delivery.get(CI_TIER[0]) == CI_TIER[1]
+
+
+def unprovisioned(project_dir: Path, runner=sweep.run_bounded) -> str:
+    """ "" once a Python checkout has its `.venv`, provisioning one where it has none; else
+    why it could not be. One with no `pyproject.toml` runs on the machine's Python, by the
+    tier's contract.
+
+    696d77ac: productivity-tracker's checkout on this PC had never been provisioned, so
+    its tier ran under the machine's Python, which has pytest but not the project's
+    Pillow, and `test_the_icon_draws_a_row_per_colour` was red on `No module named 'PIL'`
+    -- and two fixers left it red, since nothing in the project was wrong."""
+    if not (project_dir / "pyproject.toml").is_file():
+        return ""
+    if e2e_results.venv_interpreter(project_dir, ""):
+        return ""
+    return disposable_tree.provision(project_dir, runner)
+
+
 def run_contract(project_dir: Path, timeout: float, runner=sweep.run_bounded) -> object:
     """`scripts/e2e.py` run in `project_dir` under the project's own interpreter."""
     python = e2e_results.venv_interpreter(project_dir, sweep.console_python())
@@ -199,6 +271,10 @@ class Seams:
     runner: Callable[..., object] = sweep.run_bounded
     # This machine, spelled as `hosts` is matched against.
     host: str = field(default_factory=rc_config.harness_events.host_name)
+    # Free disk on the checkouts' drive (`job_claims.disk_refusal`).
+    disk: Callable[[], int | None] = job_claims.disk_here
+    # The other hosts with a fresh worker heartbeat (`live_hosts`), for `tested_here`.
+    alive: Callable[[Path, str], frozenset[str] | None] = lambda root, host: live_hosts(root, host)
 
 
 def run_project(
@@ -218,17 +294,94 @@ def run_project(
     )
     sha, why = prepare(git, base)
     if why:
+        note_skip(name, why, seams.root, clock())
         result = replace(result, reason=why, finished=stamp())
+        last = e2e_results.read(name, seams.root)
+        # A red stays on record until a run says otherwise: a person's dirty checkout is
+        # not a pass, and this fires through the day they are working in it.
+        if last is None or last.status != e2e_results.FAILED:
+            e2e_results.write(result, seams.root)
+        return result
+    clear_skip(name, seams.root)
+    if runs_in_ci(project_dir):
+        # Recorded at the tip, so a red this PC wrote before the move is not left standing.
+        result = replace(result, sha=sha, reason=IN_CI, finished=stamp())
         e2e_results.write(result, seams.root)
         return result
+    # A failure still runs the contract: its own red is the honest verdict, and says why.
+    unready = unprovisioned(project_dir, seams.runner)
     done = run_contract(project_dir, timeout, seams.runner)
     output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
+    if unready:
+        output = f"provisioning the checkout's .venv failed: {unready}\n{output}"
     code = int(getattr(done, "returncode", 1))
     why = "timed out" if code == sweep.TIMED_OUT else ""
     ended = replace(result, sha=sha, finished=stamp())
     result = e2e_results.verdict(ended, code, output, reason=why)
     e2e_results.record(result, output, seams.root)
     return result
+
+
+# --- a checkout the tier cannot run in ------------------------------------------------------
+
+# Beside each project's result: since when its checkout has refused the tier, and why.
+# Its own file because a skip never replaces a red result (`run_project`), and the red's
+# record must stay exactly what the run said.
+SKIP_FILE = "skipped.json"
+# How long a checkout may refuse the tier before the job says so as a failure. A day is
+# a person's branch left overnight; tvshell's checkout sat on a merged `land/` branch for
+# eleven, every skip a quiet status line, while its runtime health test went unrun.
+SKIP_CEILING = _dt.timedelta(days=1)
+# The job's last line when one has: `log-wrap.py` files it on the events ledger, whose
+# devkit session puts the checkout back. Names the kind first, for the ledger's grouping.
+STUCK = "error: the local e2e tier could not run for a day"
+
+
+def _skip_path(name: str, root: Path) -> Path:
+    return e2e_results.result_dir(name, root) / SKIP_FILE
+
+
+def note_skip(name: str, why: str, root: Path, now: _dt.datetime) -> None:
+    """Record that `name`'s checkout refused the tier, keeping when it first did."""
+    since, _ = skipped_since(name, root)
+    path = _skip_path(name, root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = (since or now).isoformat(timespec="seconds")
+    path.write_text(json.dumps({"since": stamp, "reason": why}) + "\n", encoding="utf-8")
+
+
+def clear_skip(name: str, root: Path) -> None:
+    """The checkout took the tier again: whatever refused it is over."""
+    with contextlib.suppress(OSError):
+        _skip_path(name, root).unlink()
+
+
+def skipped_since(name: str, root: Path) -> tuple[_dt.datetime | None, str]:
+    """`(since, reason)` of the refusal on record; `(None, "")` for none or unreadable."""
+    try:
+        record = json.loads(_skip_path(name, root).read_text(encoding="utf-8"))
+        return _dt.datetime.fromisoformat(record["since"]), str(record.get("reason", ""))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None, ""
+
+
+def stuck(names: Iterable[str], root: Path, now: _dt.datetime) -> list[str]:
+    """`<name> (<reason>)` for each of `names` refused the tier for `SKIP_CEILING`."""
+    found = []
+    for name in names:
+        since, why = skipped_since(name, root)
+        if since is not None and now - since >= SKIP_CEILING:
+            found.append(f"{name} ({why}, since {since.isoformat(timespec='minutes')})")
+    return found
+
+
+def exit_for(names: Iterable[str], root: Path, now: _dt.datetime) -> int:
+    """0, or 1 with `STUCK` said when a checkout has refused the tier for a day."""
+    found = stuck(names, root, now)
+    if not found:
+        return 0
+    print(f"{STUCK}: {'; '.join(found)}", file=sys.stderr, flush=True)
+    return 1
 
 
 def record_missing(
@@ -256,48 +409,68 @@ def record_missing(
 # --- the pass -----------------------------------------------------------------------------
 
 
-def registered(workspace: Path) -> list[str]:
-    return devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
+def registered() -> list[str]:
+    """The project registry."""
+    return devkit_project.known_projects()
 
 
-def assignment(text: str) -> rc_config.Config:
-    """`SETTING`'s `hosts` off a workspace file; no hosts for anything absent or broken,
-    which reads as "every machine tests its own"."""
-    try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return rc_config.Config()
-    settings = payload.get("settings") if isinstance(payload, dict) else None
-    raw = settings.get(SETTING) if isinstance(settings, dict) else None
-    hosts = raw.get("hosts") if isinstance(raw, dict) else None
-    return rc_config.Config(hosts=rc_config.parse_hosts(hosts))
+def assignment(root: Path) -> rc_config.Config:
+    """`SETTING`'s `hosts` off the `projects.toml` of the devkit checkout at `root`; no
+    hosts for anything absent or broken, which reads as "every machine tests its own"."""
+    return rc_config.read_hosts(SETTING, root)
 
 
-def tested_here(workspace: Path, names: list[str], host: str) -> list[str]:
-    """The names `SETTING` assigns this machine, saying where each other one is tested."""
-    config = assignment(workspace.read_text(encoding="utf-8"))
+def live_hosts(root: Path, host: str) -> frozenset[str] | None:
+    """The other hosts whose worker heartbeat is fresh (`job_claims.workers_alive`); None
+    when origin's heartbeats could not be read."""
+    workers = job_claims.workers_alive(root, time.time(), host)
+    return None if workers is None else frozenset(workers)
+
+
+def tested_here(
+    names: list[str],
+    host: str,
+    root: Path = REPO_ROOT,
+    alive: frozenset[str] | None = None,
+) -> list[str]:
+    """The names `SETTING` assigns this machine, saying where each other one is tested.
+
+    `alive` is `live_hosts`'s answer. A project assigned to a host not in it is tested
+    here too: the 2026-11-28 report found every project but tvshell assigned to a laptop
+    that had not run anything for days, so the tier ran nowhere and nobody saw. The e2e
+    claim keeps a taken-over run to one PC, and a host beating again gets its projects
+    back on the next fire. None -- the heartbeats unreadable -- keeps the assignment.
+    """
+    config = assignment(root)
     here, elsewhere = rc_config.assigned_here(config, names, host, verb="tested")
     for line in elsewhere:
         print(line, flush=True)
+    if alive is None:
+        return here
+    for name in names:
+        owner = rc_config.host_for(config, name)
+        if name not in here and owner and owner not in alive:
+            print(f"{name}: tested here -- {owner} has no fresh worker heartbeat", flush=True)
+            here.append(name)
     return here
 
 
-def opted_in(workspace: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
-    """`(with an e2e tier, without)` among `names`, in order."""
+def opted_in(checkouts: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """`(with an e2e tier, without)` among `names`, whose checkouts sit in `checkouts`."""
     having: list[str] = []
     lacking: list[str] = []
     for name in names:
-        contract = workspace.parent / name / e2e_results.CONTRACT
+        contract = checkouts / name / e2e_results.CONTRACT
         (having if contract.is_file() else lacking).append(name)
     return having, lacking
 
 
-def to_run_after_all(workspace: Path, lacking: Iterable[str], seams: Seams) -> list[str]:
+def to_run_after_all(checkouts: Path, lacking: Iterable[str], seams: Seams) -> list[str]:
     """Record each checkout lacking the script whose origin lacks it too; return the
     others, whose fast-forward will bring the script in, to be run with the rest."""
     late: list[str] = []
     for name in lacking:
-        missing = record_missing(name, workspace.parent / name, seams)
+        missing = record_missing(name, checkouts / name, seams)
         if missing is None:
             late.append(name)
         else:
@@ -309,20 +482,23 @@ line_for = e2e_results.line_for
 
 
 def run_pass(
-    workspace: Path,
+    checkouts: Path,
     only: list[str],
     args: argparse.Namespace,
     seams: Seams | None = None,
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
 ) -> int:
     seams = seams or Seams()
-    known = registered(workspace)
+    known = registered()
     unknown = [name for name in only if name not in known]
     if unknown:
-        print(f"e2e-pass: not registered in the workspace: {', '.join(unknown)}", file=sys.stderr)
+        print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    having, lacking = opted_in(workspace, tested_here(workspace, only or known, seams.host))
-    having += to_run_after_all(workspace, lacking, seams)
+    having, lacking = opted_in(
+        checkouts,
+        tested_here(only or known, seams.host, seams.root, seams.alive(seams.root, seams.host)),
+    )
+    having += to_run_after_all(checkouts, lacking, seams)
     deadline = deadline_at(args.until, seams.now())
     need = args.idle_minutes * 60.0
     for name in having:
@@ -334,13 +510,183 @@ def run_pass(
             print(f"e2e-pass: never idle before {args.until}; not run tonight: {left}")
             return 0
         print(f"{name}: running {e2e_results.CONTRACT}", flush=True)
-        result = run_one(name, workspace.parent / name, args.timeout_minutes * 60.0, seams)
+        result = run_one(name, checkouts / name, args.timeout_minutes * 60.0, seams)
         print(line_for(result), flush=True)
     return 0
 
 
-def status(workspace: Path) -> int:
-    for name in registered(workspace):
+def run_health(
+    checkouts: Path,
+    only: list[str],
+    seams: Seams | None = None,
+    health: Callable[[Path, list[str], Seams], object] = runtime_health.check_all,
+) -> int:
+    """The runtime health check alone, for `only` or every project tested here: what
+    `run_due` runs after its deploy, with no deploy, no idle wait and no test tier. A
+    person's mark wants its answer now, and `run --no-wait` runs only the test tier, so
+    without this verb it took the whole `run --due` fire (tvshell #86, fac9ab44). A red
+    is a result, recorded as the scheduled run records it, so the exit is 0."""
+    seams = seams or Seams()
+    known = registered()
+    unknown = [name for name in only if name not in known]
+    if unknown:
+        print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    names = tested_here(only or known, seams.host, seams.root, seams.alive(seams.root, seams.host))
+    if not names:
+        print("e2e-pass: no project named is tested on this machine", file=sys.stderr)
+        return 2
+    health(checkouts, names, seams)
+    return 0
+
+
+# --- the scheduled run ---------------------------------------------------------------------
+
+# Projects whose tier opens windows on this desktop (tkinter, for one). A person back at
+# the keyboard mid-run would find one under their cursor, so these wait for a PC that has
+# been left for much longer, and run about once a day. devkit left this set with VS Code:
+# its tier drove VS Code's windows, and what is left (the elevated worker's real Win32
+# calls, `gh` reads of origin) opens none.
+OPENS_WINDOWS = frozenset({"radio"})
+WINDOWED_IDLE_MINUTES = 60.0
+WINDOWED_GAP = _dt.timedelta(hours=20)
+# How long after a run the next may start, however often the tip moves.
+GAP = _dt.timedelta(hours=3)
+# After a red it is shorter: a fix that merged has moved the tip, and until a run at the
+# new one the fix pass holds that red (`fix_plan.is_stale_local`).
+RED_GAP = _dt.timedelta(hours=1)
+
+
+def idle_minutes_for(name: str, asked: float) -> float:
+    return max(asked, WINDOWED_IDLE_MINUTES) if name in OPENS_WINDOWS else asked
+
+
+def is_due(name: str, result: e2e_results.Result | None, tip: str, now: _dt.datetime) -> bool:
+    """Whether `name` is owed a run at `tip`: never judged there, and not run just now. A
+    tip that could not be read is owed nothing."""
+    if not tip:
+        return False
+    if result is None:
+        return True
+    if result.status != e2e_results.SKIPPED and result.sha == tip:
+        return False
+    gap = WINDOWED_GAP if name in OPENS_WINDOWS else GAP
+    if result.status == e2e_results.FAILED:
+        gap = RED_GAP
+    try:
+        return now - _dt.datetime.fromisoformat(result.finished) >= gap
+    except (ValueError, TypeError):
+        return True
+
+
+def tip_of(project_dir: Path, seams: Seams) -> str:
+    """origin's tip as it is now, or "" when origin cannot be read."""
+    git = seams.git_for(project_dir)
+    if not e2e_results.ok(git("fetch", "--quiet", "origin")):
+        return ""
+    return e2e_results.origin_tip(git, tb.detect_default_branch(git, fallback="main"))
+
+
+def run_due(
+    checkouts: Path,
+    args: argparse.Namespace,
+    seams: Seams | None = None,
+    run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
+    deploy: Callable[[Path, list[str], Seams], object] = deploy_merged.deploy_all,
+    health: Callable[[Path, list[str], Seams], object] = runtime_health.check_all,
+) -> int:
+    """What the scheduled job runs, every half hour: what merged deployed, whoever is at
+    the PC (`deploy_merged.py`), the installed programs' health read
+    (`runtime_health.py`), then each project owed a run, for as long as the PC stays
+    idle.
+
+    Nothing waits here. A PC in use is the next fire's, a half hour on, so a red is
+    re-tested the first time its person steps away rather than the next night. Idle is
+    asked again before each project, and before the first, so a fire at a PC in use
+    tests nothing. The health check follows the deploy, so a fix installed this fire
+    starts its window.
+    """
+    seams = seams or Seams()
+    names = tested_here(registered(), seams.host, seams.root, seams.alive(seams.root, seams.host))
+    deploy(checkouts, names, seams)
+    health(checkouts, names, seams)
+    if seams.idle() < args.idle_minutes * 60.0:
+        print("e2e-pass: the PC is in use; the next fire looks again")
+        return exit_for(names, seams.root, seams.now())
+    role = shared(checkouts, seams)
+    due = []
+    tips: dict[str, str] = {}
+    for name in names:
+        last = e2e_results.read(name, seams.root)
+        tips[name] = tip_of(checkouts / name, seams)
+        if is_due(name, last, tips[name], seams.now()):
+            due.append(name)
+    having, lacking = opted_in(checkouts, due)
+    having += to_run_after_all(checkouts, lacking, seams)
+    for name in having:
+        if seams.idle() < idle_minutes_for(name, args.idle_minutes) * 60.0:
+            print(f"{name}: not idle long enough; the next fire looks again", flush=True)
+            continue
+        if why := job_claims.disk_refusal(seams.disk()):
+            print(f"{name}: {why}; the next fire looks again", flush=True)
+            continue
+        job = job_id(name, tips.get(name, ""))
+        if role and (why := not_ours(name, checkouts / name, job, role, seams)):
+            print(f"{name}: {why}", flush=True)
+            continue
+        print(f"{name}: running {e2e_results.CONTRACT}", flush=True)
+        result = run_one(name, checkouts / name, args.timeout_minutes * 60.0, seams)
+        print(line_for(result), flush=True)
+        if role:
+            finished(checkouts / name, job, seams.git_for, seams.host)
+    return exit_for(names, seams.root, seams.now())
+
+
+# --- across machines, with no `hosts` ---------------------------------------------------------
+
+# The file a workstation keeps its first sight of each run in (`job_claims.Sightings`).
+SIGHTINGS = "e2e"
+
+
+def job_id(project: str, tip: str) -> str:
+    return f"e2e-{project}-{tip[:12]}"
+
+
+def shared(checkouts: Path, seams: Seams) -> str:
+    """This machine's role when it claims each run, else "": it has one
+    (`machine_role.py`, in the machine file in `checkouts`) and `SETTING` names no
+    `hosts`. Named hosts are a person's assignment and stand; no role is today's
+    behaviour, every machine testing its own."""
+    if assignment(seams.root).hosts:
+        return ""
+    return machine_role.role_here(checkouts)
+
+
+def not_ours(name: str, project_dir: Path, job: str, role: str, seams: Seams) -> str:
+    """Why another machine runs `job`, or "" with it claimed here: a workstation's window
+    for a worker, then the claim. A claim that could not be made fails open, as the medium
+    tier's does: a commit tested twice costs a run, one tested nowhere hides a red."""
+    if why := job_claims.Sightings(seams.root, SIGHTINGS, seams.host).hold(role, job):
+        return why
+    attempt = job_claims.claim(seams.git_for(project_dir), job, job_claims.E2E, seams.host)
+    if attempt.outcome == job_claims.LOST:
+        return f"claimed by {attempt.holder or 'another machine'}"
+    if attempt.outcome == job_claims.FAILED:
+        print(f"{name}: claim failed open -- {attempt.said[:120]}", flush=True)
+    return ""
+
+
+def finished(project_dir: Path, job: str, git_for=sweep.git_for, host: str = "") -> None:
+    """Mark `job`'s claim as a run that happened, so no PC breaks it at the TTL to test
+    the same commit again (`job_claims.finish`). A failure is said, not raised: it costs
+    the other PC a duplicate run, never a lost one."""
+    host = host or rc_config.harness_events.host_name()
+    if not job_claims.finish(git_for(project_dir), job, job_claims.E2E, host):
+        print(f"{job}: could not mark the claim finished", flush=True)
+
+
+def status() -> int:
+    for name in registered():
         result = e2e_results.read(name)
         if result is None:
             continue
@@ -353,23 +699,32 @@ def build_parser() -> argparse.ArgumentParser:
     verbs = parser.add_subparsers(dest="verb", required=True)
     run = verbs.add_parser("run", help="run each project's scripts/e2e.py")
     run.add_argument("projects", nargs="*", help="registered checkouts; none means all")
+    run.add_argument(
+        "--due", action="store_true", help="what origin has moved past, while the PC is idle"
+    )
     run.add_argument("--no-wait", action="store_true", help="run now, idle or not")
     run.add_argument("--idle-minutes", type=float, default=DEFAULT_IDLE_MINUTES)
     run.add_argument("--until", default=DEFAULT_UNTIL, help="give up waiting at HH:MM")
     run.add_argument("--timeout-minutes", type=float, default=DEFAULT_TIMEOUT_MINUTES)
+    health = verbs.add_parser(
+        "health", help="run each project's scripts/health.py alone, now, idle or not"
+    )
+    health.add_argument("projects", nargs="*", help="registered checkouts; none means all")
     verbs.add_parser("status", help="each project's last result")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    workspace = sweep.default_workspace(REPO_ROOT)
-    if not workspace.is_file():
-        print(f"e2e-pass: no workspace file at {workspace}", file=sys.stderr)
-        return 2
     if args.verb == "status":
-        return status(workspace)
-    return run_pass(workspace, list(args.projects), args)
+        return status()
+    checkouts = sweep.projects_root.projects_root(REPO_ROOT)
+    low_priority.lower()
+    if args.verb == "health":
+        return run_health(checkouts, list(args.projects))
+    if args.due:
+        return run_due(checkouts, args)
+    return run_pass(checkouts, list(args.projects), args)
 
 
 if __name__ == "__main__":

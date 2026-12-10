@@ -81,6 +81,9 @@ LOCAL = "local"
 # project's own tests here rather than its end-to-end script. Spelled here because
 # `e2e_results` imports this module, and `local_name` reads it.
 MEDIUM_TIER = "Medium Tier"
+# The `workflow` of a `LOCAL` from the runtime health check (`runtime_health.py`): what
+# the project's installed programs crashed on or logged as an error on this machine.
+RUNTIME_HEALTH = "Runtime Health"
 # The harness-defect ledger's open backlog (`harness_triage.py`), as one failure for the
 # devkit session: every entry on it is a devkit defect, whichever project filed it.
 LEDGER = "ledger"
@@ -139,6 +142,35 @@ PROJECT_OWNED = (
     ".claude/settings.json",
 )
 
+# Vendored tests red only because the project lacks tests it owes: the dashboard gate
+# (`.claude/rules/dashboards.md`), red until the project writes its own `dashboard_e2e`
+# and `dashboard_perf` tests. Byte-identical everywhere, yet no devkit change can turn
+# it green: shared by every consumer an adoption turned the switch on in, it is still
+# one fixer per project, as `e2e_results.MISSING` is. `fix_cycle.classify` reads it too.
+# Here because `plan` folds a shared vendored red upstream before `classify` is asked:
+# on 2026-12-05 the v0.11.116 adoption turned it on in five consumers, and the fold
+# sent one devkit session at a red only those five could clear. The scripts gate is the
+# same shape: red until the project lists its own scripts, which no devkit change can do.
+OWED_TESTS = frozenset(
+    {
+        f"{VENDORED_TESTS}test_dashboard_tests.py::test_this_repo_keeps_its_dashboard_tests",
+        f"{VENDORED_TESTS}test_script_index.py::test_this_repo_lists_every_script",
+    }
+)
+
+
+def owes_its_own_tests(sig: tuple[str, ...]) -> bool:
+    """Red only on `OWED_TESTS`: tests the project has not written yet, anywhere it runs."""
+    ids = [entry for entry in sig if entry != CONFLICT]
+    return bool(ids) and all(entry in OWED_TESTS for entry in ids)
+
+
+def folds_upstream(sig: tuple[str, ...], projects: Iterable[str]) -> bool:
+    """One vendored red in two or more projects is one devkit session, unless what is
+    red is tests each project owes: then no devkit change can turn any of them green."""
+    return is_vendored(sig) and len(set(projects)) >= 2 and not owes_its_own_tests(sig)
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # `release.py`'s branch namespace. The PR gate on one of these is red by design.
@@ -181,6 +213,13 @@ JS_FAIL_LINE = re.compile(r"^\s*FAIL\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?(?: > .+
 # since every one of them is anchored at the line's start.
 LOG_PREFIX = re.compile(r"^([^\t]*)\t[^\t]*\t\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# pytest's `----- Captured stdout call -----` opens what a test printed, and the next
+# `_____ test_name _____` or `===== ... =====` banner closes it. A test that drives a
+# runner prints `FAILED <id>` lines on purpose -- agent-terminal's `fake_pytest` did, and
+# the dispatch named `tests/x.py::y`, no test at all (3320be4a) -- so those lines are
+# what the test said, not what failed.
+CAPTURED_OPEN = re.compile(r"^-{3,} Captured \w+(?: \w+)? -{3,}\s*$")
+CAPTURED_CLOSE = re.compile(r"^(?:_{3,} .+ _{3,}|={3,}.*={3,})\s*$")
 # What a job with no steps at all carries after its name in a signature.
 UNSTARTED = "(never started a step)"
 
@@ -251,11 +290,16 @@ class Failure:
     # workflow's own run list has nothing at this sha -- a required check from another
     # workflow, a consumer whose gate is named differently.
     check_runs: tuple[str, ...] = ()
+    # PR only: `(name, url)` for each failing check that is no GitHub Actions run -- a
+    # Cloudflare Workers Builds check, any app's status -- whose log `gh` cannot fetch
+    # and only its details URL holds (`gate_evidence.outside_checks`, c5153bba).
+    outside_checks: tuple[tuple[str, str], ...] = ()
     # COMMIT only: the worktree the refused intent sits in, which is where the fixer opens.
     tree: str = ""
     # NIGHTLY and LOCAL: origin/<base>'s tip when the evidence was read, which the red run at
-    # `sha` may predate; whether a run of the workflow at that tip is still going; and
-    # the workflow's file when it takes `workflow_dispatch`, so the pass can run it there.
+    # `sha` may predate; whether a run of the workflow at that tip is still going (a BRANCH
+    # says that too, of a red under the tip); and the workflow's file when it takes
+    # `workflow_dispatch`, so the pass can run it there.
     tip: str = ""
     tip_running: bool = False
     rerun_file: str = ""
@@ -298,9 +342,25 @@ class Decision:
 
 
 def signature_from_logs(texts: Iterable[str]) -> tuple[str, ...]:
-    """The failing test ids and lint findings across every artifact, sorted, deduped."""
-    found = {entry for text in texts for line in str(text).splitlines() if (entry := _entry(line))}
+    """The failing test ids and lint findings across every artifact, sorted, deduped,
+    leaving out what a test printed (`uncaptured`)."""
+    found = {entry for text in texts for line in uncaptured(str(text)) if (entry := _entry(line))}
     return tuple(sorted(found))
+
+
+def uncaptured(text: str) -> list[str]:
+    """The lines of `text` outside pytest's `Captured ...` sections."""
+    kept: list[str] = []
+    inside = False
+    for raw in text.splitlines():
+        line = ANSI.sub("", LOG_PREFIX.sub("", raw))
+        if CAPTURED_OPEN.match(line):
+            inside = True
+        elif CAPTURED_CLOSE.match(line):
+            inside = False
+        elif not inside:
+            kept.append(raw)
+    return kept
 
 
 def _entry(raw: str) -> str:
@@ -530,9 +590,17 @@ def name_of(failure: Failure) -> str:
     return f"#{failure.number}"
 
 
+# The nightly tier's name in a record. `fix_stall.stall_after` reads it back off a wait.
+LOCAL_E2E_NAME = "local e2e"
+
+
 def local_name(failure: Failure) -> str:
     """Which scheduled local tier a `LOCAL` came from, as a record and a tab title name it."""
-    return "medium tier" if failure.workflow == MEDIUM_TIER else "local e2e"
+    if failure.workflow == MEDIUM_TIER:
+        return "medium tier"
+    if failure.workflow == RUNTIME_HEALTH:
+        return "runtime health"
+    return LOCAL_E2E_NAME
 
 
 def is_dependabot(failure: Failure) -> bool:
@@ -578,7 +646,11 @@ def skip_reason(failure: Failure, latest_tag: str, prefixes: tuple[str, ...]) ->
             "next pass reads it again rather than send one blind"
         )
     on_branch = failure.kind in (PR, COMMIT)
-    if on_branch and is_release(failure.head):
+    # Only the newest-tag test is the release's own red. #857 sat red for three days on
+    # `ruff format` and a second failing test, which `release-pipeline.gate_verdict`
+    # refuses to merge, while this skipped it as by construction: no fixer went, and
+    # every consumer's `adopted:` task waited on it (17060e27, c9d428c8, 4426677a).
+    if on_branch and is_release(failure.head) and is_release_red(failure.signature):
         return (
             "red by construction: a release PR fails the newest-tag test until the "
             "tag exists, and release-pipeline.py judges that red itself"
@@ -641,7 +713,7 @@ def plan(
 
     for sig, group in grouped.items():
         projects = sorted({f.project for f in group})
-        if is_vendored(sig) and len(projects) >= 2:
+        if folds_upstream(sig, projects):
             decisions.append(
                 Decision(
                     UPSTREAM,
@@ -726,8 +798,17 @@ def is_stale_local(failure: Failure) -> bool:
     red would be re-sent every `fix_ledger.RESEND_AFTER` until the next night. An unknown
     tip is not a moved one, so a run whose base git cannot read is still dispatched. The
     medium tier's red inherits this, and re-tests within minutes, not at night.
+
+    A runtime health red (`RUNTIME_HEALTH`) is never stale: it is not a test of the commit
+    it names but what the installed programs did in use, and only a deploy ends its
+    window. Held for a re-test of a tip an unrelated merge moved, tvshell's red waited
+    until the next deploy cut the window and nothing was sent (271fa7fc).
     """
-    return failure.kind == LOCAL and failure.tip not in ("", failure.sha)
+    return (
+        failure.kind == LOCAL
+        and failure.workflow != RUNTIME_HEALTH
+        and failure.tip not in ("", failure.sha)
+    )
 
 
 def runner_rerun(failure: Failure) -> Decision | None:

@@ -26,8 +26,8 @@ worktree, this spawns the static checkout's installers, not the worktree's.
 the installer builds *today*, which is how a gained flag is applied and a moved checkout
 is followed. It is also why an option chosen at install time -- `--merge` on the
 reconcile pass -- is remembered by nothing but the registered task, and a re-register
-from defaults would silently drop it. `devkit.installers` in the workspace file's
-`settings` is where such options live: `{"install-reconcile-task.py": ["--merge"]}` is
+from defaults would silently drop it. `devkit.installers` in devkit's `projects.toml`
+`[settings]` is where such options live: `"install-reconcile-task.py" = ["--merge"]` is
 passed to that installer's `--check` and its `--yes` alike, so what is compared is what
 is registered.
 
@@ -43,8 +43,14 @@ checkout it runs from; `maintain` is what the scheduler runs. The static checkou
 `logs/installers.log` is rewritten by every `maintain`, on a clean one too, so its mtime
 says the job is alive -- and by nothing else (`artifact_root`).
 
-**`uninstall` is the way back off a machine**, and it is the mode the workspace's
-*Machine: Scheduled Jobs* task drives. Dry until `--yes`, and safe to run twice: every
+**A job devkit stopped shipping is deleted here too** (`RETIRED`): removing its installer
+leaves the task registered and firing at a missing script, and nothing else would ever
+unregister it. So is one nobody listed (`abandoned`): a `devkit-` job no installer
+here registers, whose command runs a script that is gone -- what a reverted installer
+leaves behind.
+
+**`uninstall` is the way back off a machine**, and it is the mode
+`devkit_project.py --project devkit installers uninstall` drives. Dry until `--yes`, and safe to run twice: every
 installer reports a thing that was already gone as removed rather than as a failure, so
 a second pass over a decommissioned machine is a clean run. It takes `MAINTAINER` off
 first, for the reason recorded there. What it does **not** touch is the checkout, the
@@ -60,8 +66,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import csv
 import datetime as _dt
-import json
+import io
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -69,10 +77,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import devkit_jsonc
 import devkit_schtasks
 import installer_cli
 import harness_state
+import project_registry
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -81,7 +89,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `schedule_health`, and `tests/test_scheduled_jobs.py` checks the two agree.
 ARTIFACT = Path("logs/installers.log")
 
-# The workspace-file setting holding per-installer options, keyed by installer file name.
+# The `projects.toml` setting holding per-installer options, keyed by installer file name.
 SETTING = "devkit.installers"
 
 # Found, never listed: a new installer is in scope the moment the file exists, which is
@@ -92,6 +100,14 @@ INSTALLER_GLOB = "scripts/install-*.py"
 # `uninstall` could only refuse it. A person installs it by choice; its own `--check` says
 # how it stands, and `fix_elevated.py` asks only when a request is waiting on a PC with none.
 HELD_OUT = frozenset({"install-elevated-worker.py"})
+
+# Jobs devkit no longer ships, by task name, with what replaced each. Deleting an
+# installer leaves its task registered, firing at a script that is gone -- a failure
+# every run, on every PC that ever installed it -- so `maintain` ends and deletes each one
+# still registered, and `status` names it.
+RETIRED: dict[str, str] = {
+    "devkit-tray": "replaced by devkit's dashboard (scripts/devkit_dashboard.py)",
+}
 
 # Per installer. Generous because `install-git-policy.py --yes` reads a tag out of git
 # and the docker installers may wait on `schtasks` behind a busy scheduler; still finite,
@@ -172,19 +188,13 @@ def task_name(script: Path) -> str:
     return ""
 
 
-def parse_options(text: str) -> dict[str, list[str]]:
-    """`SETTING` out of a workspace file: installer file name -> the extra arguments.
+def options_of(raw: object) -> dict[str, list[str]]:
+    """`SETTING`'s value, as stored, as installer file name -> extra arguments.
 
-    Lenient the way `reap-stale.parse_settings` is, for its reason: a scheduled task
-    whose stdout goes nowhere must not crash on a hand-edited file. An entry that is not
-    a list of strings is dropped rather than passed to an installer as something else.
+    Lenient, because a scheduled task whose stdout goes nowhere must not crash on a
+    hand-edited file: an entry that is not a list of strings is dropped rather than
+    passed to an installer as something else.
     """
-    try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    settings = payload.get("settings") if isinstance(payload, dict) else None
-    raw = settings.get(SETTING) if isinstance(settings, dict) else None
     if not isinstance(raw, dict):
         return {}
     return {
@@ -194,12 +204,18 @@ def parse_options(text: str) -> dict[str, list[str]]:
     }
 
 
-def read_options(workspace: Path | None) -> dict[str, list[str]]:
-    """The options file on disk, or nothing: a machine with no workspace file has no
-    options, which is the state every installer's defaults are for."""
-    if workspace is None or not workspace.is_file():
+def read_options(root: Path) -> dict[str, list[str]]:
+    """`SETTING` off the `projects.toml` of the checkout at `root`.
+
+    Nothing where it is not set -- the state every installer's defaults are for -- and
+    nothing for a missing or malformed `projects.toml`, so the pass still checks every
+    installer at its defaults rather than stopping before its artifact.
+    """
+    try:
+        raw = project_registry.setting(SETTING, repo_root=root)
+    except (project_registry.RegistryError, OSError):
         return {}
-    return parse_options(workspace.read_text(encoding="utf-8"))
+    return options_of(raw)
 
 
 def installer_argv(python: str, script: Path, mode: str, options: Sequence[str]) -> list[str]:
@@ -289,7 +305,7 @@ def reconcile(
     `runner` is resolved here rather than as a default argument, so a test that replaces
     `run_command` on the module replaces what `main` actually spawns with.
 
-    `only` narrows the set to what a checklist ticked; empty is everything, which is what
+    `only` narrows the set to the installers named; empty is everything, which is what
     the scheduled pass always wants.
     """
     interpreter = sweep.console_python()
@@ -344,6 +360,84 @@ def decommission(
         remove(script, interpreter, options.get(script.name, []), apply, spawn)
         for script in uninstall_order(chosen)
     ]
+
+
+def _take_off(name: str, why: str, apply: bool, spawn: Runner) -> Outcome:
+    """One registered job devkit no longer ships: ended and deleted under `apply`, else
+    `STALE` saying `maintain` deletes it."""
+    if not apply:
+        return Outcome(name, STALE, f"retired, still registered: {why}")
+    spawn(["schtasks", "/End", "/TN", name])
+    done = spawn(devkit_schtasks.delete_argv(name))
+    said = (done.stderr or done.stdout or "").strip()
+    if done.returncode == 0:
+        return Outcome(name, REMOVED, f"retired and deleted: {why}")
+    return Outcome(name, FAILED, f"retired, but the delete failed: {said or 'no output'}")
+
+
+def retire(apply: bool, runner: Runner | None = None) -> list[Outcome]:
+    """An outcome per `RETIRED` job still registered here: deleted under `apply`, else
+    `STALE` saying `maintain` deletes it. A job not registered says nothing."""
+    spawn = runner or run_command
+    return [
+        _take_off(name, why, apply, spawn)
+        for name, why in RETIRED.items()
+        if spawn(["schtasks", "/Query", "/TN", name]).returncode == 0
+    ]
+
+
+# The prefix every devkit job's task name carries (`schedule_health.PREFIX`).
+JOB_PREFIX = "devkit-"
+LIST_ARGV = ("schtasks", "/Query", "/FO", "CSV", "/NH")
+_SCRIPT = re.compile(r'"([^"]+\.pyw?)"|(\S+\.pyw?)\b')
+
+
+def registered_jobs(spawn: Runner) -> list[str]:
+    """Every root-folder `devkit-` task the scheduler holds; [] when it cannot say."""
+    result = spawn(list(LIST_ARGV))
+    if result.returncode != 0:
+        return []
+    names = set()
+    for row in csv.reader(io.StringIO(result.stdout or "")):
+        name = row[0].strip().removeprefix("\\") if row else ""
+        if name.startswith(JOB_PREFIX) and "\\" not in name:
+            names.add(name)
+    return sorted(names)
+
+
+def missing_scripts(registration: devkit_schtasks.Registration) -> list[str]:
+    """The absolute `.py` paths a task's command line names that are not on disk."""
+    line = f"{registration.command} {registration.arguments}"
+    paths = [quoted or bare for quoted, bare in _SCRIPT.findall(line)]
+    return [p for p in paths if Path(p).is_absolute() and not Path(p).exists()]
+
+
+def abandoned(root: Path, apply: bool, runner: Runner | None = None) -> list[Outcome]:
+    """Every `devkit-` job no installer here registers and whose command runs a script
+    that is gone: deleted under `apply`, else `STALE`.
+
+    `RETIRED` covers a job devkit stopped shipping on purpose; this is the one nobody
+    lists. A reverted installer -- #957 reverting `install-fleet-audit.py` -- left
+    `devkit-fleet-audit` registered on every PC it had reached, firing at a deleted
+    `fleet-audit.py` and filing a failure on the ledger every morning (770a2524). Both
+    halves are required before anything is deleted: a job some installer still names is
+    that installer's to repair, and one whose scripts all exist may be anybody's.
+    """
+    spawn = runner or run_command
+    known = {task_name(script) for script in root.glob(INSTALLER_GLOB)} | set(RETIRED)
+    found = []
+    for name in registered_jobs(spawn):
+        if name in known:
+            continue
+        query = spawn(devkit_schtasks.query_xml_argv(name))
+        registration = (
+            devkit_schtasks.parse_task(query.stdout or "") if not query.returncode else None
+        )
+        gone = missing_scripts(registration) if registration else []
+        if gone:
+            why = f"no installer registers it and its script is gone: {', '.join(gone)}"
+            found.append(_take_off(name, why, apply, spawn))
+    return found
 
 
 def stood_down_without_installer(names: frozenset[str], root: Path) -> list[str]:
@@ -410,11 +504,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help=(
-            "explicitly do not apply -- the default, and redundant on the command line. "
-            "It exists so the workspace picker's safe branch emits a real token; "
-            "`installer_picker.DRY_RUN` is that branch and records why"
-        ),
+        help=("explicitly do not apply -- the default, and redundant on the command line"),
     )
     parser.add_argument(
         "--only",
@@ -422,13 +512,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help=(
             "comma-separated installer names to act on, `install-` and `.py` optional "
             "(e.g. `tray,reap-schedule`). Empty means all, which is what the scheduled "
-            "pass wants; the workspace checklist is what fills it"
+            "pass wants"
         ),
     )
-    parser.add_argument("--workspace", type=Path, default=None)
-    # Accepted and ignored: `devkit-installers` was registered passing it (#427), and a
-    # usage error would stop that job before its artifact until the next `maintain`
-    # re-registers it without. Drop it once no registration on a machine names it.
+    # Accepted and ignored, for one reason: a job was registered passing it, and a usage
+    # error would stop that job before its artifact until the next `maintain`
+    # re-registers it without. `--running-under` since #427. Drop it once no
+    # registration or caller on a machine names it.
     parser.add_argument("--running-under", default="", help=argparse.SUPPRESS)
     parser.add_argument(
         "--devkit",
@@ -457,15 +547,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     devkit = args.devkit.expanduser().resolve()
     root = sweep.source_checkout(devkit)
-    workspace = args.workspace or sweep.default_workspace(root)
-    options = read_options(Path(workspace) if workspace else None)
+    options = read_options(root)
     only = parse_only(args.only)
     if args.mode == "uninstall":
-        # `--dry-run` wins over `--yes`, which only matters if a picker ever sends both:
+        # `--dry-run` wins over `--yes`, which only matters if a caller ever sends both:
         # the safe reading of a contradictory instruction is the one that changes nothing.
         outcomes = decommission(root, args.yes and not args.dry_run, options, only=only)
     else:
         outcomes = reconcile(root, args.mode == "maintain", options, only=only)
+        if not only:
+            outcomes += retire(args.mode == "maintain")
+            outcomes += abandoned(root, args.mode == "maintain")
     orphans = stood_down_without_installer(harness_state.stood_down(), root)
     text = render(outcomes, orphans, _dt.datetime.now(), args.mode)
     write_artifact(text, artifact_root(args.mode, devkit, root))

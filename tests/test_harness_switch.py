@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 
+import project_registry
 import pytest
 from support import harness_state, load_script
 
@@ -100,17 +101,16 @@ def test_a_settings_file_that_cannot_be_parsed_reads_as_empty(tmp_path, text):
 # --- which roots the instruction group reaches ----------------------------------------
 
 
-def test_the_roots_are_the_user_tier_the_workspace_and_every_checkout(tmp_path, monkeypatch):
+def test_the_roots_are_the_user_tier_the_projects_root_and_every_checkout(tmp_path, monkeypatch):
     """The first two come first because they are the ones that reach a session running in
     an ephemeral box, where the checkout tier is the box's own copy."""
-    workspace = tmp_path / "ws" / "w.code-workspace"
     (tmp_path / "ws" / "proj").mkdir(parents=True)
     (tmp_path / "home" / ".claude").mkdir(parents=True)
-    workspace.write_text('{"folders": []}', encoding="utf-8")
     monkeypatch.setattr(switch.Path, "home", classmethod(lambda _cls: tmp_path / "home"))
-    monkeypatch.setattr(switch.devkit_project, "known_projects", lambda _text: ["proj"])
+    # Off the registry: only the projects root's own directory counts.
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: ["proj"])
 
-    assert switch.default_roots(workspace) == [
+    assert switch.default_roots(tmp_path / "ws") == [
         tmp_path / "home" / ".claude",
         tmp_path / "ws",
         tmp_path / "ws" / "proj",
@@ -118,14 +118,12 @@ def test_the_roots_are_the_user_tier_the_workspace_and_every_checkout(tmp_path, 
 
 
 def test_a_registered_checkout_that_is_not_on_disk_is_skipped(tmp_path, monkeypatch):
-    """`workspace.jsonc` outlives an unplugged clone, and a root that does not exist would
+    """`projects.toml` outlives an unplugged clone, and a root that does not exist would
     make the whole group fail rather than switch the ones that do."""
-    workspace = tmp_path / "ws" / "w.code-workspace"
     (tmp_path / "ws").mkdir(parents=True)
-    workspace.write_text('{"folders": []}', encoding="utf-8")
     monkeypatch.setattr(switch.Path, "home", classmethod(lambda _cls: tmp_path / "absent"))
-    monkeypatch.setattr(switch.devkit_project, "known_projects", lambda _text: ["nope"])
-    assert switch.default_roots(workspace) == [tmp_path / "ws"]
+    monkeypatch.setattr(switch.devkit_project, "known_projects", lambda: ["nope"])
+    assert switch.default_roots(tmp_path / "ws") == [tmp_path / "ws"]
 
 
 def test_switching_hooks_writes_the_file_and_the_user_environment(tmp_path, monkeypatch):
@@ -173,6 +171,7 @@ def test_the_jobs_group_names_only_the_branch_delivery_jobs():
         "devkit-upgrade-projects",
         "devkit-release",
         "devkit-fix-pass",
+        "devkit-fix-trigger",
         "devkit-ship",
         "devkit-after-merge",
     }
@@ -226,7 +225,7 @@ def test_a_group_nobody_selected_does_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(switch, "switch_hooks", _never)
     monkeypatch.setattr(switch, "switch_jobs", _never)
     monkeypatch.setattr(switch, "switch_instructions", _never)
-    assert switch.apply([], True, tmp_path / "w.code-workspace") == ["nothing selected"]
+    assert switch.apply([], True, tmp_path) == ["nothing selected"]
 
 
 def test_switching_off_the_jobs_group_records_the_whole_group(tmp_path, monkeypatch):
@@ -245,7 +244,7 @@ def test_switching_off_the_jobs_group_records_the_whole_group(tmp_path, monkeypa
         code = 0 if "devkit-release" in argv else 1
         return subprocess.CompletedProcess(argv, code, "", "")
 
-    lines = switch.apply(["jobs"], True, tmp_path / "w.code-workspace", runner=runner)
+    lines = switch.apply(["jobs"], True, tmp_path, runner=runner)
     assert set(harness_state.Ledger.load().jobs) == set(switch.BRANCH_DELIVERY_JOBS)
     # The record is the group; the report still says what actually happened to each.
     assert any("not registered here, skipped" in line for line in lines)
@@ -261,15 +260,15 @@ def test_a_job_absent_at_switch_time_is_still_stood_down_for_its_installer(tmp_p
         code = 1 if "devkit-release" in argv else 0
         return subprocess.CompletedProcess(argv, code, "", "")
 
-    switch.apply(["jobs"], True, tmp_path / "w.code-workspace", runner=runner)
+    switch.apply(["jobs"], True, tmp_path, runner=runner)
     assert "devkit-release" in harness_state.stood_down()
 
 
 def test_switching_the_jobs_group_back_on_empties_the_record(tmp_path, monkeypatch):
     monkeypatch.setattr(switch, "WINDOWS", True)
-    workspace = tmp_path / "w.code-workspace"
-    switch.apply(["jobs"], True, workspace, runner=lambda argv, **_: _ok(argv))
-    switch.apply(["jobs"], False, workspace, runner=lambda argv, **_: _ok(argv))
+    root = tmp_path
+    switch.apply(["jobs"], True, root, runner=lambda argv, **_: _ok(argv))
+    switch.apply(["jobs"], False, root, runner=lambda argv, **_: _ok(argv))
     assert harness_state.Ledger.load().jobs == ()
 
 
@@ -289,7 +288,7 @@ def test_a_job_can_be_stood_down_by_name_from_any_group(tmp_path, monkeypatch):
         seen.append(list(argv))
         return _ok(argv)
 
-    switch.apply([], True, tmp_path / "w.code-workspace", runner=runner, jobs=("devkit-tray",))
+    switch.apply([], True, tmp_path, runner=runner, jobs=("devkit-tray",))
     assert harness_state.Ledger.load().jobs == ("devkit-tray",)
     assert seen == [switch.job_change_argv("devkit-tray", False)]
 
@@ -301,9 +300,7 @@ def test_a_job_absent_at_switch_time_is_still_recorded_by_name(tmp_path, monkeyp
     def runner(argv, **_kwargs):
         return subprocess.CompletedProcess(argv, 1, "", "ERROR: cannot find the file")
 
-    lines = switch.apply(
-        [], True, tmp_path / "w.code-workspace", runner=runner, jobs=("devkit-tray",)
-    )
+    lines = switch.apply([], True, tmp_path, runner=runner, jobs=("devkit-tray",))
     assert "devkit-tray" in harness_state.stood_down()
     assert any("not registered here, skipped" in line for line in lines)
 
@@ -311,18 +308,19 @@ def test_a_job_absent_at_switch_time_is_still_recorded_by_name(tmp_path, monkeyp
 def test_standing_one_delivery_job_back_up_leaves_the_rest_of_the_group_down(tmp_path, monkeypatch):
     """The case this was built for: the branch tier off, and two of its jobs wanted back."""
     monkeypatch.setattr(switch, "WINDOWS", True)
-    workspace = tmp_path / "w.code-workspace"
-    switch.apply(["jobs"], True, workspace, runner=lambda argv, **_: _ok(argv))
+    root = tmp_path
+    switch.apply(["jobs"], True, root, runner=lambda argv, **_: _ok(argv))
     switch.apply(
         [],
         False,
-        workspace,
+        root,
         runner=lambda argv, **_: _ok(argv),
         jobs=("devkit-upgrade-projects", "devkit-release"),
     )
     assert harness_state.Ledger.load().jobs == (
         "devkit-after-merge",
         "devkit-fix-pass",
+        "devkit-fix-trigger",
         "devkit-ship",
         "devkit-worktree-reconcile",
     )
@@ -353,10 +351,10 @@ def test_switch_named_jobs_records_every_name_and_reports_what_schtasks_did(monk
 
 def test_the_group_going_back_on_forgets_only_its_own_jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(switch, "WINDOWS", True)
-    workspace = tmp_path / "w.code-workspace"
-    switch.apply([], True, workspace, runner=_run_ok, jobs=("devkit-tray",))
-    switch.apply(["jobs"], True, workspace, runner=_run_ok)
-    switch.apply(["jobs"], False, workspace, runner=_run_ok)
+    root = tmp_path
+    switch.apply([], True, root, runner=_run_ok, jobs=("devkit-tray",))
+    switch.apply(["jobs"], True, root, runner=_run_ok)
+    switch.apply(["jobs"], False, root, runner=_run_ok)
     assert harness_state.Ledger.load().jobs == ("devkit-tray",)
 
 
@@ -367,7 +365,7 @@ def test_switching_a_job_by_name_does_not_touch_the_other_groups(tmp_path, monke
     lines = switch.apply(
         [],
         True,
-        tmp_path / "w.code-workspace",
+        tmp_path,
         runner=lambda argv, **_: _ok(argv),
         jobs=("devkit-tray",),
     )
@@ -386,51 +384,53 @@ def test_standing_the_instructions_group_down_warns_about_the_drift_check(tmp_pa
 
 
 @pytest.fixture
-def workspace(tmp_path):
-    path = tmp_path / "w.code-workspace"
-    path.write_text('{"folders": []}', encoding="utf-8")
-    return path
+def root(tmp_path):
+    return tmp_path
 
 
-def test_an_unknown_group_is_a_usage_error(workspace, capsys):
-    assert switch.main(["--off", "--group", "hookz", "--workspace", str(workspace)]) == (
-        switch.EXIT_USAGE
-    )
+def test_workspace_is_no_longer_a_flag(root):
+    """The retired workspace file's `--workspace` is a usage error, not a silent alias."""
+    with pytest.raises(SystemExit) as exc:
+        switch.main(["--status", "--workspace", str(root / "w.code-workspace")])
+    assert exc.value.code == 2
+
+
+def test_an_unknown_group_is_a_usage_error(root, capsys):
+    assert switch.main(["--off", "--group", "hookz", "--root", str(root)]) == (switch.EXIT_USAGE)
     assert "unknown group" in capsys.readouterr().err
 
 
-def test_a_dismissed_picker_is_a_cancel_rather_than_a_run(workspace, monkeypatch, capsys):
-    """VS Code aborts a run itself only for its own input types; a dismissed `command`
-    input arrives as the literal, and the receiving script is the only place that can
-    treat it as a cancel."""
+def test_an_unsubstituted_picker_literal_is_no_longer_a_cancel(root, monkeypatch, capsys):
+    """The VS Code task that could pass `${input:harnessGroups}` is gone, so the literal
+    is an unknown group like any other -- refused, and nothing applied."""
     monkeypatch.setattr(switch, "apply", _never)
-    argv = ["--off", "--group", "${input:harnessGroups}", "--workspace", str(workspace)]
-    assert switch.main(argv) == switch.EXIT_OK
-    assert "nothing done" in capsys.readouterr().out
+    argv = ["--off", "--group", "${input:harnessGroups}", "--root", str(root)]
+    assert switch.main(argv) == switch.EXIT_USAGE
+    assert "unknown group" in capsys.readouterr().err
 
 
-def test_no_verb_reports_rather_than_acts(workspace, monkeypatch, capsys):
+def test_no_verb_reports_rather_than_acts(root, monkeypatch, capsys):
     """Read-only by default, the same shape as `global-tools.py` and `upgrade-project.py`:
     the destructive spelling is the one you have to type."""
     monkeypatch.setattr(switch, "apply", _never)
-    assert switch.main(["--workspace", str(workspace)]) == switch.EXIT_OK
+    assert switch.main(["--root", str(root)]) == switch.EXIT_OK
     assert "instructions:" in capsys.readouterr().out
 
 
-def test_an_explicit_status_reports_and_acts_on_nothing(workspace, monkeypatch, capsys):
+def test_an_explicit_status_reports_and_acts_on_nothing(root, monkeypatch, capsys):
     """The picker offers three literal flags, so `--status` has to mean what no verb does
     rather than being rejected as an unknown argument."""
     monkeypatch.setattr(switch, "apply", _never)
-    assert switch.main(["--status", "--workspace", str(workspace)]) == switch.EXIT_OK
+    assert switch.main(["--status", "--root", str(root)]) == switch.EXIT_OK
     assert "hooks:" in capsys.readouterr().out
 
 
-def test_the_report_names_every_group_whether_or_not_it_is_off(workspace):
-    lines = switch.status_lines(harness_state.Ledger(), workspace)
+def test_the_report_names_every_group_whether_or_not_it_is_off(root):
+    lines = switch.status_lines(harness_state.Ledger(), root)
     assert [line.split(":")[0] for line in lines[:3]] == ["hooks", "instructions", "jobs"]
 
 
-def test_a_job_named_on_the_command_line_switches_that_job_alone(workspace, monkeypatch):
+def test_a_job_named_on_the_command_line_switches_that_job_alone(root, monkeypatch):
     """`--job` with no `--group` must not mean `--group all` as well, or standing one job
     down would take the hooks and every instruction file with it."""
     seen = {}
@@ -446,25 +446,23 @@ def test_a_job_named_on_the_command_line_switches_that_job_alone(workspace, monk
         "devkit-tray",
         "--job",
         "devkit-release",
-        "--workspace",
-        str(workspace),
+        "--root",
+        str(root),
     ]
     assert switch.main(argv) == switch.EXIT_OK
     assert seen == {"groups": [], "off": True, "jobs": ("devkit-tray", "devkit-release")}
 
 
-def test_a_group_and_a_job_together_switch_both(workspace, monkeypatch):
+def test_a_group_and_a_job_together_switch_both(root, monkeypatch):
     seen = {}
     monkeypatch.setattr(
         switch, "apply", lambda groups, off, ws, jobs=(): seen.update(g=list(groups), j=jobs) or []
     )
-    switch.main(["--on", "--group", "hooks", "--job", "devkit-tray", "--workspace", str(workspace)])
+    switch.main(["--on", "--group", "hooks", "--job", "devkit-tray", "--root", str(root)])
     assert seen == {"g": ["hooks"], "j": ("devkit-tray",)}
 
 
-def test_a_job_that_is_not_a_devkit_job_is_a_usage_error(workspace, monkeypatch, capsys):
+def test_a_job_that_is_not_a_devkit_job_is_a_usage_error(root, monkeypatch, capsys):
     monkeypatch.setattr(switch, "apply", _never)
-    assert (
-        switch.main(["--off", "--job", "tray", "--workspace", str(workspace)]) == switch.EXIT_USAGE
-    )
+    assert switch.main(["--off", "--job", "tray", "--root", str(root)]) == switch.EXIT_USAGE
     assert "devkit-" in capsys.readouterr().err

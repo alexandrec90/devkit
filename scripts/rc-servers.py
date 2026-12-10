@@ -36,7 +36,7 @@ are gone rather than paused, which is why this restarts immediately after updati
 rather than leaving the servers down until someone notices.
 
 **Nothing is served for a project that did not ask for one.** The opt-in is
-`devkit.remoteControl` in the workspace file, beside `devkit.onHold` -- a project absent
+`devkit.remoteControl` in devkit's `projects.toml` (`rc_config.read_config`) -- a project absent
 from it gets no server, because a standing server costs real memory (measured on this
 desk: 300-420 MB per `claude` process) and a project nobody opens from a phone is paying
 it for nothing.
@@ -250,18 +250,23 @@ def write_artifact(text: str, root: Path = REPO_ROOT) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def build_plan(workspace: Path, root: Path, report: Pass, host: str | None = None) -> Plan | None:
-    """Resolve the workspace file into a `Plan`, or `None` with the reason reported.
+def build_plan(checkouts: Path, root: Path, report: Pass, host: str | None = None) -> Plan | None:
+    """Resolve the setting in the devkit checkout at `root` into a `Plan` serving the
+    checkouts under the projects root `checkouts`, or `None` with the reason reported.
 
     A machine `hosts` assigns nothing still gets a `Plan`, with no names in it: that is
-    what lets `retire` stop the servers it was running before the assignment moved.
+    what lets `retire` stop the servers it was running before the assignment moved. So
+    does a machine still holding servers after the setting was removed outright --
+    returning `None` there left every one of them running with nothing to stop it.
     """
-    text = workspace.read_text(encoding="utf-8")
-    config = rc_config.parse_config(text)
+    config = rc_config.read_config(root)
     if not config.projects:
-        report.say(f"nothing to serve -- no `{rc_config.RC_SETTING}` in {workspace.name}")
-        return None
-    names, notes = rc_config.selected(config, sweep.parse_workspace(text))
+        report.say(f"nothing to serve -- no `{rc_config.RC_SETTING}` in projects.toml")
+        state = rc_machine.State.load(root / STATE)
+        if not state.servers:
+            return None
+        return Plan([], checkouts, state, "", config, root / ARTIFACT.parent, Path())
+    names, notes = rc_config.selected(config, rc_config.every_project())
     for note in notes:
         report.fail(note)
     names, elsewhere = rc_config.assigned_here(
@@ -273,7 +278,7 @@ def build_plan(workspace: Path, root: Path, report: Pass, host: str | None = Non
         return None
     return Plan(
         names=names,
-        root=workspace.parent,
+        root=checkouts,
         state=rc_machine.State.load(root / STATE),
         claude="",
         config=config,
@@ -295,7 +300,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
             "once a day. down: stop everything."
         ),
     )
-    parser.add_argument("--workspace", type=Path, default=None)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
         "--devkit",
         type=Path,
@@ -314,6 +319,10 @@ def run_mode(mode: str, plan: Plan, report: Pass, now: _dt.datetime) -> None:
         down(plan, report)
         return
     retire(plan, report)
+    if not plan.config.projects:
+        # The setting is gone: retiring was the whole job. No update is owed, because the
+        # cycle exists only to update between a server's stop and its restart.
+        return
     if mode == "cycle" or (
         mode == "maintain"
         and rc_config.due_for_update(plan.state.last_update, now, plan.config.update_at)
@@ -339,7 +348,7 @@ def run_mode(mode: str, plan: Plan, report: Pass, now: _dt.datetime) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = args.devkit.expanduser().resolve()
-    workspace = args.workspace or sweep.default_workspace(root)
+    checkouts = sweep.projects_root.from_flags(args.root, root)
     now = _dt.datetime.now()
     report = Pass()
 
@@ -350,11 +359,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(text, end="")
         return code
 
-    if workspace is None or not Path(workspace).is_file():
-        report.fail(f"no workspace file at {workspace}")
-        return finish(2)
-
-    plan = build_plan(Path(workspace), root, report)
+    plan = build_plan(checkouts, root, report)
     if plan is None:
         return finish(2 if report.failures else 0)
 

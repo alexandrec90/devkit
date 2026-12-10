@@ -39,20 +39,22 @@ package = false
 
 [tool.pytest.ini_options]
 # devkit's own suite only. `scripts/hooks/tests/` is the vendored tier — it ships into
-# every consuming project and runs as its own step (in CI and as its own VS Code task), so keeping it out of `testpaths` is what makes the two trees
+# every consuming project and runs as its own step (in CI and as
+# `scripts/hook-tests.py`), so keeping it out of `testpaths` is what makes the two trees
 # separately runnable. This mirrors the `testpaths` every generated project gets.
 testpaths = ["tests"]
 # No `-q` here: an agent adds its own, and `-qq` drops the "N passed" line -- sessions ran
 # the suite again and again looking for a verdict that was never printed.
-# `local` is deselected like `paid`: the tier that needs this workstation includes a run
-# that drives VS Code for half an hour, and the push gate runs this suite on this machine.
+# `local` is deselected like `paid`: the tier needs this workstation -- its checkouts,
+# its `gh` login -- and no runner has either.
 # `scripts/e2e.py` selects it by name, nightly, once the PC is idle.
-addopts = '-m "not paid and not local" -p devkit_temproot'
+addopts = '-m "not paid and not local" -p devkit_temproot -p claude_config_plugin -p machine_clock_plugin'
 # The vendored plugin that gives each run a temp root of its own; `-p` above loads it.
 # What makes it importable: pytest applies this before it loads a `-p` plugin, which is
 # also why the floor above is 9.1. `scripts` too, so a test's `import fix_plan` does not
 # depend on another module having put it on the path first (`tests/support.py` does).
-pythonpath = ["scripts/pytest-plugins", "scripts"]
+# `tests` is where `claude_config_plugin` and `machine_clock_plugin` are.
+pythonpath = ["scripts/pytest-plugins", "scripts", "tests"]
 # A test that hangs prints its stack after this many seconds instead of silently running
 # until a tool call's limit kills it. Dumps only; nothing fails on it.
 faulthandler_timeout = 120
@@ -61,6 +63,8 @@ markers = [
   "codex_live: paid opt-in smoke tests that launch an authenticated Codex CLI session",
   "paid: tests that may consume paid live infrastructure and are excluded by default",
   "local: needs this workstation, not a runner; deselected by addopts, run nightly by scripts/e2e.py",
+  "dashboard_e2e: a dashboard served end to end; owed by [dashboard] enabled (scripts/hooks/dashboard_tests.py)",
+  "dashboard_perf: a dashboard's requests held to [dashboard] budget_ms (scripts/hooks/dashboard_tests.py)",
 ]
 
 [tool.mypy]
@@ -72,9 +76,8 @@ python_version = "3.12"
 # resolves it by happening to check that directory too. `lint-all.py --changed` passes
 # only the changed files, so the same import became "Cannot find implementation or
 # library stub" -- a gate that failed on exactly the files that had been edited, which
-# is every time it matters. `tests/vscode_e2e` likewise, for the `receipt` module
-# `tests/test_vscode_tasks_e2e.py` imports the same way.
-mypy_path = ["scripts", "scripts/hooks", "scripts/precommit", "tests/vscode_e2e"]
+# is every time it matters.
+mypy_path = ["scripts", "scripts/hooks", "scripts/precommit"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 # The one note mypy prints for every untyped function it skipped, on a clean run too:

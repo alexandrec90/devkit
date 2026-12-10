@@ -14,14 +14,12 @@ manual spelling, one verb per lifecycle step:
 | `ship` | commit, push and open the PR for a box |
 | `delete` | destroy the box and its local branch |
 
-**CLI-only, and workspace tasks until 2026-09-04**: `claude --worktree` plus `/ship`
-covers all four for an ordinary task, so the rows duplicated a built-in. What the
-built-in cannot give a box is a port lease and a `COMPOSE_PROJECT_NAME`, which is what
-`spawn` is still for. `test_the_box_tier_keeps_one_task_and_it_is_read_only` owns the
-reasoning.
+**CLI-only**: `claude --worktree` plus `/ship` covers all four for an ordinary task.
+What the built-in cannot give a box is a port lease and a `COMPOSE_PROJECT_NAME`, which
+is what `spawn` is still for.
 
 **`spawn` and `attach` both end in `agent_tabs.open_agent`, and so do the other two
-tasks that spend a session.** How a tab is opened was here until 2026-09-19 and is now
+verbs that spend a session.** How a tab is opened was here until 2026-09-19 and is now
 `scripts/agent_tabs.py`, which its own docstring explains: two copies of "which window
 does the agent open in" would be two answers, and three scripts were reaching this
 hyphenated filename through `load_by_path` to avoid writing a second one.
@@ -157,7 +155,7 @@ def parse_choice(raw: str, count: int) -> int:
 
 
 def boxes_for(
-    project: str, workspace: Path, unmerged_only: bool = False, runner=subprocess.run
+    project: str, root: Path, unmerged_only: bool = False, runner=subprocess.run
 ) -> list[Candidate]:
     """Every live box leased to `project`; with `unmerged_only`, the ones `ship` can act on.
 
@@ -166,12 +164,11 @@ def boxes_for(
     has been reaped has nothing for `attach` or `ship` to run in.
 
     `unmerged_only` drops a box whose PR has **merged** and keeps one whose PR is open --
-    pushing another commit to an open PR is the ordinary way to answer review, and a picker
+    pushing another commit to an open PR is the ordinary way to answer review, and a menu
     that hid it would send the operator looking for a verb that does not exist. It is a
     parameter rather than a second function because the PR lookup is what fills in
     `Candidate.pr`, so the filtered list and the labelled list are the same pass.
     """
-    root = workspace.parent
     found = [
         Candidate(name=box.name, branch=box.branch, path=str(worktree.box_path(root, box.name)))
         for box in worktree.live_boxes(root).values()
@@ -179,7 +176,7 @@ def boxes_for(
     ]
     if not unmerged_only:
         return found
-    source = devkit_project.resolve_project(project, worktree.known_projects(workspace), root)
+    source = devkit_project.resolve_project(project, worktree.known_projects(), root)
     offered = []
     for candidate in found:
         number, merged = pr_state_for(source, candidate.branch, runner)
@@ -221,9 +218,9 @@ def choose(candidates: list[Candidate], branch: str, noun: str, reader=input) ->
     """`--branch` when given, otherwise the numbered prompt. None means "nothing to do".
 
     The prompt is a whole flushed LINE rather than `input("> ")`, and that detail is what
-    lets these verbs keep the failure artifact every workspace task owes. `log-wrap.py`
+    lets these verbs run under `log-wrap.py` and keep its failure artifact. `log-wrap.py`
     reads the child's stdout a line at a time; a bare `input` prompt has no newline and
-    would sit in a pipe buffer forever, so the operator would see a task that hangs with
+    would sit in a pipe buffer forever, so the operator would see a run that hangs with
     an empty terminal rather than a menu. stdin is inherited either way.
     """
     if branch:
@@ -252,7 +249,7 @@ def choose(candidates: list[Candidate], branch: str, noun: str, reader=input) ->
 
 def spawn(
     project: str,
-    workspace: Path,
+    root: Path,
     slug: str,
     base: str,
     launch: agent_models.Launch,
@@ -268,8 +265,8 @@ def spawn(
         slug or project,
         "--yes",
         "--json",
-        "--workspace",
-        str(workspace),
+        "--root",
+        str(root),
     ]
     if base:
         argv += ["--base", base]
@@ -291,9 +288,9 @@ def spawn(
     return agent_tabs.open_agent(launch, box, branch, runner)
 
 
-def ship(project: str, workspace: Path, branch: str, runner=subprocess.run, reader=input) -> int:
+def ship(project: str, root: Path, branch: str, runner=subprocess.run, reader=input) -> int:
     """Autofix, commit everything, push, and open the PR. See the docstring for `--no-verify`."""
-    offered = boxes_for(project, workspace, unmerged_only=True, runner=runner)
+    offered = boxes_for(project, root, unmerged_only=True, runner=runner)
     candidate = choose(offered, branch, "ship", reader)
     if candidate is None:
         return EXIT_FAILED
@@ -335,8 +332,7 @@ def ship(project: str, workspace: Path, branch: str, runner=subprocess.run, read
     if candidate.pr:
         print(f"PR {candidate.pr} already open; it now carries the push")
         return EXIT_OK
-    root = workspace.parent
-    source = devkit_project.resolve_project(project, worktree.known_projects(workspace), root)
+    source = devkit_project.resolve_project(project, worktree.known_projects(), root)
     default = worktree.tb.detect_default_branch(worktree.sweep.git_for(source), fallback="main")
     title = commit_message(candidate.branch, 0).splitlines()[0]
     body = f"Shipped from the box `{candidate.name}` by `agent-box.py ship`."
@@ -346,7 +342,7 @@ def ship(project: str, workspace: Path, branch: str, runner=subprocess.run, read
     return EXIT_OK
 
 
-def delete(project: str, workspace: Path, branch: str, runner=subprocess.run, reader=input) -> int:
+def delete(project: str, root: Path, branch: str, runner=subprocess.run, reader=input) -> int:
     """Destroy the box and its local branch.
 
     `reap --force` rather than `reap`: this verb exists to abandon work, and a reap that
@@ -354,7 +350,7 @@ def delete(project: str, workspace: Path, branch: str, runner=subprocess.run, re
     branch is left alone and named -- deleting a pushed branch closes its PR, which is a
     different decision from throwing away a worktree.
     """
-    candidate = choose(boxes_for(project, workspace), branch, "delete", reader)
+    candidate = choose(boxes_for(project, root), branch, "delete", reader)
     if candidate is None:
         return EXIT_FAILED
     done = runner(
@@ -365,16 +361,15 @@ def delete(project: str, workspace: Path, branch: str, runner=subprocess.run, re
             candidate.name,
             "--force",
             "--yes",
-            "--workspace",
-            str(workspace),
+            "--root",
+            str(root),
         ],
         check=False,
     )
     if done.returncode != 0:
         print("agent-box: the box was not reaped; the branch is untouched", file=sys.stderr)
         return EXIT_FAILED
-    root = workspace.parent
-    source = devkit_project.resolve_project(project, worktree.known_projects(workspace), root)
+    source = devkit_project.resolve_project(project, worktree.known_projects(), root)
     runner(["git", "-C", str(source), "branch", "-D", candidate.branch], check=False)
     print(f"deleted {candidate.branch}; origin's copy, if any, is untouched")
     return EXIT_OK
@@ -382,13 +377,13 @@ def delete(project: str, workspace: Path, branch: str, runner=subprocess.run, re
 
 def attach(
     project: str,
-    workspace: Path,
+    root: Path,
     branch: str,
     launch: agent_models.Launch,
     runner=subprocess.run,
     reader=input,
 ) -> int:
-    candidate = choose(boxes_for(project, workspace), branch, "run an agent in", reader)
+    candidate = choose(boxes_for(project, root), branch, "run an agent in", reader)
     if candidate is None:
         return EXIT_FAILED
     return agent_tabs.open_agent(launch, Path(candidate.path), candidate.branch, runner)
@@ -423,23 +418,20 @@ def main(argv: list[str] | None = None) -> int:
     gone.add_argument("--branch", default="")
 
     for one in (new, run, out, gone):
-        one.add_argument("--workspace", type=Path, default=worktree.DEFAULT_WORKSPACE)
+        one.add_argument("--root", type=Path, default=None, help="the projects root")
 
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    workspace = args.workspace.resolve()
-    if not workspace.is_file():
-        print(f"agent-box: no workspace file at {workspace}", file=sys.stderr)
-        return EXIT_USAGE
+    root = worktree.root_from(args.root)
 
     try:
         if args.verb in ("spawn", "attach"):
             launch = agent_models.Launch.parse(args.agent, args.model, args.effort)
             if args.verb == "spawn":
-                return spawn(args.project, workspace, args.slug, args.base, launch)
-            return attach(args.project, workspace, args.branch, launch)
+                return spawn(args.project, root, args.slug, args.base, launch)
+            return attach(args.project, root, args.branch, launch)
         if args.verb == "ship":
-            return ship(args.project, workspace, args.branch)
-        return delete(args.project, workspace, args.branch)
+            return ship(args.project, root, args.branch)
+        return delete(args.project, root, args.branch)
     except (devkit_project.ProjectError, worktree.WorktreeError) as exc:
         print(f"agent-box: {exc}", file=sys.stderr)
         return EXIT_USAGE

@@ -2011,7 +2011,6 @@ def after_failed_spawn(
 def route_to_own_box(
     project: str,
     relative: str,
-    workspace: Path,
     root: Path,
     session: str,
     boxes: Mapping[str, Box],
@@ -2072,7 +2071,6 @@ def route_to_own_box(
         return spawn_and_route(
             project,
             relative,
-            workspace,
             root,
             session,
             payload,
@@ -2088,7 +2086,6 @@ def route_to_own_box(
 def spawn_and_route(
     project: str,
     relative: str,
-    workspace: Path,
     root: Path,
     session: str,
     payload: dict,
@@ -2113,9 +2110,9 @@ def spawn_and_route(
         # the one thing worth keeping and cutting a new one would split the task across
         # two PRs. See `worktree.plan_respawn`.
         plan = worktree.plan_respawn(
-            project, workspace, slug=slug, session=session, fetch=True, quiet=True
+            project, root, slug=slug, session=session, fetch=True, quiet=True
         )
-        ok, notes = worktree.apply_new(plan, workspace, timeout=SPAWN_TIMEOUT, provision=False)
+        ok, notes = worktree.apply_new(plan, root, timeout=SPAWN_TIMEOUT, provision=False)
     except Exception as exc:
         return after_failed_spawn(
             payload,
@@ -2185,6 +2182,22 @@ def spawn_and_route(
     return code
 
 
+def root_arg(args: list[str]) -> Path:
+    """The projects root the hook was pointed at, resolved: `--root`, else this
+    checkout's projects root (`worktree.root_from`). Read off the raw argv, as before: a
+    hook takes no parser."""
+    given = Path(args[args.index("--root") + 1]) if "--root" in args[:-1] else None
+    return worktree.root_from(given)
+
+
+def holds_a_checkout(root: Path, projects: list[str]) -> bool:
+    """Whether any registered project is checked out under `root`. None is a CI runner,
+    a fresh clone, anyone else's machine: no cross-checkout edit is possible there, so
+    the hook is silent -- the correct answer, not an error. It used to ask whether a
+    workspace file was there, which is no longer a question about the machine."""
+    return any((root / name).is_dir() for name in projects)
+
+
 def main(argv: list[str] | None = None) -> int:
     # First, before stdin and before the registry read: an operator who has stood the
     # branch tier down cuts boxes with `claude --worktree` (or `agent-box.py spawn`,
@@ -2193,16 +2206,10 @@ def main(argv: list[str] | None = None) -> int:
     if harness_config.hooks_off("branch-tier"):
         return EXIT_ALLOW
 
-    args = sys.argv[1:] if argv is None else argv
-    workspace = Path(args[args.index("--workspace") + 1]) if "--workspace" in args else None
     # Resolved for the same reason `worktree.main` resolves it: the box path in the block
-    # message is built from `workspace.parent`, and the agent has to be able to use it
+    # message is built from the projects root, and the agent has to be able to use it
     # from wherever its next tool call runs.
-    workspace = (workspace or worktree.DEFAULT_WORKSPACE).resolve()
-    # No multi-root registry means no cross-checkout edit is possible: a CI runner, a
-    # fresh clone, anyone else's machine. Silence is the correct answer, not an error.
-    if not workspace.is_file():
-        return EXIT_ALLOW
+    root = root_arg(sys.argv[1:] if argv is None else argv)
 
     payload = parse_hook_input(read_stdin())
     if payload is None or _tool_name(payload) not in MUTATING_TOOLS:
@@ -2222,12 +2229,13 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ALLOW
 
     try:
-        projects = devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
-    except OSError:
+        projects = devkit_project.known_projects()
+    except devkit_project.project_registry.RegistryError:
         return EXIT_ALLOW
 
+    if not holds_a_checkout(root, projects):
+        return EXIT_ALLOW
     cwd = str(payload.get("cwd") or "")
-    root = workspace.parent
     session = str(payload.get("session_id") or payload.get("sessionId") or "")
 
     # The branch tier, ahead of the write tiers: a command doing both is pathological, and
@@ -2285,7 +2293,6 @@ def main(argv: list[str] | None = None) -> int:
             return route_to_own_box(
                 box.project,
                 relative,
-                workspace,
                 root,
                 session,
                 boxes,
@@ -2310,7 +2317,6 @@ def main(argv: list[str] | None = None) -> int:
         return route_to_own_box(
             project,
             relative,
-            workspace,
             root,
             session,
             worktree.live_boxes(root),

@@ -24,8 +24,7 @@ there is one place to put this and it covers every runtime including the ones th
 not exist yet.
 
 **The checkout is resolved through `git rev-parse --git-common-dir`**, not through a
-path convention, for the reason `git_policy.framework._venv_roots` gives: the worktree tiers on
-this machine sit at different depths and outside the checkout entirely, and git already
+path convention: the worktree tiers on this machine sit at different depths and outside the checkout entirely, and git already
 knows the answer for all of them -- and for whatever the next tier turns out to be.
 
 **The same seam gives the worktree its own `.venv`.** A linked worktree checks out
@@ -50,7 +49,8 @@ goes in the tree's `logs/friction.md` as well as the hook's output, which `claud
 **`post-checkout` alone misses a tree cut `--no-checkout`** and filled with
 `git reset --hard`, since git skips `post-checkout` for a no-checkout add. So the same
 set-up also answers `post-index-change` (`index_change_main`), gated on a working-tree
-update in a tree not yet provisioned.
+update in a tree not yet provisioned -- never in a `.claude/worktrees` tree, where that
+update is a session's own rebase or reset (`claude_session_tree`).
 
 **Neither hook reaches `claude --worktree` any more.** Claude Code runs its own git with
 `-c core.hooksPath=/dev/null` (verified 2026-09-29: a plain `git worktree add` fired
@@ -649,6 +649,33 @@ def clear_dead_link(target: Path) -> str:
     return f"devkit: removed {target}, a link to {aimed}, which is gone"
 
 
+def clear_checkout_link(target: Path, source: Path) -> str:
+    """Remove `target` when it is a link to the sibling's own checkout; the line, else "".
+
+    f9dbfb12: ibkr's `.claude/worktrees/data-lake` was a junction, left by an older
+    harness, to `../data-lake` itself. It shares that checkout's git dir, and the branch
+    checked out there read to `advance_sibling` as a task's own, so the link stayed and
+    every tree built against the static checkout's working state -- what cutting a
+    detached sibling exists to prevent. Only the link goes, as in `clear_dead_link`.
+    """
+    is_link = os.path.islink(target) or getattr(os.path, "isjunction", lambda _: False)(target)
+    if not is_link:
+        return ""
+    try:
+        if not os.path.samefile(target, source):
+            return ""
+    except OSError:
+        return ""
+    try:
+        os.unlink(target)
+    except OSError:
+        try:
+            os.rmdir(target)
+        except OSError as exc:
+            return f"devkit: {target} links to the {source.name} checkout itself, and stays ({exc})"
+    return f"devkit: removed {target}, a link to the {source.name} checkout itself"
+
+
 def link_path_sources(
     here: Path,
     checkout: Path,
@@ -689,6 +716,7 @@ def link_path_sources(
             _git(source, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", env=env) or "HEAD"
         )
         lines.append(clear_dead_link(target))
+        lines.append(clear_checkout_link(target, source))
         if target.exists():
             lines.append(advance_sibling(target, source, ref, env, tree=here, wait=wait))
             continue
@@ -1049,9 +1077,22 @@ def index_change_main(
     """
     args = sys.argv[1:] if argv is None else argv
     here = Path.cwd() if root is None else root
-    if not is_unprovisioned_tree_update(args, here):
+    if not is_unprovisioned_tree_update(args, here) or claude_session_tree(here):
         return 0
     return _set_up(here, runner, environ)
+
+
+def claude_session_tree(here: Path) -> bool:
+    """Whether `here` is a `claude --worktree` tree, `<checkout>/.claude/worktrees/<name>`.
+
+    d39af68f: Claude Code cuts and fills these with hooks off, so `post-index-change`
+    fires in one only for a git command its session issues later -- a `git rebase`
+    provisioned a d2-trader session's tree unasked (`uv sync`, a seeded `.env`), where
+    `.claude/rules/session-scope.md` keeps it bare. A fixer's tree there is provisioned
+    by `fix_trees.provision_tree`, not by this hook.
+    """
+    parents = Path(os.path.abspath(here)).parents
+    return len(parents) > 1 and parents[0].name == "worktrees" and parents[1].name == ".claude"
 
 
 def _set_up(here: Path, runner, environ: Mapping[str, str] | None) -> int:

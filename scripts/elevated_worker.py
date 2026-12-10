@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one thing devkit runs as an administrator: one verb, taking no input.
+"""The one thing devkit runs as an administrator: three verbs, taking no input.
 
 Merged code here is unreviewed, so a dispatcher that ran tasks as admin would hand one bad
 merge the machine. This is the opposite shape. Task Scheduler runs a *copy* of this file
@@ -12,8 +12,9 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
 - **Nothing unelevated reaches an elevated process.** A request's content is never opened.
   Only an exact name selects a verb, and anything else in the spool is deleted, logged and
   ignored. `main` takes no arguments, and this file reads neither `sys.argv` nor the
-  environment, because the task runs in the logged-on user's session and so with their
-  environment, which any unelevated process can set in `HKCU\\Environment`. That is why
+  environment: the task runs as SYSTEM now, but a worker registered before that runs in
+  the logged-on user's session, with an environment any unelevated process can set in
+  `HKCU\\Environment`. That is why
   every program below is a literal path rather than `%SystemRoot%`, and every child gets
   `CHILD_ENV` instead of inheriting.
 - **The spool is hostile.** The user can write in it, so nothing in it is followed.
@@ -22,10 +23,12 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
   Nothing is deleted recursively, for the same reason. `SENTINEL` is why the junction
   cannot appear in the first place: Windows only lets an empty directory become a mount
   point, and the user may not delete that file.
-- **Everything this file writes is under `ROOT`.** No tree of the user's is touched, which
-  is what keeps this out of `elevated_writes.py`'s findings. `wsl --update` installs WSL
-  itself, as `docker-maint.py recover-wsl` does, with `TEMP` inside `ROOT` so the installer
-  it downloads is never in a folder the user can write.
+- **Everything this file writes is under `ROOT`**, with one exception, appended to and
+  never rewritten: sshd's `administrators_authorized_keys` (`fleet-authorize`). No tree of
+  the user's is touched, which is what keeps this out of `elevated_writes.py`'s findings.
+  `wsl --update` installs WSL itself, as `docker-maint.py recover-wsl` does, and winget
+  each of `MACHINE_APPS`, both with `TEMP` inside `ROOT` so an installer downloaded is
+  never in a folder the user can write.
 - **A healthy service is left alone.** Ending `WSLService` ends every distro and Docker's
   VM, so a request is not an instruction: `unhealthy` has to find the service stuck, with
   queries that need no elevation and a bound on each.
@@ -53,6 +56,67 @@ Bringing Docker Desktop back afterwards is deliberately not here: from here it w
 the backend elevated, the failure `docker-maint.desktop_launch` exists to avoid. That is
 `collectors.py`'s, unelevated.
 
+## The second verb, `fleet-authorize`, and what it trusts
+
+Windows OpenSSH reads an administrator's keys from
+`C:\\ProgramData\\ssh\\administrators_authorized_keys`, which only an administrator may
+write, and a PC whose only SSH login is an administrator (`AllowUsers administrator`) is
+unreachable to the fleet until each peer's key is there. `fleet_ssh.py join` asks for
+this verb by name when one is missing; the request still carries nothing.
+
+What it adds is decided here, from sources no unelevated process on this PC controls:
+
+- **The records come from devkit's origin, not the checkout.** `refs/devkit/fleet/*` is
+  fetched from `FLEET_ORIGIN`, a literal URL, into a bare repository under `HOME`, by the
+  literal `GIT` with `GIT_ENV`: no user config, no prompt, no code of the checkout's.
+- **A peer is who Tailscale says it is.** A record counts only for a host that is a peer
+  in `tailscale status --json` (literal `TAILSCALE`) with the very tailnet address the
+  record claims.
+- **A key is one bare ed25519 key.** `ssh-ed25519 <base64> [comment]`, no options prefix,
+  one line, its blob decoding to an ed25519 public key; the line written carries this
+  file's own comment, never the record's.
+- **Keys are only ever added**, and a new file gets the ACL sshd insists on (`ICACLS`).
+  What the file then holds is written to `FLEET_SEEN` under `HOME`, readable by the user,
+  since an unelevated `join` cannot read the keys file to see that its request was met.
+
+**The trade-off, which this cannot close: whoever can push refs to devkit's origin AND is
+a peer on this tailnet can add an SSH key that logs in to this PC as an administrator.**
+Either alone cannot: a ref from someone off the tailnet names a host Tailscale does not
+list or an address it does not give that host, and a tailnet peer without push rights has
+no record to publish. Both are the operator's own accounts today; a collaborator with push
+access, or a shared tailnet, makes this the line to revisit.
+
+## The third verb, `upgrade-machine-apps`, and what it trusts
+
+Docker Desktop, Git, the GitHub CLI, Node and the VC++ runtimes install per machine, so
+moving them takes an administrator, and nothing was: the nightly `machine-apps.py` found
+Docker two releases behind and WSL a major behind. That job asks for this verb by name.
+
+- **Only `MACHINE_APPS`, each by exact id, from the `winget` source.** The ids and every
+  flag are literals here. The one value not a literal is the version, read from winget's
+  own listing run by this process and held to `VERSION_SHAPE`; it pins the upgrade to the
+  release the listing named, so a release landing between the two calls is not installed.
+- **Never a new major version** (`same_major`): that is a migration, not an update. WSL is
+  the exception, updated by its own `wsl --update` like the first verb, not by winget.
+- **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
+  the system can write, never through the user's `%LOCALAPPDATA%` alias or `PATH`.
+  Installers are downloaded into `SCRATCH` and checked against the manifest's hash by winget.
+- **Docker Desktop is never upgraded, and WSL never updated, while Docker's backend runs**
+  (`docker_running`, asked of `tasklist`). An upgrade stops Docker and so every container,
+  and this cannot count containers: Docker's CLI loads plugins from the user's `~/.docker`,
+  so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
+  asks and starts it again after; a request made while Docker runs updates everything else.
+- **Git is held while anything of Git's runs** (`git_running`): its installer aborts then,
+  so upgrading anyway would fail every night an agent's Git Bash is open.
+- **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
+  left waits for the next request.
+
+**The trade-off, which this cannot close: winget reads its settings from its package's
+per-user folder, which the user can write.** Adding a source needs an administrator, and
+`--source winget` names the one used, so what a user-level process can change there is
+winget's behaviour rather than what it installs. The trust is the winget community
+repository and each publisher's signed installer.
+
 Windows-only by nature; on any other platform `main` says so and exits 0.
 
 Tested in `tests/test_elevated_worker.py`.
@@ -60,6 +124,8 @@ Tested in `tests/test_elevated_worker.py`.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import ctypes
 import json
 import os
@@ -143,6 +209,96 @@ SPAWN_FAILED = -1
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 FILE_ATTRIBUTE_NORMAL = 0x80
 
+# `fleet-authorize` (see the module docstring). Programs by literal path, as above.
+PROGRAM_DATA = r"C:\ProgramData"
+PROGRAM_FILES = r"C:\Program Files"
+GIT = PROGRAM_FILES + r"\Git\cmd\git.exe"
+TAILSCALE = PROGRAM_FILES + r"\Tailscale\tailscale.exe"
+ICACLS = SYSTEM32 + r"\icacls.exe"
+SSH_DIR = PROGRAM_DATA + r"\ssh"
+ADMIN_KEYS_NAME = "administrators_authorized_keys"
+# `sync-devkit.DEVKIT_REPO`, which this cannot import; a test holds them equal. Public, so
+# the fetch needs no credential, and none is offered.
+FLEET_ORIGIN = "https://github.com/alexandrec90/devkit.git"
+FLEET_REFS = "refs/devkit/fleet/"
+FLEET_REPO_NAME = "fleet.git"
+# What the keys file held after the last look, for the unelevated `join`:
+# `elevated_request.FLEET_SEEN`.
+FLEET_SEEN_NAME = "fleet-authorized.json"
+FLEET_EVERY = 15 * 60
+FETCH_TIMEOUT = 120
+ADMINS_SID = "S-1-5-32-544"
+SYSTEM_SID = "S-1-5-18"
+# git's environment: `CHILD_ENV`, a `HOME` in the admin-only folder so no user config is
+# read, and no prompt for a credential nobody may give.
+GIT_ENV = {
+    **CHILD_ENV,
+    "HOME": SCRATCH,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GCM_INTERACTIVE": "never",
+}
+TAILSCALE_STATUS = (TAILSCALE, "status", "--json")
+# The blob of an ed25519 public key: its type, length-prefixed, then 32 bytes.
+ED25519_BLOB = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+ED25519_BLOB_BYTES = len(ED25519_BLOB) + 32
+HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+KEY_COMMENT = re.compile(r"^[\x21-\x7e]{1,128}$")
+
+# `upgrade-machine-apps` (see the module docstring). `machine-apps.py` imports these, so
+# the job and the worker read one list.
+WINDOWS_APPS = PROGRAM_FILES + r"\WindowsApps"
+WINGET_PACKAGE = "Microsoft.DesktopAppInstaller_"
+WINGET_PUBLISHER = "_x64__8wekyb3d8bbwe"
+WINGET_NAME = "winget.exe"
+TASKLIST = SYSTEM32 + r"\tasklist.exe"
+DOCKER_APP = "Docker.DockerDesktop"
+WSL_APP = "Microsoft.WSL"
+# Per-machine installs, so an administrator's. Node by every id winget gives a line of it;
+# `same_major` keeps each on its major.
+MACHINE_APPS = (
+    "Git.Git",
+    "GitHub.cli",
+    "OpenJS.NodeJS.LTS",
+    "OpenJS.NodeJS.18",
+    "OpenJS.NodeJS.20",
+    "OpenJS.NodeJS.22",
+    "Microsoft.VCRedist.2015+.x64",
+    "Microsoft.VCRedist.2015+.x86",
+    DOCKER_APP,
+)
+# Per-user installs: elevated, winget would put them in the wrong profile, so the
+# unelevated job upgrades these itself.
+USER_APPS = ("astral-sh.uv",)
+WINGET_SOURCE = ("--source", "winget")
+WINGET_QUIET = ("--disable-interactivity", "--accept-source-agreements")
+WINGET_INSTALL = ("--silent", "--accept-package-agreements")
+# What winget's own listing may put in an argv: a version and nothing shaped like a flag.
+VERSION_SHAPE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,63}$")
+# The process Docker Desktop's engine runs as. Not Desktop's own image: this file never
+# names a Docker program it could start (`tests/test_elevated_worker.py`).
+DOCKER_BACKEND = "com.docker.backend.exe"
+DOCKER_RUNNING = (TASKLIST, "/FI", f"IMAGENAME eq {DOCKER_BACKEND}", "/FO", "CSV", "/NH")
+# Git for Windows' installer aborts while anything of its own runs, and on this workspace
+# a Git Bash is nearly always open under an agent (2026-11-23: the upgrade failed until
+# orphaned Git Bash loops were ended). Upgrading anyway fails every night; holding is a
+# line in the log, and the upgrade lands on the first night nothing of Git's runs.
+GIT_APP = "Git.Git"
+GIT_IMAGES = frozenset({"bash.exe", "sh.exe", "mintty.exe", "git.exe", "git-bash.exe"})
+PROCESSES = (TASKLIST, "/FO", "CSV", "/NH")
+# winget's exit codes that are not failures, as the unsigned value Windows returns: no
+# newer version after all, and installed but finishing at the next reboot.
+WINGET_NO_UPDATE = 0x8A15002B
+WINGET_REBOOT_TO_FINISH = 0x8A150109
+WINGET_FINE = frozenset({0, WINGET_NO_UPDATE, WINGET_REBOOT_TO_FINISH})
+APPS_EVERY = 12 * 60 * 60
+LISTING_TIMEOUT = 120
+UPGRADE_TIMEOUT = 600
+# No step starts past this. Two listings, one late step and its timeout stay inside the
+# task's 25 minutes (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
+# mid-install.
+APPS_BUDGET = 8 * 60
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -151,6 +307,19 @@ class Layout:
     root: str = ROOT
     spool: str = SPOOL
     home: str = HOME
+    ssh: str = SSH_DIR
+
+    @property
+    def admin_keys(self) -> str:
+        return os.path.join(self.ssh, ADMIN_KEYS_NAME)
+
+    @property
+    def fleet_repo(self) -> str:
+        return os.path.join(self.home, FLEET_REPO_NAME)
+
+    @property
+    def fleet_seen(self) -> str:
+        return os.path.join(self.home, FLEET_SEEN_NAME)
 
     @property
     def limits(self) -> str:
@@ -173,6 +342,12 @@ class Machine:
     query: Callable[[Sequence[str], int], str]
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
+    # git under `GIT_ENV`: its stdout, None when it failed. None here is no git at all,
+    # which fails `fleet-authorize` closed.
+    git: Callable[[Sequence[str], int], str | None] | None = None
+    # The path of winget, "" when there is none. None here is no winget at all, which
+    # fails `upgrade-machine-apps` closed.
+    winget: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -251,14 +426,479 @@ def wsl_recover(machine: Machine) -> tuple[bool, list[str]]:
     return answered not in (TIMED_OUT, SPAWN_FAILED), lines
 
 
+# --- the second verb: peers' SSH keys ---------------------------------------------
+
+
+def ed25519_key(text: object) -> str:
+    """`ssh-ed25519 <base64>` of `text` when it is exactly one bare ed25519 public key --
+    one line, no options prefix, at most a comment after it, the blob decoding to that
+    key type -- and "" for anything else."""
+    if not isinstance(text, str) or any(c in text for c in "\r\n\t\0"):
+        return ""
+    parts = text.split(" ")
+    if len(parts) not in (2, 3) or parts[0] != "ssh-ed25519":
+        return ""
+    if len(parts) == 3 and not KEY_COMMENT.match(parts[2]):
+        return ""
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+    except (binascii.Error, ValueError):
+        return ""
+    if len(blob) != ED25519_BLOB_BYTES or not blob.startswith(ED25519_BLOB):
+        return ""
+    return f"ssh-ed25519 {parts[1]}"
+
+
+def fleet_records(listing: str) -> dict[str, tuple[str, str]]:
+    """`{host: (key, address)}` from `for-each-ref` output of `fleet_list`: each ref's
+    first JSON line, kept only when it names its own ref's host. The key and address are
+    still claims here; `admitted` decides."""
+    parts = listing.split("\0")
+    found: dict[str, tuple[str, str]] = {}
+    for at in range(0, len(parts) - 1, 2):
+        name, body = parts[at].strip(), parts[at + 1]
+        host = name.removeprefix(FLEET_REFS)
+        if host == name or not HOST_NAME.match(host):
+            continue
+        line = next((ln for ln in body.splitlines() if ln.strip().startswith("{")), "")
+        try:
+            raw = json.loads(line) if line else None
+        except ValueError:
+            continue
+        if isinstance(raw, dict) and raw.get("host") == host:
+            key, address = raw.get("key"), raw.get("address")
+            if isinstance(key, str) and isinstance(address, str):
+                found[host] = (key, address)
+    return found
+
+
+def tailnet_peers(status: str) -> dict[str, frozenset[str]]:
+    """`{host: its tailnet addresses}` for each peer in `tailscale status --json`, this
+    machine (`Self`) left out, the host spelled as `fleet_ssh` publishes it."""
+    try:
+        loaded = json.loads(status)
+    except ValueError:
+        return {}
+    peers = loaded.get("Peer") if isinstance(loaded, dict) else None
+    found: dict[str, frozenset[str]] = {}
+    for peer in peers.values() if isinstance(peers, dict) else ():
+        if not isinstance(peer, dict) or not isinstance(peer.get("HostName"), str):
+            continue
+        host = peer["HostName"].strip().lower().split(".")[0]
+        addresses = peer.get("TailscaleIPs")
+        if HOST_NAME.match(host) and isinstance(addresses, list):
+            found[host] = frozenset(a for a in addresses if isinstance(a, str))
+    return found
+
+
+def admitted(
+    records: dict[str, tuple[str, str]], peers: dict[str, frozenset[str]]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """`({host: key}, {host: why refused})`: a record counts only for a current tailnet
+    peer at the address it claims, with a bare ed25519 key."""
+    keys: dict[str, str] = {}
+    refused: dict[str, str] = {}
+    for host, (claimed, address) in sorted(records.items()):
+        if host not in peers:
+            refused[host] = "not a peer on this tailnet"
+        elif not address or address not in peers[host]:
+            refused[host] = "claims an address Tailscale does not give it"
+        elif not (key := ed25519_key(claimed)):
+            refused[host] = "its key is not one bare ssh-ed25519 key"
+        else:
+            keys[host] = key
+    return keys, refused
+
+
+def held_keys(text: str) -> frozenset[str]:
+    """`type base64` of every key line in an authorized_keys file, options or not."""
+    found = set()
+    for line in text.splitlines():
+        tokens = line.split()
+        for at, token in enumerate(tokens[:-1]):
+            if token.startswith(("ssh-", "ecdsa-", "sk-")):
+                found.add(f"{token} {tokens[at + 1]}")
+                break
+    return frozenset(found)
+
+
+def read_text(path: str) -> str:
+    """The file's text, "" when it does not exist; any other failure raises."""
+    try:
+        with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return ""
+
+
+@dataclass(frozen=True)
+class FleetPlan:
+    """What `fleet-authorize` would add, what it refused, and what stopped it looking."""
+
+    missing: dict[str, str] = field(default_factory=dict)
+    refused: dict[str, str] = field(default_factory=dict)
+    held: frozenset[str] = frozenset()
+    error: str = ""
+    records: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+def fleet_plan(machine: Machine, layout: Layout) -> FleetPlan:
+    """Fetch the records, ask Tailscale, read the keys file: `FleetPlan`. Writes nothing
+    but the bare repository under `HOME` the fetch fills."""
+    git = machine.git
+    if git is None:
+        return FleetPlan(error="no git to fetch the fleet's records with")
+    repo = layout.fleet_repo
+    if (
+        not os.path.isdir(repo)
+        and git((GIT, "init", "--quiet", "--bare", repo), QUERY_TIMEOUT) is None
+    ):
+        return FleetPlan(error="its record store could not be made")
+    spec = f"+{FLEET_REFS}*:{FLEET_REFS}*"
+    fetch = (GIT, "--git-dir", repo, "fetch", "--quiet", "--prune", "--no-tags", FLEET_ORIGIN, spec)
+    if git(fetch, FETCH_TIMEOUT) is None:
+        return FleetPlan(error="devkit's origin could not be fetched")
+    form = "--format=%(refname)%00%(contents:body)%00"
+    listing = git((GIT, "--git-dir", repo, "for-each-ref", form, FLEET_REFS), QUERY_TIMEOUT)
+    if listing is None:
+        return FleetPlan(error="the fetched records could not be listed")
+    peers = tailnet_peers(machine.query(TAILSCALE_STATUS, QUERY_TIMEOUT))
+    if not peers:
+        return FleetPlan(error="Tailscale names no peer")
+    records = fleet_records(listing)
+    keys, refused = admitted(records, peers)
+    try:
+        held = held_keys(read_text(layout.admin_keys))
+    except OSError:
+        return FleetPlan(error=f"{ADMIN_KEYS_NAME} could not be read")
+    missing = {host: key for host, key in keys.items() if key not in held}
+    return FleetPlan(missing, refused, held, records=records)
+
+
+def write_seen(layout: Layout, plan: FleetPlan, held: frozenset[str]) -> None:
+    """What the keys file holds and which records were refused, the record as claimed, so
+    the unelevated `join` asks again only once a refused record has changed."""
+    refused = {
+        host: {
+            "key": plan.records.get(host, ("", ""))[0][:200],
+            "address": plan.records.get(host, ("", ""))[1][:64],
+            "why": why,
+        }
+        for host, why in plan.refused.items()
+    }
+    write_json(layout.fleet_seen, {"keys": sorted(held), "refused": refused})
+
+
+def fleet_unhealthy(machine: Machine, layout: Layout) -> str:
+    """Why keys are owed, or "" when every admitted peer's key is there. Stable words: the
+    pass files a failure by them. A refused record alone owes nothing: it is logged when a
+    key is added, and `admitted` will not change its mind for another request."""
+    plan = fleet_plan(machine, layout)
+    if plan.error:
+        return f"the fleet's keys could not be checked: {plan.error}"
+    if plan.missing:
+        return f"a fleet peer's SSH key is missing from {ADMIN_KEYS_NAME}"
+    write_seen(layout, plan, plan.held)
+    return ""
+
+
+def fleet_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
+    """Append each admitted peer's missing key, never removing one; `(all added, lines)`.
+    A file this makes gets sshd's ACL, Administrators and SYSTEM alone."""
+    plan = fleet_plan(machine, layout)
+    lines = [f"refused {host}: {why}" for host, why in plan.refused.items()]
+    if plan.error:
+        return False, [*lines, plan.error]
+    if not plan.missing:
+        write_seen(layout, plan, plan.held)
+        return True, [*lines, "nothing to add"]
+    path = layout.admin_keys
+    existed = os.path.isfile(path)
+    try:
+        text = read_text(path)
+        head = "" if not text or text.endswith("\n") else "\r\n"
+        added = "".join(f"{key} devkit-fleet:{host}\r\n" for host, key in plan.missing.items())
+        with open(path, "a", encoding="utf-8", newline="") as handle:
+            handle.write(head + added)
+    except OSError as exc:
+        return False, [*lines, f"{ADMIN_KEYS_NAME} could not be appended to: {exc}"]
+    lines.append(f"added {', '.join(plan.missing)}")
+    secured = True
+    if not existed:
+        acl = (
+            ICACLS,
+            path,
+            "/inheritance:r",
+            "/grant",
+            f"*{ADMINS_SID}:F",
+            "/grant",
+            f"*{SYSTEM_SID}:F",
+        )
+        code = machine.run(acl, QUERY_TIMEOUT)
+        secured = code == 0
+        lines.append(f"icacls exited {code}")
+    write_seen(layout, plan, plan.held | frozenset(plan.missing.values()))
+    return secured, lines
+
+
+# --- the third verb: per-machine apps ----------------------------------------------
+
+
+def winget_version(name: str) -> tuple[int, ...] | None:
+    """The version in an App Installer package folder's name, or None when it is not one."""
+    if not (name.startswith(WINGET_PACKAGE) and name.endswith(WINGET_PUBLISHER)):
+        return None
+    middle = name[len(WINGET_PACKAGE) : -len(WINGET_PUBLISHER)]
+    parts = middle.split(".")
+    if not middle or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def find_winget(apps: str = WINDOWS_APPS) -> str:
+    """The newest App Installer's `winget.exe` under `apps`, "" when there is none. A
+    folder or file that is a link does not count: nothing here is followed."""
+    try:
+        names = os.listdir(apps)
+    except OSError:
+        return ""
+    found = []
+    for name in names:
+        version = winget_version(name)
+        folder = os.path.join(apps, name)
+        if version is None or not plain_directory(folder):
+            continue
+        exe = os.path.join(folder, WINGET_NAME)
+        try:
+            info = os.lstat(exe)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and not is_reparse(info):
+            found.append((version, exe))
+    return max(found)[1] if found else ""
+
+
+def listing_argv(winget: str) -> tuple[str, ...]:
+    return (winget, "upgrade", *WINGET_SOURCE, *WINGET_QUIET)
+
+
+def upgrade_argv(winget: str, app: str, version: str) -> tuple[str, ...]:
+    """One app to one version. `app` is a literal of `MACHINE_APPS` or `USER_APPS`, and
+    `version` passed `VERSION_SHAPE`; both are checked again here, since this is the argv."""
+    if app not in MACHINE_APPS + USER_APPS or not VERSION_SHAPE.match(version):
+        raise ValueError(f"not an upgrade this may run: {app!r} {version!r}")
+    return (
+        winget,
+        "upgrade",
+        "--id",
+        app,
+        "--exact",
+        "--version",
+        version,
+        *WINGET_SOURCE,
+        *WINGET_INSTALL,
+        *WINGET_QUIET,
+    )
+
+
+def parse_upgrades(listing: str, apps: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """`{app: (installed, available)}` for each of `apps` on a line of `winget upgrade`'s
+    table. Found by the exact id among a line's words rather than by column: a name may be
+    any width. An installed version winget spells as a range (`< 3.14.7`) is kept whole;
+    an available one not shaped like a version is no line of ours."""
+    found: dict[str, tuple[str, str]] = {}
+    for line in re.split(r"[\r\n]+", listing or ""):
+        words = line.split()
+        for app in apps:
+            if app in found or app not in words:
+                continue
+            rest = words[words.index(app) + 1 :]
+            if len(rest) >= 3 and rest[0] in ("<", ">"):
+                rest = [rest[0] + rest[1], *rest[2:]]
+            if len(rest) >= 2 and VERSION_SHAPE.match(rest[1]):
+                found[app] = (rest[0], rest[1])
+    return found
+
+
+def major(version: str) -> str:
+    """The leading number of a version, "" when it does not start with one."""
+    found = re.match(r"\d+", version)
+    return found.group(0) if found else ""
+
+
+def same_major(installed: str, available: str) -> bool:
+    """Whether moving `installed` to `available` stays on its major. An installed version
+    that is unknown or a range says nothing, so it is not."""
+    return bool(major(installed)) and major(installed) == major(available)
+
+
+@dataclass(frozen=True)
+class AppsPlan:
+    """What `upgrade-machine-apps` would do: `(app, installed, available)` to upgrade,
+    the same with why for each held back, whether WSL is behind, and what stopped it."""
+
+    winget: str = ""
+    upgrades: tuple[tuple[str, str, str], ...] = ()
+    held: tuple[tuple[str, str, str, str], ...] = ()
+    wsl_behind: bool = False
+    error: str = ""
+
+
+def plan_apps(listing: str, apps: Sequence[str], winget: str = "") -> AppsPlan:
+    """The plan for `apps` from a listing. Shared with `machine-apps.py`, which plans its
+    `USER_APPS` and reports the whole machine from the same words."""
+    behind = parse_upgrades(listing, [*apps, WSL_APP])
+    upgrades, held = [], []
+    for app in apps:
+        if app not in behind:
+            continue
+        installed, available = behind[app]
+        if installed == available:
+            continue
+        if same_major(installed, available):
+            upgrades.append((app, installed, available))
+        else:
+            held.append((app, installed, available, "a new major version"))
+    return AppsPlan(winget, tuple(upgrades), tuple(held), WSL_APP in behind)
+
+
+def apps_plan(machine: Machine) -> AppsPlan:
+    """Find winget and read its listing: `plan_apps` for `MACHINE_APPS`. Writes nothing."""
+    winget = machine.winget() if machine.winget is not None else ""
+    if not winget:
+        return AppsPlan(error="no winget under the system's WindowsApps folder")
+    listing = machine.query(listing_argv(winget), LISTING_TIMEOUT)
+    if not listing.strip():
+        return AppsPlan(winget, error="winget's listing came back empty")
+    return plan_apps(listing, MACHINE_APPS, winget)
+
+
+def git_running(machine: Machine) -> bool:
+    """Whether a process Git's installer would abort on is up: an image in `GIT_IMAGES`,
+    whoever's it is (WSL's `bash.exe` too, which costs a night, not a failure). A
+    `tasklist` that does not answer reads as running."""
+    listing = machine.query(PROCESSES, QUERY_TIMEOUT)
+    if not listing.strip():
+        return True
+    for line in listing.splitlines():
+        image = line.split(",", 1)[0].strip().strip('"').lower()
+        if image in GIT_IMAGES:
+            return True
+    return False
+
+
+def docker_running(machine: Machine) -> bool:
+    """Whether Docker's engine is up. A `tasklist` that does not answer reads as running:
+    not knowing is the one state where stopping it is a guess."""
+    listing = machine.query(DOCKER_RUNNING, QUERY_TIMEOUT)
+    return not listing.strip() or DOCKER_BACKEND.lower() in listing.lower()
+
+
+def apps_unhealthy(machine: Machine, _layout: Layout) -> str:
+    """Why apps need upgrading, or "" when none of ours is behind on its major and WSL is
+    current. Stable words: the pass files a failure by them."""
+    plan = apps_plan(machine)
+    if plan.error:
+        return f"the machine's apps could not be checked: {plan.error}"
+    if plan.upgrades or plan.wsl_behind:
+        return "a listed machine app is behind"
+    return ""
+
+
+def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
+    """Upgrade each app the plan names, then WSL, inside `APPS_BUDGET`; `(none failed,
+    lines)`. Held back is not failed: a busy Docker, a new major and an exhausted budget
+    are each waiting for another night."""
+    started = machine.now()
+    plan = apps_plan(machine)
+    if plan.error:
+        return False, [plan.error]
+    lines = [f"held {app} {old} -> {new}: {why}" for app, old, new, why in plan.held]
+    busy_apps = apps_busy(machine, plan)
+    ok = True
+    for app, old, new in plan.upgrades:
+        why = busy_apps.get(app) or out_of_time(machine, started)
+        if why:
+            lines.append(f"held {app} {old} -> {new}: {why}")
+            continue
+        fine, line = upgrade_app(machine, plan.winget, app, old, new)
+        ok = ok and fine
+        lines.append(line)
+    if plan.wsl_behind:
+        fine, line = update_wsl(machine, busy_apps.get(DOCKER_APP) or out_of_time(machine, started))
+        ok = ok and fine
+        lines.append(line)
+    return ok, lines
+
+
+def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
+    """Why each app the plan would move must wait, by app: a running Docker (which holds
+    WSL too, under `DOCKER_APP`) or a running Git. Only what the plan touches is asked."""
+    names = {app for app, _old, _new in plan.upgrades}
+    busy: dict[str, str] = {}
+    if (DOCKER_APP in names or plan.wsl_behind) and docker_running(machine):
+        busy[DOCKER_APP] = "Docker is running"
+    if GIT_APP in names and git_running(machine):
+        busy[GIT_APP] = "a Git Bash or git process is running"
+    return busy
+
+
+def update_wsl(machine: Machine, held: str) -> tuple[bool, str]:
+    """`wsl --update` unless `held` says why not: `(not failed, the line saying so)`."""
+    if held:
+        return True, f"held {WSL_APP}: {held}"
+    code = machine.run(WSL_UPDATE, WSL_UPDATE_TIMEOUT)
+    return code == 0, f"wsl --update exited {code}"
+
+
+def out_of_time(machine: Machine, started: float) -> str:
+    """Why no further step starts, or "" while `APPS_BUDGET` has room."""
+    if machine.now() - started > APPS_BUDGET:
+        return "out of time, left for the next request"
+    return ""
+
+
+def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
+    """Run one pinned upgrade: `(it went fine, the line saying so)`."""
+    code = machine.run(upgrade_argv(winget, app, new), UPGRADE_TIMEOUT)
+    # Masked: Windows hands back a DWORD, which some Pythons read as signed.
+    exit_code = code & 0xFFFFFFFF
+    fine = exit_code in WINGET_FINE
+    said = "upgraded" if fine else f"FAILED (exit {exit_code:#x})"
+    return fine, f"{said} {app} {old} -> {new}"
+
+
 @dataclass(frozen=True)
 class Verb:
-    unhealthy: Callable[[Machine], str]
-    recover: Callable[[Machine], tuple[bool, list[str]]]
+    unhealthy: Callable[[Machine, Layout], str]
+    recover: Callable[[Machine, Layout], tuple[bool, list[str]]]
     every: int
+    # How a result says it went: `{why}, and {unfixed}` when it did not.
+    fixed: str = "answers again"
+    unfixed: str = "a restart did not bring it back"
 
 
-VERBS: dict[str, Verb] = {"restart-wsl-service": Verb(wsl_unhealthy, wsl_recover, RESTART_EVERY)}
+VERBS: dict[str, Verb] = {
+    "restart-wsl-service": Verb(
+        lambda machine, _layout: wsl_unhealthy(machine),
+        lambda machine, _layout: wsl_recover(machine),
+        RESTART_EVERY,
+    ),
+    "fleet-authorize": Verb(
+        fleet_unhealthy,
+        fleet_recover,
+        FLEET_EVERY,
+        fixed="every admitted peer's key is there",
+        unfixed="not every key could be added; worker.log says which and why",
+    ),
+    "upgrade-machine-apps": Verb(
+        apps_unhealthy,
+        apps_recover,
+        APPS_EVERY,
+        fixed="every listed app it could reach is upgraded; worker.log says what was held",
+        unfixed="an upgrade failed; worker.log says which",
+    ),
+}
 
 REQUEST_NAMES: dict[str, str] = {f"{verb}{REQUEST_SUFFIX}": verb for verb in VERBS}
 
@@ -347,6 +987,11 @@ def shown(name: str) -> str:
     return ascii(name)[:120]
 
 
+def shown_line(line: str) -> str:
+    """A recovery's line, one log line whatever it carries: a host name is a record's."""
+    return " ".join(line.split())[:300]
+
+
 # --- what is kept across runs -----------------------------------------------------
 
 
@@ -359,6 +1004,13 @@ def write_json(path: str, data: dict) -> None:
 
 def write_limits(path: str, limits: dict[str, float]) -> None:
     write_json(path, limits)
+
+
+def window(every: int) -> str:
+    """A rate limit as a result says it: `6-hour`, `15-minute`."""
+    if every >= 3600 and every % 3600 == 0:
+        return f"{every // 3600}-hour"
+    return f"{max(every // 60, 1)}-minute"
 
 
 def limited(last: float | None, every: int, now: float) -> bool:
@@ -431,7 +1083,7 @@ def serve(
     verb that did not run rather than one that runs again."""
     report = Report()
     spec = VERBS[verb]
-    why = spec.unhealthy(machine)
+    why = spec.unhealthy(machine, layout)
     gone = remove(entry)
     if not why:
         report.say(f"{verb}: healthy; left alone", failed=not gone)
@@ -442,7 +1094,7 @@ def serve(
         # Dropped, not held: a restart run hours late, on a stale request, ends whatever
         # is running by then. A caller that still needs it asks again.
         report.say(f"{verb}: {why}; inside its rate limit; request dropped", failed=not gone)
-        report.result(verb, REFUSED, f"{why}, inside its {spec.every // 3600}-hour rate limit")
+        report.result(verb, REFUSED, f"{why}, inside its {window(spec.every)} rate limit")
         return report
     if not gone:
         report.say(f"{verb}: the request could not be deleted; not run", failed=True)
@@ -455,13 +1107,13 @@ def serve(
         report.say(f"{verb}: the rate limit could not be saved ({exc}); not run", failed=True)
         report.result(verb, REFUSED, "its rate limit could not be saved")
         return report
-    recovered, lines = spec.recover(machine)
-    report.lines += [f"{verb}: {why}", *(f"{verb}: {line}" for line in lines)]
+    recovered, lines = spec.recover(machine, layout)
+    report.lines += [f"{verb}: {why}", *(f"{verb}: {shown_line(line)}" for line in lines)]
     report.failed = report.failed or not recovered
     report.result(
         verb,
         RECOVERED if recovered else FAILED,
-        "answers again" if recovered else f"{why}, and a restart did not bring it back",
+        spec.fixed if recovered else f"{why}, and {spec.unfixed}",
     )
     return report
 
@@ -533,6 +1185,27 @@ def query_step(argv: Sequence[str], timeout: int) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
+def git_step(argv: Sequence[str], timeout: int) -> str | None:
+    """`query_step` for git, under `GIT_ENV`: its stdout, None when it failed, since an
+    empty listing is an answer and a failed fetch is not."""
+    try:
+        done = subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+            cwd=SYSTEM32,
+            env=dict(GIT_ENV),
+            creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
 def guarded(layout: Layout, machine: Machine) -> int:
     """`cycle`, its log and its results. Non-zero is what `schedule_health` reads off the
     scheduler, and the next fire overwrites it, so `RESULTS` is what lasts. A crash is
@@ -558,7 +1231,7 @@ def main() -> int:
     if os.name != "nt":
         print("elevated_worker: Windows-only; nothing to do here.")
         return 0
-    return guarded(Layout(), Machine(run_step, query_step))
+    return guarded(Layout(), Machine(run_step, query_step, git=git_step, winget=find_winget))
 
 
 if __name__ == "__main__":

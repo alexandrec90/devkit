@@ -7,8 +7,8 @@ argument-hint: 'Optional: a box name to triage first, or `--all` (the default)'
 
 # Clear the stranded boxes
 
-> Depends on git, `gh` (authenticated), and the workspace file the boxes are registered
-> under. Run it from the devkit checkout; every command takes `--workspace` from there.
+> Depends on git, `gh` (authenticated), and the projects root the boxes sit under. Run it
+> from the devkit checkout; every command takes `--root` from there.
 
 `worktree.py reconcile` runs every fifteen minutes and destroys a box once its PR merges.
 It cannot decide what to do with a box that never got a PR: reaping it may destroy the
@@ -18,8 +18,8 @@ does not ship by hand and had set the schedule up precisely so they would never 
 The 2026-08-30 audit found thirteen of them, the oldest ten days old.
 
 The tier now calls that state **stranded** (`worktree.stranded`: a `HOLD` older than
-`STRANDED_AGE_DAYS` with no PR, or any `HOLD` for a project in `workspace.jsonc`'s
-`devkit.onHold` list) and names this skill as the remedy. The judgement the scheduled
+`STRANDED_AGE_DAYS` with no PR, or any `HOLD` for a project in this PC's
+`devkit.onHold` list, `worktree.on_hold_projects`) and names this skill as the remedy. The judgement the scheduled
 pass cannot make -- *is this work or is it debris* -- is one an agent can, from the diff.
 That is the whole job here: read each stranded box, decide, act, and end with none left.
 
@@ -31,7 +31,7 @@ this is where `worktree.py` lives. It is not in `sync-devkit.py`'s `MANIFEST`.
 ## 1. List them
 
 ```bash
-python scripts/worktree.py reconcile --dry-run --json --workspace <workspace file>
+python scripts/worktree.py reconcile --dry-run --json --root <projects root>
 ```
 
 Every row with `"stranded": true` is yours. The dry run asks GitHub, so `pr`, `pr_state`
@@ -116,7 +116,7 @@ commits, pushes and opens the PR:
 
 ```bash
 python scripts/worktree.py provision <box> --yes
-python scripts/worktree.py rescue <box> --ship --message "<subject>" --yes --workspace <workspace file>
+python scripts/worktree.py rescue <box> --ship --message "<subject>" --yes --root <projects root>
 ```
 
 Provision first: the commit runs the project's pre-commit gate, which needs the box's
@@ -129,7 +129,7 @@ resolve it by hand in the box and re-run.
 **Delete**:
 
 ```bash
-python scripts/worktree.py reap <box> --force --yes --workspace <workspace file>
+python scripts/worktree.py reap <box> --force --yes --root <projects root>
 ```
 
 `--force` is what a stranded box needs -- `reap` refuses a dirty box on purpose, and the

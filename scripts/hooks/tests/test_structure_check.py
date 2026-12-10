@@ -55,6 +55,23 @@ def test_every_rule_has_a_remedy():
     assert set(sc.REMEDIES) == set(sc.RULES)
 
 
+def test_the_suppression_remedy_spells_a_stack_the_scanner_accepts():
+    """3c2f659b: a reason after the `noqa` alone moved the count onto the `type: ignore`
+    before it, and `- why` after `type: ignore[code]` is not a comment mypy accepts. The
+    remedy now spells the stacked form, so it must be one the scanner counts as explained."""
+    remedy = sc.REMEDIES["suppressions"]
+    stacked = remedy.rsplit("`", 2)[1]
+    assert "type: ignore[x]" in stacked and "noqa" in stacked
+    line = f"import x  {stacked}\n"
+    assert sc.scan_mod.scan_python(line).counts["suppressions"] == 0
+    assert (
+        sc.scan_mod.scan_python("import x  # type: ignore[x]  # noqa: E402 - why\n").counts[
+            "suppressions"
+        ]
+        == 1
+    )
+
+
 def test_the_skip_remedy_and_the_local_tier_rule_name_each_other():
     """A fixer writing the local tier was refused a `pytest.skip`, with a remedy that said
     only un-skip or delete, under a rule that read as if a skip were the tier's shape."""
@@ -219,6 +236,29 @@ def test_vendored_paths_include_the_desktop_gate_from_the_repo_root(tmp_path):
     write(tmp_path, ".devkit.toml", "[desktop]\nenabled = true\n")
     assert sc.vendored_paths(tmp_path) == {"a.py", "scripts/desktop.py"}
     write(tmp_path, ".devkit.toml", "[desktop]\nenabled = false\n")
+    assert sc.vendored_paths(tmp_path) == {"a.py"}
+
+
+NOTIFY_SCRIPT = (
+    'MANIFEST: tuple[str, ...] = (\n    "a.py",\n)\n'
+    "GATED_MANIFEST: dict[str, tuple[str, ...]] = {\n"
+    '    "notify": ("devkit_notify.py",),\n'
+    '    "notify-tests": ("scripts/hooks/tests/test_devkit_notify.py",),\n}\n'
+)
+
+
+def test_vendored_paths_put_the_notify_sender_in_the_app_package(tmp_path):
+    """The sender lands under `[paths] app` and its test from the root; both are devkit's
+    debt there, and neither is where the tier is off."""
+    write(tmp_path, "DEVKIT_VERSION", "abc\n")
+    write(tmp_path, "scripts/sync-devkit.py", NOTIFY_SCRIPT)
+    write(tmp_path, ".devkit.toml", '[paths]\napp = "src/pkg"\n[notify]\nenabled = true\n')
+    assert sc.vendored_paths(tmp_path) == {
+        "a.py",
+        "src/pkg/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
+    }
+    write(tmp_path, ".devkit.toml", '[paths]\napp = "src/pkg"\n')
     assert sc.vendored_paths(tmp_path) == {"a.py"}
 
 

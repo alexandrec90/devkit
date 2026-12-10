@@ -24,8 +24,10 @@
 `devkit.fixPass` says on that PC (`_read_back`): an intent in the tree or a merged PR is
 done, the fix pass's own `fix_reports.session_state` says whether a session is alive,
 and one that died offers the task again, up to `MAX_ATTEMPTS`, after which it is failed
-and filed. The worker's taking a request is done too. A PC gone quiet for days loses its
-handed task to another.
+and filed. One that stopped on an open PR (`Waits on:`) is held until that closes
+(`_waits`). The worker's taking a request is done too. A PC gone quiet for days loses its
+handed task to another. Whatever the outcome, the session's idle process is stopped
+(`_let_go`): a background session does not exit on its own.
 
 **A claim says who, a done ref says it is over.** `job_claims` decides which PC takes a
 task, and a network failure there is "try next cycle". Having won, a machine asks the
@@ -57,7 +59,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -66,16 +68,23 @@ import after_merge
 import after_merge_board
 import after_merge_tidy
 import agent_models
+import agent_tabs
 import agent_worktrees as aw
+import bg_sessions
 import devkit_project
+import fix_budget
 import fix_findings
+import fix_loop
 import fix_prompts
 import fix_reports
 import fix_send
 import fix_trees
+import fleet_ssh
 import git_trust
 import host_memory
 import job_claims
+import machine_role
+import project_registry
 import ship_intent
 import sweep
 import task_branch as tb
@@ -118,6 +127,11 @@ OFFERED = "offered"
 
 SESSION = agent_models.Launch("claude-bg")
 
+# The kinds a workstation leaves to a worker first (`machine_role.py`), and the file it
+# keeps its first sight of each in (`job_claims.Sightings`).
+HEAVY = frozenset({after_merge.RUN, after_merge.AGENT})
+SIGHTINGS = "after-merge"
+
 
 def docker_works(runner=sweep.run_bounded) -> bool:
     """A daemon answers here, which is what `on = "docker"` asks of a machine."""
@@ -139,6 +153,17 @@ class Session:
 
 
 def _open_session(task: Task, board: Board, prompt: str) -> tuple[int, str, str]:
+    """A session in a tree cut for it: `(exit code, the tree, its branch)`.
+
+    A launch that is refused leaves nothing behind: no tree, no branch. An elevated process
+    is refused before anything is cut (`agent_tabs.ELEVATED`), and any other refusal has
+    its tree and branch removed, since no session will ever read them back. Kept, each was
+    a provisioned tree per task per cycle: a worker whose scheduled jobs ran as the built-in
+    Administrator, never filtered, left 2,293 of them in four days, 54 GB in one project.
+    """
+    if agent_tabs.is_elevated():
+        print(f"agent-tabs: {agent_tabs.ELEVATED}", file=sys.stderr)
+        return fix_send.EXIT_FAILED, "", ""
     name = tb.branch_name(tb.slugify(f"after merge {task.name}"), set())
     tree, branch = fix_trees.cut_fresh_tree(board.path, name, board.base)
     if tree is None:
@@ -154,6 +179,11 @@ def _open_session(task: Task, board: Board, prompt: str) -> tuple[int, str, str]
     code = fix_send.fix_prs.open_session(
         SESSION, tree, branch, fix_send.fix_prs.tab_safe(body), title
     )
+    if code != 0:
+        git = sweep.git_for(board.path)
+        git("worktree", "remove", "--force", str(tree))
+        git("branch", "-D", branch)
+        return code, "", ""
     return code, str(tree), branch
 
 
@@ -172,6 +202,29 @@ def session_state(tree: Path, now: float) -> str:
     return state or fix_reports.NO_OUTCOME
 
 
+def login_refused_here(devkit_dir: Path) -> bool:
+    """Whether this machine's Claude Code login is refused, as the fix pass reads it off
+    the ledger (`fix_loop.login_refused`); `fix_loop.retire_login` clears it once a
+    session reaches an outcome again. The host is the one the ledger stamps a row with
+    (`harness_events.host_name`), which is the one `_machine_died` filed it under."""
+    host = fix_findings.harness_events.host_name()
+    return fix_loop.login_refused(fix_loop.triage.load(devkit_dir), host)
+
+
+# Deaths that are the machine's, not the task's (`fix_loop.MACHINE_DEATHS`), bar the
+# untrusted checkout, which `_untrusted` answers: the task is offered again with no
+# attempt spent. Six tasks were failed for good on 2026-12-01..07, each after three
+# sessions that died at their first reply to a lapsed login, with nothing wrong with any
+# of them (d512611d, 82f4bec5, e0c7ba83, 8e5f9434, 48decf7f, cc2e90ae).
+NOT_THE_TASKS = frozenset(fix_loop.MACHINE_DEATHS) - {fix_reports.UNTRUSTED}
+
+
+def stop_idle_in(tree: Path) -> list[str]:
+    """Stop the idle background session left in `tree`, as `fix_loop` does for a fixer's
+    (`bg_sessions.stop_finished`): `(id in tree)` for each one stopped."""
+    return bg_sessions.stop_finished([str(tree)], ship_intent.run_quiet)
+
+
 @dataclass(frozen=True)
 class Seams:
     """Everything the pass reaches outside itself, so a test replaces it in one argument."""
@@ -188,8 +241,17 @@ class Seams:
     docker: Callable[[], bool] = docker_works
     launch: Callable[[Task, Board, str], tuple] = launch_session
     session_of: Callable[[Path, float], str] = session_state
+    stop_in: Callable[[Path], list[str]] = stop_idle_in
     provision: Callable[[Path], list[str]] = fix_trees.provision_tree
     spool: Path = Path(after_merge.ELEVATED_SPOOL)
+    disk: Callable[[], int | None] = job_claims.disk_here
+    # Read off the machine file beside `root`, so a test's root is never the live one.
+    role: Callable[[Path], str] = machine_role.role_beside
+    # This PC published for SSH and its peers configured here (`fleet_ssh.scheduled`). A
+    # seam because the real one writes `~/.ssh` and may make a key.
+    fleet: Callable[[Path, sweep.Git], fleet_ssh.Joined] = fleet_ssh.scheduled
+    # Read off the devkit checkout's ledger, so a test's is never the live one.
+    login_refused: Callable[[Path], bool] = login_refused_here
 
 
 # --- what is kept on this machine ---------------------------------------------------------------
@@ -262,6 +324,11 @@ class Cycle:
     lines: list[str] = field(default_factory=list)
     due: dict[str, float] = field(default_factory=dict)
     hosts: frozenset[str] = frozenset()
+    free_disk_mb: int | None = None
+    role: str = machine_role.UNSET
+    # devkit's refs as this cycle fetched them, the worker heartbeats among them; None
+    # when devkit's board could not be read, which leaves a workstation no worker to wait for.
+    devkit_refs: tuple[job_claims.Ref, ...] | None = None
 
     def say(self, line: str) -> None:
         self.lines.append(line)
@@ -274,7 +341,14 @@ class Cycle:
             job_claims.wait_turn(self.free_mb, self.seams.sleep)
 
     def machine(self, project: str) -> job_claims.Machine:
-        return job_claims.Machine(self.seams.host, self.free_mb, self.docker, frozenset({project}))
+        return job_claims.Machine(
+            self.seams.host,
+            self.free_mb,
+            self.docker,
+            frozenset({project}),
+            free_disk_mb=self.free_disk_mb,
+            role=self.role,
+        )
 
     def spent_session(self) -> None:
         if self.free_mb is not None:
@@ -332,8 +406,12 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
     )
     if why := job_claims.refusal(needs, cycle.machine(board.project)):
         return why
+    if why := _left_to_a_worker(task, cycle):
+        return why
     if task.kind == after_merge.ELEVATED and not cycle.seams.spool.is_dir():
         return _no_worker(task, cycle)
+    if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
+        return "held: this machine's Claude Code login is refused"
     if task.kind == after_merge.RUN and (why := _trust_refusal(board, cycle)):
         detail = f"{task.project}: task {task.name} refused: {why}"
         cycle.journal.add(Finding("after-merge-untrusted", task.project, detail))
@@ -341,9 +419,46 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
     return ""
 
 
+def _left_to_a_worker(task: Task, cycle: Cycle) -> str:
+    """Why a workstation leaves `task` to a worker for now, or "" (`machine_role.py`).
+
+    Only the heavy kinds, a `run` and an `agent`, which start a process or a session; an
+    elevated request is a file written, and a task done once on every machine has no
+    other machine to leave it to.
+    """
+    if task.kind not in HEAVY or task.on == after_merge.EVERY_MACHINE:
+        return ""
+    host, refs = cycle.seams.host, cycle.devkit_refs
+
+    def workers(now: float) -> job_claims.Workers:
+        return None if refs is None else job_claims.live_workers(refs, now, host)
+
+    return job_claims.Sightings(cycle.seams.root, SIGHTINGS, host, workers).hold(
+        cycle.role, task.id, cycle.seams.now()
+    )
+
+
+def _untrusted(task: Task, board: Board, cycle: Cycle) -> str:
+    """Why no session may start in `board`'s checkout, or "".
+
+    Claude Code refuses a session in a checkout it was never told to trust, so the pass
+    answers its prompt first (`fix_reports.trust`). Only a checkout that answer cannot
+    reach is filed, as the fix pass files it (`fix_loop.UNTRUSTED_KIND`), so its group
+    awaits a person and `fix_loop.retire_trusted` retires it. Unread, the queue cut four
+    host-scripts trees in 13 hours, each refused at launch, and filed nothing.
+    """
+    if fix_reports.trust(board.path):
+        return ""
+    detail = fix_loop.untrusted_detail(board.path)
+    cycle.journal.add(Finding(fix_loop.UNTRUSTED_KIND, task.project, detail))
+    return f"Claude Code does not trust {board.path.name}"
+
+
 def _hand_over(task: Task, board: Board, prompt: str, cycle: Cycle) -> tuple[str, str]:
     """A session at `prompt`: `(HANDED, "")`, or `("", why not)` with nothing written, so the
     next cycle tries again."""
+    if why := _untrusted(task, board, cycle):
+        return "", why
     session = Session(*cycle.seams.launch(task, board, prompt))
     if session.code != 0:
         words = session.said.strip().splitlines()
@@ -432,6 +547,9 @@ def _perform_elevated(task: Task, cycle: Cycle) -> tuple[str, str]:
 
 
 def _perform(task: Task, board: Board, cycle: Cycle) -> tuple[str, str]:
+    if after_merge.relanded(task, board.relanded):
+        cycle.say(f"{task.project} {task.name}: its work is already re-landed; no session")
+        return after_merge.SHIPPED, ""
     if task.kind == after_merge.RUN:
         return _perform_run(task, board, cycle)
     if task.kind == after_merge.ELEVATED:
@@ -498,10 +616,15 @@ def _spent_attempt(
     if held.attempts >= after_merge.MAX_ATTEMPTS:
         _give_up(task, board, why, cycle)
         return
+    _offer(task, held.attempts, board, why, cycle)
+
+
+def _offer(task: Task, attempts: int, board: Board, why: str, cycle: Cycle) -> None:
+    """`task` open to be taken again, with `attempts` spent."""
     ref = job_claims.handed_ref(_key(task, cycle))
-    subject = after_merge.handed_subject(task, cycle.seams.host, held.attempts, offered=True)
+    subject = after_merge.handed_subject(task, cycle.seams.host, attempts, offered=True)
     if job_claims.stamp(cycle.git(board), ref, subject, _ref_sha(board, ref), cycle.seams.now()):
-        _write_result(task, cycle.seams, status=OFFERED, offered_because=why)
+        _write_result(task, cycle.seams, status=OFFERED, offered_because=why, waits="")
         _release(task, board, cycle)
         cycle.say(f"{task.project} {task.name}: offered again: {why}")
 
@@ -542,11 +665,89 @@ def _read_back(task: Task, board: Board, cycle: Cycle) -> None:
     result = _read_result(task, cycle.seams)
     status = str(result.get("status", ""))
     outcome = status if status in FINAL else _outcome(result, held, board, cycle)
+    if not outcome:
+        return
+    _let_go(task, result, cycle)
     if after_merge.is_success(outcome):
         _write_result(task, cycle.seams, status=outcome)
         _finish(task, board, outcome, cycle)
-    elif outcome:
+        return
+    if outcome.endswith(fix_reports.UNTRUSTED):
+        _untrusted(task, board, cycle)
+    if _waits(task, held, result, board, cycle):
+        return
+    if (state := outcome.removeprefix("its session ")) in NOT_THE_TASKS:
+        _machine_died(task, held, board, state, cycle)
+    else:
         _spent_attempt(task, held, board, outcome, cycle)
+    _bury(result, outcome)
+
+
+def _machine_died(
+    task: Task, held: after_merge.Handed, board: Board, state: str, cycle: Cycle
+) -> None:
+    """A session the machine killed: offered again with this attempt given back. A lapsed
+    login is filed as the fix pass files it (`fix_loop.LOGIN_KIND`), one group awaiting a
+    person, which also holds every agent task here until a session works again."""
+    if state == fix_reports.LOGGED_OUT:
+        cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
+    _offer(task, max(held.attempts - 1, 0), board, f"its session {state}", cycle)
+
+
+def _let_go(task: Task, result: dict, cycle: Cycle) -> None:
+    """Stop the idle session in `task`'s tree once its attempt has an outcome.
+
+    A `claude --bg` session does not exit when it is done: it goes idle and stays a
+    process. `fix_loop` stops a fixer's (`bg_sessions.stop_finished`) and leaves these
+    trees to this pass, which never stopped one. Every attempt that shipped, waited or
+    died left its session resident, and each retry added another: a worker held 25 idle
+    sessions, 51 `claude` processes and 8.4 GB of its 16 a day after it could first launch
+    them (2026-12-01). Only an idle one is stopped, which keeps its conversation; a
+    session still working is never asked, and the next cycle reads it again.
+    """
+    tree = str(result.get("tree", ""))
+    if not tree:
+        return
+    for stopped in cycle.seams.stop_in(Path(tree)):
+        cycle.say(f"{task.project} {task.name}: stopped idle session {stopped}")
+
+
+def _waits(task: Task, held: after_merge.Handed, result: dict, board: Board, cycle: Cycle) -> bool:
+    """Whether `task`'s stopped session named a PR its work waits on, and that is in hand:
+    held while the PR is open, then offered again with the attempt it did not use given back.
+
+    7231b0c9, 1a419168: sports_betting's re-land of cddef05 needed a devkit release. Three
+    sessions in a row each wrote `Waits on:`, which only the fix pass read, so the queue sent
+    the next at the same wall five minutes later and the task failed before the release was
+    out. Only a wait seen open gives the attempt back, so a session naming a PR already
+    closed uses one up; and one past `UNCLAIMED_AFTER_DAYS` is an attempt spent.
+    """
+    tree = str(result.get("tree", ""))
+    url = fix_reports.waited_on(Path(tree)) if tree else ""
+    if not url or cycle.seams.now() - held.at >= after_merge.UNCLAIMED_SECONDS:
+        return False
+    state = fix_send.pr_state(cycle.seams.gh_for(board.path), url)
+    if state not in fix_budget.SETTLED:
+        _write_result(task, cycle.seams, waits=url)
+        said = state.lower() or "its state is unreadable"
+        cycle.say(f"{task.project} {task.name}: waits on {url}: {said}")
+        return True
+    if result.get("waits") != url:
+        return False
+    _offer(task, held.attempts - 1, board, f"{url} is {state.lower()}", cycle)
+    return True
+
+
+def _bury(result: dict, outcome: str) -> None:
+    """Write the dead session's state on its tree's stamp, as `fix_loop.judge_dead` does for
+    a fixer's: the next attempt cuts a fresh tree, and `session_trees.stillborn` reaps only
+    a tree whose stamp says it died without starting. Unmarked, every refused launch left
+    its tree behind for good -- 25 host-scripts trees in 18 hours while the checkout was
+    untrusted, each re-reported by the fix pass on every iteration."""
+    state = outcome.removeprefix("its session ")
+    tree = Path(str(result.get("tree", "")))
+    if state in fix_reports.DEAD and result.get("tree") and tree.is_dir():
+        fix_reports.note_on_stamp(tree, "dead", state)
 
 
 def _claimed(task: Task, board: Board, cycle: Cycle) -> str:
@@ -653,7 +854,12 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
 
 def _facts(board: Board, boards: dict[str, Board], docker: bool, seams: Seams) -> after_merge.Facts:
     git, gh = seams.git_for(board.path), seams.gh_for(board.path)
-    return after_merge_board.facts_for(board, boards, seams.host, docker, git, gh)
+    facts = after_merge_board.facts_for(board, boards, seams.host, docker, git, gh)
+    home = boards.get(DEVKIT)
+    if home is None:
+        return facts
+    adopted = after_merge_board.adopted_fact(board, git, seams.git_for(home.path))
+    return replace(facts, adopted=adopted)
 
 
 def _act(task: Task, verdict: after_merge.Verdict, board: Board, cycle: Cycle) -> str | None:
@@ -719,21 +925,21 @@ def _run_board(
 # --- the pass ---------------------------------------------------------------------------------
 
 
-def here(workspace: Path, only: list[str]) -> list[str]:
-    """The registered projects with a checkout on this machine, `only` if any are named.
+def here(root: Path, only: list[str]) -> list[str]:
+    """The registered projects with a checkout under `root`, `only` if any are named.
     A project with none here is another PC's to run."""
-    known = devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
+    known = devkit_project.known_projects()
     names = [name for name in known if not only or name in only]
-    return [name for name in names if (workspace.parent / name / ".git").exists()]
+    return [name for name in names if (root / name / ".git").exists()]
 
 
 def _read_boards(
-    workspace: Path, names: list[str], seams: Seams, unread: dict[str, str] | None = None
+    root: Path, names: list[str], seams: Seams, unread: dict[str, str] | None = None
 ) -> dict[str, Board]:
     """The boards that could be read; `unread` collects why each other one could not."""
     boards = {}
     for name in names:
-        path = workspace.parent / name
+        path = root / name
         boards[name] = after_merge_board.read_board(name, path, seams.git_for(path))
         if boards[name].error:
             print(f"{name}: {boards[name].error}; next cycle", flush=True)
@@ -758,18 +964,24 @@ def _begin(boards: dict[str, Board], seams: Seams) -> Cycle:
         free_mb=seams.free_mb(),
         docker=_needs_docker(boards) and seams.docker(),
         deadline=time.monotonic() + BUDGET_SECONDS,
+        free_disk_mb=seams.disk(),
+        role=seams.role(seams.root),
     )
 
 
 def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
     """This machine on devkit's list of hosts, and that list for the tidy; a machine back
     from long enough away that the tidy stopped counting it is told what it missed, which
-    happens once, since this refresh is what ends the absence."""
+    happens once, since this refresh is what ends the absence. A `worker` says here too
+    that it is alive (`job_claims.worker_beat`), which is what a workstation waits on."""
     devkit = boards.get(DEVKIT)
     if devkit is None:
         return  # no list to read: `removable` keeps what every machine owes
     seams = cycle.seams
     now, host = seams.now(), seams.host
+    cycle.devkit_refs = tuple(devkit.refs)
+    if cycle.role == machine_role.WORKER:
+        job_claims.worker_beat(cycle.git(devkit), devkit.refs, host, now)
     last_seen = job_claims.heartbeat(cycle.git(devkit), devkit.refs, host, now)
     cycle.hosts = job_claims.live_hosts(devkit.refs, now) | {host}
     unseen = job_claims.HOST_UNSEEN_AFTER.total_seconds()
@@ -782,6 +994,19 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
                 "away, so it never ran there"
             )
             cycle.journal.add(Finding("after-merge-missed", board.project, detail))
+
+
+def _fleet(boards: dict[str, Board], cycle: Cycle) -> None:
+    """This PC's SSH record published and its peers set up here (`fleet_ssh.join`), from
+    the refs this cycle's fetch of devkit brought. It files nothing: a key only an
+    administrator may add is asked of the elevated worker, whose result reaches the pass
+    through `fix_elevated.py`, as does a PC with no worker to ask."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None:
+        return
+    joined = cycle.seams.fleet(devkit.path, cycle.git(devkit))
+    for line in joined.lines:
+        print(f"fleet: {line}", flush=True)
 
 
 def _unread_clock(names: list[str], errors: dict[str, str], since: dict, cycle: Cycle) -> None:
@@ -802,13 +1027,13 @@ def _file(cycle: Cycle) -> None:
         print(f"filed {finding.headline[:160]}", flush=True)
 
 
-def run_pass(workspace: Path, only: list[str], seams: Seams) -> int:
+def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     """One cycle: every queue here read, whatever is due taken, whatever is out read back,
     each project tidied once a day, and what went wrong filed. One project's crash is a
     finding, not the pass's end."""
-    names = here(workspace, only)
+    names = here(root, only)
     errors: dict[str, str] = {}
-    boards = _read_boards(workspace, names, seams, errors)
+    boards = _read_boards(root, names, seams, errors)
     cycle = _begin(boards, seams)
     state = read_state(seams)
     seen = dict(state.get("seen", {}))
@@ -817,6 +1042,7 @@ def run_pass(workspace: Path, only: list[str], seams: Seams) -> int:
     unread = dict(state.get("unread", {}))
     _unread_clock(names, errors, unread, cycle)
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
+    cycle.journal.step("fleet", _fleet, boards, cycle)
     for board in boards.values():
         cycle.journal.step("queue", _run_board, board, cycle, boards, seen)
         cycle.journal.step("tidy", after_merge_tidy.daily, board, cycle, tidied)
@@ -826,9 +1052,9 @@ def run_pass(workspace: Path, only: list[str], seams: Seams) -> int:
     return 0
 
 
-def tidy_now(workspace: Path, only: list[str], seams: Seams) -> int:
+def tidy_now(root: Path, only: list[str], seams: Seams) -> int:
     """The clean-up PR of each project, whatever the day, taking no task."""
-    boards = _read_boards(workspace, here(workspace, only), seams)
+    boards = _read_boards(root, here(root, only), seams)
     cycle = _begin(boards, seams)
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
     tidied: dict[str, str] = {}
@@ -840,9 +1066,9 @@ def tidy_now(workspace: Path, only: list[str], seams: Seams) -> int:
     return 0
 
 
-def status(workspace: Path, only: list[str], seams: Seams) -> int:
+def status(root: Path, only: list[str], seams: Seams) -> int:
     """Each task and what this machine would do about it. Nothing is claimed or written."""
-    boards = _read_boards(workspace, here(workspace, only), seams)
+    boards = _read_boards(root, here(root, only), seams)
     seen = read_state(seams).get("seen", {})
     now = seams.now()
     docker = _needs_docker(boards) and seams.docker()
@@ -870,16 +1096,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    workspace = sweep.default_workspace(REPO_ROOT)
-    if not workspace.is_file():
-        print(f"after-merge-pass: no workspace file at {workspace}", file=sys.stderr)
+    # The projects come off the registry, so no workspace file is needed: only the
+    # directory the checkouts sit in.
+    root = project_registry.projects_root(REPO_ROOT)
+    if not root.is_dir():
+        print(f"after-merge-pass: no projects root at {root}", file=sys.stderr)
         return 2
     # Reads must work on a checkout an elevated process made; `_trust_refusal` is the
     # separate question of running a command in one.
-    git_trust.adopt(workspace.parent, False)
+    git_trust.adopt(root, False)
     seams = Seams()
     verbs = {"run": run_pass, "status": status, "tidy": tidy_now}
-    return verbs[args.verb](workspace, args.projects, seams)
+    return verbs[args.verb](root, args.projects, seams)
 
 
 if __name__ == "__main__":

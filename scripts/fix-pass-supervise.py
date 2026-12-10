@@ -49,10 +49,10 @@ import fix_reports
 import fix_send
 import fix_stall
 import harness_triage as triage
+import projects_root
 import session_friction
 import session_transcripts as st
-import worktree
-import worktree_tiers as wt  # on the path `worktree` put `scripts/hooks/` on
+import worktree_tiers as wt  # on the path `projects_root` put `scripts/hooks/` on
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WATCHDOG = REPO_ROOT / "scripts" / "fix-pass-watchdog.py"
@@ -237,7 +237,7 @@ def measure(transcript: Path | None, tree: str = "") -> tuple[int, int, list[str
     """`(tool calls, failed calls, friction the detectors see, output tokens)`, read as
     the ledger's harvest reads it for a session in `tree` (`session_friction.judged`): a
     bare run of a targeted runner is not a whole suite. A supervisor that judged it
-    otherwise reported violations the pass had rightly not filed. The workspace is the
+    otherwise reported violations the pass had rightly not filed. The projects root is the
     parent of the tree's checkout."""
     if transcript is None or not transcript.is_file():
         return 0, 0, [], 0
@@ -375,8 +375,8 @@ def _render(transcript: Path | None, out: Path | None, tree: Path) -> str:
 # --- the loop -----------------------------------------------------------------------------
 
 
-def run_pass(workspace: Path, mode: str) -> tuple[int | None, str]:
-    argv = [sys.executable, str(WATCHDOG), "--mode", mode, "--workspace", str(workspace)]
+def run_pass(root: Path, mode: str) -> tuple[int | None, str]:
+    argv = [sys.executable, str(WATCHDOG), "--mode", mode, "--root", str(root)]
     done = subprocess.run(
         argv,
         capture_output=True,
@@ -390,6 +390,32 @@ def run_pass(workspace: Path, mode: str) -> tuple[int | None, str]:
     return done.returncode, (done.stdout or "") + (done.stderr or "")
 
 
+# How many times one iteration runs a pass that yielded the machine's run lock to another
+# (`fix-pass.run_locked`). Each try already waits out `fix-pass.RUN_LOCK_WAIT` for it, and
+# a pass outlasting that is the scheduled one at its slowest, which a second wait covers.
+YIELD_TRIES = 3
+YIELDED = "fix-pass: yielded"
+
+
+def pass_that_ran(
+    run: Callable[[], tuple[int | None, str]], read: Callable[[], str], tries: int = YIELD_TRIES
+) -> tuple[int | None, str]:
+    """`(exit code, record)` of the first of `tries` passes that did not yield.
+
+    The supervisor's pass and the scheduled one contend for one lock, and a yield is the
+    lock working, not a broken pass: on 2026-11-22 iteration 1 of 3 yielded to the
+    scheduled pass and the run spent it as a `did not run in dispatch mode` violation.
+    The last try's record is returned whatever it says, so a lock that never frees is
+    still `check_ran`'s to report."""
+    code, record = None, ""
+    for _ in range(max(tries, 1)):
+        code, _output = run()
+        record = read()
+        if not record.startswith(YIELDED):
+            break
+    return code, record
+
+
 def open_kinds(devkit_dir: Path) -> set[tuple[str, str]]:
     """`(kind, project)` of every open fix-pass finding."""
     kinds = set()
@@ -399,7 +425,7 @@ def open_kinds(devkit_dir: Path) -> set[tuple[str, str]]:
 
 
 def iterate(
-    workspace: Path,
+    root: Path,
     number: int,
     mode: str,
     clock: Callable[[], _dt.datetime],
@@ -408,12 +434,13 @@ def iterate(
     """One pass and the sessions stamped since `since` -- the end of the last
     iteration's wait, so a session another pass sent between two iterations is in the
     next one's audit rather than in neither -- or since this pass started."""
-    root = workspace.parent
     devkit_dir = root / "devkit"
     before = {i.id for i in triage.open_items(triage.load(devkit_dir))}
     started = clock()
-    code, _output = run_pass(workspace, mode)
-    record = RECORD.read_text(encoding="utf-8") if RECORD.is_file() else ""
+    code, record = pass_that_ran(
+        lambda: run_pass(root, mode),
+        lambda: RECORD.read_text(encoding="utf-8") if RECORD.is_file() else "",
+    )
     items = triage.open_items(triage.load(devkit_dir))
     iteration = Iteration(number, started.isoformat(timespec="seconds"), code, record)
     iteration.filed = [f"{i.event} {i.project}: {i.detail}" for i in items if i.id not in before]
@@ -422,7 +449,7 @@ def iterate(
         record, code, open_kinds(devkit_dir)
     )
     if mode == "dispatch":
-        projects = devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
+        projects = devkit_project.known_projects()
         frm = since or started
         out = REPO_ROOT / READABLE / f"iteration-{number}"
         iteration.sessions = settle(
@@ -465,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--mode", choices=("plan", "dispatch"), default="dispatch")
-    parser.add_argument("--workspace", type=Path, default=worktree.DEFAULT_WORKSPACE)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument(
         "--min-gap", type=float, default=MIN_GAP.total_seconds() / 60, help="minutes"
     )
@@ -485,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     if why := stale_dispatch(args.mode, REPO_ROOT):
         print(f"fix-pass-supervise: {why}", file=sys.stderr)
         return EXIT_REFUSED
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
     iterations: list[Iteration] = []
     since: _dt.datetime | None = None
     for number in range(1, args.iterations + 1):
@@ -492,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             # Origin moved during the run: every iteration from here would be a plan.
             iterations[-1].violations.append(f"stopped before iteration {number}: {why}")
             break
-        iteration = iterate(args.workspace.resolve(), number, args.mode, utc_now, since)
+        iteration = iterate(root, number, args.mode, utc_now, since)
         since = utc_now()
         iterations.append(iteration)
         iteration.violations += check_progress(iterations)

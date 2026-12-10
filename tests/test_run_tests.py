@@ -227,6 +227,17 @@ def test_changed_asks_pytest_for_the_last_failed_subset(artifact, monkeypatch):
     assert ["--last-failed-no-failures", "all"] == seen[0][-2:]
 
 
+def test_changed_says_it_is_not_the_changed_files(artifact, monkeypatch, capsys):
+    """e6929429: a fixer carried `lint-all.py --changed` (the working-tree diff) over to
+    this runner, where `--changed` is the last-failed rerun, and read "passed" as its
+    changed files tested. So the run says what it was, and the template's says the same."""
+    stub_pytest(monkeypatch, 0)
+    run_tests.main(["--changed"])
+    assert run_tests.LAST_FAILED_NOTE in capsys.readouterr().out
+    assert "bare" in run_tests.LAST_FAILED_NOTE
+    assert template_runner(monkeypatch).LAST_FAILED_NOTE == run_tests.LAST_FAILED_NOTE
+
+
 def test_unknown_arguments_are_passed_through_as_pytest_targets(artifact, monkeypatch):
     """The Stop hook passes the changed test files positionally."""
     seen = stub_pytest(monkeypatch, 0)
@@ -506,11 +517,18 @@ def test_a_data_file_names_the_tests_that_read_it(tmp_path, monkeypatch):
     )
 
 
-def test_ports_and_the_workspace_file_name_the_test_that_gates_them():
+def test_ports_and_the_registry_name_the_test_that_gates_them():
     gate = "tests/test_devkit_ports.py"
-    for path in ("ports.toml", "workspace.jsonc"):
+    for path in ("ports.toml", "projects.toml"):
         tests, unnamed = run_tests.tests_for([path], REPO_ROOT)
         assert gate in tests and not unnamed, path
+
+
+def test_the_project_registry_names_the_test_holding_it():
+    gate = "tests/test_project_registry.py"
+    tests, unnamed = run_tests.tests_for(["projects.toml"], REPO_ROOT)
+    assert gate in tests and not unnamed
+    assert "workspace.jsonc" not in run_tests.READ_BY, "the workspace file is retired"
 
 
 def test_every_read_by_entry_names_a_tracked_file_and_existing_tests():
@@ -602,6 +620,169 @@ def test_run_pytest_is_empty_on_a_pass_and_the_artifact_text_on_a_failure(artifa
     text = run_tests.run_pytest(["py", "-m", "pytest", "tests/test_b.py"])
     assert text.startswith("# source: scripts/run-tests.py\n")
     assert "FAILED tests/test_b.py::test_b_thing" in text
+
+
+# --- durations (6dfc93ab) -----------------------------------------------------
+# A session told to balance CI shards by time found only "passed" in the gate's log,
+# and ran the whole suite with `--junit-xml` to time it. Every run now prints its
+# slowest files, so the gate's log of the suite is the measurement.
+
+TIMED_OUTPUT = """\
+..F
+=================================== FAILURES ===================================
+_____ test_b_thing _____
+E   assert 1 == 2
+============================= slowest durations ==============================
+2.50s call     tests/test_slow.py::test_one
+1.00s setup    tests/test_slow.py::test_two
+1.75s call     tests/test_b.py::test_b_thing
+0.25s teardown tests/test_slow.py::test_two
+
+(12 durations < 0.005s hidden.  Use -vv to show these durations.)
+=========================== short test summary info ============================
+FAILED tests/test_b.py::test_b_thing - assert 1 == 2
+1 failed, 2 passed in 5.50s
+"""
+
+
+@pytest.fixture(params=["devkit", "template"])
+def either_runner(request, monkeypatch) -> types.ModuleType:
+    """devkit's runner and the template's: the durations half is the same code in both."""
+    return run_tests if request.param == "devkit" else template_runner(monkeypatch)
+
+
+def test_file_durations_sum_every_phase_per_file_slowest_first(either_runner):
+    assert either_runner.file_durations(TIMED_OUTPUT) == [
+        ("tests/test_slow.py", 3.75),
+        ("tests/test_b.py", 1.75),
+    ]
+    assert either_runner.file_durations("3 passed\n") == []
+
+
+def test_the_durations_report_names_the_slowest_files_up_to_its_limit(either_runner):
+    report = either_runner.durations_report(TIMED_OUTPUT, limit=1)
+    assert report[0] == "run-tests: slowest test files, seconds per file (2 timed):"
+    assert report[1:] == ["run-tests:       3.75  tests/test_slow.py"]
+    assert either_runner.durations_report("3 passed\n") == []
+
+
+def test_the_durations_section_stays_out_of_the_artifact(either_runner):
+    """It prints between the failures and the summary, where the artifact keeps
+    everything: a suite's thousand timing lines would bury the failure they follow."""
+    kept = either_runner.filter_output(TIMED_OUTPUT)
+    assert "slowest durations" not in kept and "test_slow.py" not in kept
+    assert "E   assert 1 == 2" in kept
+    assert "FAILED tests/test_b.py::test_b_thing - assert 1 == 2" in kept
+    banner = "========================== slowest 10 durations ==========================="
+    assert either_runner.DURATIONS_BANNER.search(banner)
+
+
+def test_every_run_asks_pytest_for_its_durations_and_prints_them_on_a_pass(
+    artifact, monkeypatch, capsys
+):
+    seen = stub_pytest(monkeypatch, 0, TIMED_OUTPUT)
+    assert run_tests.main(["--only", "tests/test_slow.py"]) == 0
+    assert run_tests.DURATIONS_FLAG in seen[0]
+    out = capsys.readouterr().out
+    assert "run-tests:       3.75  tests/test_slow.py" in out
+    assert "test_slow.py" not in artifact.read_text(encoding="utf-8")
+
+
+def test_the_templates_runner_asks_for_and_prints_durations_too(tmp_path, monkeypatch, capsys):
+    runner = template_runner(monkeypatch)
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, TIMED_OUTPUT, "")
+
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(runner, "ARTIFACT", tmp_path / "logs" / "test-failures.log")
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "rerun_in_tree_venv", lambda module, argv: None)
+    assert runner.main(["--only", "tests/test_slow.py"]) == 0
+    assert runner.DURATIONS_FLAG in seen[0]
+    assert "run-tests:       3.75  tests/test_slow.py" in capsys.readouterr().out
+
+
+# What a parallel run printed when it died before its summary (79bdb858), and the
+# serial rerun's report of the same tests.
+DIED_OUTPUT = "bringing up nodes...\n\n.[gw0] node down: Not properly terminated\nF"
+
+
+def stub_runs(monkeypatch, *results: tuple[int, str]):
+    """Replace pytest with one `(returncode, stdout)` per call, recording each argv."""
+    seen: list[list[str]] = []
+    queue = list(results)
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(list(cmd))
+        code, out = queue.pop(0)
+        return subprocess.CompletedProcess(cmd, code, out, "")
+
+    monkeypatch.setattr(run_tests.subprocess, "run", fake_run)
+    return seen
+
+
+def test_a_parallel_run_that_died_unsummarised_is_rerun_serially(artifact, monkeypatch):
+    seen = stub_runs(monkeypatch, (1, DIED_OUTPUT), (1, FAILING_OUTPUT))
+    text = run_tests.run_pytest(["py", "-m", "pytest", "-n", "3", "tests/test_b.py"])
+    assert len(seen) == 2
+    assert "-n" not in seen[1] and seen[1][-1] == "tests/test_b.py"
+    assert text.startswith(run_tests.SERIAL_NOTE)
+    assert "FAILED tests/test_b.py::test_b_thing" in text
+
+
+def test_a_serial_rerun_that_passes_says_only_the_parallel_run_failed(artifact, monkeypatch):
+    stub_runs(monkeypatch, (1, DIED_OUTPUT), (0, "3 passed\n"))
+    text = run_tests.run_pytest(["py", "-m", "pytest", "-n", "auto", "tests/test_b.py"])
+    assert "serially it passed" in text, "a pass after a crash is still not a green run"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "first"),
+    [
+        (["py", "-m", "pytest", "-n", "3", "tests/test_b.py"], FAILING_OUTPUT),
+        (["py", "-m", "pytest", "tests/test_b.py"], DIED_OUTPUT),
+    ],
+    ids=["summarised", "already-serial"],
+)
+def test_no_rerun_when_the_run_summarised_or_was_serial(artifact, monkeypatch, cmd, first):
+    seen = stub_runs(monkeypatch, (1, first))
+    text = run_tests.run_pytest(cmd)
+    assert len(seen) == 1
+    assert not text.startswith(run_tests.SERIAL_NOTE)
+
+
+def test_serial_drops_only_the_worker_count():
+    assert run_tests.serial(["py", "-m", "pytest", "-n", "auto", "-k", "x"]) == [
+        "py",
+        "-m",
+        "pytest",
+        "-k",
+        "x",
+    ]
+    assert run_tests.serial(["py", "-m", "pytest", "-k", "x"]) is None
+
+
+@pytest.mark.parametrize("runner", ["devkit", "template"])
+def test_run_pytest_reads_utf8_output_whatever_the_locale(artifact, monkeypatch, runner):
+    """0f982488: decoded in cp1252, one `0x9d` byte raised in subprocess's reader thread,
+    `stdout` came back None, and `None + str` crashed the push gate with no artifact. The
+    template's copy carried the same lines into every generated project."""
+    module = run_tests if runner == "devkit" else template_runner(monkeypatch)
+    # Pinned on the arguments: under `PYTHONUTF8=1`, as this run may be, the locale never
+    # decides, so a real child would pass with or without the fix.
+    asked = {}
+
+    def lost_stdout(cmd, **kwargs):
+        asked.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 1, None, "FAILED tests/test_a.py::t\n")
+
+    monkeypatch.setattr(module.subprocess, "run", lost_stdout)
+    text = module.run_pytest(["py", "-m", "pytest", "tests/test_a.py"])
+    assert asked.get("encoding") == "utf-8" and asked.get("errors") == "replace"
+    assert "FAILED tests/test_a.py::t" in text, "a lost stream is empty, not a crash"
 
 
 def test_explicit_targets_stay_one_run_with_their_options(artifact, monkeypatch):
@@ -809,3 +990,48 @@ def test_the_default_branch_is_origins_head_then_main_or_master(tmp_path):
     assert run_tests.default_branch(tmp_path, run) == "master"
     run, _seen = git_answers({})
     assert run_tests.default_branch(tmp_path, run) == "main"
+
+
+@pytest.mark.parametrize("in_ci", [True, False])
+def test_a_failure_prints_the_artifact_into_a_ci_log_only(
+    either_runner, tmp_path, monkeypatch, capsys, in_ci
+):
+    """`gh run view --log-failed` showed only "details in logs/test-failures.log" (1f45577b):
+    in GitHub Actions the artifact's text goes into the log, folded; on a PC it does not."""
+    monkeypatch.setattr(either_runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(either_runner, "ARTIFACT", tmp_path / "test-failures.log")
+    if in_ci:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    else:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    assert either_runner._finish(["FAILED tests/test_b.py::test_b_thing - assert 1 == 2"]) == 1
+    out = capsys.readouterr().out
+    assert ("FAILED tests/test_b.py::test_b_thing" in out) is in_ci
+    assert ("::group::test-failures.log" in out) is in_ci
+    assert out.rstrip().splitlines()[-1].startswith("run-tests: FAILED")
+
+
+def test_echo_in_ci_folds_the_file_only_under_github_actions(
+    either_runner, tmp_path, monkeypatch, capsys
+):
+    artifact = tmp_path / "test-failures.log"
+    artifact.write_text("FAILED tests/test_b.py::x\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    either_runner.echo_in_ci(artifact)
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    either_runner.echo_in_ci(artifact)
+    assert (
+        capsys.readouterr().out
+        == "::group::test-failures.log\nFAILED tests/test_b.py::x\n::endgroup::\n"
+    )
+
+
+def test_a_pass_prints_no_artifact_into_a_ci_log(either_runner, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(either_runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(either_runner, "ARTIFACT", tmp_path / "test-failures.log")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    assert either_runner._finish([]) == 0
+    assert "::group::" not in capsys.readouterr().out

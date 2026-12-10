@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Docker stack lifecycle and daemon maintenance, callable from any workspace.
 
-Backs every "Docker: ..." task in `alex-projects.code-workspace`. They reach this
-script through `devkit_project.py`, which sets cwd to the checkout picked in the task's
-project prompt.
+Backs every `docker-*` action in `devkit_project.ACTIONS`. They reach this script
+through `devkit_project.py --project <name>`, which sets cwd to that checkout.
 
 Two scopes live here, and the difference is worth keeping straight:
 
@@ -13,8 +12,8 @@ Two scopes live here, and the difference is worth keeping straight:
     `stop-idle` walks every running compose stack at once, which is why it cannot be
     stack-scoped: the stack it stops is by definition not the one anyone is in.
 
-Both are defined once at workspace level rather than copy-pasted into every repo's
-.vscode/tasks.json. `up`/`down` arrived here last, from carameli's "Start: Full Stack"
+Both are defined once here rather than copy-pasted into every repo. `up`/`down`
+arrived here last, from carameli's "Start: Full Stack"
 and two different "Stop: Docker Stack" tasks that shared a label and did different
 things -- which is the drift this arrangement exists to remove.
 

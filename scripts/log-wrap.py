@@ -2,21 +2,18 @@
 
 Runs a command, streams its output to the terminal as it arrives, and persists that
 output to a parseable file under `logs/` when the command fails. Exits with the
-wrapped command's code, so VS Code still shows the right task icon.
+wrapped command's code, so the caller -- `devkit_project.py`'s dispatcher or a
+scheduled job -- still reads the right verdict.
 
-Usage (tasks.json):
+Usage:
   python scripts/log-wrap.py [--always] "Task Name" -- <command> [args...]
 
 Example:
-  python scripts/notify-wrap.py "Devkit: Upgrade Projects" --
-    python scripts/log-wrap.py "Devkit: Upgrade Projects" --
-      python scripts/upgrade-project.py --all
+  python scripts/log-wrap.py "Devkit: Upgrade Projects" --
+    python scripts/upgrade-project.py --all
 
-**Why a second wrapper rather than a flag on `notify-wrap.py`.** They compose in that
-order and each does one thing: the toast needs only an exit code, this needs the
-output. Keeping them apart is also what lets a task opt out of either -- a script that
-already writes its own artifact (`run-tests.py`, `lint-all.py`) does not need this one,
-and wrapping it anyway would produce a second, redundant file.
+A script that already writes its own artifact (`run-tests.py`, `lint-all.py`) does not
+need this one, and wrapping it anyway would produce a second, redundant file.
 
 **The artifact is the point, per `.claude/rules/engineering.md`:** a task's failure has
 to survive the terminal it scrolled past. `logs/<slug>.log` is overwritten per run and
@@ -47,6 +44,7 @@ but watching is not fixing. Failures share causes, so every routine one goes to 
 place they are aggregated, triaged and fixed together. **Bar one a machine without DNS
 caused** (`harness_events.cut_off`): it is kept as `OFFLINE_EVENT`, off the backlog,
 since no session can act on it and the job's next run on a network files the rest.
+**And bar one a sign-out or shutdown ended** (`SESSION_ENDED`), kept as `ENDED_EVENT`.
 
 **And the event needs evidence still on disk when it is triaged**, which is the half
 that was missing. The ledger entry survived; the file it pointed at did not. `Scheduled:
@@ -62,6 +60,11 @@ because a file whose mtime is a week old is evidence for the event a week old, n
 this morning's run. One extra bounded file per task that has ever failed. **The event
 names a third copy**, that failure's own under `logs/failed/` (`archive_artifact`): the
 per-job one is the next failure's by the time a sweep reaches an older group of the job.
+
+**Every run, passed or failed, is one line of `logs/job-runs.jsonl`** (`record_run`):
+when it started, how long it took, its exit, how much it printed and, failed, its cause.
+The artifact keeps one run and the ledger keeps failures, so that line is the only record
+of a job's duration and recent history; `devkit_dashboard.py` draws it.
 
 Colour survives the wrapping. A captured child is talking to a pipe rather than a
 terminal, and most tools drop their colour the moment they notice -- so `FORCE_COLOR`
@@ -97,6 +100,13 @@ FAILED_EVENT = "scheduled-job-failed"
 # 2026-11-12 sent fixers that died on the same outage. The job's next run on a network
 # files whatever else is wrong with it.
 OFFLINE_EVENT = "scheduled-job-offline"
+# The same again, for a run Windows ended because the session was: `DBG_TERMINATE_PROCESS`,
+# what a console process exits with at a sign-out or a shutdown, and no code a job picks.
+# A power-off on 2026-11-24 filed all three jobs then running, with no output to read
+# (29db2b4e, d7745ac7, 3016ebec). `STATUS_CONTROL_C_EXIT` is not here: a job can be ended
+# that way by its own child or a closed console, so it stays a failure.
+ENDED_EVENT = "scheduled-job-ended"
+SESSION_ENDED = 0x40010004
 
 # Suffix of the kept copy an unattended failure leaves beside its per-run artifact, and
 # the path the ledger event names. See the docstring: the event outlives the artifact,
@@ -112,6 +122,15 @@ FAILED_SUFFIX = ".failed"
 ARCHIVE_DIR = "failed"
 ARCHIVE_KEEP = 20
 ARCHIVE_STAMP = "%Y%m%d-%H%M%S"
+
+# One JSON line per run, passed or failed, appended to `logs/job-runs.jsonl`
+# (`record_run`). The artifact is one run and the ledger is failures only, so neither
+# could say how long a job ran, how much it printed, or how its last ten runs went;
+# `devkit_dashboard.py` reads this to show it. Started over at the newest `RUNS_KEEP`
+# once it passes `RUNS_MAX_BYTES`, so it is bounded like everything else here.
+RUNS_FILE = "job-runs.jsonl"
+RUNS_MAX_BYTES = 2_000_000
+RUNS_KEEP = 4000
 
 # The head and tail kept when a run is too long to store whole. Both ends matter and
 # the middle rarely does: the head carries what was run and the first thing to go
@@ -230,9 +249,7 @@ GIT_TIMEOUT = 10
 def split_argv(argv: list[str]) -> tuple[str, list[str]] | None:
     """`(title, command)` from `<title...> -- <command...>`, or None when malformed.
 
-    Deliberately the same shape `notify-wrap.py` parses, because the two are written
-    next to each other in a task and a second spelling would be one more thing to get
-    right at the call site.
+    The title may be several words, unquoted: everything before the first `--`.
     """
     if "--" not in argv:
         return None
@@ -455,6 +472,44 @@ def write_artifact(root: Path, name: str, body: str, since: float = 0.0) -> Path
     return path
 
 
+def run_row(
+    title: str, started: float, ended: float, code: int, output: str, unattended: bool
+) -> dict:
+    """The `RUNS_FILE` line for one run: when, how long, its exit, how much it printed,
+    and for a failure the cause its ledger row would carry (`failure_cause`)."""
+    plain = strip_ansi(output)
+    return {
+        "task": title,
+        "slug": slug(title),
+        "started": _dt.datetime.fromtimestamp(started, _dt.timezone.utc).isoformat(
+            timespec="seconds"
+        ),
+        "seconds": round(max(ended - started, 0.0), 1),
+        "exit": code,
+        "unattended": unattended,
+        "output_bytes": len(plain.encode("utf-8", "replace")),
+        "output_lines": len(plain.splitlines()),
+        "cause": failure_cause(plain) if code else "",
+    }
+
+
+def record_run(root: Path, row: dict) -> Path | None:
+    """Append `row` to `logs/RUNS_FILE`, starting it over at its newest `RUNS_KEEP` lines
+    once it passes `RUNS_MAX_BYTES`. Best-effort, as `write_artifact` is: a history that
+    cannot be written changes nothing the task reports."""
+    path = root / LOGS_DIR / RUNS_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+        if path.stat().st_size > RUNS_MAX_BYTES:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            path.write_text("\n".join(lines[-RUNS_KEEP:]) + "\n", encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
 def archive_artifact(
     root: Path, name: str, body: str, now: _dt.datetime | None = None
 ) -> str | None:
@@ -588,9 +643,9 @@ def stream(
         )
     except FileNotFoundError:
         # Windows cannot CreateProcess a batch launcher (npm, npx, vite) directly --
-        # they are .cmd shims. Same fallback `notify-wrap.py` carries, for the same
-        # reason and with the same trust assumption.
-        process = subprocess.Popen(  # noqa: S602 - see above; tasks.json is trusted
+        # they are .cmd shims, so the shell resolves them. The command is the caller's
+        # own argv (the dispatcher's plan or a scheduled job's), not outside input.
+        process = subprocess.Popen(  # noqa: S602 - see above; the caller's argv is trusted
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -691,6 +746,22 @@ def release(job: int | None) -> None:
         _kernel32().CloseHandle(job)
 
 
+def execute(
+    title: str, command: list[str], always: bool, root: Path, started: float, run=None
+) -> tuple[int, str, float]:
+    """`(exit code, output, last progress write)` of one run of `command`.
+
+    `run(command)` stands in for `stream` when given, and writes no progress file, so its
+    last write is `started`. Otherwise a run a person clicked keeps a progress file while
+    it streams; an unattended one (`always`) has nobody to read it and keeps none."""
+    if run is not None:
+        code, output = run(command)
+        return code, output, started
+    progress = None if always else open_progress(root, slug(title), title, command)
+    code, output = stream(command, child_env(unattended=always, title=title), progress)
+    return code, output, close_progress(progress, started)
+
+
 def main(argv: list[str] | None = None, run=None, root: Path | None = None) -> int:
     """`run(command)` is `stream` when None, in the environment `--always` asks for."""
     parsed = parse_argv(sys.argv[1:] if argv is None else argv)
@@ -706,13 +777,8 @@ def main(argv: list[str] | None = None, run=None, root: Path | None = None) -> i
     started = time.time()
     head = head_stamp(root or Path.cwd())
     name = slug(title)
-    last_write = started
-    if run is None:
-        progress = None if always else open_progress(root or Path.cwd(), name, title, command)
-        code, output = stream(command, child_env(unattended=always, title=title), progress)
-        last_write = close_progress(progress, started)
-    else:
-        code, output = run(command)
+    code, output, last_write = execute(title, command, always, root or Path.cwd(), started, run)
+    record_run(root or Path.cwd(), run_row(title, started, time.time(), code, output, always))
 
     path = write_artifact(
         root or Path.cwd(),
@@ -816,8 +882,13 @@ def record_failure(failure: Failure, root: Path | None = None) -> None:
         return
     # An older `scripts/hooks/` tier has no `cut_off`: it files as before.
     offline = getattr(harness_events, "cut_off", None)
+    event = FAILED_EVENT
+    if failure.code == SESSION_ENDED:
+        event = ENDED_EVENT
+    elif offline is not None and offline(failure.output):
+        event = OFFLINE_EVENT
     harness_events.record(
-        OFFLINE_EVENT if offline is not None and offline(failure.output) else FAILED_EVENT,
+        event,
         (
             ("project", harness_events.project_name(root or Path.cwd())),
             ("command", " ".join(failure.command)),

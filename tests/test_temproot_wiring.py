@@ -129,6 +129,13 @@ def test_a_shape_it_cannot_edit_with_certainty_is_left_and_said(text):
     assert wired == text and "left to a person" in why
 
 
+def test_an_edit_that_does_not_parse_hands_back_its_input_untouched():
+    """A dotted key outside the table: appending the table defines it twice."""
+    text = 'tool.pytest.ini_options.minversion = "8"\n'
+    wired, why = wiring.wire_pyproject(text)
+    assert wired == text and "does not parse" in why
+
+
 def test_a_pytest_ini_is_wired_after_its_values_and_parses():
     wired, why = wiring.wire_pytest_ini(CARAMELI_INI)
     assert why == ""

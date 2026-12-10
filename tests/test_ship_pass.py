@@ -26,20 +26,23 @@ def intent(tree: Path, project: str = "roguelike", direct: bool = True) -> ship_
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """A workspace on one switch setting, with what would ship recorded."""
+    """A projects root on one switch setting, with what would ship recorded."""
     (tmp_path / "devkit").mkdir()
-    workspace = tmp_path / "alex.code-workspace"
-    table: dict = {"intents": [], "shipped": [], "workspace": workspace, "root": tmp_path}
+    table: dict = {"intents": [], "shipped": [], "root": tmp_path}
 
     def fix_pass_mode(mode: str) -> None:
-        workspace.write_text(
-            '{"folders": [{"path": "devkit"}, {"path": "roguelike"}], '
-            f'"settings": {{"devkit.fixPass": "{mode}"}}}}',
-            encoding="utf-8",
+        (tmp_path / ".devkit-machine.json").write_text(
+            f'{{"devkit.fixPass": "{mode}"}}', encoding="utf-8"
         )
 
     table["mode"] = fix_pass_mode
     fix_pass_mode("dispatch")
+    # The projects come off the registry; the machine file carries only the setting.
+    monkeypatch.setattr(
+        ship_pass.devkit_project.project_registry,
+        "all_projects",
+        lambda *_a, **_k: ["devkit", "roguelike"],
+    )
     monkeypatch.setattr(ship_pass, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(
         ship_pass.ship_intent, "find_intents", lambda root, projects: list(table["intents"])
@@ -79,7 +82,7 @@ def test_a_gated_intent_is_taken_only_where_the_switch_is_off():
 def test_a_plan_machine_ships_no_gated_intent(world, tmp_path):
     world["mode"]("plan")
     world["intents"] = [intent(tmp_path / "g", "carameli", False), intent(tmp_path / "d")]
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert world["shipped"] == ["agent/d"]
 
 
@@ -94,7 +97,7 @@ def test_the_docs_say_what_off_means_and_what_the_stop_is():
 
 def test_a_dispatching_machine_ships_direct_intents_and_leaves_gated_ones(world, tmp_path):
     world["intents"] = [intent(tmp_path / "d"), intent(tmp_path / "g", "carameli", False)]
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert world["shipped"] == ["agent/d"]
     assert "roguelike agent/d -- shipped: u" in record(world)
 
@@ -105,7 +108,7 @@ def test_a_machine_that_does_not_dispatch_ships_gated_intents_through_the_gated_
     world["mode"]("off")
     gated = intent(tmp_path / "g", "carameli", False)
     world["intents"] = [gated]
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert world["shipped"] == ["agent/g"]
     assert ship_pass.takes(gated, fix_cycle.OFF) and not gated.direct
 
@@ -117,19 +120,19 @@ def test_a_fire_with_nothing_to_ship_leaves_the_last_record_alone(world, monkeyp
     monkeypatch.setattr(
         ship_step.fix_loop, "fixers_working", lambda: pytest.fail("nothing to ask about")
     )
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert record(world) == "the last ship\n"
 
 
 def test_a_first_fire_with_nothing_to_ship_still_leaves_a_record(world):
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert "nothing to ship" in record(world)
 
 
 def test_a_fire_another_holds_the_lock_for_exits_quietly(world, tmp_path):
     world["intents"] = [intent(tmp_path / "d")]
     with ship_pass.worktree.named_lock(tmp_path, ship_step.SHIP_LOCK_NAME, 0.1, 60.0):
-        assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+        assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert world["shipped"] == []
 
 
@@ -142,7 +145,7 @@ def test_the_pass_step_and_a_fire_exclude_each_other(world, tmp_path, monkeypatc
     during: list = []
 
     def fires_during_the_step(gated, root, mode, journal, budget, clock):
-        during.append(ship_pass.run(world["workspace"]))
+        during.append(ship_pass.run(world["root"]))
         return [], [], False
 
     monkeypatch.setattr(fix_pass.ship_step, "ship_each", fires_during_the_step)
@@ -178,7 +181,7 @@ def test_a_session_still_working_holds_the_intent_as_the_fix_pass_would(
 ):
     monkeypatch.setattr(ship_step.fix_loop, "why_held", lambda busy, tree, now: "still working")
     world["intents"] = [intent(tmp_path / "d")]
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert world["shipped"] == []
     assert "roguelike agent/d -- held: still working" in record(world)
 
@@ -192,7 +195,7 @@ def test_a_stored_refusal_is_not_tried_again(world, tmp_path, monkeypatch):
     """Nothing about it has moved, and a fetch every two minutes would not change that."""
     world["intents"] = [intent(tmp_path / "d")]
     monkeypatch.setattr(ship_pass.ship_intent, "stored_refusal", lambda i: _refused(tmp_path / "d"))
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert world["shipped"] == []
     assert "roguelike agent/d -- refused" in record(world)
 
@@ -248,15 +251,23 @@ def test_write_artifact_makes_its_directory(tmp_path, monkeypatch):
     assert (tmp_path / ship_pass.ARTIFACT).read_text(encoding="utf-8") == "said\n"
 
 
-def test_the_workspace_defaults_to_the_machines_own():
-    assert ship_pass.build_parser().parse_args([]).workspace == ship_pass.worktree.DEFAULT_WORKSPACE
+def test_the_root_defaults_to_the_machines_own():
+    args = ship_pass.build_parser().parse_args([])
+    assert args.root is None
+
+
+def test_the_retired_workspace_flag_is_a_usage_error(tmp_path):
+    """Installed tasks pass `--root`; the VS Code workspace file it named is gone."""
+    with pytest.raises(SystemExit) as refused:
+        ship_pass.main(["--workspace", str(tmp_path / "alex.code-workspace")])
+    assert refused.value.code == 2
 
 
 def test_a_refusal_is_the_fix_passs_on_a_machine_that_dispatches(world, tmp_path, monkeypatch):
     written = _ledger(monkeypatch)
     world["intents"] = [intent(tmp_path / "d")]
     monkeypatch.setattr(ship_pass.ship_intent, "stored_refusal", lambda i: _refused(tmp_path / "d"))
-    ship_pass.run(world["workspace"])
+    ship_pass.run(world["root"])
     assert written == [], "the pass turns it into a failure, and a fixer goes"
 
 
@@ -265,7 +276,7 @@ def test_a_refusal_with_no_fixer_coming_is_filed(world, tmp_path, monkeypatch):
     world["mode"]("off")
     world["intents"] = [intent(tmp_path / "d")]
     monkeypatch.setattr(ship_pass.ship_intent, "stored_refusal", lambda i: _refused(tmp_path / "d"))
-    ship_pass.run(world["workspace"])
+    ship_pass.run(world["root"])
     assert [f.kind for f in written] == ["ship-refused"]
 
 
@@ -283,7 +294,7 @@ def test_a_refusal_this_fire_made_is_filed_too_where_no_fixer_is_coming(
         return ship_intent.Outcome(one, ship_intent.REFUSED, "commit: no")
 
     monkeypatch.setattr(ship_pass.ship_intent, "ship_one", refuse)
-    ship_pass.run(world["workspace"])
+    ship_pass.run(world["root"])
     assert [f.kind for f in written] == ["ship-refused"]
     assert "error: no" in written[0].detail
 
@@ -297,7 +308,7 @@ def test_a_failed_ship_is_filed_and_leaves_the_exit_clean(world, tmp_path, monke
         "ship_one",
         lambda one, python, base: ship_intent.Outcome(one, ship_intent.FAILED, "push: no"),
     )
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_OK
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_OK
     assert [f.kind for f in written] == ["ship-failed"]
 
 
@@ -309,32 +320,26 @@ def test_a_step_that_crashed_is_this_script_breaking(world, tmp_path, monkeypatc
         raise ValueError("boom")
 
     monkeypatch.setattr(ship_pass.ship_intent, "ship_one", boom)
-    assert ship_pass.run(world["workspace"]) == ship_pass.EXIT_FAILED
+    assert ship_pass.run(world["root"]) == ship_pass.EXIT_FAILED
     assert [f.kind for f in written] == ["pass-step-crashed"]
 
 
-def test_no_workspace_file_is_a_usage_error_with_a_record(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(ship_pass, "REPO_ROOT", tmp_path)
-    assert ship_pass.main(["--workspace", str(tmp_path / "absent")]) == ship_pass.EXIT_USAGE
-    assert "no workspace file" in (tmp_path / ship_pass.ARTIFACT).read_text(encoding="utf-8")
-
-
-def test_main_trusts_the_workspace_in_this_process_and_writes_no_global_config(world, monkeypatch):
+def test_main_trusts_the_root_in_this_process_and_writes_no_global_config(world, monkeypatch):
     adopted = []
     monkeypatch.setattr(
         ship_pass.git_trust, "adopt", lambda root, write: adopted.append((root, write)) or ""
     )
-    assert ship_pass.main(["--workspace", str(world["workspace"])]) == ship_pass.EXIT_OK
-    assert adopted == [(world["workspace"].parent.resolve(), False)]
+    assert ship_pass.main(["--root", str(world["root"])]) == ship_pass.EXIT_OK
+    assert adopted == [(world["root"].resolve(), False)]
 
 
 def test_a_crash_says_so_in_the_record_and_is_raised(world, monkeypatch):
     monkeypatch.setattr(ship_pass.git_trust, "adopt", lambda root, write: "")
 
-    def boom(_workspace):
+    def boom(_root):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(ship_pass, "run", boom)
     with pytest.raises(RuntimeError):
-        ship_pass.main(["--workspace", str(world["workspace"])])
+        ship_pass.main(["--root", str(world["root"])])
     assert "CRASHED -- RuntimeError: boom" in record(world)

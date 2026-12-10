@@ -1,4 +1,4 @@
-"""`scripts/fix_cycle.py`: harness first, project fixers held, every dispatch capped."""
+"""`scripts/fix_cycle.py`: harness first, what it explains held, every dispatch capped."""
 
 from __future__ import annotations
 
@@ -46,19 +46,36 @@ def decision(action, *failures) -> fix_plan.Decision:
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("value", "expected"),
     [
-        ('{"settings": {"devkit.fixPass": "dispatch"}}', fix_cycle.DISPATCH),
-        ('{"settings": {"devkit.fixPass": "plan"}}', fix_cycle.PLAN),
-        ('{"settings": {"devkit.fixPass": "on"}}', fix_cycle.OFF),
-        ('{"settings": {}}', fix_cycle.OFF),
-        ("{not json", fix_cycle.OFF),
-        ("[]", fix_cycle.OFF),
+        ("dispatch", fix_cycle.DISPATCH),
+        ("plan", fix_cycle.PLAN),
+        ("on", fix_cycle.OFF),
+        (None, fix_cycle.OFF),
+        (["plan"], fix_cycle.OFF),
     ],
 )
-def test_the_switch_is_off_unless_the_workspace_file_says_plan_or_dispatch(text, expected):
+def test_mode_value_is_off_unless_the_value_says_plan_or_dispatch(value, expected):
     """A misspelt value must not turn dispatch on; `off` is the safe reading of everything."""
-    assert fix_cycle.mode_from_workspace(text) == expected
+    assert fix_cycle.mode_value(value) == expected
+
+
+def test_the_switch_is_read_from_the_machine_file_at_the_root(tmp_path):
+    (tmp_path / ".devkit-machine.json").write_text(
+        json.dumps({fix_cycle.SETTING: fix_cycle.DISPATCH}), encoding="utf-8"
+    )
+    assert fix_cycle.mode_here(tmp_path) == fix_cycle.DISPATCH
+
+
+def test_without_a_machine_file_the_switch_is_off(tmp_path):
+    assert fix_cycle.mode_here(tmp_path) == fix_cycle.OFF
+    assert fix_cycle.mode_here(tmp_path / "absent") == fix_cycle.OFF
+
+
+@pytest.mark.parametrize("body", ["{", "[]", '{"devkit.fixPass": "on"}', '{"devkit.fixPass": 1}'])
+def test_a_malformed_or_misspelt_machine_file_is_off(tmp_path, body):
+    (tmp_path / ".devkit-machine.json").write_text(body, encoding="utf-8")
+    assert fix_cycle.mode_here(tmp_path) == fix_cycle.OFF
 
 
 # --- classification -------------------------------------------------------------------
@@ -118,13 +135,72 @@ def test_a_ratchet_shared_adopted_or_beside_a_vendored_test_is_still_the_harness
     """The v0.11.21 adoption was red in eight repos on the untested-symbols ratchet
     because the rule itself changed: across consumers, or on an adoption, what moved may
     be the ratchet, and that is devkit's."""
-    both = [failure(signature=RATCHET), failure(project="ibkr_trader", number=7, signature=RATCHET)]
+    adopting = failure(head="agent/auto/devkit-upgrade-v0-11-25-0926", signature=RATCHET)
+    both = [adopting, failure(project="ibkr_trader", number=7, signature=RATCHET)]
+    classes = fix_cycle.classify_all(both, PREFIXES)
+    assert set(classes.values()) == {fix_cycle.HARNESS}
     shared = fix_cycle.shared_signatures(both)
     assert all(fix_cycle.classify(f, shared, PREFIXES) == fix_cycle.HARNESS for f in both)
-    adopting = failure(head="agent/auto/devkit-upgrade-v0-11-25-0926", signature=RATCHET)
     assert fix_cycle.classify(adopting, set(), PREFIXES) == fix_cycle.HARNESS
     mixed = failure(signature=(*RATCHET, *VENDORED))
     assert fix_cycle.classify(mixed, set(), PREFIXES) == fix_cycle.HARNESS
+
+
+UNTESTED = (
+    "scripts/hooks/tests/test_untested_symbols.py::test_every_public_symbol_is_named_by_a_test",
+)
+
+
+def test_two_projects_red_on_their_own_code_under_one_ratchet_are_each_their_own():
+    """c1154bb3, 2026-12-01: data-lake's untested dashboard and d2-trader's
+    seven-parameter `send_rune_deals` both failed the structure and untested-symbol
+    ratchets. One signature in two projects read as the harness: every project fixer was
+    held behind it for hours, and each devkit session sent had nothing in devkit to fix.
+    Off an adoption a consumer's ratchet cannot have moved, so each is its own project's."""
+    sig = (*RATCHET, *UNTESTED)
+    lake = failure(project="data-lake", kind=fix_plan.BRANCH, number=0, head="", signature=sig)
+    d2 = failure(project="d2-trader", kind=fix_plan.BRANCH, number=0, head="", signature=sig)
+    assert fix_cycle.coincident_ratchets([lake, d2], PREFIXES) == {sig}
+    classes = fix_cycle.classify_all([lake, d2], PREFIXES)
+    assert set(classes.values()) == {fix_cycle.PROJECT}
+    harness = fix_cycle.harness_state(classes, True, [])
+    assert harness.clean
+    plan = [decision(fix_plan.DISPATCH, lake), decision(fix_plan.DISPATCH, d2)]
+    go, held = fix_cycle.phase(plan, classes, harness, PREFIXES)
+    assert held == [] and len(go) == 2
+
+
+def test_a_ratchet_an_adoption_carries_is_no_coincidence():
+    adopting = failure(head="agent/auto/devkit-upgrade-v0-11-25-0926", signature=RATCHET)
+    main = failure(project="ibkr_trader", kind=fix_plan.BRANCH, head="", signature=RATCHET)
+    assert fix_cycle.coincident_ratchets([adopting, main], PREFIXES) == set()
+    mixed = failure(signature=(*RATCHET, "tests/t.py::a"))
+    assert fix_cycle.coincident_ratchets([mixed], PREFIXES) == set()
+    assert fix_cycle.coincident_ratchets([], PREFIXES) == set()
+
+
+def test_is_ratchet_only_wants_every_entry_a_ratchet():
+    assert fix_cycle.is_ratchet_only((*RATCHET, *UNTESTED))
+    assert not fix_cycle.is_ratchet_only(())
+    assert not fix_cycle.is_ratchet_only((*RATCHET, *VENDORED))
+
+
+def test_a_red_harness_does_not_hold_a_projects_own_ratchet_red():
+    """d2-trader's main, red on its own code under the ratchets and its own tests, was
+    held behind the harness "on the vendored" ratchet; the harness cannot move one off
+    an adoption."""
+    own = failure(
+        project="d2-trader",
+        kind=fix_plan.BRANCH,
+        head="",
+        signature=(*RATCHET, *UNTESTED, "tests/test_collector.py::t"),
+    )
+    classes = {fix_ledger.failure_key(own): fix_cycle.PROJECT}
+    assert fix_cycle.harness_explains(decision(fix_plan.DISPATCH, own), classes, frozenset()) == ""
+    drift = failure(project="d2-trader", signature=(*RATCHET, *VENDORED))
+    classes = {fix_ledger.failure_key(drift): fix_cycle.PROJECT}
+    explained = fix_cycle.harness_explains(decision(fix_plan.DISPATCH, drift), classes, frozenset())
+    assert VENDORED[0] in explained
 
 
 OWN_FILE = (
@@ -181,6 +257,49 @@ def test_every_ratchet_names_a_live_vendored_test():
         path, _, name = entry.partition("::")
         assert path in (fix_plan.vendored_paths() or ()), entry
         assert f"\ndef {name}(" in (root / path).read_text(encoding="utf-8"), entry
+
+
+OWED = tuple(sorted(fix_cycle.OWED_TESTS))
+
+
+def test_every_owed_test_names_a_live_vendored_test():
+    """A renamed gate would silently send six projects' missing tests to devkit."""
+    root = Path(__file__).resolve().parents[1]
+    for entry in fix_cycle.OWED_TESTS:
+        path, _, name = entry.partition("::")
+        assert path in (fix_plan.vendored_paths() or ()), entry
+        assert f"\ndef {name}(" in (root / path).read_text(encoding="utf-8"), entry
+
+
+def test_missing_dashboard_tests_are_each_projects_own_shared_or_on_an_adoption():
+    """The dashboard gate is vendored and the same id in every consumer, so as a vendored
+    or shared signature it would fold into the devkit session, which can write no
+    project's tests. Each red is its own project's missing tests."""
+    adoption = "agent/auto/devkit-upgrade-v0-12-0-1202"
+    red = [
+        failure(project="lake", number=1, signature=OWED, head=adoption),
+        failure(project="photolab", number=2, signature=OWED, head=adoption),
+    ]
+    shared = fix_cycle.shared_signatures(red)
+    assert shared == {OWED}
+    for f in red:
+        assert fix_cycle.classify(f, shared, PREFIXES) == fix_cycle.PROJECT
+    on_main = failure(kind=fix_plan.BRANCH, project="lake", number=0, signature=OWED)
+    assert fix_cycle.classify(on_main, set(), PREFIXES) == fix_cycle.PROJECT
+
+
+def test_an_owed_test_beside_another_vendored_red_stays_the_harness():
+    mixed = failure(signature=(*OWED, *VENDORED))
+    assert not fix_cycle.owes_its_own_tests(mixed)
+    assert fix_cycle.classify(mixed, set(), PREFIXES) == fix_cycle.HARNESS
+    assert not fix_cycle.owes_its_own_tests(failure(signature=()))
+
+
+def test_a_red_harness_does_not_hold_a_project_that_owes_its_dashboard_tests():
+    owes = failure(project="lake", kind=fix_plan.BRANCH, head="", signature=OWED)
+    classes = fix_cycle.classify_all([owes])
+    explained = fix_cycle.harness_explains(decision(fix_plan.DISPATCH, owes), classes, frozenset())
+    assert explained == ""
 
 
 def test_a_signature_shared_by_two_projects_is_the_harness():
@@ -280,9 +399,9 @@ def test_a_missing_tier_goes_to_a_fixer_in_each_project_through_the_whole_cycle(
     assert held == []
 
 
-def test_a_missing_tier_waits_behind_a_red_harness_like_any_project_fixer():
-    """Being the project's own is what makes it holdable: the one devkit session goes
-    alone, and a harness failure beside these does not drag them into it."""
+def test_a_missing_tier_goes_beside_a_red_harness_it_has_nothing_to_do_with():
+    """Being the project's own keeps it out of the devkit session; naming nothing the
+    harness is red on, it goes beside that session rather than waiting behind it."""
     vendored = failure(
         project="devkit", kind=fix_plan.BRANCH, number=0, head="", signature=VENDORED
     )
@@ -293,8 +412,12 @@ def test_a_missing_tier_waits_behind_a_red_harness_like_any_project_fixer():
         classes,
         fix_cycle.harness_state(classes, True, []),
     )
-    assert [f.project for d in go for f in d.failures] == ["devkit"]
-    assert [d.failures[0].project for d, _ in held] == ["carameli", "roguelike"]
+    assert [[f.project for f in d.failures] for d in go] == [
+        ["devkit"],
+        ["carameli"],
+        ["roguelike"],
+    ]
+    assert go[0].action == fix_plan.UPSTREAM and held == []
 
 
 def test_classify_all_is_keyed_like_the_ledger():
@@ -318,20 +441,122 @@ def test_the_harness_is_clean_only_when_nothing_harness_shaped_is_red():
     assert adopting.clean and adopting.adopting == ("carameli", "roguelike")
 
 
-def test_while_the_harness_is_red_one_devkit_session_goes_and_every_project_fixer_is_held():
+def test_the_red_harness_names_each_failure_it_counts():
+    """58f1b1e6: "2 harness failure(s) open" with devkit's gate green named neither, and a
+    fixer re-derived the classes by hand to find them."""
+    held = failure(project="tvshell", number=7, signature=("tests/a.py::t", "tests/b.py::u"))
+    long = failure(project="roguelike", number=9, signature=tuple(f"t{n}" for n in range(5)))
+    local = failure(project="devkit", kind=fix_plan.LOCAL, number=0, signature=("x",))
+    project = failure(project="carameli", number=1, signature=("mine",))
+    classes = {
+        fix_ledger.failure_key(held): fix_cycle.HARNESS,
+        fix_ledger.failure_key(long): fix_cycle.HARNESS,
+        fix_ledger.failure_key(local): fix_cycle.HARNESS,
+        fix_ledger.failure_key(project): fix_cycle.PROJECT,
+    }
+    red = fix_cycle.harness_state(classes, True, [], [held, long, local, project])
+    assert red.reasons == ("2 harness failure(s) open",)
+    assert red.named == (
+        f"roguelike {fix_plan.PR} 9: t0; t1; t2 (+2 more)",
+        f"tvshell {fix_plan.PR} 7: tests/a.py::t; tests/b.py::u",
+    ), "the local red holds no one, so it is not named; the project's own is not either"
+    account = fix_cycle.Account(fix_cycle.DISPATCH, red)
+    assert f"harness    tvshell {fix_plan.PR} 7: " in fix_cycle.render(account)
+    line = json.loads(fix_cycle.history_line(account, NOW))
+    assert line["harness_failures"] == list(red.named)
+    assert fix_cycle.harness_named(failure(signature=())).endswith(": no signature")
+    assert fix_cycle.harness_state(classes, True, []).named == (), "no failures, no names"
+
+
+def _red_harness_beside(project: fix_plan.Failure, prefixes=()):
+    """`phase` over two vendored reds folded upstream, and `project` beside them."""
     vendored = [
         failure(project="a", number=1, signature=VENDORED),
         failure(project="b", number=2, signature=VENDORED),
     ]
-    project = failure(project="c", number=3)
     decisions = [decision(fix_plan.UPSTREAM, *vendored), decision(fix_plan.DISPATCH, project)]
-    classes = fix_cycle.classify_all([*vendored, project])
+    classes = fix_cycle.classify_all([*vendored, project], prefixes)
     harness = fix_cycle.harness_state(classes, True, [])
-    go, held = fix_cycle.phase(decisions, classes, harness)
+    assert not harness.clean
+    return fix_cycle.phase(decisions, classes, harness, prefixes)
+
+
+def test_while_the_harness_is_red_an_unrelated_project_fixer_goes_beside_the_devkit_session():
+    """agent-terminal's own failure sat held for hours behind a red devkit main from an
+    unrelated devkit change. A project's gate pins a devkit tag, never `main`, so a red
+    harness cannot by itself turn a project red: only what it could explain waits."""
+    project = failure(project="c", number=3, signature=("tests/test_c.py::t",))
+    go, held = _red_harness_beside(project)
+    assert [d.action for d in go] == [fix_plan.UPSTREAM, fix_plan.DISPATCH]
+    assert go[1].failures == (project,) and held == []
+
+
+def test_while_the_harness_is_red_a_projects_own_ratchet_red_goes_too():
+    """A ratchet judges the project's own code, and off an adoption the harness cannot
+    have moved it: d2-trader's main sat held behind the harness on one (c1154bb3)."""
+    project = failure(project="c", number=3, signature=RATCHET)
+    go, held = _red_harness_beside(project, PREFIXES)
+    assert [d.action for d in go] == [fix_plan.UPSTREAM, fix_plan.DISPATCH]
+    assert go[1].failures == (project,) and held == []
+
+
+@pytest.mark.parametrize(
+    ("signature", "because"),
+    [
+        (("lint scripts/hooks/stop.py", "tests/t.py::a"), "c is red on the vendored lint scripts"),
+        (("sync-devkit --check: drift", "tests/t.py::a"), "c is red on the vendored sync-devkit"),
+        ((VENDORED[0], "tests/t.py::a"), "c is red on the vendored scripts/hooks/tests/"),
+        ((), "c's failure names nothing to tell apart from the harness"),
+        ((fix_plan.CONFLICT,), "c's failure names nothing to tell apart from the harness"),
+    ],
+)
+def test_while_the_harness_is_red_a_harness_shaped_project_failure_is_held_and_says_why(
+    signature, because
+):
+    project = failure(project="c", number=3, signature=signature)
+    go, held = _red_harness_beside(project, PREFIXES)
     assert [d.action for d in go] == [fix_plan.UPSTREAM]
-    assert [(d.failures[0].project, why[:34]) for d, why in held] == [
-        ("c", "held until the harness is clean: 2")
-    ]
+    [(d, why)] = held
+    assert d.failures == (project,)
+    assert why.startswith(f"{fix_cycle.HELD_FOR_HARNESS}: {because}"), why
+    assert why.endswith("2 harness failure(s) open")
+
+
+def test_a_project_red_on_an_entry_the_harness_is_red_on_is_held():
+    """Not the same signature -- that would be shared, and the harness's own -- but one
+    entry in common, which the red harness could be the cause of."""
+    common = failure(project="a", number=1, signature=("tests/test_x.py::t", "tests/a.py::b"))
+    project = failure(project="c", number=3, signature=("tests/test_x.py::t", "tests/c.py::d"))
+    harness_one = decision(fix_plan.UPSTREAM, common)
+    assert fix_cycle.harness_entries([harness_one]) == {"tests/test_x.py::t", "tests/a.py::b"}
+    classes = {fix_ledger.failure_key(common): fix_cycle.HARNESS} | fix_cycle.classify_all(
+        [project]
+    )
+    harness = fix_cycle.harness_state(classes, True, [])
+    go, held = fix_cycle.phase(
+        [harness_one, decision(fix_plan.DISPATCH, project)], classes, harness
+    )
+    assert go == [harness_one]
+    assert held[0][1].startswith(
+        f"{fix_cycle.HELD_FOR_HARNESS}: c is red on tests/test_x.py::t, as the harness is"
+    )
+
+
+def test_harness_explains_nothing_on_a_projects_own_red():
+    project = decision(fix_plan.DISPATCH, failure(project="c", signature=("tests/c.py::t",)))
+    classes = fix_cycle.classify_all(project.failures)
+    assert fix_cycle.harness_explains(project, classes, frozenset({"tests/a.py::t"})) == ""
+    assert fix_cycle.harness_explains(decision(fix_plan.DISPATCH), {}, frozenset()) != ""
+
+
+def test_a_harness_entry_is_a_shipped_file_or_the_drift_check():
+    assert fix_cycle.is_harness_entry("lint scripts/hooks/stop.py")
+    assert fix_cycle.is_harness_entry(VENDORED[0])
+    assert fix_cycle.is_harness_entry("DEVKIT_VERSION is behind upstream")
+    assert not fix_cycle.is_harness_entry("tests/test_x.py::t")
+    assert not fix_cycle.is_harness_entry(
+        "scripts/hooks/tests/test_codex_hooks_contract.py::test_drop"
+    ), "a project's own test beside the vendored ones is not shipped"
 
 
 def test_several_harness_decisions_fold_into_one_session():
@@ -558,6 +783,21 @@ def test_an_adoption_pr_is_classified_by_what_fails_and_its_own_release_never_ho
     go, held = fix_cycle.phase([own, vendored, other], classes, red_too, prefixes)
     assert [d.action for d in go] == [fix_plan.UPSTREAM]
     assert [d for d, _why in held] == [own, other]
+    # The adoption waits on the red harness, which a release it adopts may be the cause
+    # of; the other PR waits on that adoption, as it would with the harness clean.
+    assert held[0][1].startswith(f"{fix_cycle.HELD_FOR_HARNESS}: carameli adopts a devkit release")
+    assert held[1][1] == "held until the newest release is adopted in carameli"
+
+
+def test_an_adoption_pr_is_held_behind_a_red_harness_whatever_it_is_red_on():
+    """A project-shaped red on an adoption is still a release the harness shipped."""
+    head = "agent/auto/devkit-upgrade-v0-11-21-0917"
+    own = failure(project="c", number=3, head=head, signature=("lint src/a.py",))
+    go, held = _red_harness_beside(own, PREFIXES)
+    assert [d.action for d in go] == [fix_plan.UPSTREAM]
+    assert [(d.failures, why.split(",")[0]) for d, why in held] == [
+        ((own,), f"{fix_cycle.HELD_FOR_HARNESS}: c adopts a devkit release")
+    ]
 
 
 def test_an_open_adoption_holds_only_its_own_projects_prs():
@@ -582,11 +822,15 @@ def test_an_open_adoption_holds_only_its_own_projects_prs():
 
 def test_a_devkit_pr_is_never_held_behind_the_harness():
     """A devkit PR is red on its own diff, and is often the harness fix in flight: held
-    until the harness is clean, it is the one thing that could make it clean."""
+    until the harness is clean, it is the one thing that could make it clean. The
+    project beside it is red on a vendored file, so it is held."""
     own_pr = decision(
         fix_plan.DISPATCH, failure(project="devkit", number=394, signature=("tests/test_d.py::t",))
     )
-    project = decision(fix_plan.DISPATCH, failure(number=3))
+    project = decision(
+        fix_plan.DISPATCH,
+        failure(number=3, signature=("lint scripts/hooks/stop.py", "tests/test_x.py::t")),
+    )
     classes = fix_cycle.classify_all([*own_pr.failures, *project.failures])
     red = fix_cycle.harness_state({"k": fix_cycle.HARNESS}, True, [])
     go, held = fix_cycle.phase([own_pr, project], classes, red)
@@ -614,8 +858,8 @@ def test_the_history_line_says_why_nothing_went():
     assert line["capped"] == ["carameli #412 -- 2 session(s) sent -- needs a human"]
 
 
-def test_the_history_line_carries_what_the_tray_shows():
-    """`tray_state.fix_pass_states` reads only this line: the fixers at work, the steps
+def test_the_history_line_carries_what_the_dashboard_shows():
+    """`devkit_dashboard.passes_view` reads only these lines: the fixers at work, the steps
     awaiting a person, and the groups still owed a fixer."""
     account = fix_cycle.Account(
         fix_cycle.DISPATCH,
@@ -661,9 +905,9 @@ def test_the_ledger_backlog_rides_along_without_holding_anyone():
 
 
 def test_a_devkit_local_e2e_red_gets_its_session_and_holds_no_project_fixer():
-    """devkit's local tier judges its workstation tooling -- a picker over its budget, a
-    task VS Code cannot resolve -- not the harness a project fixer runs under, so it is
-    devkit's to fix and no reason to stop every other repository's fixes behind it."""
+    """devkit's local tier judges its workstation tooling -- the elevated worker on real
+    Win32, the projects' state on origin -- not the harness a project fixer runs under,
+    so it is devkit's to fix and no reason to stop every other repository's fixes behind it."""
     local = failure(
         kind=fix_plan.LOCAL, project="devkit", number=0, head="", url="", workflow="Local E2E"
     )
@@ -767,3 +1011,33 @@ def test_a_devkit_commit_the_commit_stage_refused_is_fixed_in_its_own_tree():
     red = fix_cycle.harness_state({"k": fix_cycle.HARNESS}, True, [])
     go, held = fix_cycle.phase([decision(fix_plan.DISPATCH, refused)], {}, red)
     assert [d.action for d in go] == [fix_plan.DISPATCH] and held == []
+
+
+def test_project_hold_names_the_adoption_a_project_waits_on_and_never_holds_devkit():
+    """`phase`'s per-decision verdict: "" sends, anything else is the hold's reason."""
+    adopting = fix_cycle.harness_state({}, True, ["carameli"])
+    own = decision(fix_plan.DISPATCH, failure())
+    reason = fix_cycle.project_hold(own, {}, adopting, frozenset(), PREFIXES)
+    assert reason == f"{fix_cycle.HELD_FOR_ADOPTION} carameli"
+    clean = fix_cycle.harness_state({}, True, [])
+    assert fix_cycle.project_hold(own, {}, clean, frozenset(), PREFIXES) == ""
+    devkit = decision(fix_plan.DISPATCH, failure(project=fix_cycle.DEVKIT))
+    red = fix_cycle.harness_state({"k": fix_cycle.HARNESS}, True, [fix_cycle.DEVKIT])
+    assert fix_cycle.project_hold(devkit, {}, red, frozenset(), PREFIXES) == ""
+
+
+def test_a_red_default_branch_is_not_held_behind_the_adoption_its_red_holds():
+    """2026-12-01: data-lake's and ibkr_trader's main sat held "until the newest release
+    is adopted", while the plan held each adoption behind that red main -- all day."""
+    adopting = fix_cycle.harness_state({}, True, ["carameli"])
+    main = failure(kind=fix_plan.BRANCH, number=0, head="main")
+    assert (
+        fix_cycle.project_hold(
+            decision(fix_plan.DISPATCH, main), {}, adopting, frozenset(), PREFIXES
+        )
+        == ""
+    )
+    beside = decision(fix_plan.DISPATCH, main, failure())
+    assert fix_cycle.project_hold(beside, {}, adopting, frozenset(), PREFIXES) == (
+        f"{fix_cycle.HELD_FOR_ADOPTION} carameli"
+    ), "a PR of the project beside it still waits"

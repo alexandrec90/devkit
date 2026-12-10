@@ -57,9 +57,10 @@ checkout holds is not something a 15-minute timer should do. Without it a fix me
 the project never reached the container its health check runs in, so ibkr_trader's
 collector finding came back after every merged fix (51cca249) -- the image was a day old.
 
-`tray_rows` is the tray's half: one live `docker ps` per poll, plus the last verdict of
-each project's own `health` command, which the pass records because running it takes a
-process inside the container and the tray polls every two minutes.
+`status_rows` is the status half, which devkit's dashboard (`devkit_dashboard.py`) and the
+fix pass read: one live `docker ps` per read, plus the last verdict of each project's own
+`health` command, which the pass records because running it takes a process inside the
+container and the dashboard reads every minute it is open.
 """
 
 from __future__ import annotations
@@ -83,10 +84,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import collector_build
 import harness_events
 import collector_handoff as handoff
+import collector_lease as lease
 import collector_tasks
 import collectors_config as config
 import docker_memory
 import machine_clock
+import project_registry
+import tailnet_peers
 import sweep
 import worktree_env
 
@@ -114,6 +118,10 @@ CODE_AT, HELD, STARTED_AT = "code_at", "held", "started_at"
 # past it, a container that still cannot resolve is worth a session.
 UNRESOLVED_SINCE = "unresolved_since"
 UNRESOLVED_GRACE = 26 * 60 * 60
+# A failing verdict whose output names a tailnet peer Tailscale shows offline carries the
+# step only a person can take (`tailnet_peers.offline_step`); `fix_loop.collector_findings`
+# puts it on the finding after `PERSON_STEP`, so the group awaits that person (30c7c9d5).
+OFFLINE_PEER_STEP = "offline_peer_step"
 
 # Present while a `maintain` pass is acting on containers, `{started_at, until}`, and
 # removed when it ends. A start or redeploy builds for minutes and then leaves the
@@ -156,7 +164,7 @@ PS_FORMAT = (
 
 # Seconds. `up` is long because the first one on a machine builds the image.
 PS_TIMEOUT = 30
-TRAY_PS_TIMEOUT = 15
+STATUS_PS_TIMEOUT = 15
 UP_TIMEOUT = 1800
 STOP_TIMEOUT = 120
 HEALTH_TIMEOUT = 120
@@ -208,7 +216,7 @@ SCHEDULED_MOVE_BOUND = (
 # it (`follow_handoffs`): two of its passes, 15 minutes apart, and the restore.
 HANDOFF_GRACE = 2 * 15 * 60 + PICKUP_BOUND
 # What `move` writes into `PASS_LOCK` beside `{started_at, until}`: who holds it and for
-# which collectors, so the tray keeps those rows green for the hour a move stops them
+# which collectors, so the status rows stay green for the hour a move stops them
 # (`move_holding`), and a scheduled collector's fire runs nothing meanwhile (`fire`). A
 # pass writes neither; `IN_PASS` speaks for it.
 HOLDER, PROJECTS = "holder", "projects"
@@ -266,22 +274,19 @@ WSL_STUCK = ("STOP_PENDING", "START_PENDING")
 # Its step is marked `PERSON_STEP`, so its ledger group awaits the person rather than a
 # fixer, whose unelevated session cannot restart a service (aa6a9022).
 WSL_PROBE_TIMEOUT = 60
-# `harness_triage.PERSON_STEP`, which a test holds this to. Taken from `collector_tasks`
-# rather than imported from `harness_triage`: the resident tray imports this module, and
-# `install-tray.TRAY_MODULES` would have to watch `harness_triage` and everything it
-# imports for edits.
+# `harness_triage.PERSON_STEP`, which a test holds this to. Taken from `collector_tasks`,
+# which spells it for its own reason, rather than imported from `harness_triage`.
 PERSON_STEP = collector_tasks.PERSON_STEP
 WSL_HUNG = (
     f"docker is not answering: WSL itself does not answer (`wsl --list` ran past "
     f"{WSL_PROBE_TIMEOUT}s), and no restart of Docker Desktop or its VM reaches a hung WSL "
     f"-- {PERSON_STEP} {collector_tasks.WSL_REMEDY}"
 )
-# A Desktop nobody's failure stopped was most likely quit by a person, and is theirs to
-# start (`engine_down`); marked like `WSL_HUNG`, for the same reason.
-DESKTOP_QUIT = (
-    f"docker is not answering and Docker Desktop is not running -- {PERSON_STEP} "
-    "start Docker Desktop"
-)
+# A Desktop nobody's failure stopped, quit by a person or never started, is started again
+# by the same restart a failed start gets (`engine_down`), under the same `RESTART_EVERY`.
+# It was a person's step, "start Docker Desktop", and stood on the tray for 32 passes of a
+# machine whose collectors needed the engine: a step the pass can take is never relayed.
+DESKTOP_STOPPED = "docker is not answering: Docker Desktop is not running"
 DESKTOP_STOP_TIMEOUT = 120
 # Recorded in `RESTARTED` as `VM_RESET_AT`, so a VM is reset once per restart: a pass
 # inside a restart's `RESTART_EVERY` that finds the engine silent still resets the VM
@@ -312,8 +317,8 @@ HOLD_SINCE = "hold_since"
 # passes every 15 left no pass that found nothing in flight (0c428d0e).
 BUSY_HOLD = 10 * 60
 
-# The tray's three levels, spelled as `tray_state` spells them. Not imported from there:
-# `tray_state` imports this module, and `test_collectors.py` pins the two to each other.
+# A status row's three levels, spelled as `devkit_dashboard` spells them. Not imported
+# from there: it imports this module, and `test_devkit_dashboard.py` pins the two together.
 OK, WARN, FAIL = "ok", "warn", "fail"
 ROW_PREFIX = "collector: "
 # A row's state when the project's own verdict is the failing part.
@@ -399,6 +404,18 @@ def first_line(text: str, limit: int = 100) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
+# A line of `compose up`'s output that says why it failed. A build's output opens with
+# BuildKit's progress (`#1 [internal] load local bake definitions`, 777a28c5) and ends on
+# the error, so the first line named nothing and every build failure filed as one group.
+ERROR_LINE = re.compile(r"\berror\b|failed to solve|\bdenied\b|not found", re.I)
+
+
+def start_failure(text: str) -> str:
+    """What a failed start says about why: its last error line, else its first line."""
+    errors = [line.strip() for line in text.splitlines() if ERROR_LINE.search(line)]
+    return first_line(errors[-1]) if errors else first_line(text)
+
+
 TIMED_OUT = collector_tasks.TIMED_OUT
 
 
@@ -480,7 +497,7 @@ class WslProbes:
 class Docker(WslProbes):
     """Everything that touches the engine: one captured, window-less spawn per call.
     `restarts` is where `revive_engine` records a restart of Docker Desktop; None, as
-    for the tray, makes none. `holds` names the runs a restart would cut short now
+    for a status read, makes none. `holds` names the runs a restart would cut short now
     (`scheduled_in_flight`); None holds it for nothing."""
 
     def __init__(
@@ -779,9 +796,10 @@ def check_health(
     clock: float | None = None,
 ) -> dict:
     """Run the project's own health command; the verdict is theirs, so it is not a failure
-    of this job -- the tray shows it amber rather than turning the job red. A failing one
+    of this job -- its status row is amber rather than turning the job red. A failing one
     that says a name could not be looked up carries `UNRESOLVED_SINCE`, from `last` (the
-    project's previous record) while it went on saying so, else `clock`."""
+    project's previous record) while it went on saying so, else `clock`; one naming an
+    offline tailnet peer carries `OFFLINE_PEER_STEP`."""
     code, out = docker.health(box, target.collector.health)
     name = target.collector.project
     if code == 0:
@@ -798,6 +816,8 @@ def check_health(
         verdict[UNRESOLVED_SINCE] = (
             since if isinstance(since, (int, float)) else (clock or _clock())
         )
+    if step := tailnet_peers.offline_step(out):
+        verdict[OFFLINE_PEER_STEP] = step
     return verdict
 
 
@@ -951,7 +971,9 @@ def keep_running(
     if box is None or not box.running:
         ok, out = docker.up(target.checkout, service)
         if not ok:
-            report.fail(f"{name}: could not start `{service}` -- {first_line(out) or 'no output'}")
+            report.fail(
+                f"{name}: could not start `{service}` -- {start_failure(out) or 'no output'}"
+            )
             report.lines.extend(f"    {line}" for line in out.splitlines()[-20:])
             return None
         # No health check until it has settled: every job in it has yet to run, and a
@@ -963,10 +985,20 @@ def keep_running(
     code = redeploy(target, box, docker, git or Git(), report, last)
     if code.pop("deployed", False):
         # As on a start: the container is seconds old and its verdict would be noise. The
-        # record holds no `ok`, so the tray shows the row green until it has settled.
+        # record holds no `ok`, so the status row is green until it has settled.
         return {**code, STARTED_AT: clock}
     if not target.collector.health:
         return code or None
+    return {**judged(target, box, docker, report, last, clock), **code}
+
+
+def judged(
+    target: Target, box: Container, docker: Docker, report: Report, last: dict, clock: float
+) -> dict:
+    """`keep_running`'s health record for a running, current collector that has a check:
+    deferred while it settles, recreated where it predates its configuration
+    (`reconciled`), else the check's verdict."""
+    name, service = target.collector.project, target.collector.service
     started = last_start(last.get(STARTED_AT), docker.started(box))
     if started is not None and settling(started, clock, target.collector.settle):
         report.say(
@@ -974,8 +1006,32 @@ def keep_running(
             f"{int((clock - started) // 60)} min ago, inside its {target.collector.settle}-minute "
             "settle"
         )
-        return {**code, STARTED_AT: started}
-    return {**check_health(target, box, docker, report, last, clock), **code}
+        return {STARTED_AT: started}
+    verdict = check_health(target, box, docker, report, last, clock)
+    if verdict.get("ok") is False and reconciled(target, docker, report):
+        return {STARTED_AT: clock}
+    return verdict
+
+
+# What compose prints for a container it replaced because its configuration changed.
+RECREATED = "Recreate"
+
+
+def reconciled(target: Target, docker: Docker, report: Report) -> bool:
+    """Whether `compose up -d` replaced a failing collector whose container no longer
+    matches its compose configuration; False where it was already current.
+
+    A running container keeps the environment it was created with. 5fd36e0f: sports_betting's
+    `collector` on desktop-900mt6f was created before its `.env` reached the PC, so it ran
+    with every API key empty and its health check said "API key not set" for a day, while
+    `compose config` in the same checkout interpolated all three. `up -d` recreates only a
+    container whose interpolated configuration differs, so a current one is left alone."""
+    name, service = target.collector.project, target.collector.service
+    ok, out = docker.up(target.checkout, service)
+    if not ok or RECREATED not in out:
+        return False
+    report.say(f"{name}: recreated `{service}` -- it predated its compose configuration")
+    return True
 
 
 def last_start(recorded: object, engine: float | None) -> float | None:
@@ -1185,15 +1241,18 @@ def engine_down(
 ) -> tuple[str, str, Sequence[str]]:
     """`(how the silent engine is down, why no revival is tried, the runs a restart is
     held for)`; the second is "" when `revive_engine` should go on to try one. A Desktop
-    not running for no failure is a person's to start, and a hung WSL is a person's to
-    restart (`WSL_HUNG`). An engine that failed to start is held for no run in `busy`."""
+    that is not running -- its engine failed to start, or it was quit (`DESKTOP_STOPPED`)
+    -- is started again and held for no run in `busy`, since it serves none. A hung WSL is
+    a person's to restart (`WSL_HUNG`): every start goes through it."""
     wedged = "docker is not answering though Docker Desktop says it is running"
     if not docker.desktop_running():
         stopped = docker.stop_reason()
-        if FAILED_TO_START not in stopped.lower():
-            return wedged, DESKTOP_QUIT, busy
-        report.say(f"Docker Desktop says its engine stopped: {stopped}")
-        wedged = "docker is not answering: Docker Desktop's engine failed to start"
+        if FAILED_TO_START in stopped.lower():
+            report.say(f"Docker Desktop says its engine stopped: {stopped}")
+            wedged = "docker is not answering: Docker Desktop's engine failed to start"
+        else:
+            report.say(f"{DESKTOP_STOPPED} ({stopped or 'no reason given'}) -- starting it")
+            wedged = DESKTOP_STOPPED
         busy = ()
     return wedged, "" if docker.wsl_answers() else WSL_HUNG, busy
 
@@ -1205,10 +1264,10 @@ def revive_engine(
 
     Only a *wedged* engine is restarted: Docker Desktop says `running` and its engine
     does not answer for `WEDGE_CONFIRM` more seconds -- one that answers in that time was
-    slow, not wedged. A Desktop that is not running was most likely quit by a person, and
-    a timer does not start it behind their back; the answer then says so. Unless Desktop
-    itself says its engine `FAILED_TO_START` (`Docker.stop_reason`): that is a stop nobody
-    asked for, revived like a wedge. One restart per `RESTART_EVERY`; `clock` is POSIX now.
+    slow, not wedged. A Desktop that is not running is revived like a wedge, whether its
+    engine `FAILED_TO_START` (`Docker.stop_reason`) or it was quit (`DESKTOP_STOPPED`), and
+    a quit one is not waited on first: nothing is starting it. One restart per
+    `RESTART_EVERY`; `clock` is POSIX now.
 
     Nor is it restarted while a scheduled collector's run is in flight (`busy`, from
     `scheduled_in_flight`) and the wedge is new: its services may outlive a silent engine
@@ -1243,7 +1302,11 @@ def revive_engine(
     wedged, refused, busy = engine_down(docker, report, busy)
     if refused:
         return None, refused
-    containers = wait_for_engine(docker, ENGINE_STARTUP - WEDGE_CONFIRM)
+    containers = (
+        None
+        if wedged == DESKTOP_STOPPED
+        else wait_for_engine(docker, ENGINE_STARTUP - WEDGE_CONFIRM)
+    )
     if containers is not None:
         report.say("docker was slow to answer, not wedged -- it answered when asked again")
         return containers, ""
@@ -1411,7 +1474,26 @@ def acting(path: Path, chosen: Sequence[Target]) -> Iterator[None]:
     try:
         yield
     finally:
-        path.unlink(missing_ok=True)
+        remove_marker(path)
+
+
+# 7d71791d: Windows refuses to delete a file another process has open (WinError 32), and
+# a fire reading the marker holds it for a moment. Asked again this often, this far apart.
+MARKER_TRIES = 5
+MARKER_PAUSE = 0.2
+
+
+def remove_marker(path: Path) -> None:
+    """Remove `acting`'s marker. One still held after `MARKER_TRIES` is left: it names its
+    own `until`, so `in_pass` stops honouring it then, and raising here would only turn a
+    pass that had done its work red."""
+    for attempt in range(MARKER_TRIES):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt + 1 < MARKER_TRIES:
+                _time.sleep(MARKER_PAUSE)
 
 
 def in_pass(path: Path, clock: float) -> bool:
@@ -1474,7 +1556,7 @@ def take_lock(path: Path, until: float, clock: float, extra: dict | None = None)
 
 def move_holding(path: Path, clock: float) -> dict[str, str]:
     """`{project: holder}` for each collector a live `move` holds `PASS_LOCK` for; {}
-    while a pass holds it, or nothing does. The tray's reason to keep a collector `move`
+    while a pass holds it, or nothing does. The status rows' reason to keep a collector `move`
     stopped for its export green (`holding`)."""
     if lock_holder(path, clock) is None:
         return {}
@@ -1530,7 +1612,7 @@ def status(
     """Read-only: what is declared, what this machine was told (`chosen`, the targets
     `targets` drew from the assignment), and what is running."""
     if not collectors:
-        report.say(f"no collectors declared -- add `{config.SETTING}` to the workspace file")
+        report.say(f"no collectors declared -- add `{config.SETTING}` to devkit's projects.toml")
     in_containers = any(not t.collector.scheduled for t in chosen)
     containers: list[Container] | None = docker.ps() if in_containers else []
     python = collector_tasks.interpreter() if any(t.collector.scheduled for t in chosen) else ""
@@ -1668,7 +1750,7 @@ def move_one(collector: config.Collector, dest: str, here: Here) -> None:
     `PASS_LOCK` is held throughout, waited for as a verb waits for it: a scheduled pass
     meanwhile stands down rather than restarting the service or re-registering the task
     under the dump. The lock names this move and the collector (`move_holding`), so the
-    tray keeps its row green and a scheduled collector's fire runs nothing (`fire`)."""
+    status row stays green and a scheduled collector's fire runs nothing (`fire`)."""
     name = collector.project
     checkout = here.checkout(collector)
     holder = {HOLDER: f"`collectors.py move` to {dest}", PROJECTS: [name]}
@@ -1947,7 +2029,7 @@ def handoff_status(
                 )
 
 
-# --- the tray's half --------------------------------------------------------------
+# --- the status half ------------------------------------------------------------
 
 
 def row(
@@ -1995,7 +2077,7 @@ def down_row(box: Container | None, busy: bool, held: str = "") -> tuple[str, st
 def holding(target: Target, moving: dict[str, str], sent: dict[str, dict]) -> str:
     """`row`'s `held` for `target`: for a `run` one, the `move` exporting it (`moving`,
     `move_holding`); for a `stop` one, the machine this one handed it to (`sent`,
-    `handoff.OUTGOING`). Local files only -- the tray asks the store nothing."""
+    `handoff.OUTGOING`). Local files only -- a status read asks the store nothing."""
     if target.mode == config.RUN:
         return moving.get(target.collector.project, "")
     record = sent.get(target.collector.project)
@@ -2011,18 +2093,19 @@ def assigned(root: Path = REPO_ROOT) -> tuple[list[config.Collector], list[Targe
     if not assignment:
         return [], []
     collectors, _notes = config.declared(base)
-    return collectors, targets(collectors, assignment, sweep.default_workspace(base).parent)
+    acted = lease.effective(collectors, assignment, lease.load(base / lease.RECORD))
+    return collectors, targets(collectors, acted, project_registry.projects_root(base))
 
 
 def scheduled_tasks(root: Path = REPO_ROOT) -> dict[str, str]:
     """`{task name: its log}` for each scheduled collector this machine runs.
 
-    The tray asks the scheduler about these beside devkit's own jobs, in the same query,
+    devkit's dashboard asks the scheduler about these beside devkit's own jobs, in one query,
     and judges them the same way (`schedule_health.problems`). A `stop` one is not here:
-    its task is deleted, and `tray_rows` reports it. Nor is one a live `move` holds
+    its task is deleted, and `status_rows` reports it. Nor is one a live `move` holds
     (`move_holding`): its task is deleted for the export while the assignment is still
-    `run`, and a task missing then is the move at work, not a defect for the tray to show
-    red or the fix pass to file (`fix_loop.unscheduled`). `tray_rows` reports that too.
+    `run`, and a task missing then is the move at work, not a defect for the dashboard to show
+    red or the fix pass to file (`fix_loop.unscheduled`). `status_rows` reports that too.
     """
     _collectors, chosen = assigned(root)
     if not any(t.collector.scheduled and t.mode == config.RUN for t in chosen):
@@ -2037,7 +2120,7 @@ def scheduled_tasks(root: Path = REPO_ROOT) -> dict[str, str]:
     }
 
 
-def tray_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tuple[str, str, str]]:
+def status_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tuple[str, str, str]]:
     """`(row name, level, detail)` per collector assigned to this machine, except the
     scheduled ones it runs, which are scheduler rows (`scheduled_tasks`) unless a `move`
     holds one (`scheduled_row`). Never raises.
@@ -2065,7 +2148,7 @@ def tray_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tupl
     sent = handoff.load_outgoing(base / handoff.OUTGOING)
     moving = move_holding(base / PASS_LOCK, clock)
     if chosen:
-        containers = (docker or Docker(TRAY_PS_TIMEOUT)).ps()
+        containers = (docker or Docker(STATUS_PS_TIMEOUT)).ps()
         health = load_health(base / HEALTH)
         busy = in_pass(base / IN_PASS, clock)
         rows += [
@@ -2083,7 +2166,7 @@ def tray_rows(root: Path = REPO_ROOT, docker: Docker | None = None) -> list[tupl
 
 
 def scheduled_row(target: Target, held: str) -> tuple[str, str, str]:
-    """`tray_rows`' row for a scheduled collector that is no scheduler row: a `stop` one,
+    """`status_rows`' row for a scheduled collector that is no scheduler row: a `stop` one,
     green, saying where it was handed off to if it was; and a `run` one a `move` holds,
     whose task that move removed for the export (`scheduled_tasks`) -- green, as `row`
     keeps a container a move stopped."""
@@ -2097,12 +2180,8 @@ def scheduled_row(target: Target, held: str) -> tuple[str, str, str]:
 
 VERBS = {"run-here": config.RUN, "stop-here": config.STOP, "release": None}
 
-# The value of the picker row that runs nothing (`picker_rows.NOTHING`): drawn when no
-# collector is declared, so a click on it has to be a quiet no-op, not a usage error.
-NOTHING = "none"
-
 # One scheduled collector, run by hand in this terminal. Not one of `VERBS`: it assigns
-# nothing, so the picker offers it per collector and never for "all".
+# nothing, so it takes one collector by name and never "all".
 ONCE = "run-once"
 
 # The verbs that act on exactly one collector, named.
@@ -2113,34 +2192,20 @@ SINGLE = ("fire", ONCE)
 MOVE = "move"
 
 
-def split_pick(argv: Sequence[str]) -> list[str]:
-    """`run-here:ibkr_trader` -> `run-here ibkr_trader`.
-
-    The VS Code task's picker hands its pick over as one argument, and one argument is
-    all the dispatcher can pass through; typed at a terminal the two words arrive apart
-    and nothing changes.
-    """
-    if not argv or ":" not in argv[0]:
-        return list(argv)
-    verb, _, project = argv[0].partition(":")
-    return [verb, *([project] if project else []), *argv[1:]]
-
-
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "mode",
         nargs="?",
         default="status",
-        choices=("status", "maintain", MOVE, *SINGLE, *VERBS, NOTHING),
+        choices=("status", "maintain", MOVE, *SINGLE, *VERBS),
         help=(
             "status: report only (default). maintain: what the scheduler runs. run-here / "
             "stop-here: assign this machine, then act on it now. release: forget. "
             "move NAME.. --to HOST: hand them, data and all, to HOST, which takes them over "
             "on its next pass. "
             "fire NAME: run one scheduled collector once (what its own task runs). "
-            "run-once NAME: the same, by hand, its output in this terminal. "
-            "Also takes `<mode>:<project>`, the VS Code picker's spelling."
+            "run-once NAME: the same, by hand, its output in this terminal."
         ),
     )
     parser.add_argument("projects", nargs="*", help="collectors to assign (default: all)")
@@ -2148,7 +2213,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--to", help="move: the machine to hand them to, by its hostname (any case)"
     )
     parser.add_argument("--devkit", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
-    args = parser.parse_args(split_pick(sys.argv[1:] if argv is None else argv))
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.to is not None and args.mode != MOVE:
         parser.error("--to is for `move` only")
     return args
@@ -2208,7 +2273,7 @@ def fire(
     elif moving:
         code, lines = 0, [f"{moving} is handing it to another machine -- nothing run"]
     else:
-        checkout = sweep.default_workspace(base).parent / collector.project
+        checkout = project_registry.projects_root(base) / collector.project
         start = now.astimezone().isoformat(timespec="seconds")
         write_file(base / collector_tasks.start_path(name), start + "\n")
         code, lines = collector_tasks.fire(
@@ -2231,7 +2296,7 @@ def run_once(
     run: collector_tasks.Runner,
     streamer: collector_tasks.Streamer | None = None,
 ) -> int:
-    """`run-once <name>`: the VS Code task's "run it now", whatever this machine's
+    """`run-once <name>`: "run it now", by hand, whatever this machine's
     assignment -- a first run before `run-here` is the case it exists for.
 
     Refused while the scheduled task is running, for the reason `collector_tasks.running`
@@ -2253,7 +2318,7 @@ def run_once(
             f"share its browser profile. Wait for it, or end it with `schtasks /End /TN {task}`."
         )
         return 2
-    checkout = sweep.default_workspace(base).parent / collector.project
+    checkout = project_registry.projects_root(base) / collector.project
     code = collector_tasks.run_once(collector, checkout, streamer or collector_tasks.stream)
     print(f"collectors: {name} exited {code}")
     return code
@@ -2311,9 +2376,6 @@ def main(
     handoffs: handoff.Handoff | None = None,
 ) -> int:
     args = parse_args(argv)
-    if args.mode == NOTHING:
-        print("collectors: nothing picked -- no collector is declared, so nothing was done")
-        return 0
     base = config.home(args.devkit.expanduser().resolve())
     now = _dt.datetime.now()
     collector_tasks.keep_docker_on_path()
@@ -2332,7 +2394,7 @@ def main(
     for note in notes:
         report.fail(note)
     assignment = config.load_assignment(base / config.ASSIGNMENT)
-    workspace = sweep.default_workspace(base).parent
+    workspace = project_registry.projects_root(base)
 
     def in_flight() -> list[str]:
         """The scheduled runs a restart would cut short, by the assignment as it stands."""
@@ -2369,7 +2431,8 @@ def pass_bound(
     acted_on = {c.project for c in containers if c.project in assignment}
     acted_on |= {c.project for c in takers if not c.scheduled}
     pickups = len(takers) * (PICKUP_BOUND + handoff.PENDING_TIMEOUT)
-    return PS_TIMEOUT + max(1, len(acted_on)) * TARGET_BOUND + pickups
+    claims = sum(c.failover for c in collectors) * lease.BOUND
+    return PS_TIMEOUT + max(1, len(acted_on)) * TARGET_BOUND + pickups + claims
 
 
 def run_pass(
@@ -2397,6 +2460,12 @@ def run_pass(
         if args.mode == "maintain":
             assignment = pick_up(collectors, assignment, here)
             follow_handoffs(collectors, assignment, here)
+        assignment = lease.resolve(
+            [c for c in collectors if args.mode == "maintain" or c.project in assignment],
+            assignment,
+            here.base / lease.RECORD,
+            lease.Claimant(sweep.git_for(here.base), here.name, here.report.say),
+        )
         chosen = targets(collectors, assignment, here.workspace)
         if not chosen:
             here.report.say("no collector is assigned to this machine -- nothing to do")

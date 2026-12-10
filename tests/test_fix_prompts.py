@@ -54,7 +54,7 @@ def red_main(**fields) -> fix_plan.Failure:
 
 def test_the_pr_prompt_names_the_pr_the_fault_the_ids_the_logs_and_the_finish_line():
     text = fix_prompts.pr_prompt(failure(evidence="C:/ev/carameli-pr-412"))
-    assert "ship skill" in text
+    assert "ship-intent.md" in text
     for expected in (
         "#412",
         "carameli",
@@ -80,7 +80,7 @@ def test_the_upstream_prompt_names_every_project_and_pr_and_ends_in_the_ship_ski
     # of a project's own runner is fixed in that project.
     assert "A template reaches no project already generated" in text
     assert all(owned in text for owned in fix_plan.PROJECT_OWNED)
-    assert "ship skill" in text and "agent/fix-x-0918" in text
+    assert "ship-intent.md" in text and "agent/fix-x-0918" in text
 
 
 def test_the_upstream_prompt_sends_a_pr_red_on_its_own_diff_to_that_pr():
@@ -88,8 +88,18 @@ def test_the_upstream_prompt_sends_a_pr_red_on_its_own_diff_to_that_pr():
     only stop: nothing on a fresh branch off a green default lands on the PR."""
     text = fix_prompts.upstream_prompt((failure(),), "agent/fix")
     assert fix_prompts.OWN_DIFF in text
-    assert "ship it with the ship skill from that worktree" in text
+    assert "ship it as .claude/ship-intent.md says from that worktree" in text
     assert text.index(fix_prompts.OWN_DIFF) < text.index(fix_prompts.STOP)
+
+
+def test_a_pr_whose_head_another_worktree_holds_is_fixed_in_that_tree():
+    """photolab #42 (3d8295d6): `git worktree add` refused a head another tree held, a
+    detached tree was refused a commit, and the session pushed by hand; the pass pushes
+    an intent's branch by name, so the holding tree is the route."""
+    text = fix_prompts.upstream_prompt((failure(),), "agent/fix")
+    assert "already used by worktree" in text
+    assert "that tree is the one to fix and ship from" in text
+    assert "a push by hand" in text
 
 
 def every_prompt() -> list[str]:
@@ -236,6 +246,54 @@ def test_the_environment_a_tier_ran_in_is_the_wrappers_and_its_runners():
     assert fix_prompts.WRAPPER_ENV == wrapper
     assert fix_prompts.MEDIUM_ENV == wrapper | load_script("scripts/tier-pass.py").RUN_ENV
     assert fix_prompts.LOCAL_ENV == wrapper | load_script("scripts/e2e-pass.py").RUN_ENV
+    assert fix_prompts.HEALTH_ENV == wrapper | load_script("scripts/runtime_health.py").RUN_ENV
+
+
+def _health_red(evidence: str = "") -> fix_plan.Failure:
+    return local_red(
+        project="tvshell",
+        workflow=fix_plan.RUNTIME_HEALTH,
+        signature=("tvshell::health::crash::kodi.exe",),
+        evidence=evidence,
+    )
+
+
+def test_a_runtime_health_fixer_writes_the_test_that_should_have_been_red(tmp_path):
+    """No test is red: a program failed in use, so the fixer reproduces it as a test and
+    is told the check itself stays red until the fix is installed."""
+    (tmp_path / "runtime-health.json").write_text("{}", encoding="utf-8")
+    text = fix_prompts.local_prompt(_health_red(str(tmp_path)), "agent/fix-crash")
+    for expected in (
+        "Runtime Health check in tvshell",
+        "tvshell::health::crash::kodi.exe",
+        "read runtime-health.json there first",
+        "python scripts/health.py",
+        "DEVKIT_HEALTH=1",
+        "stays red until your fix is merged and deployed",
+        "write a test that fails on it the way the program did",
+        "Never quiet the check",
+        "agent/fix-crash",
+    ):
+        assert expected in text, expected
+    assert fix_prompts.LOCAL_RERUN.strip() not in text
+    assert "bisect" not in text
+
+
+def test_a_runtime_health_red_with_no_artifact_points_at_its_output_or_says_none_came():
+    assert "read output.log there first" in fix_prompts.health_body(_health_red("x"), "b")
+    assert "did not come down" in fix_prompts.health_body(_health_red(), "b")
+
+
+def test_the_health_prompt_crosses_a_wt_command_line(tmp_path):
+    (tmp_path / "runtime-health.json").write_text("{}", encoding="utf-8")
+    body = fix_prompts.health_body(_health_red(str(tmp_path)), "b")
+    own = body.removesuffix(fix_prompts.FINISH)
+    assert own != body
+    assert not set("`'\"") & set(own), own
+
+
+def test_a_health_red_folded_upstream_is_told_how_its_check_is_run():
+    assert fix_prompts._rerun(_health_red()) is fix_prompts.HEALTH_RERUN
 
 
 def test_each_tiers_prompt_names_the_environment_to_reproduce_it_under():
@@ -325,6 +383,8 @@ def test_the_exit_names_its_blockers_what_is_not_one_and_asks_for_evidence():
         "what you tried first",
         # the line `fix_reports.waits_on` reads, so a wait on another PR is held, not filed
         "a line Waits on: and the full github.com URL",
+        # the marker `fix_reports.blocked_reason` reads, so an admin step awaits a person
+        f"a line {fix_reports.PROMPT_PERSON_STEP} and the exact command",
     ):
         assert expected in fix_prompts.STOP
     # It crosses a wt command line with every other sentence here.
@@ -431,6 +491,18 @@ def test_a_pr_prompt_sends_its_fixer_to_the_prs_own_description():
     assert "gh pr view" not in fix_prompts.pr_prompt(commit), "a refused commit has no PR yet"
 
 
+def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
+    """carameli #527 sat red for days with nothing sent at it; a PR the base has already
+    overtaken is fixed by closing it, never by leaving it open."""
+    red = failure()
+    text = fix_prompts.pr_prompt(red)
+    assert f"gh pr close {red.number} --delete-branch" in text
+    assert f"origin/{red.base} already holds its change" in text
+    assert text.endswith(fix_prompts.STOP)
+    conflicted = fix_prompts.pr_prompt(failure(signature=(fix_plan.CONFLICT,)))
+    assert "gh pr close" not in conflicted, "a resolver's job is the merge alone"
+
+
 def test_a_resolver_is_told_the_true_base_when_the_base_squashed_part_of_its_branch():
     """6c10216b: #96 squashed #98's first two commits into main, so `git merge` called
     eight files add/add against a merge base older than both."""
@@ -439,6 +511,9 @@ def test_a_resolver_is_told_the_true_base_when_the_base_squashed_part_of_its_bra
     text = fix_prompts.pr_prompt(conflicted, fix_prompts.TreeNotes(squashed=squashed))
     assert f"origin/main holds PR {squashed} as one commit" in text
     assert "squash commit as the true base" in text
+    # ddf00bbc: devkit's resolver was told "git calls every file they added add/add" and
+    # got one content conflict and no add/add -- the prompt says what may happen, not what will.
+    assert "calls every file" not in text and "what `git merge` actually reports" in text
     assert text.endswith(fix_prompts.STOP)
     assert "squash" not in fix_prompts.pr_prompt(conflicted)
 
@@ -556,9 +631,23 @@ def test_the_branch_prompt_names_the_base_the_run_the_ids_and_the_fresh_branch()
         "tests/t.py::a",
         fix_plan.EVIDENCE_DIR,
         "agent/fix-pr-gate-0919",
-        "ship skill",
+        "ship-intent.md",
     ):
         assert expected in text
+
+
+def test_the_branch_prompt_claims_a_reproduction_only_for_a_tree_cut_at_the_red_commit():
+    """4fb406da: a tree cut past the red run was told the failure reproduces there, while
+    a merge since had fixed three of its four failures."""
+    red = red_main(sha="b421be2daf40")
+    at_red = fix_prompts.branch_prompt(red, "agent/fix", "b421be2daf40ffff")
+    assert "cut at b421be2daf40 itself, so the failure reproduces here" in at_red
+    past = fix_prompts.branch_prompt(red, "agent/fix", "69d1674abcdef0")
+    assert "so the failure reproduces here" not in past
+    assert "cut at 69d1674abcde" in past and "git log b421be2daf40..HEAD" in past
+    unknown = fix_prompts.branch_prompt(red, "agent/fix")
+    assert "so the failure reproduces here" not in unknown
+    assert "may be past the red run" in unknown
 
 
 def test_a_prompt_says_when_no_artifact_came_down_instead_of_naming_an_empty_directory():
@@ -573,6 +662,21 @@ def test_a_prompt_says_when_no_artifact_came_down_instead_of_naming_an_empty_dir
     assert "No artifact came down" in fix_prompts.nightly_prompt(nightly, "agent/fix")
     assert "No artifact came down" in fix_prompts.branch_prompt(red_main(evidence=""), "agent/fix")
     assert "read the run at its URL" in fix_prompts.upstream_prompt((none,), "agent/fix")
+
+
+def test_a_prompt_names_a_failing_check_that_is_no_github_actions_run():
+    """c5153bba: a Cloudflare `Workers Builds` check's fixer was told "No artifact came
+    down from the run" with no hint that its log lives only on the provider's dashboard."""
+    outside = (("Workers Builds: site", "https://dash.cloudflare.com/b/1"),)
+    text = fix_prompts.pr_prompt(failure(evidence="", url="u/7", outside_checks=outside))
+    assert (
+        "Failing outside GitHub Actions: `Workers Builds: site` (https://dash.cloudflare.com/b/1)"
+        in text
+    )
+    assert "`gh run` and the gate's artifacts never hold its log" in text
+    assert "Failing outside GitHub Actions" not in fix_prompts.pr_prompt(failure(evidence=""))
+    blank = (("ci/legacy", ""),)
+    assert "`ci/legacy` (no details URL)" in fix_prompts.pr_prompt(failure(outside_checks=blank))
 
 
 def test_a_prompt_says_when_the_failed_job_never_started_a_step():
@@ -612,7 +716,7 @@ def test_every_prompt_ends_at_the_ship_skill_or_the_blocked_file_and_never_at_a_
     any of them is the expensive way to run a command. The PR prompt used to say "merge
     origin/main in ... push" and the resolver used to commit and push itself."""
     for text in every_prompt():
-        assert "ship skill" in text and "logs/fix-blocked.md" in text
+        assert "ship-intent.md" in text and "logs/fix-blocked.md" in text
         assert "the fix pass commits, pushes, opens or updates the PR" in text
         assert "git push" not in text and "Merge origin/main in, fix" not in text
         assert "bare git push" not in text
@@ -747,20 +851,22 @@ def test_every_prompt_names_the_ratchets_and_forbids_a_question():
         assert "never a shell heredoc" in text
         # b935e421: a fixer moving a class to the end of a file reached for `cat >>`.
         assert "An append is an Edit" in text
+        # 2fda8900: a .env edit meant a Read of its secrets, so a fixer used a regex.
+        assert "python scripts/hooks/env-keys.py" in text
         # 79ce2440: a fixer found its nightly already green at the tip, changed nothing,
         # wrote no intent -- and the pass, seeing no outcome file, filed it as dead.
         assert "already fixed" in text and "with neither an intent nor" in text
 
 
 def test_the_nothing_to_change_outcome_is_the_one_the_pass_sets_aside():
-    """The prompt sends an already-fixed failure through the ship skill; that only holds
-    if the skill says so and the pass reads an intent over a clean tree as done."""
-    skill = " ".join((REPO_ROOT / ".claude/skills/ship/SKILL.md").read_text("utf-8").split())
+    """The prompt sends an already-fixed failure through the ship intent; that only holds
+    if the reference says so and the pass reads an intent over a clean tree as done."""
+    skill = " ".join((REPO_ROOT / ".claude/ship-intent.md").read_text("utf-8").split())
     assert "a failure already fixed where the tree was cut" in skill
     assert "ship-intent.md" in fix_prompts.FINISH
     assert fix_prompts.INTENT_FILE in fix_reports.OUTCOME_FILES
     fixer = " ".join((REPO_ROOT / ".claude/fixer.md").read_text("utf-8").split())
-    assert "already fixed" in fixer and "the ship skill" in fixer
+    assert "already fixed" in fixer and "the ship intent" in fixer
 
 
 def test_a_red_gate_prompt_names_the_readable_failures_and_that_the_gate_is_linux(tmp_path):
@@ -785,7 +891,7 @@ def test_a_friction_line_quotes_what_the_session_saw():
     words the harness printed are the only evidence a paraphrase cannot lose."""
     for text in every_prompt():
         assert "quote the harness words you saw, not your paraphrase" in text
-    skill = " ".join((REPO_ROOT / ".claude/skills/ship/SKILL.md").read_text("utf-8").split())
+    skill = " ".join((REPO_ROOT / ".claude/ship-intent.md").read_text("utf-8").split())
     assert "quoting the harness words you saw, not your paraphrase" in skill
 
 
@@ -840,6 +946,28 @@ def test_a_tree_whose_runner_runs_the_suite_bare_is_told_so_as_a_fact():
     assert fix_prompts.RUNNER_SENTENCE in fix_prompts.FINISH
 
 
+def test_every_prompt_names_the_old_ship_reference_where_only_that_exists(tmp_path):
+    """b9dc71cd: a project behind the release that replaced the skill has only the skill."""
+    old = tmp_path / fix_prompts.OLD_SHIP_DOC
+    for text in every_prompt():
+        assert fix_prompts.for_ship_doc(text, tmp_path) == text
+    old.parent.mkdir(parents=True)
+    old.write_text("x", encoding="utf-8")
+    for text in every_prompt():
+        told = fix_prompts.for_ship_doc(text, tmp_path)
+        assert fix_prompts.OLD_SHIP_DOC in told
+        assert fix_prompts.SHIP_INTENT_DOC not in told
+
+
+def test_the_finish_says_a_long_check_is_waited_for_by_ending_the_turn():
+    """fbf4aebc: a fixer held its turn in an until loop on its own test run, told in the
+    same prompt that ending with no intent reads as dying."""
+    text = fix_prompts.pr_prompt(failure())
+    assert fix_prompts.WAIT_SENTENCE in text
+    assert "run_in_background" in text and "end your turn" in text
+    assert not set("\"'`") & set(fix_prompts.WAIT_SENTENCE), "it crosses a wt command line"
+
+
 def test_a_prompt_names_the_log_that_came_down_when_no_junit_report_failed(tmp_path):
     """8f622cc6: devkit's suite reports only in `test-failures.log`, and a fixer told to
     read `failures.txt` first went looking for a file nothing had written."""
@@ -872,3 +1000,14 @@ def test_the_devkit_session_cuts_sibling_trees_with_the_verb_that_marks_them():
     steps = fix_prompts.LEDGER_STEPS
     assert "scripts/agent-worktree.py new" in steps and "merges once green" in steps
     assert "gets a copy" not in steps
+
+
+def test_every_fixer_is_told_to_read_in_parts_and_run_tests_twice():
+    """Ledger fixers averaged 45 turns at up to 240k of context: whole reads of 95-320 KB
+    modules and up to 66 test runs a session, each kept in every later turn."""
+    finish = fix_prompts.FINISH
+    for sentence in (fix_prompts.READ_SENTENCE, fix_prompts.TEST_RUNS_SENTENCE):
+        assert sentence in finish
+        assert not any(q in sentence for q in "\"'`"), "the prompt crosses a wt command line"
+    assert "offset and limit" in fix_prompts.READ_SENTENCE
+    assert "once before you change anything and once after" in fix_prompts.TEST_RUNS_SENTENCE

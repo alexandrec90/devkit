@@ -44,8 +44,8 @@ know that reconcile is every 15 minutes and the upgrade is daily. Adding a fourt
 needs no edit.
 
 Windows-only by nature (`schtasks`), and silent everywhere else -- same contract as
-`workspace-status.py`, which is what surfaces this: the tray, on every poll, and the
-daily `devkit-workspace-status` pass, which toasts when there is something to say. It
+`workspace-status.py`, which is what surfaces this: devkit's dashboard
+(`devkit_dashboard.py`), on every read, and the daily `devkit-workspace-status` pass, which toasts when there is something to say. It
 used to say "at session start" here, and in five other files; nothing ever ran it there.
 
 Tested in `tests/test_schedule_health.py`.
@@ -56,6 +56,7 @@ from __future__ import annotations
 import csv
 import datetime as _dt
 import io
+import json
 import re
 import subprocess
 import sys
@@ -65,6 +66,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import harness_state
+import machine_clock
 
 # `ARTIFACTS` holds repo-relative paths, and the caller is `workspace-status.py`, whose
 # cwd is the workspace rather than this checkout. Resolving against this file keeps the
@@ -77,10 +79,10 @@ PREFIX = "devkit-"
 
 # This module's one spawn has to be console-less, and for a reason that only arrived
 # with a second caller. Session start runs it from a terminal, where a flashed console
-# is invisible among the output; `tray.py` runs it from a task registered under
-# `pythonw.exe`, on a timer, forever -- and Windows gives a brand new console window to
-# every console child of a console-less parent. Without this the tray would open a black
-# window every poll, which is the exact regression `tests/test_scheduled_jobs.py`
+# is invisible among the output; the scheduled passes and devkit's dashboard run it under
+# `pythonw.exe` or a windowless gateway -- and Windows gives a brand new console window to
+# every console child of a console-less parent. Without this each would open a black
+# window every read, which is the exact regression `tests/test_scheduled_jobs.py`
 # documents twice. Zero off Windows, where the flag does not exist.
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -100,6 +102,19 @@ NEVER_RUN_DATE = _dt.date(1999, 11, 30)
 # was reported as "last run failed (exit 267011)".
 SCHED_S_TASK_HAS_NOT_RUN = 267011  # 0x00041303
 SCHED_S_TASK_RUNNING = 267009  # 0x00041301
+# How a run ended from outside reads: `/End`, a sign-out, the time limit. For a resident
+# job -- every trigger an event, running until something stops it, as the retired
+# `devkit-tray` did -- that is how every run ends, so it is no failure there (23f4ee82). A clocked
+# job is ended that way by its own time limit, which is a hung run and stays one.
+SCHED_S_TASK_TERMINATED = 267014  # 0x00041306
+# The same end seen from the process: a sign-out or shutdown closes a resident job's
+# console, and it exits `STATUS_CONTROL_C_EXIT` (host-scripts' D2R loggers, e530fb0a).
+# Signed by `schtasks`, unsigned by `Get-ScheduledTaskInfo`, as below.
+STATUS_CONTROL_C_EXIT = -1073741510  # 0xC000013A
+STATUS_CONTROL_C_EXIT_UNSIGNED = 3221225786
+RESIDENT_ENDS = frozenset(
+    {SCHED_S_TASK_TERMINATED, STATUS_CONTROL_C_EXIT, STATUS_CONTROL_C_EXIT_UNSIGNED}
+)
 
 # `0x800710E0` -- documented as "the operator or administrator has refused the request",
 # and what Task Scheduler reports when `MultipleInstancesPolicy` is `IgnoreNew` and a
@@ -124,10 +139,144 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # `devkit-medium-tier` is the same by design: a pass works through every project origin
 # moved past, for up to `tier-pass.DEFAULT_PASS_MINUTES`, on a 15-minute cadence, and the
 # next pass reads every tip again (74329698 filed its 12:15 skip as a defect).
-# `devkit-tray` is resident: `installers.py maintain` starts a tray that died
-# (`install-tray.py`, 4e6fe3ae), so the logon trigger can fire beside one already
-# running, and the second start it is refused is the one tray working.
-OVERLAP_EXPECTED = frozenset({"devkit-ship", "devkit-medium-tier", "devkit-tray"})
+# `devkit-fix-trigger` is the ship task's shape again, and `devkit-local-e2e` the medium
+# tier's: a run lasts up to an hour a project on a half-hourly cadence.
+# `devkit-dashboards` is resident with a 15-minute repetition that exists only to restart
+# a gateway that died (`install-dashboards.py`), so every refused fire is it running.
+# `devkit-notify` is the same shape for the alert listener (`install-notify.py`).
+# `devkit-after-merge` drains every queue on a five-minute cadence, and a drain that runs
+# a task outlives a fire: one run in 231 did, 418 s from 22:45 on 2026-11-30, and was filed
+# as overlapping (85b5acb7). Every task is a claim ref the next fire reads again.
+OVERLAP_EXPECTED = frozenset(
+    {
+        "devkit-after-merge",
+        "devkit-ship",
+        "devkit-medium-tier",
+        "devkit-dashboards",
+        "devkit-notify",
+        "devkit-fix-trigger",
+        "devkit-local-e2e",
+    }
+)
+
+# A fire skipped this soon after the machine came up is its catch-up working: every fire
+# slept or shut through starts at once (`StartWhenAvailable`, `machine_clock`), and the
+# next clock fire finds that run still going. 061e40de, 889ae996 and f6ce3419 were one
+# boot, at 17:48 on 2026-11-21 after an unexpected shutdown, filed as three overlapping
+# jobs at 18:00 -- and the same three had been retired once already as "one skip at
+# boot". An hour is every job's `ExecutionTimeLimit`, so no catch-up run outlives it.
+CATCH_UP = _dt.timedelta(hours=1)
+
+
+def catching_up(job: Job, awake: _dt.datetime | None) -> bool:
+    """Whether `job`'s skipped fire came within `CATCH_UP` of the machine booting or
+    waking at `awake`, in the scheduler's naive local time; None, or a fire before it,
+    is not."""
+    if awake is None or job.last_run is None:
+        return False
+    return _dt.timedelta(0) <= job.last_run - awake <= CATCH_UP
+
+
+# A job something else also starts by hand keeps a per-run history, read to tell an
+# overrun from a collision. `fix_trigger.FOLLOWERS` runs `devkit-worktree-reconcile` with
+# `schtasks /Run` every time `green` moves, so a clock fire minutes later finds that run
+# still going: 797a6aff was the 22:14 follower run (165 s, on a 15-minute cadence) met by
+# the 22:15 fire, filed as "its runs are overlapping".
+HISTORY: dict[str, str] = {
+    "devkit-worktree-reconcile": "logs/reconcile.history.jsonl",
+}
+# How many of the last runs are searched for the one the skipped fire met.
+HISTORY_TAIL = 50
+# A job run under `log-wrap.py` (`devkit_schtasks.logged`) has a per-run history already:
+# the wrapper's `job-runs.jsonl`, every wrapped job's runs in one file, each row naming
+# its task by the installer's `LABEL` and saying how long it took. `devkit-collectors` is
+# the other `FOLLOWER`, so its 17:28 follower run met the 17:30 fire and was filed as
+# "its runs are overlapping" (9a50bc95). `tests/test_schedule_health.py` holds every
+# follower to a history here or in `HISTORY`, and each label to its installer's.
+WRAPPED_RUNS = "logs/job-runs.jsonl"
+WRAPPED: dict[str, str] = {
+    "devkit-collectors": "Scheduled: Collectors",
+}
+# The shared file interleaves every wrapped job, so a run is searched for further back.
+WRAPPED_TAIL = 1000
+
+
+def run_spans(
+    text: str, label: str = "", tail: int = HISTORY_TAIL
+) -> list[tuple[_dt.datetime, _dt.datetime]]:
+    """Each run's `(started, ended)` in a history's last `tail` lines, newest first. With
+    `label`, the lines are `WRAPPED_RUNS` rows: only that task's, ended `seconds` after
+    they started. A row that will not read, or carries no UTC offset, is passed over."""
+    spans = []
+    for line in reversed(text.splitlines()[-tail:]):
+        try:
+            row = json.loads(line)
+            if label and row.get("task") != label:
+                continue
+            started = _dt.datetime.fromisoformat(row["started"])
+            if label:
+                ended = started + _dt.timedelta(seconds=float(row["seconds"]))
+            else:
+                ended = _dt.datetime.fromisoformat(row["ended"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if started.tzinfo is not None and ended.tzinfo is not None:
+            spans.append((started, ended))
+    return spans
+
+
+def started_on_demand(
+    job: Job, root: Path | None = None, history: dict[str, str] | None = None
+) -> bool:
+    """Whether the run `job`'s skipped fire met started less than one interval before it.
+
+    The clock cannot have started that run -- its last fire was a whole interval earlier
+    -- so something started it on demand, and the fire skipped what that run was doing.
+    An overrun is a run that began at a clock fire and outlived the next one, which this
+    never excuses. No history, or no interval, reads as False; `met_on_demand` judges
+    the runs a history holds.
+    """
+    path = (HISTORY if history is None else history).get(job.name, "")
+    label = "" if path else WRAPPED.get(job.name, "")
+    path = path or (WRAPPED_RUNS if label else "")
+    interval = job.interval
+    if not path or job.last_run is None or interval is None:
+        return False
+    skipped = job.last_run.astimezone()  # the scheduler's naive local time, made aware
+    try:
+        text = ((REPO_ROOT if root is None else root) / path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    spans = run_spans(text, label, WRAPPED_TAIL if label else HISTORY_TAIL)
+    return met_on_demand(spans, skipped, interval)
+
+
+def met_on_demand(
+    spans: list[tuple[_dt.datetime, _dt.datetime]],
+    skipped: _dt.datetime,
+    interval: _dt.timedelta,
+) -> bool:
+    """Whether the run a fire at `skipped` met began less than `interval` before it.
+
+    A run spanning the fire answers by its own start. But a history row is written when
+    its run *ends*, so the run the fire met is often not in it yet: fdc412d5 was the
+    04:58 follower run, judged at 05:00 while still going. One instance runs at a time,
+    so a recorded run that ended less than one interval before the fire puts the start
+    of the one still going later still: a start the clock cannot have made either.
+    Neither is the overrun case, and reads as False.
+    """
+    for started, ended in spans:
+        if started <= skipped <= ended:
+            return skipped - started < interval
+    ends = [ended for _, ended in spans if ended <= skipped]
+    return bool(ends) and skipped - max(ends) < interval
+
+
+def awake_local(now: float | None = None) -> _dt.datetime | None:
+    """`machine_clock.awake_since` as the scheduler's naive local time, or None."""
+    since = machine_clock.awake_since(now)
+    return None if since is None else _dt.datetime.fromtimestamp(since)
+
 
 # How many intervals a job may miss before it is worth a line. One is noise: a laptop
 # asleep at 04:00 misses a daily run and catches it the next night, which is the system
@@ -154,14 +303,18 @@ ARTIFACTS: dict[str, str] = {
     "devkit-docker-prune": "logs/scheduled-docker-prune.log",
     "devkit-docker-stop-idle": "logs/scheduled-docker-stop-idle.log",
     "devkit-global-tools": "logs/global-tools.log",
+    "devkit-machine-apps": "logs/machine-apps.log",
     "devkit-rc-servers": "logs/rc-servers.log",
     "devkit-reap-stale": "logs/reap-stale.log",
-    "devkit-tray": "logs/tray.log",
     "devkit-workspace-status": "logs/scheduled-workspace-status.log",
+    "devkit-fleet-audit": "logs/scheduled-fleet-audit.log",
     "devkit-installers": "logs/installers.log",
     "devkit-fix-pass": "logs/fix-pass.log",
+    "devkit-fix-trigger": "logs/scheduled-fix-trigger.log",
     "devkit-ship": "logs/ship-pass.log",
     "devkit-collectors": "logs/collectors.log",
+    "devkit-dashboards": "logs/dashboards.log",
+    "devkit-notify": "logs/notify-listen.log",
     "devkit-local-e2e": "logs/scheduled-local-e2e.log",
     "devkit-medium-tier": "logs/scheduled-medium-tier.log",
     "devkit-after-merge": "logs/scheduled-after-merge.log",
@@ -329,7 +482,7 @@ class Job:
     # first run not yet made is the event not yet happened, not a run missed.
     event_only: bool = False
     # The scheduler's `Status` column as written (`Running`, `Ready`), or "" when the
-    # query did not carry it. Only a resident job's installer asks it (`install-tray.py`).
+    # query did not carry it. devkit's dashboard shows it (`devkit_dashboard.job_view`).
     status: str = ""
 
     @property
@@ -399,7 +552,7 @@ def parse_time(raw: str) -> _dt.datetime | None:
 def parse_tasks(stdout: str, prefix: str = PREFIX, also: frozenset[str] = frozenset()) -> list[Job]:
     """Every `prefix` job in `schtasks /Query /FO CSV /V` output, plus any named in `also`.
 
-    `also` is how the tray asks about the scheduled collectors in the same query: they
+    `also` is how devkit's dashboard asks about the scheduled collectors in the same query: they
     are named after their project, not `devkit-`, because they are not devkit's jobs --
     which is also why `report`, and the fix pass behind it, never pass it.
 
@@ -515,6 +668,7 @@ def problems(
     deliberate: frozenset[str] = frozenset(),
     root: Path | None = None,
     artifacts: dict[str, str] | None = None,
+    awake: _dt.datetime | None = None,
 ) -> list[str]:
     """One line per job that needs attention; [] when they are all healthy.
 
@@ -532,14 +686,33 @@ def problems(
     own kept copy, because the hint stat'ed the tree's empty `logs/`.
 
     `artifacts` replaces `ARTIFACTS` for the pointers, for a caller judging jobs that
-    table does not list -- the tray's scheduled collectors.
+    table does not list -- the dashboard's scheduled collectors.
+
+    `awake`, when the machine last booted or woke in the scheduler's local time
+    (`awake_local`), excuses an overlap that is its catch-up (`catching_up`).
     """
     moment = now or _dt.datetime.now()
     found = (
-        job_problem(job, moment, deliberate, root, artifacts)
+        None
+        if job.last_result in OVERLAPPING
+        and (catching_up(job, awake) or started_on_demand(job, root))
+        else job_problem(job, moment, deliberate, root, artifacts)
         for job in sorted(jobs, key=lambda item: item.name)
     )
     return [line for line in found if line is not None]
+
+
+def overlaps(job: Job) -> bool:
+    """Whether `job`'s last fire was skipped for a run still going, and that is news.
+
+    Not for `OVERLAP_EXPECTED`, nor for a resident job -- every trigger an event -- which
+    runs until something ends it, so a second start refused is the one running working,
+    as the retired `devkit-tray`'s was: data-lake's pool restarts on a called-off shutdown, which
+    mostly finds it still up (68357ee3).
+    """
+    return (
+        job.last_result in OVERLAPPING and job.name not in OVERLAP_EXPECTED and not job.event_only
+    )
 
 
 def job_problem(
@@ -567,7 +740,7 @@ def job_problem(
         if job.next_run is None or job.next_run < moment:
             return f"{job.name}: registered but has never run"
         return None
-    if job.last_result in OVERLAPPING and job.name not in OVERLAP_EXPECTED:
+    if overlaps(job):
         # Not a failure, but not silence either: a job whose pass outlives its own
         # interval is running essentially continuously, and that background cost is
         # invisible everywhere else.
@@ -577,7 +750,8 @@ def job_problem(
             f"its runs are overlapping"
             f"{artifact_hint(job.name, artifacts, root=root, since=job.last_run)}"
         )
-    if job.last_result not in NOT_A_FAILURE:
+    resident_stop = job.event_only and job.last_result in RESIDENT_ENDS
+    if job.last_result not in NOT_A_FAILURE and not resident_stop:
         return (
             f"{job.name}: last run failed (exit {job.last_result}) at "
             f"{job.last_run:%Y-%m-%d %H:%M}"
@@ -603,6 +777,12 @@ def job_problem(
 
 def query(prefix: str = PREFIX, also: frozenset[str] = frozenset()) -> list[Job]:
     """Ask the scheduler. [] on any failure, including not being Windows at all."""
+    stdout = scheduler_csv()
+    return [] if stdout is None else parse_tasks(stdout, prefix, also)
+
+
+def scheduler_csv() -> str | None:
+    """`schtasks /Query /FO CSV /V`'s output; None on any failure, or off Windows."""
     try:
         result = subprocess.run(
             ["schtasks", "/Query", "/FO", "CSV", "/V"],
@@ -613,10 +793,8 @@ def query(prefix: str = PREFIX, also: frozenset[str] = frozenset()) -> list[Job]
             creationflags=NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
-        return []
-    if result.returncode != 0:
-        return []
-    return parse_tasks(result.stdout, prefix, also)
+        return None
+    return result.stdout if result.returncode == 0 else None
 
 
 def report(prefix: str = PREFIX, now: _dt.datetime | None = None) -> list[str]:

@@ -12,6 +12,7 @@ import time
 import elevated_request
 import pytest
 from after_merge_world import (
+    DAY,
     TOUCH,
     after_merge_pass,
     am,
@@ -74,7 +75,9 @@ def test_a_checkout_a_person_is_in_is_left_and_a_throwaway_tree_runs_it(world, s
 
 
 def test_a_failed_command_goes_to_an_agent_with_its_command_and_output(world):
-    task = world.queue('run = "echo it-broke& exit 3"\nwhen = "merged"\n')
+    # `&&`, not `&`: under POSIX sh a lone `&` backgrounds the echo, racing its output
+    # against the exit; cmd.exe and sh both read `&&` as "then".
+    task = world.queue('run = "echo it-broke&& exit 3"\nwhen = "merged"\n')
     world.run()
     [(name, prompt)] = world.launches
     assert name == "job" and "exit 3" in prompt and "it-broke" in prompt and "/ship" in prompt
@@ -124,6 +127,48 @@ def test_an_agent_task_starts_a_session_told_what_to_do(world):
     world.run()
     [(_, prompt)] = world.launches
     assert "Rebuild the index." in prompt and "/ship" in prompt
+
+
+def test_a_checkout_claude_code_does_not_trust_starts_no_session_and_awaits_a_person(
+    world, monkeypatch
+):
+    """2026-11-20/21: host-scripts' queue cut four trees in 13 hours, each refused at launch
+    as an untrusted workspace, and filed nothing but a record line. Only a checkout the
+    pass cannot answer the prompt for (`fix_reports.trust`) gets this far."""
+    monkeypatch.setattr(after_merge_pass.fix_reports, "trust", lambda _checkout: False)
+    task = world.queue('agent = "Rebuild the index."\nwhen = "merged"\n')
+    world.run()
+    world.run()
+    assert world.launches == [] and not world.done(task) and not world.claimed(task)
+    marker = f"{after_merge_pass.fix_loop.UNTRUSTED_KIND}: "
+    filed = [line for line in world.findings() if line.startswith(marker)]
+    assert len(filed) == 1 and triage.PERSON_STEP in filed[0]
+    monkeypatch.setattr(after_merge_pass.fix_reports, "trust", lambda _checkout: True)
+    world.run()
+    assert len(world.launches) == 1, "trusted, the next cycle starts it"
+
+
+def test_a_checkout_the_pass_can_trust_starts_its_session_with_nothing_filed(world, monkeypatch):
+    """Claude Code's prompt is answered by the pass (`fix_reports.trust`), never relayed."""
+    answered: list = []
+    monkeypatch.setattr(
+        after_merge_pass.fix_reports, "trust", lambda checkout: answered.append(checkout) or True
+    )
+    world.queue('agent = "Rebuild the index."\nwhen = "merged"\n')
+    world.run()
+    assert answered and len(world.launches) == 1
+    marker = f"{after_merge_pass.fix_loop.UNTRUSTED_KIND}: "
+    assert not any(line.startswith(marker) for line in world.findings())
+
+
+def test_a_session_that_died_untrusted_files_the_persons_step(world, monkeypatch):
+    world.queue('agent = "Rebuild the index."\nwhen = "merged"\n')
+    world.run()
+    monkeypatch.setattr(after_merge_pass.fix_reports, "trust", lambda _checkout: False)
+    world.session = after_merge_pass.fix_reports.UNTRUSTED
+    world.run()
+    marker = f"{after_merge_pass.fix_loop.UNTRUSTED_KIND}: "
+    assert any(line.startswith(marker) for line in world.findings())
 
 
 def test_a_malformed_file_reaches_an_agent_instead_of_being_dropped(world):
@@ -179,6 +224,58 @@ def test_a_revert_removes_the_task_with_its_file(world):
     assert not (world.checkout / "ran.txt").exists()
 
 
+def _seed_push(world, *args: str) -> None:
+    """One git step in carameli's seed, pushed to `main` as a merged PR would be."""
+    seed = world.base / "carameli-seed"
+    git(seed, *args)
+    git(seed, "push", "-q", "--no-verify", "origin", "main")
+
+
+def test_a_revert_that_restores_a_finished_tasks_file_does_not_run_it_again(world):
+    """02e32438: the fix pass reverted agent-terminal's "Remove finished after-merge tasks",
+    which put a finished `reland-d74c7ea.toml` back, and the queue sent a session at it."""
+    task = world.queue(TOUCH)
+    world.run()
+    assert world.done(task)
+    world.remove("carameli", f"{am.QUEUE_DIR}/job.toml")
+    _seed_push(world, "revert", "--no-edit", "HEAD")
+    (world.checkout / "ran.txt").unlink()
+    world.run()
+    assert not (world.checkout / "ran.txt").exists()
+    assert world.launches == []
+
+
+def test_a_reland_task_whose_work_is_already_relanded_finishes_with_no_session(world):
+    """agent-terminal's `reland-894ba8c` was re-landed by #85, and a second session was
+    still sent at its task."""
+    sha = "894ba8c" + "0" * 33
+    task = world.queue('agent = "Land it again."\nwhen = "merged"\n', name="reland-894ba8c")
+    _seed_push(
+        world,
+        "commit",
+        "-q",
+        "--no-verify",
+        "--allow-empty",
+        "-m",
+        "Land it",
+        "-m",
+        f"Reland-of: {sha}",
+    )
+    world.run()
+    assert world.launches == []
+    assert world.done(task)
+
+
+def test_a_reland_task_nobody_relanded_still_gets_its_session(world):
+    world.queue('agent = "Land it again."\nwhen = "merged"\n', name="reland-894ba8c")
+    _seed_push(
+        world, "commit", "-q", "--no-verify", "--allow-empty", "-m", "x", "-m", "Reland-of: 1234567"
+    )
+    world.run()
+    [(name, _)] = world.launches
+    assert name == "reland-894ba8c"
+
+
 def test_green_waits_for_the_green_branch_in_a_direct_project(world):
     world.write("carameli", ".devkit.toml", '[delivery]\nflow = "direct"\n')
     task = world.queue('run = "echo x> ran.txt"\n')
@@ -217,6 +314,23 @@ def test_released_waits_for_a_tag_containing_the_commit(world):
     world.run()
     assert not world.done(task)
     git(world.remote(), "tag", "v1.0.0", "main")
+    world.run()
+    assert world.done(task)
+
+
+def test_adopted_waits_for_a_stamp_that_holds_the_devkit_commit(world):
+    """edbd9812: a re-land whose fix was vendored had no condition to wait on."""
+    world.add_project("devkit")
+    before = git(world.remote("devkit"), "rev-parse", "main").stdout.strip()
+    world.write("devkit", "fix.py", "fixed\n")
+    fix = git(world.remote("devkit"), "rev-parse", "main").stdout.strip()
+    world.write("devkit", "release.py", "released\n")
+    release = git(world.remote("devkit"), "rev-parse", "--short", "main").stdout.strip()
+    world.write("carameli", "DEVKIT_VERSION", f"{before}\n")
+    task = world.queue(f'run = "echo x"\nwhen = "adopted:{fix[:7]}"\n')
+    world.run()
+    assert not world.done(task)
+    world.write("carameli", "DEVKIT_VERSION", f"{release}\n")
     world.run()
     assert world.done(task)
 
@@ -318,6 +432,85 @@ def test_a_pc_under_the_memory_hold_claims_nothing(world):
     task = world.queue(TOUCH)
     world.run()
     assert not world.claimed(task) and not world.done(task)
+
+
+def test_a_pc_short_of_disk_claims_nothing_heavy(world):
+    task = world.queue(TOUCH)
+    world.run(disk=lambda: jc.DISK_FLOOR_MB - 1)
+    assert not world.claimed(task) and not world.done(task)
+    world.run(disk=lambda: jc.DISK_FLOOR_MB)
+    assert world.done(task)
+
+
+def test_the_world_never_reads_this_pcs_own_drive(world):
+    """A PC under the disk floor turned 47 of these tests red, every one held for disk:
+    the world faked memory and left the drive on `job_claims.disk_here`."""
+    probes = {
+        name: field.default
+        for name, field in after_merge_pass.Seams.__dataclass_fields__.items()
+        if name in {"free_mb", "disk"}
+    }
+    seams = world.seams()
+    assert set(probes) == {"free_mb", "disk"}
+    assert all(getattr(seams, name) is not real for name, real in probes.items())
+    assert seams.disk() >= jc.DISK_FLOOR_MB
+
+
+def test_a_worker_says_it_is_alive_on_devkit_and_a_workstation_does_not(world):
+    world.add_project("devkit")
+    world.run(role=lambda _root: "workstation")
+    assert not world.on_remote(jc.worker_ref("pc-a"), "devkit")
+    world.host = "pc-b"
+    world.run(role=lambda _root: "worker")
+    assert world.on_remote(jc.worker_ref("pc-b"), "devkit")
+
+
+def test_a_workstation_leaves_a_command_to_a_live_worker_until_its_beat_goes_quiet(world, capsys):
+    """A worker that went quiet -- off, asleep, offline -- stops costing the workstation
+    anything once its beat is older than `WORKER_ALIVE`, window or no window."""
+    world.add_project("devkit")
+    world.host = "pc-b"
+    world.run(role=lambda _root: "worker")
+    world.host = "pc-a"
+    task = world.queue(TOUCH)
+    world.run(role=lambda _root: "workstation")
+    assert not world.claimed(task) and not world.done(task)
+    assert "held for a worker (pc-b" in capsys.readouterr().out
+    world.advance(jc.WORKER_ALIVE.total_seconds() / DAY)
+    world.run(role=lambda _root: "workstation")
+    assert world.done(task), "the window is still open, and nobody is there to fill it"
+    assert "no worker to wait for" in capsys.readouterr().out
+
+
+def test_a_workstation_with_no_worker_beating_takes_a_command_at_once(world):
+    """The regression: the only worker offline for two weeks, and every heavy job on
+    the workstation held half an hour for it all the same."""
+    world.add_project("devkit")
+    task = world.queue(TOUCH)
+    world.run(role=lambda _root: "workstation")
+    assert world.done(task)
+
+
+def test_a_worker_takes_a_command_at_once(world):
+    task = world.queue(TOUCH)
+    world.run(role=lambda _root: "worker")
+    assert world.done(task)
+
+
+def test_only_a_heavy_task_that_another_machine_could_take_waits_for_a_worker(world):
+    cycle = after_merge_pass.Cycle(
+        world.seams(), after_merge_pass.fix_findings.Journal(world.devkit), role="workstation"
+    )
+    unread = am.parse("carameli", f"{am.QUEUE_DIR}/n.toml", "c" * 12, 'run = "x"')
+    assert after_merge_pass._left_to_a_worker(unread, cycle) == "", "no devkit refs read"
+    cycle.devkit_refs = (jc.Ref(jc.worker_ref("pc-b"), "1", world.now()),)
+    every = am.parse(
+        "carameli", f"{am.QUEUE_DIR}/e.toml", "a" * 12, f'run = "x"\non = "{am.EVERY_MACHINE}"'
+    )
+    assert after_merge_pass._left_to_a_worker(every, cycle) == ""
+    run = am.parse("carameli", f"{am.QUEUE_DIR}/r.toml", "b" * 12, 'run = "x"')
+    assert after_merge_pass._left_to_a_worker(run, cycle).startswith(jc.HELD_FOR_WORKER)
+    assert after_merge_pass.HEAVY == {am.RUN, am.AGENT}
 
 
 def test_a_pc_waits_its_turn_once_a_pass_by_how_full_it_is(world):
@@ -448,7 +641,7 @@ def test_a_spool_that_cannot_be_written_is_tried_next_cycle(world):
 
 def test_status_says_what_is_due_and_touches_nothing(world, capsys):
     task = world.queue(TOUCH)
-    assert after_merge_pass.status(world.workspace, [], world.seams()) == 0
+    assert after_merge_pass.status(world.ws, [], world.seams()) == 0
     said = capsys.readouterr().out
     assert f"carameli job [{task}]: take" in said
     assert not world.claimed(task) and not (world.checkout / "ran.txt").exists()
@@ -470,7 +663,7 @@ def test_tidy_now_takes_no_task_and_keeps_the_rest_of_the_state(world):
 
         return gh
 
-    assert after_merge_pass.tidy_now(world.workspace, [], world.seams(gh_for=gh_for)) == 0
+    assert after_merge_pass.tidy_now(world.ws, [], world.seams(gh_for=gh_for)) == 0
     assert not (world.checkout / "new.txt").exists(), "the queue is not run by a tidy"
     assert any(call[:2] == ("pr", "create") and finished in " ".join(call) for call in created)
     assert after_merge_pass.read_state(world.seams())["seen"] == seen
@@ -479,20 +672,19 @@ def test_tidy_now_takes_no_task_and_keeps_the_rest_of_the_state(world):
 def test_a_pass_with_nothing_queued_reports_and_writes_its_state(world, capsys):
     seams = world.seams()
     assert isinstance(seams, after_merge_pass.Seams)
-    assert after_merge_pass.run_pass(world.workspace, [], seams) == 0
+    assert after_merge_pass.run_pass(world.ws, [], seams) == 0
     assert "1 queues read on pc-a" in capsys.readouterr().out
     assert set(after_merge_pass.read_state(seams)) == {"seen", "due", "unread", "tidied"}
 
 
 def test_a_project_with_no_checkout_here_is_another_pcs(world):
     world.projects.append("elsewhere")
-    world.write_workspace()
-    assert after_merge_pass.here(world.workspace, []) == ["carameli"]
+    assert after_merge_pass.here(world.ws, []) == ["carameli"]
 
 
 def test_a_named_project_narrows_the_pass(world):
     world.add_project("devkit")
-    assert after_merge_pass.here(world.workspace, ["devkit"]) == ["devkit"]
+    assert after_merge_pass.here(world.ws, ["devkit"]) == ["devkit"]
 
 
 def test_a_fetch_that_fails_is_next_cycles_and_no_other_projects_problem(world, capsys):
@@ -516,6 +708,7 @@ def test_a_session_is_stamped_as_the_passs_and_told_how_to_finish(world, monkeyp
         return 0
 
     fix_trees = after_merge_pass.fix_trees
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: False)
     monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda *a: (tree, "agent/after-merge-x-1106"))
     monkeypatch.setattr(fix_trees, "provision_tree", lambda path: ["provisioned"])
     monkeypatch.setattr(after_merge_pass.fix_send.fix_prs, "open_session", open_session)
@@ -535,12 +728,56 @@ def test_a_session_is_stamped_as_the_passs_and_told_how_to_finish(world, monkeyp
 
 
 def test_a_session_with_no_tree_to_open_in_says_so(world, monkeypatch):
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: False)
     monkeypatch.setattr(after_merge_pass.fix_trees, "cut_fresh_tree", lambda *a: (None, "x"))
     task = am.parse("carameli", f"{am.QUEUE_DIR}/x.toml", "a" * 12, 'agent = "do it"')
     board = after_merge_pass.Board("carameli", world.checkout, "main")
     code, said, _, _ = after_merge_pass.launch_session(task, board, "go")
     assert code == 1 and "could not cut" in said
     assert after_merge_pass.Session(code, said).tree == ""
+
+
+def test_an_elevated_pass_cuts_no_tree_for_a_session_it_may_not_launch(world, monkeypatch):
+    """2026-11-30: a worker's jobs ran as the built-in Administrator, which UAC never
+    filters, so every launch was refused after its tree was cut and provisioned -- 2,293
+    trees in four days. Refused first, there is nothing to leave behind."""
+    cut: list = []
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: True)
+    monkeypatch.setattr(after_merge_pass.fix_trees, "cut_fresh_tree", lambda *a: cut.append(a))
+    task = am.parse("carameli", f"{am.QUEUE_DIR}/x.toml", "a" * 12, 'agent = "do it"')
+    board = after_merge_pass.Board("carameli", world.checkout, "main")
+    code, said, where, branch = after_merge_pass.launch_session(task, board, "go")
+    assert code != 0 and cut == []
+    assert after_merge_pass.agent_tabs.ELEVATED in said
+    assert (where, branch) == ("", "")
+
+
+def test_a_refused_launch_takes_its_tree_and_branch_away(world, monkeypatch):
+    """No session reads a refused tree back, and the next cycle cuts a fresh one."""
+    monkeypatch.setattr(after_merge_pass.agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(after_merge_pass.fix_trees, "provision_tree", lambda path: [])
+    monkeypatch.setattr(
+        after_merge_pass.fix_send.fix_prs, "open_session", lambda *a: 1, raising=True
+    )
+    task = am.parse("carameli", f"{am.QUEUE_DIR}/x.toml", "a" * 12, 'agent = "do it"')
+    board = after_merge_pass.Board("carameli", world.checkout, "main")
+    code, _, where, branch = after_merge_pass.launch_session(task, board, "go")
+    assert code != 0 and (where, branch) == ("", "")
+    assert len(out(world.checkout, "worktree", "list").splitlines()) == 1, "the tree is gone"
+    assert "after-merge" not in out(world.checkout, "branch", "--list"), "and its branch"
+
+
+def test_stopping_a_trees_idle_session_is_the_fix_passs_own_stop(monkeypatch, tmp_path):
+    """One rule for whose session may be stopped: `bg_sessions` stops only an idle
+    background one, never an interactive or a working session."""
+    asked = []
+    monkeypatch.setattr(
+        after_merge_pass.bg_sessions,
+        "stop_finished",
+        lambda trees, runner: asked.append((list(trees), runner)) or ["id-1 in t"],
+    )
+    assert after_merge_pass.stop_idle_in(tmp_path) == ["id-1 in t"]
+    assert asked == [([str(tmp_path)], after_merge_pass.ship_intent.run_quiet)]
 
 
 def test_a_tree_with_no_stamp_has_no_session_left_to_wait_for(tmp_path):
@@ -586,9 +823,22 @@ def test_the_parser_has_the_three_verbs():
         assert parser.parse_args([verb, "carameli"]).projects == ["carameli"]
 
 
-def test_main_refuses_a_missing_workspace(monkeypatch, tmp_path, capsys):
+def test_main_refuses_a_missing_projects_root(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
-        after_merge_pass.sweep, "default_workspace", lambda root: tmp_path / "nope.code-workspace"
+        after_merge_pass.project_registry, "projects_root", lambda root: tmp_path / "nope"
     )
     assert after_merge_pass.main(["run"]) == 2
-    assert "no workspace file" in capsys.readouterr().err
+    assert "no projects root" in capsys.readouterr().err
+
+
+def test_main_runs_over_the_projects_root_with_no_workspace_file(monkeypatch, tmp_path):
+    """The registry names the projects, so the workspace file is not needed: the pass
+    is handed the directory the checkouts sit in."""
+    monkeypatch.setattr(after_merge_pass.project_registry, "projects_root", lambda root: tmp_path)
+    monkeypatch.setattr(after_merge_pass.git_trust, "adopt", lambda root, write: None)
+    seen = []
+    monkeypatch.setattr(
+        after_merge_pass, "status", lambda root, only, seams: seen.append((root, only)) or 0
+    )
+    assert after_merge_pass.main(["status", "carameli"]) == 0
+    assert seen == [(tmp_path, ["carameli"])]

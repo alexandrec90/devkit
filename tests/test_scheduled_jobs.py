@@ -225,23 +225,36 @@ def test_the_scheduled_reap_pass_never_loses_the_mode_that_makes_it_do_anything(
     assert "maintain" in installer.schedule_for(root=REPO_ROOT).command
 
 
-def test_the_tray_writes_the_file_its_installer_advertises():
-    """The tray's artifact is unusual: it is written only when the tray cannot start.
-    That is the one failure with no other signal, because a tray that is not running
-    looks exactly like a tray reporting nothing wrong."""
-    installer = load_script("scripts/install-tray.py")
-    runner = load_script("scripts/tray.py")
+def test_the_dashboard_gateway_writes_the_file_its_installer_advertises():
+    installer = load_script("scripts/install-dashboards.py")
+    runner = load_script("scripts/dashboards.py")
     assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
 
 
-def test_the_tray_is_never_given_an_execution_time_limit():
-    """Every other job here is a pass that should finish in minutes. This one is
-    resident, and the inherited one-hour limit would have Task Scheduler killing it an
-    hour after logon, every day -- surfacing as an icon that "sometimes isn't there"."""
-    installer = load_script("scripts/install-tray.py")
-    xml = installer.task_document(installer.schedule_for(root=REPO_ROOT))
+def test_the_dashboard_gateway_is_never_given_an_execution_time_limit():
+    """Resident: an hour's limit would close every dashboard port an hour after logon. The repetition is what restarts a gateway that died."""
+    installer = load_script("scripts/install-dashboards.py")
+    script = installer.dashboards_script(REPO_ROOT)
+    xml = installer.task_document("pythonw.exe", installer.dashboards_arguments(script), script)
     assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml
     assert "<LogonTrigger>" in xml
+    assert "<Interval>PT15M</Interval>" in xml
+    assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml
+
+
+def test_the_alert_listener_writes_the_file_its_installer_advertises():
+    installer = load_script("scripts/install-notify.py")
+    runner = load_script("scripts/notify-listen.py")
+    assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
+
+
+def test_the_alert_listener_is_never_given_an_execution_time_limit():
+    """Resident, like the gateway: a limit would end the toasts that long after logon."""
+    installer = load_script("scripts/install-notify.py")
+    script = installer.listener_script(REPO_ROOT)
+    xml = installer.task_document("pythonw.exe", installer.listener_arguments(script), script)
+    assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml
+    assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml
 
 
 def test_the_status_pass_writes_the_file_its_installer_advertises():
@@ -293,6 +306,13 @@ def test_the_global_tools_pass_writes_the_file_its_installer_advertises():
     assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
 
 
+def test_the_machine_apps_pass_writes_the_file_its_installer_advertises():
+    """Its own artifact for `global-tools.py`'s reason: the rollback line per move."""
+    installer = load_script("scripts/install-machine-apps.py")
+    runner = load_script("scripts/machine-apps.py")
+    assert installer.ARTIFACT == runner.ARTIFACT.as_posix()
+
+
 # --- an unattended job puts no window on the desktop ----------------------------
 #
 # `pythonw.exe` is what keeps the job itself from opening a console. What it does not do
@@ -329,22 +349,27 @@ UNATTENDED: dict[str, str] = {
     "scripts/upgrade-project.py": "devkit-upgrade-projects runs it nightly",
     "scripts/docker-maint.py": "devkit-docker-prune and devkit-docker-stop-idle run it nightly",
     # No scheduler reaches this one today -- the nightly job that did was retired with
-    # the reference checkout it merged. It stays listed because the VS Code task runs it
-    # through `notify-wrap.py`, whose parent is an extension host with no console either.
-    "scripts/git-merge-default.py": "the VS Code merge task, from a console-less parent",
+    # the reference checkout it merged, and the VS Code task that ran it from a
+    # console-less extension host went with VS Code. It stays listed, window-less, so the
+    # next console-less caller needs no fix.
+    "scripts/git-merge-default.py": "no caller today; kept window-less for the next one",
     "scripts/global-tools.py": "devkit-global-tools runs it nightly",
+    "scripts/machine-apps.py": "devkit-machine-apps runs it nightly; it spawns winget and docker",
     "scripts/rc-servers.py": "devkit-rc-servers runs it every 15 minutes",
     "scripts/rc_machine.py": "the tasklist, taskkill and server launch that pass makes",
     "scripts/reap-stale.py": "devkit-reap-stale runs it every 15 minutes",
     "scripts/reap_machine.py": "the process listing, tasklist and taskkill that pass makes",
     "scripts/session_trees.py": "the git, gh and compose down that pass makes per session tree",
-    "scripts/tray.py": "devkit-tray runs it from logon until logoff",
-    "scripts/tray_state.py": "the tray asks it what to draw, on every poll",
-    "scripts/schedule_health.py": "the schtasks the tray spawns every poll, and the status pass",
+    "scripts/devkit_dashboard.py": "the gateway wakes it on a request; it reads the scheduler",
+    "scripts/schedule_health.py": "the schtasks the dashboard spawns every read, and the status pass",
+    "scripts/project_tasks.py": "the fix pass reads each project's merged claim with git show",
     "scripts/workspace-status.py": "devkit-workspace-status runs it daily, and it spawns git",
+    "scripts/fleet-audit.py": "devkit-fleet-audit runs it daily; it spawns tailscale, ssh and claude --bg",
+    "scripts/fleet.py": "the tailscale and ssh fleet-audit.py gathers every PC through",
     "scripts/installers.py": "devkit-installers runs it daily and at logon; it spawns every installer",
     "scripts/fix-pass-watchdog.py": "devkit-fix-pass runs it every half hour; it spawns the pass",
     "scripts/fix-pass.py": "the watchdog spawns it every half hour, behind the workspace switch",
+    "scripts/fix_trigger.py": "devkit-fix-trigger runs it every 2 minutes; it spawns gh and schtasks",
     "scripts/ship-pass.py": "devkit-ship runs it every 2 minutes; it spawns through ship_intent",
     "scripts/ship_intent.py": "the fixers, commit and push the pass makes per intent, and the runner it hands fix-prs.py",
     "scripts/fix-prs.py": "the worktree cut and the session the pass opens; spawns only through the runner it is handed",
@@ -352,28 +377,34 @@ UNATTENDED: dict[str, str] = {
     "scripts/broken_pr_menu.py": "the gh the pass scans every checkout through",
     "scripts/fix_release.py": "the release pipeline the pass starts detached when main owes a tag",
     "scripts/git_trust.py": "the git config --global safe.directory a dispatching pass adds",
-    "scripts/log-wrap.py": "the wrapper every job but the tray is launched through",
-    "scripts/e2e-pass.py": "devkit-local-e2e runs it nightly; it spawns each project's e2e.py",
+    "scripts/log-wrap.py": "the wrapper nearly every job is launched through",
+    "scripts/e2e-pass.py": "devkit-local-e2e runs it every half hour; it spawns each project's e2e.py",
     "scripts/after-merge-pass.py": "devkit-after-merge runs it every 5 min; it spawns queued commands",
+    "scripts/fleet_ssh.py": "the ssh-keygen, tailscale, whoami and icacls the pass's fleet join makes",
     "scripts/e2e.py": "the pass spawns devkit's own; it spawns pytest over the local tier",
     "scripts/tier-pass.py": "devkit-medium-tier runs it every 15 minutes; it spawns each suite",
     "scripts/disposable_tree.py": "the git worktree add and remove that pass makes per run",
-    "scripts/collectors.py": "devkit-collectors runs it every 15 minutes; the tray asks it every poll",
+    "scripts/collectors.py": "devkit-collectors runs it every 15 minutes; the dashboard asks it every read",
+    "scripts/dashboards.py": "devkit-dashboards runs its gateway from logon; it spawns each dashboard",
+    "scripts/node_toolchain.py": "dashboards.py and worktree.py import it; it spawns `node --version`",
+    "scripts/script_runs.py": "dashboards.py's gateway runs each project script's button through it",
     "scripts/collector_tasks.py": "the schtasks that pass makes, and each scheduled collector's fire",
+    "scripts/tailnet_peers.py": "collectors.py's health check asks `tailscale status` through it",
     "scripts/collector_handoff.py": "the project's handoff command that pass asks and imports through",
     "scripts/docker_memory.py": "collectors.py imports it; its _spawn serves the by-hand report",
     "scripts/elevated_worker.py": "devkit-elevated runs the installed copy every 5 minutes",
     "scripts/elevated_request.py": "the schtasks query the fix pass asks after the worker with",
-    # reached from `workspace-status.py --notify`, which is the one script that imports
-    # it rather than being wrapped in `notify-wrap.py`; see that flag's docstring.
+    # reached from `workspace-status.py --notify`, the one script that imports it; see
+    # that flag's docstring.
     "scripts/notify.py": "the Windows PowerShell the status pass raises its toast through",
+    "scripts/notify-listen.py": "devkit-notify runs it from logon; it toasts through notify.py",
     # reached from an entry point
     "scripts/sweep.py": "the git and gh IO for reconcile and upgrade",
     "scripts/sync-devkit.py": "upgrade-project.py spawns it per project, once per pass",
     "scripts/policy_runtime.py": "upgrade-project.py runs its policy-reinstall rider once per pass",
     "scripts/release.py": "release-pipeline.py imports it for the version and bump helpers",
     "scripts/worktree_env.py": "worktree.py keeps its provisioned mark; upgrade-project.py its skip var",
-    "scripts/harness_state.py": "the git skip-worktree the tray and installers reach through the switch record",
+    "scripts/harness_state.py": "the git skip-worktree the installers reach through the switch record",
     # `_core` and not the package: the split left `run_command` -- and `NO_WINDOW` with
     # it -- in exactly one module, and `branch`, `framework` and `dispatch` reach git
     # only through the injected runner. Naming the one file that spawns is the point of
@@ -393,8 +424,7 @@ DELEGATES_ITS_SPAWNS: dict[str, str] = {
     "scripts/worktree-guard.py": "scripts/guard_probes.py",
     "scripts/rc-servers.py": "scripts/rc_machine.py",
     "scripts/reap-stale.py": "scripts/reap_machine.py",
-    "scripts/tray.py": "scripts/schedule_health.py",
-    "scripts/tray_state.py": "scripts/schedule_health.py",
+    "scripts/devkit_dashboard.py": "scripts/schedule_health.py",
     "scripts/fix-pass.py": "scripts/ship_intent.py",
     "scripts/fix-prs.py": "scripts/ship_intent.py",
     "scripts/ship-pass.py": "scripts/ship_intent.py",
@@ -406,6 +436,9 @@ DELEGATES_ITS_SPAWNS: dict[str, str] = {
     "scripts/after-merge-pass.py": "scripts/sweep.py",
     "scripts/tier-pass.py": "scripts/sweep.py",
     "scripts/disposable_tree.py": "scripts/sweep.py",
+    "scripts/fix_trigger.py": "scripts/sweep.py",
+    "scripts/notify-listen.py": "scripts/notify.py",
+    "scripts/fleet-audit.py": "scripts/fleet.py",
 }
 
 SPAWN_ATTRS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
@@ -903,8 +936,8 @@ def test_the_task_itself_still_runs_windowless(name, module, two_interpreters):
 
 IMPORTED_NOT_ENTERED: dict[str, str] = {
     "scripts/devkit_project.py": (
-        "imported for known_projects and the action table; its only spawn is the VS "
-        "Code task dispatcher inside main(), which no job calls"
+        "imported for known_projects and the action table; its only spawn is the "
+        "`--project` dispatcher inside main(), which no job calls"
     ),
 }
 

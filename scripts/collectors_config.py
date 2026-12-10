@@ -3,10 +3,11 @@
 
 Two answers from two places, and the split between them is the whole design:
 
-- **Which collectors exist** is the workspace file's `devkit.collectors`, beside
-  `devkit.remoteControl`. That file is devkit's canonical `workspace.jsonc`, the same on
-  every workstation, so declaring a collector there declares it everywhere -- once, with a
-  branch and a review, and without an edit to the project that owns it.
+- **Which collectors exist** is `devkit.collectors` in devkit's committed
+  `projects.toml`, beside `devkit.remoteControl` (`project_registry.setting`). That file
+  is the same on every workstation, so declaring a collector there declares it
+  everywhere -- once, with a branch and a review, and without an edit to the project
+  that owns it.
 - **Whether this machine runs one** is a file under this checkout's `logs/`, which git
   ignores and nothing syncs. That is what keeps a laptop that shares the workspace from
   starting an ingestion job just because the desktop runs one: two collectors against
@@ -33,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import devkit_jsonc
+import project_registry
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +104,10 @@ class Collector:
     `memory_gb` (`memoryGb`) and `rebalance` are for `fleet.py`: what the collector costs a
     machine where `docker stats` cannot see it, and whether a rebalance may pick it. Only
     one whose move is cheap should say `rebalance`, and it takes a `handoff` to move.
+
+    `failover` lets several machines be assigned `run` at once and has exactly one act on
+    it, by a claim on GitHub (`collector_lease`). Containers only, and only where a second
+    machine collecting into its own copy of the data loses nothing: no data moves.
     """
 
     project: str
@@ -116,6 +121,7 @@ class Collector:
     handoff: tuple[str, ...] = ()
     memory_gb: float = 0.0
     rebalance: bool = False
+    failover: bool = False
 
     @property
     def scheduled(self) -> bool:
@@ -174,6 +180,8 @@ def _scheduled_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     needs = _argv(raw.get("needs", []))
     if needs is None:
         return None, f"{project}: `needs` must be a list of compose service names"
+    if raw.get("failover"):
+        return None, f"{project}: `failover` is for a `service`, not a scheduled `command`"
     if project.startswith(DEVKIT_PREFIX):
         # The task is named after the collector, and `devkit-` is devkit's own jobs'
         # namespace: `schedule_health` and the fix pass would report it as a devkit job.
@@ -201,8 +209,8 @@ def _container_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     service = raw.get("service")
     if not isinstance(service, str) or not service:
         return None, f"{project}: no `service` -- which compose service is the collector?"
-    health = raw.get("health", [])
-    if not isinstance(health, list) or not all(isinstance(part, str) and part for part in health):
+    health = _argv(raw.get("health", []))
+    if health is None:
         return None, f"{project}: `health` must be a list of strings (argv, not a shell line)"
     settle = raw.get("settle", DEFAULT_SETTLE)
     # `bool` is an `int`, as for `minutes`.
@@ -211,27 +219,30 @@ def _container_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     builds_from = _argv(raw.get("buildsFrom", []))
     if builds_from is None or any("/" in name or "\\" in name for name in builds_from):
         return None, f"{project}: `buildsFrom` must be a list of sibling checkout names"
+    failover = raw.get("failover", False)
+    if not isinstance(failover, bool):
+        return None, f"{project}: `failover` must be true or false"
     movement, why = _movement(project, raw)
     if why:
         return None, why
     return Collector(
-        project, service, tuple(health), settle=settle, builds_from=builds_from, **movement
+        project,
+        service,
+        health,
+        settle=settle,
+        builds_from=builds_from,
+        failover=failover,
+        **movement,
     ), ""
 
 
-def parse_setting(text: str) -> tuple[list[Collector], list[str]]:
-    """`(collectors, notes)` out of a workspace file's text. Never raises.
+def parse_value(raw: object) -> tuple[list[Collector], list[str]]:
+    """`(collectors, notes)` out of the setting's value, as stored. Never raises.
 
     The setting is hand-edited, so a malformed entry is a note rather than silence: an
     entry that quietly declared nothing would read, on the machine meant to run it,
     exactly like a collector nobody had asked for.
     """
-    try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return [], ["the workspace file does not parse"]
-    settings = payload.get("settings") if isinstance(payload, dict) else None
-    raw = settings.get(SETTING) if isinstance(settings, dict) else None
     if raw is None:
         return [], []
     if not isinstance(raw, dict):
@@ -248,13 +259,17 @@ def parse_setting(text: str) -> tuple[list[Collector], list[str]]:
 
 
 def declared(root: Path) -> tuple[list[Collector], list[str]]:
-    """The collectors the workspace file beside `root` declares, with any notes."""
-    workspace = sweep.default_workspace(root)
+    """The collectors the checkout at `root` declares, with any notes.
+
+    Read through `project_registry.setting`, off `projects.toml` in `root` and nothing
+    else. A file that is missing or malformed is a note naming it, rather than a crash
+    of the scheduled job.
+    """
     try:
-        text = workspace.read_text(encoding="utf-8")
-    except OSError:
-        return [], [f"no workspace file at {workspace}"]
-    return parse_setting(text)
+        raw = project_registry.setting(SETTING, repo_root=root)
+    except (project_registry.RegistryError, OSError) as exc:
+        return [], [str(exc)]
+    return parse_value(raw)
 
 
 def load_assignment(path: Path) -> dict[str, str]:

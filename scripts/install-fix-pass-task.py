@@ -12,11 +12,12 @@ system's scheduler, the one thing here that outlives a session, a reboot and a c
 editor.
 
 **Registered wired, and off.** The task runs every half hour and reads the switch --
-`"devkit.fixPass"` in the workspace file, `off` by default -- on every fire. Off, it
+`"devkit.fixPass"` in this PC's `.devkit-machine.json`, `off` by default -- on every fire. Off, it
 writes one line to its artifact and exits; `plan` writes what it would do; `dispatch`
 does it. So the wiring is complete from the day it is installed, and turning it on is
 one setting rather than a change to any file here. That is deliberate: the first week is
-manual passes through the VS Code task, read one at a time, before anything runs unseen.
+manual passes (`devkit_project.py --project devkit fix-pass`), read one at a time,
+before anything runs unseen.
 
 A scheduled pass always dispatches through `claude-bg`: a tab is a window, and the
 scheduler has no desktop to open one on.
@@ -41,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import harness_state
 import installer_cli
+import projects_root
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -76,15 +78,16 @@ def pass_script(root: Path = REPO_ROOT) -> Path:
 windowless = devkit_schtasks.windowless
 
 
-def pass_arguments(script: Path, workspace: Path) -> str:
+def pass_arguments(script: Path, root: Path) -> str:
     """The arguments the scheduled task runs, as one string -- the interpreter excluded.
 
-    `--scheduled` is what makes the pass read its mode from the workspace file and force
-    the background agent; `--workspace` is named rather than left to the default for the
-    reason every installer names it -- a scheduled task starts in `system32`, and a moved
-    checkout should fail loudly rather than reconcile whatever it happens to find.
+    `--scheduled` is what makes the pass read its mode from this PC's machine file and
+    force the background agent; `--root` -- the projects root, where that file sits -- is
+    named rather than left to the default for the reason every installer names it: a
+    scheduled task starts in `system32`, and a moved checkout should fail loudly rather
+    than reconcile whatever it happens to find.
     """
-    return f'"{script}" --scheduled --workspace "{workspace}"'
+    return f'"{script}" --scheduled --root "{root}"'
 
 
 def task_document(python: str, arguments: str, minutes: int) -> str:
@@ -149,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--name", default=TASK_NAME)
     parser.add_argument("--minutes", type=int, default=DEFAULT_INTERVAL_MINUTES)
-    parser.add_argument("--workspace", type=Path, default=None)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
     parser.add_argument("--yes", dest="apply", action="store_true", help="actually call schtasks")
     return parser
 
@@ -175,9 +178,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    workspace = (args.workspace or sweep.default_workspace(REPO_ROOT)).resolve()
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
     python = windowless(sys.executable)
-    arguments = pass_arguments(pass_script(), workspace)
+    arguments = pass_arguments(pass_script(), root)
     if args.check:
         code, message = devkit_schtasks.run_check(
             args.name, task_document(python, arguments, args.minutes), _run_argv
@@ -188,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f'Would run: "{python}" {arguments}\n\n'
             f"  every     {args.minutes} minutes\n"
-            f"  switch    devkit.fixPass in the workspace file (off, plan, dispatch); off sends no fixers, and devkit-ship still ships\n"
+            f"  switch    devkit.fixPass in this PC's .devkit-machine.json (off, plan, dispatch); off sends no fixers, and devkit-ship still ships\n"
             f"  on battery runs anyway, and catches up a fire it slept through\n\n"
             f"Dry run -- re-run with --yes."
         )

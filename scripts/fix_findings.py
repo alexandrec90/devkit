@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import shutil
 import subprocess
 import sys
 import time
@@ -130,16 +131,58 @@ def fresh(findings: Iterable[Finding], items: list[triage.Item]) -> list[Finding
 
 
 def record_all(
-    findings: Iterable[Finding], items: list[triage.Item], devkit_dir: Path
+    findings: Iterable[Finding],
+    items: list[triage.Item],
+    devkit_dir: Path,
+    code: tuple[tuple[str, str], ...] | None = None,
 ) -> list[Finding]:
     """Append every fresh finding to the ledger under `devkit_dir`; what was written.
     Bar one that says a name could not be looked up while this machine still cannot
-    (`networked`)."""
-    written = networked(fresh(findings, items))
+    (`networked`). A `FINDING` also says which code judged it (`running_code`, or `code`
+    in its place); a `FRICTION` row is a session's turn, dated by that session."""
+    written = present(networked(fresh(findings, items)))
+    if code is None and any(finding.event == FINDING for finding in written):
+        code = running_code()
     for finding in written:
-        harness_events.record(finding.event, finding.fields(), root=devkit_dir)
+        ran = (code or ()) if finding.event == FINDING else ()
+        harness_events.record(finding.event, (*finding.fields(), *ran), root=devkit_dir)
     settle(written, devkit_dir)
     return written
+
+
+# The checkout whose code is running: what a finding is a judgement *of*, whatever
+# project it is about and whichever `devkit_dir` holds the ledger.
+CHECKOUT = Path(__file__).resolve().parents[1]
+# Seconds `running_code` waits on git: it stands between a finding and the ledger.
+GIT_TIMEOUT = 10
+
+
+def running_code(root: Path = CHECKOUT, runner=sweep.run_windowless) -> tuple[tuple[str, str], ...]:
+    """`filer=` and `head_at=` for a finding: the repo whose code judged it, and when the
+    checkout that code ran from was last committed to; `()` when git cannot say.
+
+    The pass runs `origin/green`, which trails the default branch by a gate, so a fix
+    merged there is not the code filing until green reaches it. f97bc2fd: #801 stopped a
+    stall being filed and merged at 14:37Z; the 15:04Z pass, two commits behind it, filed
+    the stall again against tvshell, and `fix_verify.ran_from` had only the row's own
+    stamp and project to read, so the group came back `RECURRED ... did not hold`. Spelled
+    as `log-wrap.head_stamp` spells a scheduled job's, and read the same way."""
+    try:
+        done = runner(
+            ["git", "log", "-1", "--format=%cI", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT,
+            check=False,
+        )
+        when = _dt.datetime.fromisoformat(done.stdout.strip()) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ()
+    if when is None:
+        return ()
+    stamp = when.astimezone(_dt.UTC).isoformat(timespec="seconds")
+    return (("filer", harness_events.project_name(root)), ("head_at", stamp))
 
 
 def networked(findings: list[Finding], lookup=None) -> list[Finding]:
@@ -258,6 +301,32 @@ def kept(artifact: Path, devkit_dir: Path, stem: str) -> str:
     return evidence_file(text, devkit_dir, stem) or str(artifact)
 
 
+PROGRAM_MISSING = "program-missing"
+
+
+def crash_finding(name: str, exc: BaseException, where: str) -> Finding:
+    """The finding for step `name` raising `exc`, its traceback kept at `where`.
+
+    A program missing from PATH is one finding per program, whichever steps it took down,
+    with no step name in the detail: the cause is the machine, and three steps that each
+    needed `git` while an install had it off PATH are one problem (8fec5e52, 2522950b,
+    b48af335). `present` drops it again if the program is back by the time it is filed."""
+    if isinstance(exc, sweep.ProgramMissing):
+        detail = f"{exc.program!r} is not on PATH, so the fix-pass steps that run it raised"
+        return Finding(PROGRAM_MISSING, "devkit", detail, evidence=where, command=exc.program)
+    detail = f"fix-pass step {name!r} raised {type(exc).__name__}: {exc}"
+    return Finding("pass-step-crashed", "devkit", detail, evidence=where)
+
+
+def present(
+    findings: list[Finding], which: Callable[[str], str | None] = shutil.which
+) -> list[Finding]:
+    """`findings` bar each `PROGRAM_MISSING` whose program resolves again: an install or
+    upgrade took it off PATH for minutes, the next pass runs those steps again, and a
+    session sent at it would find nothing missing. One still missing is filed."""
+    return [f for f in findings if f.kind != PROGRAM_MISSING or which(f.command) is None]
+
+
 @dataclass
 class Journal:
     """What one pass found, gathered as it goes, and the steps that raised."""
@@ -306,14 +375,7 @@ class Journal:
             trace = traceback.format_exc()
             where = evidence_file(trace, self.devkit_dir, f"step-{name}")
             self.crashed.append(name)
-            self.add(
-                Finding(
-                    "pass-step-crashed",
-                    "devkit",
-                    f"fix-pass step {name!r} raised {type(exc).__name__}: {exc}",
-                    evidence=where,
-                )
-            )
+            self.add(crash_finding(name, exc, where))
             return default
 
 

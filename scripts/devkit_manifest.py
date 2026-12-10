@@ -35,6 +35,9 @@ from __future__ import annotations
 MANIFEST: tuple[str, ...] = (
     # Test plumbing: the load_module() loader every vendored test imports.
     "scripts/hooks/tests/conftest.py",
+    # ...and its proof that one pytest over a project's `tests/` and this tree still
+    # binds each tree's bare `from conftest import` to its own conftest.
+    "scripts/hooks/tests/test_conftest_isolation.py",
     # Repo-shape contract: the vendored scripts' unvendored dependencies exist, and
     # the manifest that selects them is spelled right. No script of its own -- it
     # asserts against whatever the consuming repo already has.
@@ -74,6 +77,17 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_structure_baseline.py",
     "scripts/hooks/structure_check.py",
     "scripts/hooks/tests/test_structure_check.py",
+    # A project with `[dashboard] enabled` keeps its own `dashboard_e2e` and
+    # `dashboard_perf` tests: the vendored test is that gate, and the module is also the
+    # timer every such perf test shares, against `[dashboard] budget_ms`.
+    "scripts/hooks/dashboard_tests.py",
+    "scripts/hooks/tests/test_dashboard_tests.py",
+    # A project with `[scripts] enabled` lists every script it keeps, so the gateway's
+    # scripts page can run each one: the vendored test is that gate, and the module is
+    # also the index an agent reads and the argv builder the gateway runs through.
+    "scripts/hooks/script_index.py",
+    "scripts/hooks/tests/test_script_index.py",
+    ".claude/rules/dashboards.md",
     # Where each agent CLI cuts a `--worktree` checkout, and which repo one belongs to.
     # Ships ahead of its two importers, which import it plainly and fail closed without it.
     "scripts/hooks/worktree_tiers.py",
@@ -107,6 +121,11 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_enforce_capped_bash.py",
     "scripts/hooks/invoke-capped.py",
     "scripts/hooks/tests/test_invoke_capped.py",
+    # The `.env` editor that prints key names only: the Write/Edit rule's one way to
+    # change a credential file, since Edit needs a Read that would put every secret in
+    # the transcript (2fda8900).
+    "scripts/hooks/env-keys.py",
+    "scripts/hooks/tests/test_env_keys.py",
     # The harness-events ledger: the stdlib-only append helper every gate above uses
     # to leave a central record of a block on this machine's devkit checkout (via
     # $DEVKIT_DIR; silent no-op without one), and the CLI that gives an agent's own
@@ -117,10 +136,9 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_harness_events.py",
     "scripts/hooks/report-harness-defect.py",
     "scripts/hooks/tests/test_report_harness_defect.py",
-    # The task-layer failure artifact. Vendored rather than templated because nothing
-    # in it varies: it resolves `logs/` from the cwd the task set, and the task label
-    # it is given names the file. `notify-wrap.py` is its sibling and stays a template
-    # only because it already was -- the two compose, one per concern.
+    # The dispatched-job failure artifact. Vendored rather than templated because nothing
+    # in it varies: it resolves `logs/` from the cwd it is started in, and the label it
+    # is given names the file.
     "scripts/log-wrap.py",
     "scripts/hooks/tests/test_log_wrap.py",
     # Branch lifecycle: default-branch auto-detected (detect_default_branch), so
@@ -145,6 +163,10 @@ MANIFEST: tuple[str, ...] = (
     # run on another pin; `toolchain` takes one per run, devkit's `worktree_env` per cut.
     "scripts/hooks/sibling_pins.py",
     "scripts/hooks/tests/test_sibling_pins.py",
+    # A program's runtime errors in one shape, and the `scripts/health.py` contract read
+    # off them: imported by the project's own code, so it travels with the harness.
+    "scripts/hooks/runtime_errors.py",
+    "scripts/hooks/tests/test_runtime_errors.py",
     # The vendoring tool itself, so a project can drift-check / pull / push, and the
     # path lists it reads -- this file. Cut out of the tool because every entry here
     # was a raise of its `file_lines` baseline; the tool cannot run without it, so a
@@ -171,22 +193,29 @@ MANIFEST: tuple[str, ...] = (
     # devkit's nightly `devkit-local-e2e` job runs in every checkout. Path-scoped to test
     # files, so it costs the always-loaded tier nothing.
     ".claude/rules/local-e2e.md",
-    # What a script a VS Code task runs starts as. Path-scoped to `scripts/` for the same
-    # reason: `engineering.md` has no room for it (`hot-budget.py`), and a template's
-    # `CLAUDE.md` reaches only a project generated after the fix.
-    ".claude/rules/task-scripts.md",
     # The policy's reference half, and a fixer session's own instructions. Vendored as
     # pointer targets: the rules above cite both. Both sit *outside* `.claude/rules/`,
     # where every `.md` is loaded into every session -- which neither may be.
     ".claude/engineering-evidence.md",
     ".claude/fixer.md",
-    # The one portable task workflow. Its script detects the remote default branch
-    # and owns the mechanical checks; the skill supplies the semantic commit/PR text.
-    ".claude/skills/ship/SKILL.md",
-    # The unattended run: decide instead of asking, log each call, finish through `/ship`.
+    # How a session nobody can type `/ship` for finishes: the intent file, and the task
+    # queue every session leaves later work in. `/ship` itself is Claude Code's built-in,
+    # by the owner's decision (2026-11-23), so no skill here may take its name.
+    ".claude/ship-intent.md",
+    # The unattended run: decide instead of asking, log each call, finish with an intent.
     # Vendored rather than per-user because the operator works across machines, and a
     # skill under `~/.claude/` is one more copy per machine that nothing drift-checks.
     ".claude/skills/go-nuts/SKILL.md",
+    # How a person ships: `/land` commits, opens the PR and gets it merged and synced,
+    # money paths (`[delivery] guarded`) after their gate. Named so it never shadows the
+    # built-in `/ship`, which never merges. The script loads `merge-dependabot-prs.py`
+    # beside it, so the two read `guarded` alike.
+    ".claude/skills/land/SKILL.md",
+    "scripts/land.py",
+    "scripts/hooks/tests/test_land.py",
+    # What `land.py` refuses to push, loaded from beside it.
+    "scripts/land_check.py",
+    "scripts/hooks/tests/test_land_check.py",
     # Codex reads CLAUDE.md through its project-document fallback. The remaining
     # compatibility layer mirrors repository skills and, when a project opts into
     # `.codex/`, translates Claude hook wiring.
@@ -254,7 +283,7 @@ MANIFEST: tuple[str, ...] = (
     # is exactly the kind of thing `templates/` is for. It is rendered from
     # `templates/core/dot-github/actions/setup-python-env/action.yml`, which is a
     # byte-identical copy of devkit's own -- `test_setup_action_template_matches_devkits`
-    # holds the two together the way `notify.py` is held to its template.
+    # holds the two together.
     ".github/workflows/dependabot-automerge.yml",
     # The scheduled-failure reporter qualifies on the same test: it watches a workflow
     # titled `Nightly` (required of every project by the contract test below, exactly as
@@ -301,11 +330,17 @@ _RETIRED_CLAUDE_PATHS: tuple[str, ...] = (
     ".claude/skills/refactor/SKILL.md",
     ".claude/skills/retro/SKILL.md",
     ".claude/skills/retro/extract.py",
+    # Shadowed Claude Code's built-in `/ship`; replaced by `.claude/ship-intent.md`.
+    ".claude/skills/ship/SKILL.md",
     ".claude/skills/task/SKILL.md",
     ".claude/skills/test-skill/SKILL.md",
     ".claude/skills/test-skill/write-artifacts.py",
     ".claude/skills/state-tools/state-engine.py",
     ".claude/skills/state-tools/README.md",
+    # What a script a VS Code task ran could rely on. VS Code is retired and no task
+    # dispatches through it; what a dispatched script still needs is in the generated
+    # `CLAUDE.md`'s "Scripts devkit dispatches".
+    ".claude/rules/task-scripts.md",
 )
 _RETIRED_HARNESS_PATHS: tuple[str, ...] = (
     "scripts/hooks/branch-per-task.py",
@@ -347,6 +382,12 @@ DEFAULT_FRONTEND_SRC = "frontend/src/"
 # The `[desktop]` tier's gate. Its entries are named from the repo root on both sides,
 # so the prefix is empty and `source_map` never needs a translation for them.
 DESKTOP_GATE = "desktop"
+# The `[notify]` tier's two gates, both on when that table says `enabled = true`. Two
+# keys because its files land at two prefixes: the sender inside the app package, where
+# a container image built from that package holds it, and its test beside the other
+# vendored tests. devkit keeps the sender in `scripts/`, its own `[paths] app`.
+NOTIFY_GATE = "notify"
+NOTIFY_TESTS_GATE = "notify-tests"
 # A LITERAL dict, keys spelled as strings: `structure_check.vendored_paths` reads this
 # off the source with `ast.literal_eval` in every consumer, and a `Name` key would make
 # the whole literal unreadable there -- silently, as an empty exemption.
@@ -359,4 +400,9 @@ GATED_MANIFEST: dict[str, tuple[str, ...]] = {
     # recipe every desktop project shares, so a fix to the release reaches all of them on
     # their next `--pull` rather than staying in whichever template rendered them.
     "desktop": ("scripts/desktop.py", "scripts/hooks/tests/test_desktop.py"),
+    # The one sender every app's alerts go through, so each reaches the owner's phone and
+    # workstation by the same topic (`devkit_notify.py`). Named from the app package.
+    "notify": ("devkit_notify.py",),
+    # Its test, named from the repo root, which finds the sender through `[paths] app`.
+    "notify-tests": ("scripts/hooks/tests/test_devkit_notify.py",),
 }

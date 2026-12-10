@@ -43,11 +43,13 @@ def test_commit_tooling_is_missing_only_without_uv_and_pre_commit(monkeypatch, p
 
 
 def test_the_missing_tooling_message_names_the_stale_path_case(monkeypatch):
-    """uv installed after VS Code started is invisible to its tasks: the reported case."""
+    """uv installed after the terminal started is invisible to it: the reported case, then
+    in VS Code, which is retired and no longer named."""
     monkeypatch.setattr(project_env.shutil, "which", _which())
     message = project_env.missing_commit_tooling()
     assert "uv" in message and "pre-commit" in message
-    assert "Restart VS Code" in message
+    assert "Restart the terminal" in message
+    assert "VS Code" not in message
 
 
 def test_provisioning_syncs_every_extra_and_group_in_the_new_root(tmp_path, capsys, monkeypatch):
@@ -60,6 +62,18 @@ def test_provisioning_syncs_every_extra_and_group_in_the_new_root(tmp_path, caps
 
     assert calls == [(["uv", "sync", "--all-extras", "--all-groups"], tmp_path)]
     assert "write   .venv" in capsys.readouterr().out
+
+
+def test_provisioning_builds_the_venv_on_the_pinned_python(tmp_path, monkeypatch):
+    """fdfe3a1d: `new-project.py radio --preset bare` built `.venv` on 3.14.7 while
+    `.devkit.toml` pinned 3.12, because a bare `uv sync` takes any interpreter
+    `requires-python` allows."""
+    monkeypatch.setattr(project_env.shutil, "which", _which("uv"))
+    calls = _recording_run(monkeypatch)
+
+    project_env.provision_environment(tmp_path, dry_run=False, python="3.12")
+
+    assert calls == [(["uv", "sync", "--all-extras", "--all-groups", "--python", "3.12"], tmp_path)]
 
 
 def test_a_failed_sync_warns_and_leaves_the_verdict_to_the_commit(tmp_path, capsys, monkeypatch):

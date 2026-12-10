@@ -23,7 +23,7 @@ JUNIT = """\
   <failure message="AssertionError: differs">trace</failure>
 </testcase>
 <testcase classname="tests.test_b" name="test_box[x]" file="tests/test_b.py" line="1">
-  <skipped type="pytest.skip" message="the live workspace is rendered from the static checkout&#10;more">s</skipped>
+  <skipped type="pytest.skip" message="the registry is read from the static checkout&#10;more">s</skipped>
 </testcase>
 <testcase classname="tests.test_c.TestD" name="test_broke" line="1">
   <error message="fixture blew up">e</error>
@@ -41,7 +41,7 @@ def test_the_report_is_read_into_ids_pytest_s_summary_would_print(tmp_path):
         e2e.Case(
             "tests/test_b.py::test_box[x]",
             "skipped",
-            "the live workspace is rendered from the static checkout\nmore",
+            "the registry is read from the static checkout\nmore",
         ),
         e2e.Case("tests/test_c.py::TestD::test_broke", "failed", "fixture blew up"),
     ]
@@ -61,12 +61,9 @@ def test_the_marker_says_the_tier_is_deselected_not_skipped():
 @pytest.mark.parametrize(
     "path",
     [
-        ".claude/rules/vscode-tasks.md",
         "README.md",
         "scripts/e2e.py",
         "tests/support.py",
-        "tests/test_workspace_task_index.py",
-        "tests/test_workspace_tasks_live.py",
     ],
 )
 def test_nothing_describing_the_tier_says_ci_skips_it(path):
@@ -84,7 +81,7 @@ def test_an_unreadable_report_is_no_cases(tmp_path):
 
 
 PASS = e2e.Case("tests/a.py::t", "passed")
-SKIP = e2e.Case("tests/b.py::u", "skipped", "no live workspace\nsecond line")
+SKIP = e2e.Case("tests/b.py::u", "skipped", "no registered checkout\nsecond line")
 
 
 def test_under_the_scheduler_a_skip_fails_the_run_and_signs_it():
@@ -92,7 +89,7 @@ def test_under_the_scheduler_a_skip_fails_the_run_and_signs_it():
     so a skip there is the machine drifting from what the tests assume."""
     code, lines = e2e.verdict(0, [PASS, SKIP], strict=True)
     assert code == 1
-    assert lines[0] == "FAILED tests/b.py::u - skipped: no live workspace"
+    assert lines[0] == "FAILED tests/b.py::u - skipped: no registered checkout"
     assert fix_plan.signature_from_logs(lines) == ("tests/b.py::u",)
 
 
@@ -100,7 +97,7 @@ def test_by_hand_a_skip_is_listed_and_does_not_fail_the_run():
     """A fixer in a box reproduces what it can; the scheduled run re-tests the rest."""
     code, lines = e2e.verdict(0, [PASS, SKIP], strict=False)
     assert code == 0
-    assert lines == ["SKIPPED tests/b.py::u - skipped: no live workspace"]
+    assert lines == ["SKIPPED tests/b.py::u - skipped: no registered checkout"]
 
 
 def test_a_run_that_executed_nothing_is_red_whoever_ran_it():
@@ -153,43 +150,33 @@ def test_only_the_scheduled_run_is_strict():
     assert not e2e.scheduled({})
 
 
-def test_a_box_never_renders_the_workspace_file(monkeypatch, tmp_path):
-    monkeypatch.setattr(e2e.sweep, "source_checkout", lambda _root: tmp_path)
+def test_the_scheduled_run_writes_nothing_before_pytest(monkeypatch, tmp_path, capsys):
+    """The scheduled run used to render the workspace file first; with VS Code retired
+    it runs the tier and nothing else, so the first line it prints is pytest's."""
+    monkeypatch.setattr(e2e, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(e2e, "cases", lambda _report: [PASS])
     monkeypatch.setattr(
-        e2e.devkit_project,
-        "publish_workspace",
-        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError),
+        e2e.sweep,
+        "run_windowless",
+        lambda argv, **_k: subprocess.CompletedProcess(argv, 0, "pytest says\n", ""),
     )
-    assert (
-        e2e.publish(tmp_path / "live.code-workspace")
-        == "e2e: a box never renders the workspace file"
-    )
+    monkeypatch.setenv(e2e.ENV_FLAG, "1")
+    assert e2e.main([]) == 0
+    assert capsys.readouterr().out == "pytest says\n"
+    assert not hasattr(e2e, "publish")
 
 
-def test_the_static_checkout_publishes_on_publish_workspaces_terms(monkeypatch, tmp_path):
-    live = tmp_path / "live.code-workspace"
-    live.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(e2e.sweep, "source_checkout", lambda root: root)
-    monkeypatch.setattr(
-        e2e.devkit_project, "publish_workspace", lambda path: ("refused", ["a edit"])
-    )
-    assert e2e.publish(live) == "e2e: workspace publish -- refused\n  a edit"
-    assert e2e.publish(tmp_path / "gone") == f"e2e: no live workspace file at {tmp_path / 'gone'}"
-
-
-def _decorated(decorator):
-    def test_x():
-        pass
-
-    return decorator(test_x)
-
-
-def test_every_test_skipped_for_wanting_this_machine_is_in_the_local_tier():
-    """The decorator that skips a test in CI is the one that puts it here, so no test
-    can be skipped for wanting this machine without also being run on it."""
-    for decorator in (support.needs_live_workspace, support.needs_the_static_checkout):
-        names = [mark.name for mark in _decorated(decorator).pytestmark]
-        assert sorted(names) == ["local", "skipif"], decorator
+def test_a_machine_with_no_checkout_fails_the_tier_rather_than_skipping(monkeypatch, tmp_path):
+    """`support.live_checkouts` is what a `local` test reads this machine's checkouts
+    through, and finding none is a failure, never an empty pass: the tier runs on the
+    workstation that holds them."""
+    monkeypatch.setattr(support.project_registry, "projects_root", lambda *_a: tmp_path)
+    monkeypatch.setattr(support.project_registry, "all_projects", lambda *_a: ["gone"])
+    with pytest.raises(pytest.fail.Exception, match="no registered checkout"):
+        support.live_checkouts()
+    (tmp_path / "gone").mkdir()
+    assert support.live_checkouts() == [("gone", tmp_path / "gone")]
+    assert not hasattr(support, "needs_live_workspace")
 
 
 def test_the_local_marker_is_registered():

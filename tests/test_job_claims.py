@@ -417,3 +417,245 @@ def test_the_wait_sleeps_once_up_to_its_limit():
     assert jc.wait_turn(None, slept.append, limit=-1.0) == 0.0
     assert jc.wait_turn(jc.PROMPT_MB, slept.append) == 0.0
     assert slept == [jc.MAX_DELAY_SECONDS / 2, 3.0]
+
+
+# --- a finished job's claim -------------------------------------------------------------------
+
+
+def test_a_finished_claim_is_never_broken_at_its_ttl_but_its_holder_may_take_it_again(pcs):
+    """The medium tier and the local e2e record a run only where it ran, so the other PC
+    reads the commit as unjudged: without the mark it broke the claim at the TTL and ran
+    the same commit a second time."""
+    a, b, _ = pcs
+    assert jc.claim(a, "tier-x-1", jc.TIER, "pc-a", NOW).won
+    assert jc.finish(a, "tier-x-1", jc.TIER, "pc-a", NOW + 60)
+    held = jc.holder(b, jc.claim_ref("tier-x-1"))
+    assert held is not None and jc.finished(held) and held.host == "pc-a"
+    late = NOW + jc.ttl_of(jc.TIER).total_seconds() * 4
+    lost = jc.claim(b, "tier-x-1", jc.TIER, "pc-b", late)
+    assert lost.outcome == jc.LOST and lost.holder == "pc-a"
+    assert jc.claim(a, "tier-x-1", jc.TIER, "pc-a", late).won, "a red's retest on its own PC"
+
+
+def test_only_the_holder_can_finish_a_claim(pcs):
+    a, b, _ = pcs
+    assert not jc.finish(a, "never", jc.TIER, "pc-a", NOW), "nothing to finish"
+    jc.claim(a, "tier-x-2", jc.TIER, "pc-a", NOW)
+    assert not jc.finish(b, "tier-x-2", jc.TIER, "pc-b", NOW)
+    assert not jc.finished(jc.holder(a, jc.claim_ref("tier-x-2")))
+
+
+def test_an_unfinished_claim_still_expires():
+    held = jc.Ref(jc.claim_ref("job"), "1", NOW, "claim tier by pc-a at x")
+    assert not jc.finished(held)
+    assert jc.finished(jc.Ref(jc.claim_ref("job"), "1", NOW, "finished tier by pc-a at x"))
+
+
+def test_an_e2e_claim_outlasts_a_run_at_the_default_timeout():
+    run = _dt.timedelta(minutes=60)  # `e2e-pass.DEFAULT_TIMEOUT_MINUTES`
+    assert jc.ttl_of(jc.E2E) > run
+
+
+# --- the disk floor -----------------------------------------------------------------------------
+
+
+def test_a_heavy_job_waits_below_the_disk_floor_and_a_failed_probe_holds_nothing():
+    assert jc.disk_refusal(jc.DISK_FLOOR_MB - 1).startswith(jc.HELD_FOR_DISK)
+    assert jc.disk_refusal(jc.DISK_FLOOR_MB) == ""
+    assert jc.disk_refusal(None) == ""
+    short = jc.Machine("pc", free_disk_mb=jc.DISK_FLOOR_MB - 1)
+    assert jc.refusal(jc.Needs(), short).startswith(jc.HELD_FOR_DISK)
+    assert jc.refusal(jc.Needs(memory=False), short) == "", "a cheap job asks for no disk"
+
+
+def test_the_disk_floor_leaves_a_thirty_gigabyte_laptop_room_to_work():
+    assert 4 * 1024 <= jc.DISK_FLOOR_MB <= 30 * 1024 / 2
+
+
+def test_free_disk_is_read_off_the_drive_and_an_unreadable_one_is_none(tmp_path):
+    free = jc.free_disk_mb(tmp_path)
+    assert isinstance(free, int) and free >= 0
+    assert jc.free_disk_mb(tmp_path / "missing" / "deeper") is None
+    assert jc.disk_here() is not None
+
+
+# --- the role -----------------------------------------------------------------------------------
+
+
+LAPTOP = {"laptop": NOW - 180}
+
+
+def test_only_a_workstation_waits_and_only_until_the_window_closes():
+    window = jc.WORKER_FIRST.total_seconds()
+    assert jc.worker_first("workstation", NOW, NOW, LAPTOP).startswith(jc.HELD_FOR_WORKER)
+    assert jc.worker_first("workstation", NOW, NOW + window - 1, LAPTOP)
+    assert jc.worker_first("workstation", NOW, NOW + window, LAPTOP) == ""
+    for role in ("worker", ""):
+        assert jc.worker_first(role, NOW, NOW, LAPTOP) == "", role
+
+
+def test_a_workstation_waits_for_no_worker_it_cannot_see_alive():
+    """The regression: the only worker offline for two weeks, and every heavy job on the
+    workstation held half an hour for it all the same."""
+    assert jc.worker_first("workstation", NOW, NOW, {}) == "", "no worker alive"
+    assert jc.worker_first("workstation", NOW, NOW, None) == "", "no heartbeat readable"
+
+
+def test_the_hold_names_the_worker_it_waits_for_and_how_fresh_its_beat_is():
+    held = jc.worker_first("workstation", NOW, NOW, LAPTOP)
+    assert "laptop" in held and "seen 3 min ago" in held and "30 min" in held
+
+
+def test_why_a_workstation_did_not_wait_is_said_for_each_cause():
+    assert "could not be read" in jc.no_worker_note(None)
+    assert "15 min" in jc.no_worker_note({})
+    assert jc.no_worker_note(LAPTOP) == ""
+    assert not jc.no_worker_note(None).startswith(jc.HELD_FOR_WORKER), "not a tracked hold"
+
+
+def test_a_live_worker_is_one_whose_beat_is_fresh_and_is_not_this_machine():
+    alive = jc.WORKER_ALIVE.total_seconds()
+    refs = [
+        jc.Ref(jc.worker_ref("laptop"), "1", NOW - 60),
+        jc.Ref(jc.worker_ref("old"), "2", NOW - alive),
+        jc.Ref(jc.worker_ref("desk"), "3", NOW),
+        jc.Ref(jc.host_ref("other"), "4", NOW),
+    ]
+    assert jc.live_workers(refs, NOW, "desk") == {"laptop": NOW - 60}
+    assert jc.live_workers([], NOW, "desk") == {}
+
+
+def test_a_fleet_record_lives_under_its_own_prefix_beside_the_claims():
+    assert jc.fleet_ref("pc-a") == f"{jc.FLEET}pc-a"
+    assert jc.FLEET.startswith("refs/devkit/") and jc.fleet_ref("pc-a") != jc.worker_ref("pc-a")
+
+
+def test_a_worker_beat_is_pushed_at_most_every_few_minutes(pcs):
+    a, _, remote = pcs
+    ref = jc.worker_ref("pc-a")
+    assert jc.worker_beat(a, [], "pc-a", NOW)
+    first = on_remote(remote, ref)
+    assert first
+    fresh = [jc.Ref(ref, first, NOW, "worker pc-a alive")]
+    soon = NOW + jc.WORKER_BEAT_EVERY.total_seconds() - 1
+    assert not jc.worker_beat(a, fresh, "pc-a", soon)
+    assert on_remote(remote, ref) == first
+    assert jc.worker_beat(a, fresh, "pc-a", NOW + jc.WORKER_BEAT_EVERY.total_seconds())
+    assert on_remote(remote, ref) != first
+
+
+def test_the_beat_cadence_fits_the_after_merge_fires_it_rides_on():
+    """Every 5-minute fire beats, and a worker that missed two still counts."""
+    fire = _dt.timedelta(minutes=5)
+    assert jc.WORKER_BEAT_EVERY < fire
+    assert jc.WORKER_ALIVE >= 3 * fire
+    assert jc.WORKER_ALIVE < jc.WORKER_FIRST
+
+
+def test_another_machine_reads_the_beat_off_origin_and_none_from_nowhere(pcs, tmp_path):
+    a, b, _ = pcs
+    jc.mark_done(a, jc.done_ref("abc"), "done p/x by pc-a: passed", NOW)
+    assert jc.read_worker_refs(b) == [], "read, and nobody beating"
+    jc.worker_beat(a, [], "pc-a", NOW)
+    seen = jc.read_worker_refs(b)
+    assert seen is not None and [ref.name for ref in seen] == [jc.worker_ref("pc-a")]
+    assert seen[0].at == NOW
+    lost = clone(tmp_path, "pc-c", tmp_path / "nowhere.git")
+    assert jc.read_worker_refs(lost) is None
+
+
+def test_the_heartbeat_read_is_one_fetch_per_process_minute(tmp_path, monkeypatch):
+    reads: list[object] = []
+
+    def read(git):
+        reads.append(git)
+        return [jc.Ref(jc.worker_ref("laptop"), "1", NOW - 60)]
+
+    monkeypatch.setattr(jc, "read_worker_refs", read)
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    assert jc.workers_alive(tmp_path, NOW, "desk") == {"laptop": NOW - 60}
+    assert jc.workers_alive(tmp_path, NOW, "laptop") == {}, "itself is never waited for"
+    assert len(reads) == 1
+    monkeypatch.setattr(jc, "read_worker_refs", lambda _git: None)
+    assert jc.workers_alive(tmp_path / "other", NOW, "desk") is None
+
+
+def test_the_window_closes_before_any_heavy_claim_can_expire():
+    """A worker that ran a job and has not marked it still holds the claim when the
+    workstation's window closes, so the workstation loses to it rather than breaking it."""
+    for kind in (jc.RUN, jc.AGENT, jc.FIX, jc.HARNESS, jc.TIER, jc.E2E):
+        assert jc.WORKER_FIRST < jc.ttl_of(kind), kind
+    assert jc.WORKER_FIRST < jc.FORGET_SIGHTING
+
+
+def test_a_sighting_keeps_its_first_moment_until_the_key_goes_quiet():
+    seen, first = jc.sighted({}, "job", NOW)
+    assert first == NOW and seen == {"job": [NOW, NOW]}
+    seen, first = jc.sighted(seen, "job", NOW + 600)
+    assert first == NOW and seen["job"] == [NOW, NOW + 600]
+    quiet = NOW + 600 + jc.FORGET_SIGHTING.total_seconds() + 1
+    seen, first = jc.sighted(seen, "job", quiet)
+    assert first == quiet, "a key that went and came back is seen afresh"
+
+
+def test_a_sighting_drops_what_went_quiet_and_what_is_malformed():
+    old = NOW - jc.FORGET_SIGHTING.total_seconds() - 1
+    seen = {"gone": [old, old], "odd": "x", "flag": [True, True], "live": [NOW - 5, NOW - 5]}
+    kept, _ = jc.sighted(seen, "new", NOW)
+    assert set(kept) == {"live", "new"}
+
+
+def alive(now: float) -> dict[str, float]:
+    """A `Sightings.workers` with a worker that beat just now."""
+    return {"laptop": now}
+
+
+def test_sightings_span_fires_and_belong_to_the_workstation_alone(tmp_path):
+    sightings = jc.Sightings(tmp_path, "tier", "desk", alive)
+    assert sightings.hold("workstation", "job", NOW).startswith(jc.HELD_FOR_WORKER)
+    assert sightings.path.is_file()
+    window = jc.WORKER_FIRST.total_seconds()
+    again = jc.Sightings(tmp_path, "tier", "desk", alive)
+    assert again.hold("workstation", "job", NOW + window / 2), "the next fire, still waiting"
+    assert again.hold("workstation", "job", NOW + window) == ""
+    other = jc.Sightings(tmp_path / "w", "tier", "laptop", alive)
+    assert other.hold("worker", "job", NOW) == ""
+    assert not other.path.exists(), "a worker keeps no file"
+
+
+def test_an_unreadable_sightings_file_is_a_fresh_start(tmp_path):
+    sightings = jc.Sightings(tmp_path, "fix", "desk", alive)
+    sightings.path.parent.mkdir(parents=True)
+    sightings.path.write_text("not json", encoding="utf-8")
+    assert sightings.hold("workstation", "job", NOW).startswith(jc.HELD_FOR_WORKER)
+
+
+@pytest.mark.parametrize(("seen", "word"), [(None, "could not be read"), ({}, "15 min")])
+def test_a_workstation_with_no_worker_alive_runs_it_now_and_says_why(tmp_path, capsys, seen, word):
+    sightings = jc.Sightings(tmp_path, "tier", "desk", lambda _now: seen)
+    assert sightings.hold("workstation", "job", NOW) == ""
+    assert word in sightings.notes["job"]
+    assert f"job: {sightings.notes['job']}" in capsys.readouterr().out
+    assert sightings.path.is_file(), "still seen, so a worker coming back finds the window"
+
+
+def test_the_heartbeats_are_read_only_while_the_window_is_open(tmp_path):
+    asked: list[float] = []
+
+    def workers(now: float) -> dict[str, float]:
+        asked.append(now)
+        return {"laptop": now}
+
+    sightings = jc.Sightings(tmp_path, "tier", "desk", workers)
+    sightings.hold("worker", "job", NOW)
+    assert asked == [], "a worker never asks"
+    sightings.hold("workstation", "job", NOW)
+    sightings.hold("workstation", "job", NOW + jc.WORKER_FIRST.total_seconds())
+    assert asked == [NOW]
+
+
+def test_by_default_the_heartbeats_are_read_off_the_devkit_checkout(tmp_path, monkeypatch):
+    asked: list[tuple] = []
+    monkeypatch.setattr(jc, "workers_alive", lambda *a: asked.append(a) or {"laptop": NOW})
+    assert jc.Sightings(tmp_path, "tier", "desk").hold("workstation", "job", NOW)
+    assert asked == [(tmp_path, NOW, "desk")]

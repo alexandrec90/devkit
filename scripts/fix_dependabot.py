@@ -692,15 +692,18 @@ def read_project(
 
 
 def collect(
-    workspace: Path, projects: list[str], now: _dt.datetime | None = None, gh_for=sweep.gh_for
+    projects_root: Path,
+    projects: list[str],
+    now: _dt.datetime | None = None,
+    gh_for=sweep.gh_for,
 ) -> tuple[list[fix_plan.Failure], list[str]]:
     """Every registered checkout's Dependabot red: `(failures, notes for the record)`."""
     now = now or _dt.datetime.now(_dt.UTC)
-    root = gate_evidence.evidence_root(workspace)
+    root = gate_evidence.evidence_root(projects_root)
     failures: list[fix_plan.Failure] = []
     notes: list[str] = []
     for project in projects:
-        project_dir = workspace.parent / project
+        project_dir = projects_root / project
         if not project_dir.is_dir():
             continue
         failure, note = read_project(project, project_dir, root, now, gh_for(project_dir))

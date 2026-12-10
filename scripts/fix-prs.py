@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Send an agent at everything that is red, deciding for itself what "everything" means.
 
-The task asks one question -- which agent -- and this script answers the rest. It scans
+The CLI takes one choice -- which agent -- and this script answers the rest. It scans
 every checkout for a red PR and every open scheduled-failure issue, reads what each gate
 actually said, and plans: a PR gets a session on its own head branch; a vendored test
 failing across several consumers gets **one** session in devkit; a release PR (red by
@@ -20,7 +20,7 @@ branch with `origin/<head>` as its upstream and a bare push lands where the PR i
 looking. (Claude Code's `--from-pr` *resumes a session linked to a PR*, which needs that
 session to still exist here; cutting the worktree works on a PR nobody touched this
 week.) A failure with no branch of its own -- a nightly, a shared vendored failure --
-gets a fresh branch off the default one and a prompt that ends with the ship skill.
+gets a fresh branch off the default one and a prompt that ends with the ship intent (`.claude/ship-intent.md`).
 
 **New worktrees go under `.claude/worktrees/`.** `agent-worktree.py` lists and removes
 them. Existing Claude and Codex worktrees are reused, as are live devkit boxes whose
@@ -74,7 +74,6 @@ import gate_evidence
 import session_friction
 import sweep
 import task_branch as tb
-import task_input
 import worktree
 
 # Qualified rather than imported name by name, and that is the load-bearing part: the
@@ -123,7 +122,7 @@ def fix_branch(decision: fix_plan.Decision, now=None) -> str:
     """The fresh branch a fix with no branch of its own starts on.
 
     Under `tb.BRANCH_PREFIX` rather than the automation namespace: a person clicked,
-    and the PR the ship skill opens from it is one they asked for. The date suffix is
+    and the PR the pass opens from its intent is one they asked for. The date suffix is
     `tb.branch_name`'s, so the branch reads beside every other agent cut; the counter
     against the checkout's own branches is `cut_fresh_tree`'s.
     """
@@ -149,8 +148,10 @@ def open_session(
     runner=sweep.run_windowless,
 ) -> int:
     """The one place a mode becomes a tab or a background session, and so the one place
-    a prompt learns whether `tree`'s own runner runs the whole suite bare."""
+    a prompt learns what `tree` itself holds: whether its own runner runs the whole suite
+    bare, and which ship reference it has."""
     prompt = fix_prompts.for_runner(prompt, session_friction.runs_suite_bare(tree))
+    prompt = fix_prompts.for_ship_doc(prompt, tree)
     if AGENT_MODES[launch.agent][1] == BACKGROUND:
         off = agent_tabs.harness_switch.hooks_are_off()
         return agent_tabs.launch_background(launch, tree, prompt, off, runner)
@@ -158,7 +159,7 @@ def open_session(
 
 
 def run_one(
-    pick: menu.Pick, workspace: Path, launch: agent_models.Launch, runner=sweep.run_windowless
+    pick: menu.Pick, root: Path, launch: agent_models.Launch, runner=sweep.run_windowless
 ) -> int:
     """One hand-picked PR: read it live, gather its evidence, send it the planned way.
 
@@ -167,7 +168,6 @@ def run_one(
     stale, the work is done or abandoned, and reporting that as a failure would put a
     red icon on good news.
     """
-    root = workspace.parent
     project_dir = root / pick.project
     if not project_dir.is_dir():
         raise menu.FixError(f"unknown checkout {pick.project!r} in {root}")
@@ -186,6 +186,7 @@ def run_one(
     # this view says "nothing wrong with it now" -- a session that opens nothing,
     # reports success, and leaves the PR exactly as red as it was.
     menu.settle_mergeability(project_dir, [pr])
+    menu.add_dispatched_gates(project_dir, [pr])
     if not menu.broken_reason(pr):
         print(f"{pick.project} #{pick.number}: nothing wrong with it now -- nothing to do")
         return EXIT_OK
@@ -195,14 +196,14 @@ def run_one(
     failure = gate_evidence.read_pr(
         project_dir,
         gate_evidence.pr_failure(pick.project, pr),
-        gate_evidence.evidence_root(workspace),
+        gate_evidence.evidence_root(root),
     )
     return dispatch_pr(failure, root, launch, runner)
 
 
 def run(
     picks: list[menu.Pick],
-    workspace: Path,
+    root: Path,
     launch: agent_models.Launch,
     runner=sweep.run_windowless,
 ) -> int:
@@ -215,7 +216,7 @@ def run(
     """
     worst = EXIT_OK
     for pick in picks:
-        worst = max(worst, run_one(pick, workspace, launch, runner))
+        worst = max(worst, run_one(pick, root, launch, runner))
     return worst
 
 
@@ -339,19 +340,26 @@ def dispatch_fresh(
             # The tracker issue the prompt names, in this same repo: the PR closes it.
             fix_reports.note_on_stamp(tree, fix_reports.CLOSES, str(first.number))
     print(f"  worktree {tree} on {branch}")
-    prompt, title = fresh_prompt(decision, root, branch)
+    cut = sweep.git_for(tree)("rev-parse", "HEAD")
+    prompt, title = fresh_prompt(
+        decision, root, branch, cut.stdout.strip() if cut.returncode == 0 else ""
+    )
     return open_session(launch, tree, branch, tab_safe(prompt), title, runner)
 
 
-def fresh_prompt(decision: fix_plan.Decision, root: Path, branch: str) -> tuple[str, str]:
-    """`(prompt, tab title)` for a fresh-branch session, by the shape of its first failure."""
+def fresh_prompt(
+    decision: fix_plan.Decision, root: Path, branch: str, cut: str = ""
+) -> tuple[str, str]:
+    """`(prompt, tab title)` for a fresh-branch session, by the shape of its first failure.
+    `cut` is the commit the tree was cut at, which a red default branch's prompt weighs
+    against the red run's."""
     first = decision.failures[0]
     if decision.action == fix_plan.UPSTREAM:
         failures = fix_prompts.with_trees(decision.failures, root, sweep.git_for)
         return fix_prompts.upstream_prompt(failures, branch), f"devkit {branch}"
     project = first.project
     if first.kind == fix_plan.BRANCH:
-        return fix_prompts.branch_prompt(first, branch), f"{project} {first.base}"
+        return fix_prompts.branch_prompt(first, branch, cut), f"{project} {first.base}"
     if first.kind == fix_plan.LOCAL:
         return fix_prompts.local_prompt(first, branch), f"{project} {fix_plan.local_name(first)}"
     if first.kind == fix_plan.DEPENDABOT:
@@ -408,7 +416,7 @@ def rerun_lost_jobs(gh, failure: fix_plan.Failure) -> int:
 
 
 def run_plan(
-    workspace: Path,
+    root: Path,
     launch: agent_models.Launch,
     dry_run: bool,
     redo: bool,
@@ -419,9 +427,8 @@ def run_plan(
     The ledger is written only for a dispatch that opened: a session that failed to
     start is not one a second click should be told already happened.
     """
-    root = workspace.parent
-    found = menu.scan(workspace)
-    failures = gate_evidence.collect(workspace, found)
+    found = menu.scan(root)
+    failures = gate_evidence.collect(root, found)
     newest = gate_evidence.newest_release(root / DEVKIT)
     direct = delivery.direct_projects(root, found)
     decisions = fix_plan.plan(failures, newest, adoption_prs.adoption_prefixes(), direct)
@@ -488,37 +495,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--redo", action="store_true", help="send again what the ledger says was already sent"
     )
     parser.add_argument("--list", action="store_true", help="print the broken PRs and stop")
-    parser.add_argument("--workspace", type=Path, default=worktree.DEFAULT_WORKSPACE)
+    parser.add_argument("--root", type=Path, default=None, help="the projects root")
     agent_models.add_arguments(parser)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw = sys.argv[1:] if argv is None else argv
-    # Ahead of `argparse`, per `.claude/rules/vscode-tasks.md`: a dismissed picker that
-    # reached the parser would be a usage error, which is a red icon, a toast and a
-    # `logs/` artifact for a run the user called off.
-    dismissed = task_input.cancelled_inputs(raw)
-    if dismissed:
-        print(task_input.cancel_report("fix-prs", dismissed))
-        return EXIT_OK
-
-    args = build_parser().parse_args(raw)
-    workspace = args.workspace.resolve()
-    if not workspace.is_file():
-        print(f"fix-prs: no workspace file at {workspace}", file=sys.stderr)
-        return EXIT_USAGE
+    args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    root = worktree.root_from(args.root)
 
     try:
         if args.list:
-            print(render_scan(menu.scan(workspace)))
+            print(render_scan(menu.scan(root)))
             return EXIT_OK
         launch = agent_models.Launch.parse(args.agent, args.model, args.effort)
         tokens = menu.split_picks(args.picks)
         if not tokens:
-            return run_plan(workspace, launch, args.dry_run, args.redo)
+            return run_plan(root, launch, args.dry_run, args.redo)
         picks = [menu.parse_pick(token) for token in tokens]
-        return run(picks, workspace, launch)
+        return run(picks, root, launch)
     except (menu.FixError, worktree.WorktreeError, devkit_project.ProjectError) as exc:
         print(f"fix-prs: {exc}", file=sys.stderr)
         return EXIT_USAGE

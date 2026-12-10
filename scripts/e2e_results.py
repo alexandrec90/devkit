@@ -3,8 +3,8 @@
 
 **The gap this closes.** The fix pass sends a project's fixer at what a GitHub gate says
 and at nothing else (`fix_red.collect_red`). A test that cannot run on a hosted runner --
-it reads the live workspace file, drives VS Code, needs the Docker stack, a browser, a
-credential, the static checkout itself -- was therefore skipped in CI, never run by a
+it needs the Docker stack, a browser, a credential, real Win32, the static checkout
+itself -- was therefore skipped in CI, never run by a
 session (`session-scope.md`), and skipped again in every fixer's box. devkit carried a
 dozen such tests that ran only when a person happened to type `pytest` on `main`, and
 every VS Code task regression that unit tests could not see -- an Escape that ran the
@@ -44,6 +44,10 @@ own tests, on this Windows machine, through the day. It keeps its own folder bes
 everything here takes the `Tier` it is reading. The two differ in one thing, which is
 `carried`: this tier tests only the tip, every few minutes on a busy repo, so its run
 history is what says where a failure began and that a tip has had its second run.
+
+**A third reads the same way, and is optional** (`HEALTH`, `runtime_health.py`): what a
+project's installed programs crashed on, on this machine. No project owes the script, so
+it has no missing tier.
 
 Stdlib plus `fix_plan`. Tested in `tests/test_e2e_results.py`.
 """
@@ -100,6 +104,18 @@ MEDIUM = Tier(
     MEDIUM_CONTRACT,
     fix_plan.MEDIUM_TIER,
     f"{MEDIUM_CONTRACT} is missing: no medium test tier",
+)
+
+# The runtime health check (`runtime_health.py`): what the project's installed programs
+# crashed on or logged as an error on this machine. **Optional**, unlike the two test
+# tiers -- a library has nothing running to watch -- so `missing` is never recorded: a
+# project without the script has no result at all.
+HEALTH_CONTRACT = "scripts/health.py"
+HEALTH = Tier(
+    Path("logs") / "health",
+    HEALTH_CONTRACT,
+    fix_plan.RUNTIME_HEALTH,
+    f"{HEALTH_CONTRACT} is missing: no runtime health check",
 )
 
 PASSED = "passed"
@@ -349,7 +365,7 @@ def origin_tip(git: Git, base: str) -> str:
 
 
 def collect(
-    workspace: Path,
+    projects_root: Path,
     projects: Iterable[str],
     git_for: Callable[[Path], Git],
     root: Path | None = None,
@@ -357,16 +373,16 @@ def collect(
 ) -> list[fix_plan.Failure]:
     """Every registered project's red local run, read at its base's current tip.
 
-    `root` is the devkit checkout whose `logs/` holds the results -- the one beside the
-    workspace file, which is where the scheduled job runs from.
+    `root` is the devkit checkout whose `logs/` holds the results -- by default the one
+    in `projects_root`, which is where the scheduled job runs from.
     """
-    devkit = root or workspace.parent / "devkit"
+    devkit = root or projects_root / "devkit"
     found: list[fix_plan.Failure] = []
     for project in projects:
         result = read(project, devkit, tier)
         if result is None or result.status != FAILED:
             continue
-        project_dir = workspace.parent / project
+        project_dir = projects_root / project
         tip = origin_tip(git_for(project_dir), result.base) if project_dir.is_dir() else ""
         if failure := to_failure(result, tip, devkit, tier):
             found.append(failure)

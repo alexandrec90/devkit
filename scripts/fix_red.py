@@ -32,8 +32,11 @@ import fix_findings
 import fix_loop
 import fix_plan
 import gate_evidence
+import rc_config
 import sweep
 import task_branch as tb
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # A gate GitHub refused to start over the account's billing (`fix_plan.is_billing_refused`):
 # one group for the account, whichever checkouts it hit, naming the step only its owner
@@ -47,31 +50,55 @@ BILLING_DETAIL = (
 
 
 def collect_red(
-    workspace: Path, projects: list[str], refused: list[fix_plan.Failure]
+    root: Path, projects: list[str], refused: list[fix_plan.Failure]
 ) -> tuple[list[fix_plan.Failure], bool | str | None, list[str]]:
     """Everything red, devkit's default-branch verdict (None: unreadable), and the
     checkouts whose default-branch verdict could not be read.
 
     devkit's verdict is its gate's alone: a red local run is a failure to fix, not a
-    reason to hold every project behind devkit's main the way a red gate is.
+    reason to hold projects behind devkit's main the way a red gate is.
 
     Each default branch's own gate is read beside the PRs: a red one is a failure to
     send a session at (devkit's is the harness itself), not only a reason to hold. The
     harness-defect backlog is `backlog_failure`'s, read separately so that a crash here
     is still something the devkit session is sent at.
     """
-    found = menu.scan(workspace, projects)
-    branches = gate_evidence.collect_default_branches(workspace, projects)
-    failures = refused + gate_evidence.collect(workspace, found)
+    found = menu.scan(root, projects)
+    branches = gate_evidence.collect_default_branches(root, projects)
+    failures = refused + gate_evidence.collect(root, found)
     failures += [failure for _, failure in branches.values() if failure]
     # After the branches: their read fetched origin, which the local runs' tips are read
     # against. The tests no hosted runner can run, red on this machine (`e2e_results`),
-    # and the project's own tests, red on this machine through the day (`tier-pass.py`).
-    failures += e2e_results.collect(workspace, projects, sweep.git_for)
-    failures += e2e_results.collect(workspace, projects, sweep.git_for, tier=e2e_results.MEDIUM)
+    # and the project's own tests, red on this machine through the day (`tier-pass.py`),
+    # and what its installed programs crashed on here (`runtime_health.py`), which runs
+    # beside the local end-to-end tier and on the same machines.
+    failures += e2e_results.collect(root, e2e_here(projects), sweep.git_for)
+    failures += e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM)
+    failures += e2e_results.collect(
+        root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH
+    )
     green, _ = branches.get(fix_cycle.DEVKIT, (None, None))
     unread = [name for name, (verdict, _) in branches.items() if verdict is None]
     return failures, green, unread
+
+
+def e2e_here(projects: list[str], host: str = "", root: Path | None = None) -> list[str]:
+    """The projects whose nightly local result is this machine's to act on: the ones
+    `devkit.localE2e` assigns it, as `e2e-pass.py` reads the same setting at fire time.
+
+    A result this machine wrote before the run moved to another PC is never replaced:
+    its pass now skips that project. Read anyway, it held six projects for two weeks
+    behind "the next scheduled local run re-tests the tip", a run due nowhere, while the
+    assigned PC's own pass acts on its fresh results. The medium tier has no
+    assignment, so every machine reads its own; so does this tier with no `hosts`, or no
+    file to read them from. `root` is the devkit checkout whose `projects.toml` assigns
+    them (default: this one).
+    """
+    config = rc_config.read_hosts(rc_config.LOCAL_E2E_SETTING, REPO_ROOT if root is None else root)
+    here, _ = rc_config.assigned_here(
+        config, projects, host or rc_config.harness_events.host_name(), verb="tested"
+    )
+    return here
 
 
 def billing(
@@ -118,15 +145,13 @@ def _retire(ctx: fix_loop.Context, items: list, note: str) -> list[str]:
     return [f"{verb} [{item.id}] -- {note}" for item in items]
 
 
-def backlog_failure(
-    workspace: Path, in_flight: dict[str, str] | None = None
-) -> fix_plan.Failure | None:
+def backlog_failure(root: Path, in_flight: dict[str, str] | None = None) -> fix_plan.Failure | None:
     """The harness-defect ledger's open backlog as one failure; None when it is empty.
     `in_flight` is `fix_loop.in_flight`'s: groups waiting on a merge send nothing."""
-    devkit_dir = workspace.parent / fix_cycle.DEVKIT
+    devkit_dir = root / fix_cycle.DEVKIT
     if not devkit_dir.is_dir():
         return None
-    return fix_backlog.ledger_failure(devkit_dir, gate_evidence.evidence_root(workspace), in_flight)
+    return fix_backlog.ledger_failure(devkit_dir, gate_evidence.evidence_root(root), in_flight)
 
 
 # bc1ec6d1: one `HTTP 504` from the dispatch API was filed as a harness defect and sent a
@@ -218,7 +243,8 @@ def regate(project_dir: Path) -> tuple[bool, str]:
 def regate_unread(root: Path, unread: list[str], mode: str) -> tuple[list[str], set[str]]:
     """Re-run the gate wherever the default branch had no verdict: `(lines, re-run)`.
 
-    An unreadable devkit main holds every project fixer, and nothing else ever makes it
+    An unreadable devkit main holds every project fixer the harness could explain
+    (`fix_cycle.harness_explains`), and nothing else ever makes it
     readable. A checkout re-run here is `RUNNING` for this pass, as after any merge.
     Outside `dispatch` mode it only says what it would do, and counts the checkout as
     re-run all the same: a rehearsal is read for what dispatch would hold, and it held

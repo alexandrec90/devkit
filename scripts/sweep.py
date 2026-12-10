@@ -2,7 +2,7 @@
 """Cross-project ship sweep: find work stranded across the workspace's checkouts.
 
 One `/ship` run takes one checkout from "task finished" to "PR open". This walks
-every checkout in a VS Code multi-root workspace and reports which ones still have
+every checkout in the project registry (`projects.toml`) and reports which ones still have
 work in them, so nothing sits forgotten on a branch (or, more often, forgotten on
 the default branch) while attention is elsewhere.
 
@@ -58,9 +58,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import errno
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,23 +75,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))  # the vendored tier
-import devkit_jsonc
+import project_registry
+import projects_root
 import task_branch as tb
 import worktree_tiers
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# A file only devkit's own checkout has -- never vendored, never templated -- that marks
+# the one checkout `follows` holds on `green`. It is the watchdog that holds it there.
+DEVKIT_ONLY = Path("scripts") / "fix-pass-watchdog.py"
 
-WORKSPACE_FILE_NAME = "alex-projects.code-workspace"
-# Where the ephemeral tier keeps its boxes, relative to the workspace root, re-exported
+# Where the ephemeral tier keeps its boxes, relative to the projects root, re-exported
 # off the tier list so `worktree.py` and the rest of this module's callers keep reading
 # `sweep.BOXES_DIR_NAME` while only one file spells the directory. It moved to
 # `worktree_tiers` because the copies that needed it could not reach here: that module is
 # vendored and stdlib-only, and a Stop hook in a consuming project has no `sweep.py`.
 BOXES_DIR_NAME = worktree_tiers.BOXES_DIR_NAME
-# The separator between project and topic in a box name (`devkit--fix-thing-0810`).
-# Defined here rather than in `worktree.py` because the two resolvers below need it and
-# worktree.py imports this module, never the other way round.
-NAME_SEP = "--"
 
 # The OTHER worktree tiers, and they are not the boxes: no lease, no port, and they are
 # where a `--worktree` session -- Claude's or Codex's -- and a remote Claude session put
@@ -99,75 +100,12 @@ NAME_SEP = "--"
 # levels under its checkout, Codex's sits outside it entirely.
 CLI_WORKTREE_TIERS = worktree_tiers.TIERS
 
-
-def default_workspace(repo_root: Path, name: str = WORKSPACE_FILE_NAME) -> Path:
-    """The workspace registry for a checkout at `repo_root`, box or not.
-
-    The file lives beside the checkouts it lists, one level above a static checkout --
-    but a **box** sits one level deeper, under `<workspace>/.worktrees/`, so the naive
-    answer from inside one is `<workspace>/.worktrees/alex-projects.code-workspace`,
-    which nobody ever wrote.
-
-    That mattered because a box is exactly where an agent runs these scripts. Every
-    workspace-aware script had its own copy of the naive line, and five of them broke
-    there in different ways: `devkit_project.py --adopt-tasks` -- the documented way to
-    record an intentional task-block edit -- exited 2 naming a path that does not exist,
-    while `workspace-status.py` degraded to silence, which is the same failure with no
-    symptom at all. `worktree.py` was alone in resolving both, so this is its logic
-    moved down to where everything else can reach it.
-
-    An agent CLI's worktree is the same failure again, by a different route: nothing here
-    cuts those, so the first were made by a `--worktree` session and by remote sessions,
-    and every script below resolved its workspace to `<checkout>/.claude/worktrees/<file>`
-    -- or, once `codex --worktree` existed, to a path under `$CODEX_HOME`. That is the
-    directory an agent handed one of these is *running in*, so the naive answer is wrong
-    exactly where it is most often asked.
-    """
-    inside = cli_worktree_checkout(repo_root)
-    if inside is not None:
-        return inside.parent / name
-    parent = repo_root.parent
-    return (parent.parent if parent.name == BOXES_DIR_NAME else parent) / name
-
-
-def cli_worktree_checkout(repo_root: Path) -> Path | None:
-    """The checkout an agent CLI's worktree belongs to; None when `repo_root` is not one.
-
-    A **nested** tier is matched on the directory names above `repo_root` rather than on
-    anything git reports, so it stays pure and answers for a path that no longer exists.
-    A **detached** one cannot: `codex --worktree` cuts `<CODEX_HOME>/worktrees/<hash>/`,
-    where the digest names no checkout, so `worktree_tiers.owning_checkout` reads the
-    worktree's own `.git` pointer instead. That is what stops this being total -- a Codex
-    worktree already removed answers None and the caller treats it as an ordinary
-    checkout, which by then it is. Every caller asks from a directory it is standing in,
-    """
-    return worktree_tiers.owning_checkout(repo_root)
-
-
-def source_checkout(repo_root: Path) -> Path:
-    """The permanent checkout `repo_root` belongs to -- itself, unless it is a box.
-
-    The other half of the same problem `default_workspace` solves. A script that asks
-    "which registered checkout am I?" gets the box's name (`devkit--topic-0810`), which
-    matches nothing in the registry, and the answer is wrong in the direction that is
-    hardest to notice: `workspace-status.py` exempts devkit from its adoption check by
-    comparing each registered checkout against its own root, so from a box the
-    comparison failed and the status line at every session start reported **devkit
-    itself** as "never vendored devkit".
-
-    The project name is read off the box name rather than assumed, so this holds for a
-    box cut from any project, not just devkit's.
-    """
-    inside = cli_worktree_checkout(repo_root)
-    if inside is not None:
-        return inside
-    parent = repo_root.parent
-    if parent.name != BOXES_DIR_NAME:
-        return repo_root
-    return parent.parent / repo_root.name.split(NAME_SEP, 1)[0]
-
-
-DEFAULT_WORKSPACE = default_workspace(REPO_ROOT)
+# The checkout resolvers, re-exported: they moved to `projects_root` so that
+# `project_registry` -- which this module reads the registry through -- need not import
+# this one. Callers keep spelling them `sweep.source_checkout` and the rest.
+cli_worktree_checkout = projects_root.cli_worktree_checkout
+source_checkout = projects_root.source_checkout
+NAME_SEP = projects_root.NAME_SEP
 
 # Checkouts this sweep does not manage. Empty since 2026-09-02, kept as a mechanism.
 DEFAULT_EXCLUDE: frozenset[str] = frozenset()
@@ -271,6 +209,32 @@ def _within_until(timeout: float | None) -> float | None:
     return left if timeout is None else min(timeout, left)
 
 
+class ProgramMissing(FileNotFoundError):
+    """A command whose program is not on PATH, so it could not be started at all.
+
+    Named apart from any other `FileNotFoundError` because its cause is the machine, not
+    the code that ran it: on 2026-11-23 a session's `winget install --force Git.Git` took
+    `git` off PATH for two minutes, and the fix pass filed its drift, migrate and send
+    steps as three crashes, each `[WinError 2] The system cannot find the file specified`
+    with no word of which file (8fec5e52, 2522950b, b48af335)."""
+
+    def __init__(self, program: str):
+        said = f"{program!r} could not be started: it is not on PATH"
+        super().__init__(errno.ENOENT, said, program)
+        self.program = program
+
+
+def program_missing(argv: list[str], env: Mapping[str, str] | None = None) -> ProgramMissing | None:
+    """`ProgramMissing` for `argv` when its program does not resolve on the PATH it ran
+    with (`env`'s, else this process's); `None` when it does, so a missing `cwd` or a
+    file the program itself could not find keeps its own error."""
+    if not argv:
+        return None
+    path = next((v for k, v in env.items() if k.upper() == "PATH"), None) if env else None
+    program = str(argv[0])
+    return ProgramMissing(program) if shutil.which(program, path=path) is None else None
+
+
 def run_bounded(
     argv: list[str], timeout: float | None, **kwargs
 ) -> subprocess.CompletedProcess[str]:
@@ -284,25 +248,31 @@ def run_bounded(
     stop the clock and leave the wait.
 
     Decoded as UTF-8, which is what git and gh write, never with the locale's codec:
-    outside UTF-8 mode on Windows that is cp1252, and `canonical_history` read every
-    em dash in a committed task as mojibake (caff6e06).
+    outside UTF-8 mode on Windows that is cp1252, and the workspace drift check (since
+    retired) read every em dash in a committed task as mojibake (caff6e06).
     """
     timeout = _within_until(timeout)
     if timeout is not None and timeout <= 0:
         said = "not started: past the caller's deadline"
         return subprocess.CompletedProcess(argv, TIMED_OUT, "", said)
     kwargs = {"encoding": "utf-8", "errors": "replace", **kwargs}
-    if timeout is None:
-        return run_windowless(argv, capture_output=True, check=False, **kwargs)
-    process = subprocess.Popen(
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        creationflags=NO_WINDOW,
-        start_new_session=sys.platform != "win32",
-        **kwargs,
-    )
+    try:
+        if timeout is None:
+            return run_windowless(argv, capture_output=True, check=False, **kwargs)
+        process = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=NO_WINDOW,
+            start_new_session=sys.platform != "win32",
+            **kwargs,
+        )
+    except FileNotFoundError as exc:
+        missing = program_missing(argv, kwargs.get("env"))
+        if missing is None:
+            raise
+        raise missing from exc
     try:
         out, err = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -588,73 +558,31 @@ class Plan:
 # --- pure helpers -----------------------------------------------------------
 
 
-# The workspace-file setting that names the projects nothing should be in flight for.
-# A list of checkout names under `"settings"`, beside VS Code's own -- the workspace file
-# is already the registry every tool reads the checkouts from, so it is where "which of
-# them are paused" belongs rather than a second file. Read by `on_hold`.
+# The machine setting that names the projects nothing should be in flight for: a list of
+# checkout names in this PC's `.devkit-machine.json` (`project_registry.MACHINE_KEYS`).
+# A project on hold gets no scheduled work -- `upgrade-project.py --all` passes over it,
+# and a box that exists for it at all is reported stranded by `worktree.py` at any age.
+# The 2026-08-30 audit found the nightly upgrade sweep had cut boxes for two paused
+# projects and left them holding a vendored-tier bump nobody was going to ship.
 ON_HOLD_SETTING = "devkit.onHold"
 
 
-def on_hold(text: str) -> frozenset[str]:
-    """Checkout names the workspace file marks as paused, via `ON_HOLD_SETTING`.
-
-    A project on hold gets no scheduled work: `upgrade-project.py --all` passes over it,
-    and a box that exists for it at all is reported stranded by `worktree.py` at any
-    age, since nothing is meant to be in flight there. The 2026-08-30 audit found the
-    nightly upgrade sweep had cut boxes for two paused projects and left them holding
-    a vendored-tier bump nobody was going to ship.
-
-    Same parsing and the same silence on malformed input as `parse_workspace`, for the
-    same reason -- and an absent or misshapen setting is simply "nothing on hold",
-    because that is the state of every workspace that predates it.
-    """
-    try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return frozenset()
-    if not isinstance(payload, dict):
-        return frozenset()
-    settings = payload.get("settings")
-    if not isinstance(settings, dict):
-        return frozenset()
-    names = settings.get(ON_HOLD_SETTING)
+def held(names: object) -> frozenset[str]:
+    """`ON_HOLD_SETTING`'s value, as stored, as checkout names; nothing for any other
+    shape -- an absent or misshapen setting is "nothing on hold", never an error. Read
+    off this PC's machine file by `worktree.on_hold_projects`."""
     if not isinstance(names, list):
         return frozenset()
     return frozenset(name for name in names if isinstance(name, str) and name)
 
 
-def parse_workspace(text: str, exclude: frozenset[str] | None = None) -> list[str]:
-    """Folder names from a `.code-workspace` file, minus `exclude`, in file order.
-
-    Parsed through `devkit_jsonc`, not `json`: the workspace file is hand-edited,
-    carries comments, and now also holds the shared task block — under the stdlib
-    parser every one of those is a decode error, and the `except` below would turn
-    it into a silent "no checkouts" instead of a visible failure.
-
-    Still returns [] for text that is malformed for any other reason, rather than
-    raising: a broken workspace file should make the sweep report nothing, not
-    crash a root-level task.
+def managed(names: list[str], exclude: frozenset[str] | None = None) -> list[str]:
+    """`names` -- the registry, `project_registry.all_projects()` -- minus `exclude`,
+    `DEFAULT_EXCLUDE` unless given. Resolved at call time: a default argument would bind
+    the set at import time.
     """
-    # Resolved here: a default argument would bind the empty set at import time.
     exclude = DEFAULT_EXCLUDE if exclude is None else exclude
-    try:
-        payload = devkit_jsonc.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return []
-    if not isinstance(payload, dict):
-        return []
-    names: list[str] = []
-    for folder in payload.get("folders", []):
-        if not isinstance(folder, dict):
-            continue
-        path = folder.get("path")
-        if not isinstance(path, str) or not path:
-            continue
-        # `path` is workspace-relative; its last segment is the checkout name.
-        name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        if name and name not in exclude and name not in names:
-            names.append(name)
-    return names
+    return [name for name in names if name not in exclude]
 
 
 def select(names: list[str], only: list[str] | None) -> tuple[list[str], list[str]]:
@@ -666,9 +594,7 @@ def select(names: list[str], only: list[str] | None) -> tuple[list[str], list[st
     """
     if not only:
         return names, []
-    # VS Code command inputs must resolve to one string, so the workspace's
-    # multi-pick passes `--only=a,b`. The CLI's repeatable `--only a --only b`
-    # remains supported; both forms normalize here.
+    # Both `--only=a,b` and the repeatable `--only a --only b` normalize here.
     wanted = {name.strip() for value in only for name in value.split(",") if name.strip()}
     return [name for name in names if name in wanted], sorted(wanted - set(names))
 
@@ -1587,8 +1513,14 @@ def follows(path: Path, git: Git) -> str:
     on the newest commit whose gate passed, so a bad merge cannot break the pass that
     repairs it. This job syncs every checkout, so taking this one to the tip would undo
     that every fifteen minutes. A project's checkout is only what a person reads.
+
+    Recognised by `DEVKIT_ONLY`, the watchdog that does the holding, which no consumer
+    carries. The marker was once `scripts/devkit_manifest.py`, which is vendored, so every
+    project's checkout was held on its own `green` too -- and host-scripts', never moved
+    past its first commit, hid the `[schedule]` claims merged on `main` from
+    `project_tasks.declared`, which filed its tasks as unowned again every pass.
     """
-    if not (path / "scripts" / "devkit_manifest.py").is_file():
+    if not (path / DEVKIT_ONLY).is_file():
         return ""
     known = git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/green")
     return "origin/green" if known.returncode == 0 else ""
@@ -1749,8 +1681,9 @@ def gh_for(path: Path) -> Git:
 # fetch, never asked again because these words were missing here. GitHub also fails with
 # no status at all: GraphQL's catch-all, and the ref store's own fatal on a push --
 # 9c48bdc9 and 9cde3743, two carameli ships filed as defects, each through on the next pass.
+# A 408 is the one 4xx that is GitHub timing out, not refusing: 78016688, data-lake's fetch.
 _TRANSIENT = re.compile(
-    r"\bHTTP 5\d\d\b|internal server error|bad gateway|service unavailable"
+    r"\bHTTP 5\d\d\b|\bHTTP 408\b|internal server error|bad gateway|service unavailable"
     r"|timeout|timed out|error connecting|connection (?:was )?reset|could not resolve host"
     r"|failed to receive handshake|SSL/TLS connection failed"
     r"|empty reply from server|recv failure"
@@ -2179,23 +2112,18 @@ def run_mode(
     return report, 2 if any(r.failed for r in ran) else 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--workspace",
-        type=Path,
-        default=DEFAULT_WORKSPACE,
-        help=f"the .code-workspace file listing the checkouts (default: {DEFAULT_WORKSPACE.name})",
-    )
+def _selection_flags(parser: argparse.ArgumentParser) -> None:
+    """Which checkouts a sweep reads, and how it reports them."""
+    projects_root.add_flags(parser)
     parser.add_argument(
         "--exclude",
         action="append",
         default=None,
         help="checkout name to skip; repeatable (default: skip nothing)",
     )
-    # Paired for the same reason as --dry-run/--yes: the VS Code picker has to emit
-    # a real token on the "every checkout" branch too, and an empty string would
-    # reach argparse as a stray positional and be rejected.
+    # Paired for the same reason as --dry-run/--yes: spelling the default makes the
+    # narrower choice read as one on the command line, and lets a scheduled task's argv
+    # say "every checkout" outright rather than by omission.
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
         "--all",
@@ -2219,8 +2147,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="exit 1 when any checkout needs action, 2 when any is blocked",
     )
-    # Paired for the same reason as --dry-run/--yes below: the VS Code picker has
-    # to emit a real token on both branches.
+    # Paired for the same reason as --dry-run/--yes below: both halves are spellable,
+    # so a caller's argv says which one it meant.
     fetch_mode = parser.add_mutually_exclusive_group()
     fetch_mode.add_argument(
         "--fetch",
@@ -2235,6 +2163,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_false",
         help="skip `git fetch` (fast, but ahead/behind counts may be stale)",
     )
+
+
+def _mode_flags(parser: argparse.ArgumentParser) -> None:
+    """What a sweep does to what it read: `--branch`, `--ship` or `--sync`, and `--yes`."""
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--branch",
@@ -2255,10 +2187,10 @@ def main(argv: list[str] | None = None) -> int:
         help="park each worktree on its home branch, fast-forward, drop merged branches",
     )
     # `--dry-run` is redundant with the default and exists anyway. It was written for
-    # a VS Code task whose picker had to emit one real token in every branch -- an
-    # empty string reaches argparse as a stray positional and is rejected -- and it
-    # outlived that task because spelling the safe half is what makes `--yes` read as
-    # a choice on the command line. Same reason new-project.py carries it.
+    # a picker that had to emit one real token in every branch, and it outlived that
+    # picker because spelling the safe half is what makes `--yes` read as a choice on
+    # the command line. Same reason new-project.py carries it, and a scheduled task's
+    # argv can name either.
     apply_mode = parser.add_mutually_exclusive_group()
     apply_mode.add_argument(
         "--dry-run",
@@ -2293,33 +2225,43 @@ def main(argv: list[str] | None = None) -> int:
             "repeat for more than one"
         ),
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    _selection_flags(parser)
+    _mode_flags(parser)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if not args.dry_run and not (args.branch or args.ship or args.sync):
         parser.error("--yes has no effect without --branch, --ship or --sync")
 
-    if not args.workspace.is_file():
-        print(f"sweep: no workspace file at {args.workspace}", file=sys.stderr)
-        return 2
+    root = projects_root.from_flags(args.root)
     exclude = frozenset(args.exclude) if args.exclude is not None else DEFAULT_EXCLUDE
-    names = parse_workspace(args.workspace.read_text(encoding="utf-8"), exclude)
+    try:
+        names = managed(project_registry.all_projects(), exclude)
+    except (project_registry.RegistryError, OSError) as exc:
+        print(f"sweep: {exc}", file=sys.stderr)
+        return 2
     if not names:
-        print(f"sweep: no checkouts listed in {args.workspace.name}", file=sys.stderr)
+        print(
+            f"sweep: no checkouts registered in {project_registry.REGISTRY_NAME}", file=sys.stderr
+        )
         return 2
     known = ", ".join(names)
     names, unknown = select(names, args.only)
     if unknown:
         print(
-            f"sweep: --only named {', '.join(unknown)}, which is not in "
-            f"{args.workspace.name}. Known checkouts: {known}",
+            f"sweep: --only named {', '.join(unknown)}, which is not registered. "
+            f"Known checkouts: {known}",
             file=sys.stderr,
         )
         return 2
 
-    results = sweep(args.workspace.parent, names, fetch=args.fetch)
+    results = sweep(root, names, fetch=args.fetch)
 
     if args.branch or args.ship or args.sync:
         report, code = run_mode(
-            args.workspace.parent,
+            root,
             results,
             "branch" if args.branch else "ship" if args.ship else "sync",
             apply=not args.dry_run,

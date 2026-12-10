@@ -171,10 +171,11 @@ def test_reap_status_hands_back_the_reapers_own_lines(tmp_path):
             argv, 0, "# reap-stale x\nsession a: idle 9 min -- kept\n", ""
         )
 
-    lines = inventory.reap_status(tmp_path, tmp_path / "w.code-workspace", run, python="py")
+    lines = inventory.reap_status(tmp_path, tmp_path / "projects", run, python="py")
     assert lines == ["  session a: idle 9 min -- kept"]
     assert calls[0][:3] == ["py", str(inventory.REPO_ROOT / "scripts" / "reap-stale.py"), "status"]
-    assert "--workspace" in calls[0] and "--devkit" in calls[0]
+    assert "--devkit" in calls[0]
+    assert calls[0][calls[0].index("--root") + 1] == str(tmp_path / "projects")
 
 
 def test_reap_status_reports_a_reaper_that_failed_or_could_not_run(tmp_path):
@@ -203,14 +204,15 @@ def test_the_artifact_lands_under_logs(tmp_path):
 
 def test_parse_args_defaults():
     args = inventory.parse_args([])
-    assert args.workspace is None and args.top == inventory.TOP
+    assert args.root is None and args.top == inventory.TOP
+    assert not hasattr(args, "workspace")
 
 
 def test_main_writes_the_page_and_touches_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(reap_machine, "process_table", lambda: table())
     monkeypatch.setattr(reclaim, "snapshot", lambda: reclaim.Snapshot(1, 6.0, 17.0, 27.0))
     monkeypatch.setattr(rc_machine, "sessions_store", lambda: tmp_path / "projects")
-    monkeypatch.setattr(inventory, "reap_status", lambda root, workspace: ["  nothing left behind"])
+    monkeypatch.setattr(inventory, "reap_status", lambda root, checkouts: ["  nothing left behind"])
     code = inventory.main(["--devkit", str(tmp_path), "--top", "2"])
     assert code == 0
     out = capsys.readouterr().out

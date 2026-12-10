@@ -103,7 +103,7 @@ def test_a_second_yes_does_not_rewrite_the_file(home, capsys):
     installer.main(["--settings", str(home), "--yes"])
     before = home.read_text(encoding="utf-8")
     assert installer.main(["--settings", str(home), "--yes"]) == 0
-    assert "nothing to add" in capsys.readouterr().out
+    assert "nothing to change" in capsys.readouterr().out
     assert home.read_text(encoding="utf-8") == before
 
 
@@ -111,6 +111,84 @@ def test_yes_creates_the_file_when_claude_code_has_not_yet(tmp_path):
     path = tmp_path / "settings.json"
     assert installer.main(["--settings", str(path), "--yes"]) == 0
     assert read(path) == {"env": installer.AGENT_ENV}
+
+
+# --- devkit hooks left in the user tier -------------------------------------------------
+
+STALE = {
+    "SessionStart": [
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": 'python "C:/Users/A/vs-code/devkit/scripts/workspace-status.py"',
+                },
+                {"type": "command", "command": "notify-me.cmd"},
+            ]
+        }
+    ],
+    "UserPromptSubmit": [
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": r'python "C:\Users\A\vs-code\devkit\scripts\task_slug.py"',
+                }
+            ]
+        }
+    ],
+}
+
+
+def test_a_devkit_hook_left_in_the_user_tier_needs_installing(home, capsys):
+    """2026-12-01: a hook naming another account's devkit checkout blocked every prompt."""
+    home.write_text(
+        json.dumps({"env": dict(installer.AGENT_ENV), "hooks": STALE}), encoding="utf-8"
+    )
+    assert installer.run_check(home) == 1
+    assert "task_slug.py" in capsys.readouterr().err
+
+
+def test_devkit_hooks_are_found_by_their_scripts_directory_in_either_slash():
+    found = installer.devkit_hooks({"hooks": STALE})
+    assert [command.rsplit("scripts", 1)[1][1:-1] for command in found] == [
+        "workspace-status.py",
+        "task_slug.py",
+    ]
+
+
+def test_yes_removes_devkit_hooks_and_keeps_the_operators_own(home):
+    home.write_text(json.dumps({"hooks": STALE, "model": "opus"}), encoding="utf-8")
+    assert installer.main(["--settings", str(home), "--yes"]) == 0
+    written = read(home)
+    assert written["hooks"] == {
+        "SessionStart": [{"hooks": [{"type": "command", "command": "notify-me.cmd"}]}]
+    }
+    assert written["model"] == "opus"
+    assert installer.run_check(home) == 0
+
+
+def test_a_hooks_block_left_empty_is_dropped():
+    only_devkit = {"UserPromptSubmit": STALE["UserPromptSubmit"]}
+    cleaned, removed = installer.without_devkit_hooks({"hooks": only_devkit, "model": "x"})
+    assert cleaned == {"model": "x"} and len(removed) == 1
+
+
+def test_settings_with_no_devkit_hook_are_returned_untouched():
+    settings = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "beep"}]}]}}
+    assert installer.without_devkit_hooks(settings) == (settings, [])
+    assert installer.devkit_hooks({"hooks": "not a table"}) == []
+
+
+def test_installed_adds_the_keys_and_removes_the_hooks_in_one_pass():
+    settings, changed = installer.installed({"hooks": STALE})
+    assert settings["env"] == installer.AGENT_ENV
+    assert installer.devkit_hooks(settings) == []
+    assert changed[: len(installer.AGENT_ENV)] == list(installer.AGENT_ENV)
+    assert [entry for entry in changed if entry.startswith("hook ")] == [
+        f"hook {command}" for command in installer.devkit_hooks({"hooks": STALE})
+    ]
+    assert installer.installed(settings) == (settings, [])
 
 
 def test_the_missing_keys_are_named_in_agent_env_order():

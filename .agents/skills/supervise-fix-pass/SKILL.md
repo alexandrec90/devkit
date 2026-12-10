@@ -123,8 +123,10 @@ the two ratchets, since `scripts/posix-rehearsal.py` is the whole suite -- ruff 
 `scripts/hooks/structure_check.py`, `scripts/hooks/untested_symbols.py`, the tests of
 every module you touched, the contract tests that read every module
 (`tests/test_test_contract.py`, `tests/test_doc_claims.py`), and
-`scripts/posix-rehearsal.py` -- the gate runs on Linux, where a Windows path in a test
-reads differently. A red gate on this branch
+`scripts/posix-rehearsal.py` over those same test files -- the gate runs on Linux, where
+a Windows path in a test reads differently. Name them: run bare, it is the whole suite a
+second time, and beside the fixers this pass sent Claude Code stopped it "because the
+system is running low on memory" (9bc7cbbd). A red gate on this branch
 costs the next iteration a fixer and a round trip -- the first supervision paid that
 twice. Then run step 2 again. Stop when an iteration comes back with **no violation,
 no unfiled friction and no noisy finding** -- or after three rounds, in which case the
@@ -148,6 +150,8 @@ problem is fixed in the pass like any other defect -- not by adding a cap back.
 
 Memory is the one limit the machine sets regardless: `fix_send` holds a session the
 free memory cannot take (`held for memory` in the record), and the next pass sends it.
+Each fixer is held to one floor however many already run (`host_memory.FIX_FLOOR_MB`),
+and on Windows the probe is the lower of free physical memory and free commit.
 A background fixer loads no MCP server for the same reason. Holds on every iteration
 mean something else is eating the memory -- find it (`claude agents` for finished
 sessions still alive, `python scripts/docker_memory.py` for stacks) rather than lowering
@@ -170,8 +174,18 @@ recommend is the decision, so carry it out and say why in the intent. Ending a r
 supervisor once relayed a fixer's three-option question and recommended one, and the
 answer was to have done it.
 
+**A person's step is yours while a person is at the keyboard.** The record's `you` lines
+are what an *unattended* job cannot take -- an elevated command, an upgrade, a re-enabled
+task. This session is not unattended: take each one yourself, elevated through one
+`Start-Process pwsh -Verb RunAs -Wait` the person consents to at the UAC prompt, read
+back what it did, then resolve its group. Hand back only what needs their own hands or
+judgement (a trust prompt, a password, whether a job is retired). Relaying "upgrade Git"
+as a question is the lost turn this section exists to prevent. Check a step against the
+machine before taking it, too: a `you` line can be stale, and a group whose job has
+passed since its last row is retired by `fix_loop.retire_passed_jobs`, not taken.
+
 ## Reporting
 
-Ship with the ship skill. In the reply, give per iteration: what the pass shipped,
+Ship with the intent file `.claude/ship-intent.md` describes. In the reply, give per iteration: what the pass shipped,
 sent and filed; each violation and what fixed it; each session's cost (calls, failed
 calls) and the friction found in it; and what, if anything, is still open.

@@ -185,7 +185,9 @@ FILE_WRITES = (
     "Create and change files only with the Write and Edit tools -- never a shell heredoc, "
     "sed -i, or a script run through Bash that writes a file. The Bash tool collapses "
     "backslashes in the text it is handed, and the damage costs a test run to find. This "
-    "overrides any other guidance to make file changes through the shell."
+    "overrides any other guidance to make file changes through the shell. The one "
+    "exception is a .env of secrets, which a Read would put in the transcript: change its "
+    "keys with python scripts/hooks/env-keys.py, which never prints a value."
 )
 
 # Appended too for a session sent into a box. The CLI's background prompt says to call
@@ -313,7 +315,8 @@ ELEVATED = (
 def is_elevated() -> bool:
     """Whether this process holds an elevated administrator token; False off Windows.
 
-    `windll` through `sys.modules`, for the mypy reason `scripts/tray.py` gives."""
+    `windll` through `sys.modules`: mypy resolves an attribute against the platform it
+    runs on, so a bare `ctypes.windll` fails `[attr-defined]` on the Linux CI runner."""
     if os.name != "nt":
         return False
     try:

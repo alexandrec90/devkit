@@ -15,6 +15,10 @@ Named test files run with the contract tests too, unless `--only` says just thes
 The whole suite is CI's, the push gate's (`PRE_COMMIT` is in the environment under
 pre-commit) and `--all`'s. Where git cannot say what changed, the suite runs.
 
+Every pytest run prints its slowest test files, seconds summed per file, pass or fail:
+a CI log of the whole suite is how long each file takes, so a session balancing shards
+reads it there instead of running the suite itself (6dfc93ab).
+
 Usage:
     python scripts/run-tests.py             # the tests for what changed
     python scripts/run-tests.py --all       # the whole application suite
@@ -27,7 +31,9 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +44,12 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT = REPO_ROOT / "logs" / "test-failures.log"
 USAGE = "%(prog)s [-h] [--all | --changed] [--only] [test file or pytest argument ...]"
+# `--changed` is not `lint-all.py --changed`: a fixer took it for the changed files and
+# read "passed" as theirs tested (e6929429), so the run says what it is.
+LAST_FAILED_NOTE = (
+    "run-tests: --changed reruns the tests that failed last time (every test when none "
+    "did), not the files you changed -- run it bare for those"
+)
 
 # Where the whole suite is the point: CI, and the push gate that mirrors it (pre-commit
 # exports `PRE_COMMIT` into every hook's environment).
@@ -108,8 +120,14 @@ def filter_output(raw: str) -> str:
     """
     lines = raw.splitlines()
     keep: list[str] = []
-    in_failures = False
+    in_failures = in_durations = False
     for line in lines:
+        # `--durations=0` prints between the failures and the summary: what it times
+        # is `durations_report`'s, not the artifact's.
+        if line.startswith("="):
+            in_durations = bool(DURATIONS_BANNER.search(line))
+        if in_durations:
+            continue
         if "=== FAILURES ===" in line or "= FAILURES =" in line:
             in_failures = True
         if "= short test summary info =" in line:
@@ -122,6 +140,37 @@ def filter_output(raw: str) -> str:
                 continue
             keep.append(line)
     return "\n".join(keep).strip()
+
+
+# What `--durations=0` prints: its banner, and a line per phase of a test that took
+# 5 ms or more, `0.52s call     tests/test_x.py::test_y`.
+DURATIONS_FLAG = "--durations=0"
+DURATIONS_BANNER = re.compile(r"=+ slowest (?:\d+ )?durations =+")
+DURATION_LINE = re.compile(
+    r"^\s*(?P<secs>\d+(?:\.\d+)?)s\s+(?:setup|call|teardown)\s+(?P<file>[^\s:]+)::", re.M
+)
+SLOWEST_FILES = 10
+
+
+def file_durations(raw: str) -> list[tuple[str, float]]:
+    """Seconds per test file in a `--durations=0` run's output, slowest first. Pure."""
+    totals: dict[str, float] = {}
+    for found in DURATION_LINE.finditer(raw):
+        totals[found["file"]] = totals.get(found["file"], 0.0) + float(found["secs"])
+    return sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+
+
+def durations_report(raw: str, limit: int = SLOWEST_FILES) -> list[str]:
+    """The lines naming a run's slowest test files; none where it timed nothing.
+
+    Printed pass or fail, because a passing run otherwise says only "passed", and a
+    session sharding a CI suite by time then measured it by running the whole suite
+    itself (6dfc93ab)."""
+    ranked = file_durations(raw)
+    if not ranked:
+        return []
+    head = f"run-tests: slowest test files, seconds per file ({len(ranked)} timed):"
+    return [head, *(f"run-tests:   {secs:8.2f}  {path}" for path, secs in ranked[:limit])]
 
 
 SUMMARY_BANNER = "= short test summary info ="
@@ -337,6 +386,60 @@ def desktop_sources(paths: list[str]) -> list[str]:
     return [p.replace("\\", "/") for p in paths if p.endswith(DESKTOP_SUFFIXES)]
 
 
+def dotnet_sdk_missing(root: Path = REPO_ROOT) -> str:
+    """Why this host cannot build the desktop app, or "" when it can.
+
+    A `dotnet` on PATH is only the host: with no SDK installed it answers every build with
+    "No .NET SDKs were found", which read as a red suite on a PC that simply lacks one
+    (8448cfc1). So the SDK list is asked too, and an empty one is the same missing host.
+    So is a list without the SDK `global.json` pins: every build then says "A compatible
+    .NET SDK was not found" (176a4fa4).
+    """
+    if not shutil.which("dotnet"):
+        return "no dotnet on PATH"
+    try:
+        listed = subprocess.run(
+            ["dotnet", "--list-sdks"], capture_output=True, text=True, check=False, timeout=60
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"dotnet --list-sdks did not answer ({exc})"
+    if not (listed.stdout or "").strip():
+        return "dotnet on PATH lists no SDK"
+    pinned = pinned_sdk(root)
+    if pinned and not sdk_listed(listed.stdout, pinned):
+        return f"dotnet on PATH lists no SDK that global.json's {pinned} rolls forward to"
+    return ""
+
+
+def pinned_sdk(root: Path) -> str:
+    """The SDK version `root`'s `global.json` pins, or "" with none to read."""
+    try:
+        return str(json.loads((root / "global.json").read_text(encoding="utf-8"))["sdk"]["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def _sdk_version(text: str) -> tuple[int, ...] | None:
+    try:
+        return tuple(int(part) for part in text.split("-", 1)[0].split("."))
+    except ValueError:
+        return None
+
+
+def sdk_listed(listed: str, pinned: str) -> bool:
+    """Whether `dotnet --list-sdks`' `listed` holds an SDK the `latestFeature` roll-forward
+    `global.json` names accepts for `pinned`: its major.minor, at that version or later.
+    A pin this cannot read is not second-guessed."""
+    want = _sdk_version(pinned)
+    if want is None or len(want) < 3:
+        return True
+    for line in listed.splitlines():
+        have = _sdk_version(line.strip().split(" ", 1)[0]) if line.strip() else None
+        if have and have[:2] == want[:2] and have >= want:
+            return True
+    return False
+
+
 def run_desktop(root: Path) -> str:
     """`scripts/desktop.py test`; the artifact's text for a failure, empty for a pass.
 
@@ -352,8 +455,8 @@ def run_desktop(root: Path) -> str:
     if not WINDOWS:
         print("run-tests: the desktop tier needs Windows; desktop tests skipped")
         return ""
-    if not shutil.which("dotnet"):
-        print("run-tests: no dotnet on PATH; desktop tests skipped (global.json names the SDK)")
+    if missing := dotnet_sdk_missing(root):
+        print(f"run-tests: {missing}; desktop tests skipped (global.json names the SDK)")
         return ""
     print("run-tests: scripts/desktop.py test")
     result = subprocess.run(
@@ -489,9 +592,10 @@ def main(argv: list[str] | None = None) -> int:
         return rerun
     targets = [a for a in extra if a]
 
-    cmd = [sys.executable, "-m", "pytest", "--tb=short", "-q"]
+    cmd = [sys.executable, "-m", "pytest", DURATIONS_FLAG, "--tb=short", "-q"]
     if args.changed:
         cmd += ["--last-failed", "--last-failed-no-failures", "all"]
+        print(LAST_FAILED_NOTE)
     whole = args.all or args.changed or targets or any(os.environ.get(k) for k in FULL_SUITE_ENV)
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
     plan = None if whole else _plan_changed(REPO_ROOT)
@@ -512,7 +616,7 @@ def _run_whole(cmd: list[str], targets: list[str], only: bool) -> int:
     failures = [run_pytest(cmd + group) for group in groups]
     if not targets and harness_tier(REPO_ROOT, "desktop"):
         failures.append(run_desktop(REPO_ROOT))
-    return _finish(failures)
+    return _finish(failures, scope_note(groups))
 
 
 def _plan_changed(root: Path) -> tuple[list[str], list[str], list[str], bool] | None:
@@ -545,26 +649,60 @@ def _run_planned(
         ARTIFACT.write_text("", encoding="utf-8")
         print("run-tests: nothing to run (artifact cleared)")
         return 0
-    failures = [*failures, *(run_pytest(cmd + group) for group in by_test_root(targets))]
+    groups = by_test_root(targets)
+    failures = [*failures, *(run_pytest(cmd + group) for group in groups)]
     if front:
         failures = [*failures, run_vitest(front, REPO_ROOT)]
     if desktop:
         failures = [*failures, run_desktop(REPO_ROOT)]
-    return _finish(failures)
+    return _finish(failures, scope_note(groups))
 
 
-def _finish(failures: list[str]) -> int:
+def scope_note(groups: list[list[str]]) -> str:
+    """What every pytest run of this invocation covered, for its last line.
+
+    The project's tests and the vendored tier run as separate pytest processes, and each
+    prints its own command and timings, so the tail of a run shows only the last one: a
+    fixer read `... | tail -6` naming three `scripts/hooks/tests` contract files as "ran
+    only the contract tests" and re-ran its changed `tests/` files by hand in one pytest
+    with the vendored tier, which then failed on the shared `conftest` (social-scraper,
+    33cb783f). The closing line counts all of them.
+    """
+    if any(not group for group in groups):
+        return "the whole suite"
+    files = [arg for group in groups for arg in group if arg.split("::")[0].endswith(".py")]
+    return f"{len(files)} test file(s) in {len(groups)} pytest run(s)"
+
+
+def _finish(failures: list[str], scope: str = "") -> int:
     """Write the artifact for what failed -- an empty text is a pass -- and the exit code."""
     failures = [text for text in failures if text]
+    ran = f", {scope}" if scope else ""
     if not failures:
         # Clear on pass, so a stale artifact never sends the next agent chasing a
         # failure that is already fixed.
         ARTIFACT.write_text("", encoding="utf-8")
-        print(f"run-tests: passed (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
+        print(f"run-tests: passed{ran} (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
         return 0
     ARTIFACT.write_text("\n\n".join(failures) + "\n", encoding="utf-8")
-    print(f"run-tests: FAILED — details in {ARTIFACT.relative_to(REPO_ROOT)}")
+    echo_in_ci(ARTIFACT)
+    print(f"run-tests: FAILED{ran} — details in {ARTIFACT.relative_to(REPO_ROOT)}")
     return 1
+
+
+def echo_in_ci(artifact: Path) -> None:
+    """Print the artifact into a GitHub Actions log, folded; elsewhere, nothing.
+
+    A CI log saying only "details in logs/test-failures.log" leaves whoever reads
+    `gh run view --log-failed` reproducing the failure by hand, on whatever OS they
+    have: the file is an upload they have to know to fetch. On a workstation it is on
+    disk, so the terminal stays a status line.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    print(f"::group::{artifact.name}")
+    print(artifact.read_text(encoding="utf-8", errors="replace").rstrip("\n"))
+    print("::endgroup::")
 
 
 def run_pytest(cmd: list[str]) -> str:
@@ -572,8 +710,14 @@ def run_pytest(cmd: list[str]) -> str:
     print(f"run-tests: {' '.join(cmd[2:])}")
     with tempfile.TemporaryDirectory(prefix="pytest-", ignore_cleanup_errors=True) as basetemp:
         run = with_basetemp(cmd, basetemp)
-        result = subprocess.run(run, cwd=REPO_ROOT, capture_output=True, text=True)
-    raw = result.stdout + result.stderr
+        # UTF-8 whatever the locale, and a stream a reader thread lost is empty: in
+        # cp1252 one `0x9d` byte left `stdout` None and crashed the push gate (0f982488).
+        result = subprocess.run(
+            run, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
+    raw = (result.stdout or "") + (result.stderr or "")
+    for line in durations_report(raw):
+        print(line)
     if result.returncode in (0, PYTEST_NO_TESTS_COLLECTED):
         return ""
     body = cap_failure_blocks(filter_output(raw))

@@ -121,6 +121,66 @@ def test_a_blocked_report_is_its_first_lines_trimmed_and_absent_is_empty(tmp_pat
     assert len(reason) <= fix_reports.REASON_LIMIT
 
 
+STEP_COMMAND = "'A','B','C'|%{$a=(Get-ScheduledTask $_).Actions[0];Enable-ScheduledTask $_}"
+
+
+def test_a_blocked_reports_person_step_survives_the_cut_whole(tmp_path):
+    """2026-11-22: a host-scripts fixer's admin command was cut mid-word at 400."""
+    import harness_triage as triage
+
+    assert fix_reports.PERSON_STEP == triage.PERSON_STEP, "spelled twice, held equal here"
+    (tmp_path / "logs").mkdir()
+    (tmp_path / fix_reports.BLOCKED_FILE).write_text(
+        "# Blocked\n\nAccess is denied on every task. " + "why " * 120 + "\n\n"
+        f"{fix_reports.PERSON_STEP} in admin PowerShell run {STEP_COMMAND}\n",
+        encoding="utf-8",
+    )
+    reason = fix_reports.blocked_reason(tmp_path)
+    assert len(reason) <= fix_reports.REASON_LIMIT
+    assert reason.startswith("Blocked Access is denied")
+    step = triage.person_step(triage.Item("", "", {"cause": reason}))
+    assert step == f"in admin PowerShell run {STEP_COMMAND}"
+
+
+def test_a_short_blocked_report_with_a_person_step_is_left_as_it_is(tmp_path):
+    (tmp_path / "logs").mkdir()
+    text = f"Blocked. {fix_reports.PERSON_STEP} run {STEP_COMMAND}"
+    (tmp_path / fix_reports.BLOCKED_FILE).write_text(text, encoding="utf-8")
+    assert fix_reports.blocked_reason(tmp_path) == text
+
+
+def test_a_blocked_reports_prompt_spelled_person_step_awaits_the_person(tmp_path):
+    """2026-11-22: three data-lake fixers each stopped on the same admin step, unmarked.
+
+    The prompt's exit cannot spell `PERSON_STEP` (no quotes cross a `wt` line), so it
+    names `PROMPT_PERSON_STEP`, and the report's reader turns that into the marker."""
+    import harness_triage as triage
+
+    assert not set("\"'`") & set(fix_reports.PROMPT_PERSON_STEP)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / fix_reports.BLOCKED_FILE).write_text(
+        "# Blocked: an admin right\n\nThe task is Administrators-owned. "
+        + "why " * 120
+        + f"\n\n{fix_reports.PROMPT_PERSON_STEP} in admin PowerShell run {STEP_COMMAND}\n",
+        encoding="utf-8",
+    )
+    reason = fix_reports.blocked_reason(tmp_path)
+    assert len(reason) <= fix_reports.REASON_LIMIT
+    step = triage.person_step(triage.Item("", "", {"detail": f"fixer-blocked: x: {reason}"}))
+    assert step == f"in admin PowerShell run {STEP_COMMAND}"
+
+
+def test_a_blocked_report_naming_no_person_step_is_a_fixers_again(tmp_path):
+    import harness_triage as triage
+
+    (tmp_path / "logs").mkdir()
+    (tmp_path / fix_reports.BLOCKED_FILE).write_text(
+        "Blocked: admin right only a person has.", encoding="utf-8"
+    )
+    reason = fix_reports.blocked_reason(tmp_path)
+    assert triage.person_step(triage.Item("", "", {"detail": reason})) == ""
+
+
 def test_waits_on_reads_the_pr_a_blocked_report_names_on_its_own_line(tmp_path):
     assert fix_reports.waits_on(tmp_path) == ""
     (tmp_path / "logs").mkdir()
@@ -135,6 +195,19 @@ def test_waits_on_reads_the_pr_a_blocked_report_names_on_its_own_line(tmp_path):
     assert fix_reports.waits_on(tmp_path) == ""
     report.write_text("Waits on: data-lake #66\n", encoding="utf-8")
     assert fix_reports.waits_on(tmp_path) == "", "a URL, so gh can read it from anywhere"
+
+
+def test_waited_on_reads_a_report_the_pass_has_filed_away_and_the_last_one_in_it(tmp_path):
+    (tmp_path / "logs").mkdir()
+    url = "https://github.com/alexandrec90/devkit/pull/"
+    report = tmp_path / fix_reports.BLOCKED_FILE
+    assert fix_reports.waited_on(tmp_path) == ""
+    for number in ("809", "813"):
+        report.write_text(f"Waits on: {url}{number}\n", encoding="utf-8")
+        assert fix_reports.waited_on(tmp_path) == url + number
+        fix_reports.file_away(tmp_path, fix_reports.BLOCKED_FILE)
+    assert fix_reports.waits_on(tmp_path) == ""
+    assert fix_reports.waited_on(tmp_path) == f"{url}813"
 
 
 def listing(*entries: tuple[Path, str]) -> str:
@@ -243,9 +316,12 @@ def _claude_config(tmp_path, projects) -> Path:
     return config
 
 
-def test_a_checkout_is_trusted_by_its_own_answer_or_a_parents(tmp_path):
-    """Claude Code keys its answers by directory, forward-slashed, and a parent's covers
-    what is under it: 'C:/Users/x/vs-code' accepted is every checkout beside devkit."""
+def test_a_checkout_is_trusted_by_its_own_answer_alone(tmp_path):
+    """Claude Code keys its answers by directory, forward-slashed. A session tree under a
+    checkout is covered by the checkout's own yes, and by nothing above it: with
+    'C:/Users/alexa/vs-code' accepted and no entry for host-scripts, Claude Code 2.1.330
+    refused four after-merge sessions there in 13 hours (2026-11-20/21), while this read
+    called host-scripts trusted -- so nothing filed the person's step."""
     root = tmp_path / "vs-code"
     accepted = {"hasTrustDialogAccepted": True}
     config = _claude_config(
@@ -253,18 +329,18 @@ def test_a_checkout_is_trusted_by_its_own_answer_or_a_parents(tmp_path):
         {
             root.as_posix(): accepted,
             (tmp_path / "other").as_posix(): {"hasTrustDialogAccepted": False},
-            (tmp_path / "own").as_posix(): accepted,
+            (root / "own").as_posix(): accepted,
         },
     )
-    assert fix_reports.trusted(root / "photolab", config)
-    assert fix_reports.trusted(tmp_path / "own", config)
-    assert not fix_reports.trusted(tmp_path / "other" / "photolab", config)
+    assert fix_reports.trusted(root / "own", config)
+    assert not fix_reports.trusted(root / "host-scripts", config)
+    assert not fix_reports.trusted(tmp_path / "other", config)
     assert not fix_reports.trusted(tmp_path / "elsewhere", config)
 
 
-def test_a_child_declined_under_a_trusted_parent_is_still_trusted(tmp_path):
-    """Its own entry is written `False` by default on any first visit, so only a `True`
-    anywhere up the path says anything; the listing here is this workstation's shape."""
+def test_a_checkout_declined_under_a_trusted_parent_is_not_trusted(tmp_path):
+    """Its own `False` is what any first visit writes, and the parent's yes does not
+    reach a session started under it; the listing here is this workstation's shape."""
     root = tmp_path / "vs-code"
     config = _claude_config(
         tmp_path,
@@ -273,7 +349,7 @@ def test_a_child_declined_under_a_trusted_parent_is_still_trusted(tmp_path):
             (root / "photolab").as_posix(): {"hasTrustDialogAccepted": False},
         },
     )
-    assert fix_reports.trusted(root / "photolab", config)
+    assert not fix_reports.trusted(root / "photolab", config)
 
 
 @pytest.mark.parametrize("text", ["not json", "[]", '{"projects": 3}'])
@@ -282,6 +358,61 @@ def test_a_config_that_cannot_say_is_not_trust(tmp_path, text):
     config.write_text(text, encoding="utf-8")
     assert not fix_reports.trusted(tmp_path, config)
     assert not fix_reports.trusted(tmp_path, tmp_path / "gone.json")
+
+
+def test_trust_answers_the_prompt_for_a_checkout_and_keeps_everything_else(tmp_path):
+    """ "run `claude` in <checkout> once and accept the trust prompt" stood on the tray as
+    a person's step 8 times: the pass writes the same answer the prompt would."""
+    checkout = tmp_path / "vs-code" / "photolab"
+    (checkout / ".git").mkdir(parents=True)
+    config = _claude_config(
+        tmp_path, {checkout.as_posix(): {"hasTrustDialogAccepted": False, "history": [1]}}
+    )
+    raw = json.loads(config.read_text(encoding="utf-8"))
+    config.write_text(json.dumps({**raw, "numStartups": 7}), encoding="utf-8")
+    assert fix_reports.trust(checkout, config)
+    assert fix_reports.trusted(checkout, config)
+    written = json.loads(config.read_text(encoding="utf-8"))
+    assert written["numStartups"] == 7
+    assert written["projects"][checkout.as_posix()] == {
+        "hasTrustDialogAccepted": True,
+        "history": [1],
+    }
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == [".claude.json"]
+
+
+def test_trust_adds_an_entry_for_a_checkout_the_config_never_saw(tmp_path):
+    checkout = tmp_path / "new-project"
+    (checkout / ".git").mkdir(parents=True)
+    config = tmp_path / ".claude.json"
+    config.write_text("{}", encoding="utf-8")
+    assert fix_reports.trust(checkout, config)
+    assert fix_reports.trusted(checkout, config)
+
+
+@pytest.mark.parametrize("text", ["not json", "[]"])
+def test_trust_writes_nothing_over_a_config_it_cannot_read(tmp_path, text):
+    checkout = tmp_path / "x"
+    (checkout / ".git").mkdir(parents=True)
+    config = tmp_path / ".claude.json"
+    config.write_text(text, encoding="utf-8")
+    assert not fix_reports.trust(checkout, config)
+    assert config.read_text(encoding="utf-8") == text
+    assert not fix_reports.trust(checkout, tmp_path / "gone.json")
+    assert not (tmp_path / "gone.json").exists()
+
+
+def test_trust_answers_only_for_a_git_checkout(tmp_path):
+    config = _claude_config(tmp_path, {})
+    assert not fix_reports.trust(tmp_path / "not-a-checkout", config)
+    assert json.loads(config.read_text(encoding="utf-8")) == {"projects": {}}
+
+
+def test_the_config_is_where_claude_code_reads_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert fix_reports.claude_config() == tmp_path / ".claude.json"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert fix_reports.claude_config() == Path.home() / ".claude.json"
 
 
 def test_a_launch_refused_for_an_untrusted_checkout_is_its_own_dead_state(tmp_path):
@@ -410,6 +541,70 @@ def test_a_session_whose_last_reply_was_the_api_unreachable_is_offline(tmp_path)
     assert fix_reports.OFFLINE in fix_reports.DEAD
 
 
+HOOK_SAID = (
+    '[python "C:/Users/Administrator/vs-code/devkit/scripts/task_slug.py"]: '
+    "C:\\Python314\\python.exe: can't open file 'task_slug.py': [Errno 13] Permission denied"
+)
+
+
+def _hook_refused(when: _dt.datetime, said: str = HOOK_SAID, ending: bool = True) -> str:
+    """The `system` row Claude Code writes for a prompt a UserPromptSubmit hook refused."""
+    record: dict = {
+        "type": "system",
+        "subtype": "informational",
+        "timestamp": when.isoformat(),
+        "content": f"UserPromptSubmit operation blocked by hook:\n{said}\r\n\n\nOriginal prompt: x",
+    }
+    if ending:
+        record["promptSubmitEnding"] = {"ending": {"kind": fix_reports.HOOK_REFUSED}}
+    return json.dumps(record) + "\n"
+
+
+def test_a_session_whose_prompt_a_hook_refused_is_hook_blocked_at_once(tmp_path):
+    """2a1ea923, 31ba56f2 and 18 more on 2026-12-01: every dispatched fixer's prompt was
+    refused by a user-level hook naming a script this user could not read, and each was
+    judged by silence -- working for 90 minutes, then a fixer with no outcome."""
+    now = _dt.datetime.now(_dt.UTC)
+    projects = tmp_path / "projects"
+    tree = _stamped(tmp_path / "t", now - _dt.timedelta(minutes=10))
+    log = _transcript(projects, tree, _dt.timedelta(minutes=9), now)
+    assert fix_reports.hook_refusal(log) == ""
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(_hook_refused(now - _dt.timedelta(minutes=9)))
+        handle.write('{"type": "cost-state"}\n')
+    assert fix_reports.hook_refusal(log) == HOOK_SAID
+    assert fix_reports.session_state(tree, now, projects) == (fix_reports.HOOK_BLOCKED, str(log))
+    assert fix_reports.HOOK_BLOCKED in fix_reports.DEAD
+
+
+def test_a_hook_refusal_is_read_from_its_content_where_no_ending_is_recorded(tmp_path):
+    log = tmp_path / "s.jsonl"
+    log.write_text(_hook_refused(_dt.datetime.now(_dt.UTC), ending=False), encoding="utf-8")
+    assert fix_reports.hook_refusal(log) == HOOK_SAID
+
+
+def test_a_hook_refusal_naming_nothing_still_reads_as_one(tmp_path):
+    log = tmp_path / "s.jsonl"
+    log.write_text(_hook_refused(_dt.datetime.now(_dt.UTC), said=""), encoding="utf-8")
+    assert fix_reports.hook_refusal(log) == "a UserPromptSubmit hook refused the prompt"
+
+
+def test_refused_by_hook_reads_one_system_row_and_ignores_any_other():
+    row = json.loads(_hook_refused(_dt.datetime.now(_dt.UTC)))
+    assert fix_reports.refused_by_hook(row) == HOOK_SAID
+    assert fix_reports.refused_by_hook({"type": "system", "content": "Compacted"}) == ""
+    assert fix_reports.refused_by_hook({"type": "system", "promptSubmitEnding": "x"}) == ""
+
+
+def test_a_reply_after_a_hook_refusal_is_not_hook_blocked(tmp_path):
+    """A later prompt the session got through: its last reply is what counts."""
+    now = _dt.datetime.now(_dt.UTC)
+    log = tmp_path / "s.jsonl"
+    log.write_text(_hook_refused(now) + _reply(now), encoding="utf-8")
+    assert fix_reports.hook_refusal(log) == ""
+    assert fix_reports.hook_refusal(tmp_path / "missing.jsonl") == ""
+
+
 def test_a_reply_after_an_unreachable_api_is_not_offline(tmp_path):
     """A blip the session recovered from: its last reply is what counts."""
     now = _dt.datetime.now(_dt.UTC)
@@ -475,6 +670,22 @@ def test_a_session_waiting_on_its_own_background_task_is_not_done_with_an_intent
     assert fix_reports.pending_tasks(log) == frozenset()
     assert not fix_reports.awaiting_task(tree, now, projects)
     assert fix_reports.session_state(tree, now, projects) == (fix_reports.DONE, str(log))
+
+
+def test_a_call_moved_to_the_background_is_a_task_out_until_it_reports(tmp_path):
+    """fbf4aebc: the prompt tells a fixer it may end its turn on one, so the pass must see
+    it. A result that only quotes the words names no task."""
+    log = tmp_path / "s.jsonl"
+    moved = "was moved to the background (ID: b0ysilsms). Output is being written to x."
+    timed_out = f"Command did not complete within its 600s timeout and {moved}"
+    for said in (f"Command {moved}", timed_out):
+        log.write_text(json.dumps({"content": said}) + "\n", encoding="utf-8")
+        assert fix_reports.pending_tasks(log) == {"b0ysilsms"}
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write("<task-id>b0ysilsms</task-id>\n")
+    assert fix_reports.pending_tasks(log) == frozenset()
+    log.write_text(json.dumps({"content": f'x = "{timed_out}"'}) + "\n", encoding="utf-8")
+    assert fix_reports.pending_tasks(log) == frozenset()
 
 
 def test_only_the_stamped_live_session_is_asked_about_background_tasks(tmp_path):

@@ -4,7 +4,7 @@
 Split out of `fix_plan.py`, which decides *what* gets a session; this is the words.
 Every prompt names the failure the way the record does (`fix_plan.name_of`), the
 evidence directory, the branch the worktree is on and the finish line -- which is the
-ship skill, that is, `logs/ship-intent.md`, never a commit or a push. A fixer fixes
+intent file `.claude/ship-intent.md` describes, never a commit or a push. A fixer fixes
 and stops; everything a script can do -- merging the base in, committing, pushing,
 opening or updating the PR, reading the gate -- the pass does, because a session's
 turn spent on any of it is the expensive way to run a command. What a fixer cannot do
@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_worktrees as aw
 from e2e_results import CONTRACT as E2E_CONTRACT
-from e2e_results import MEDIUM_CONTRACT, is_missing
+from e2e_results import HEALTH_CONTRACT, MEDIUM_CONTRACT, is_missing
 from fix_plan import (
     ALERT_ENTRY,
     COMMIT,
@@ -36,6 +36,7 @@ from fix_plan import (
     MEDIUM_TIER,
     PR,
     PROJECT_OWNED,
+    RUNTIME_HEALTH,
     UNFETCHABLE_ENTRY,
     Failure,
     describe,
@@ -43,7 +44,7 @@ from fix_plan import (
     is_unstarted,
     name_of,
 )
-from fix_reports import BLOCKED_FILE, FRICTION_FILE, REFUSED_FILE
+from fix_reports import BLOCKED_FILE, FRICTION_FILE, PROMPT_PERSON_STEP, REFUSED_FILE
 from harness_triage import ARTIFACT as _TRIAGE_ARTIFACT
 from junit_report import READABLE
 from ship_intent import INTENT_FILE, REFUSAL_LINE, REFUSED, STATE_FILE, read_state
@@ -71,7 +72,38 @@ SUITE_RUNNER_SENTENCE = (
     "module, which no changed file names -- a whole suite is the gate's to run, not yours. "
 )
 
-# How every prompt's body ends. The ship skill is the finish line and the blocked file
+# Where an unattended session reads how to finish: the vendored reference that replaced
+# the `ship` skill once the harness deferred `/ship` to Claude Code's built-in, which only
+# a person can start.
+SHIP_INTENT_DOC = ".claude/ship-intent.md"
+
+# How a fixer waits for its own checks. The rule every session loads says it, and a fixer
+# still sat in an until loop on a run moved out at its 600 s timeout (fbf4aebc, the rule's
+# own fix having failed before it): this prompt tells it that ending with no intent reads
+# as dying, so it must also say that ending on a pending task does not
+# (`fix_reports.awaiting_task`).
+WAIT_SENTENCE = (
+    "Start a run that may take minutes with run_in_background, do what else is left, and "
+    "then end your turn: its notice wakes you, as it does for a call Claude Code moves to "
+    "the background itself, and the pass reads a session with a background task out as "
+    "still working, not as dead. Never wait in a sleep or until loop. "
+)
+
+# Ledger fixers averaged 45 turns at up to 240k of context (2026-11-21..26): devkit's
+# most-read modules are 95-320 KB, and one whole Read stays in every later turn. Test
+# runs per session reached 66. No quotes or backticks: the prompt crosses a wt command line.
+READ_SENTENCE = (
+    "Find code with Grep before you read it, and read a file over a few hundred lines in "
+    "parts, with offset and limit at the lines Grep named, never whole: a whole read of a "
+    "large module stays in every later turn of this session. "
+)
+TEST_RUNS_SENTENCE = (
+    "Run the failing tests once before you change anything and once after, then the "
+    "checks below once: do not re-run them after each edit, since the output of every run also "
+    "stays in every later turn. "
+)
+
+# How every prompt's body ends. The ship intent is the finish line and the blocked file
 # is the only other way out, for the blockers `STOP` names right after it; both are
 # files, so the pass reads the outcome without a session. Nothing to change is still an
 # intent (`ship_intent.EMPTY`): a fixer whose nightly was green at the tip left neither
@@ -90,7 +122,8 @@ FINISH = (
     "and, where the tree has it, python scripts/hot-budget.py for the instruction files "
     "-- in every tree you changed. "
     f"{RUNNER_SENTENCE}"
-    "Then ship it with the ship skill and stop: the fix pass "
+    f"{WAIT_SENTENCE}"
+    f"Then ship it with the intent file {SHIP_INTENT_DOC} describes and stop: the fix pass "
     "commits, pushes, opens or updates the PR and reads what the gate says. A failure "
     "already fixed where this tree was cut, with nothing left to change, ships the same "
     f"way: {INTENT_FILE.as_posix()} saying what fixed it, which the pass sets aside and "
@@ -107,7 +140,12 @@ FINISH = (
     "is a workaround. Write and edit files with the Write and Edit tools, never a shell "
     "heredoc or a patch script run through Bash: the Bash tool collapses backslashes in "
     "them, and the damage costs a test run to find. An append is an Edit that replaces "
-    "the file's last lines with themselves plus the new text. "
+    "the file's last lines with themselves plus the new text. A .env, or another file "
+    "of KEY=value secrets, is the exception: change its keys with python "
+    "scripts/hooks/env-keys.py (list, set KEY with the value on stdin, unset KEY), which "
+    "never prints a value, rather than a Read that puts every secret in the transcript. "
+    f"{READ_SENTENCE}"
+    f"{TEST_RUNS_SENTENCE}"
     f"Either way, if the harness cost you turns -- a refusal, a missing tool, evidence "
     f"that was wrong or absent, an instruction that sent you the wrong way -- put one line "
     f"per thing in {FRICTION_FILE.as_posix()}, and quote the harness words you saw, not "
@@ -158,7 +196,9 @@ STOP = (
     "is not one of them: adding a worktree on another branch, fetching or merging a ref, "
     "reproducing the failure, reading code outside the diff, reshaping code to fit a "
     f"limit. If you write {BLOCKED_FILE.as_posix()}, name which of the three it is and "
-    "what you tried first. A fix that waits on another open PR, in any repository, is "
+    "what you tried first. For an admin right, end it with "
+    f"a line {PROMPT_PERSON_STEP} and the exact command to run elevated: the pass then "
+    "hands it to a person and sends no further fixer at the same wall. A fix that waits on another open PR, in any repository, is "
     "none of the three and not yours to merge: put a line Waits on: and the full "
     "github.com URL of that PR in the same file, and the pass holds this until it closes."
 )
@@ -180,6 +220,18 @@ ROLE = (
 def _framed(body: str) -> str:
     """The body between the role that opens every prompt and the exit that closes it."""
     return f"{ROLE} {body} {STOP}"
+
+
+# The same reference in a project that has not adopted the release that replaced it.
+OLD_SHIP_DOC = ".claude/skills/ship/SKILL.md"
+
+
+def for_ship_doc(prompt: str, tree: Path) -> str:
+    """`prompt` naming the ship reference `tree` holds: a tvshell fixer on v0.11.99 was sent
+    to `SHIP_INTENT_DOC`, which its project had not adopted (b9dc71cd)."""
+    if (tree / SHIP_INTENT_DOC).is_file() or not (tree / OLD_SHIP_DOC).is_file():
+        return prompt
+    return prompt.replace(SHIP_INTENT_DOC, OLD_SHIP_DOC)
 
 
 def for_runner(prompt: str, suite_bare: bool) -> str:
@@ -204,6 +256,30 @@ def _logs(failure: Failure) -> str:
     """
     if failure.kind == LOCAL:
         return _local_logs(failure)
+    return _outside(failure) + _actions_logs(failure)
+
+
+def _outside(failure: Failure) -> str:
+    """A sentence per failing check no GitHub Actions run is behind, or "".
+
+    c5153bba: a Cloudflare `Workers Builds` check's fixer was told no artifact came down
+    and nothing else, and spent turns finding the log lived on the provider's dashboard.
+    """
+    if not failure.outside_checks:
+        return ""
+    named = "; ".join(
+        f"`{name}` ({url or 'no details URL'})" for name, url in failure.outside_checks
+    )
+    return (
+        f"Failing outside GitHub Actions: {named}. Such a check is a third-party app's "
+        "(Cloudflare, Vercel, ...): `gh run` and the gate's artifacts never hold its log, "
+        "only its details URL does -- read it there, through the provider's CLI or API "
+        "where this machine has its token, else in the signed-in browser. "
+    )
+
+
+def _actions_logs(failure: Failure) -> str:
+    """Where a GitHub Actions run's evidence is -- and, when none came down, that none did."""
     if failure.evidence:
         return (
             f"The gate's own logs are in {EVIDENCE_DIR}/ in this worktree -- read "
@@ -258,7 +334,11 @@ def _local_logs(failure: Failure) -> str:
 
 def _rerun(failure: Failure) -> str:
     """How this `LOCAL` red is reproduced, by the tier it came from."""
-    return MEDIUM_RERUN if failure.workflow == MEDIUM_TIER else LOCAL_RERUN
+    if failure.workflow == MEDIUM_TIER:
+        return MEDIUM_RERUN
+    if failure.workflow == RUNTIME_HEALTH:
+        return HEALTH_RERUN
+    return LOCAL_RERUN
 
 
 # What a scheduled tier's tests ran with that an agent shell lacks. Both tiers run under
@@ -279,6 +359,7 @@ MEDIUM_ENV = WRAPPER_ENV | {
     "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
 }
 LOCAL_ENV = WRAPPER_ENV | {"DEVKIT_E2E": "1", "PYTHONUTF8": "1"}
+HEALTH_ENV = WRAPPER_ENV | {"DEVKIT_HEALTH": "1", "PYTHONUTF8": "1"}
 
 
 def env_said(env: dict[str, str]) -> str:
@@ -313,6 +394,18 @@ MEDIUM_RERUN = (
     f"say in the intent what it printed.{env_said(MEDIUM_ENV)} The PR gate runs on Linux, "
     "so its green is no "
     "evidence about a failure on Windows; the scheduled tier re-tests once the fix merges."
+)
+
+
+# The runtime health check's (`runtime_health.py`): no test ran, a program in use failed,
+# and the check stays red until the fix is installed, which no fixer can show in its tree.
+HEALTH_RERUN = (
+    " The check ran on this machine, in a disposable tree at that commit, as python "
+    f"{HEALTH_CONTRACT} under the machine Python; run it the same way in the worktree you fix "
+    f"it in, to read what it reads now.{env_said(HEALTH_ENV)} It reads what the installed "
+    "programs logged since the code installed now was installed, so it stays red until your "
+    "fix is merged and deployed, which the scheduled job does on this machine after the "
+    "merge: its green is not yours to show, and a test that fails without your fix is."
 )
 
 
@@ -382,9 +475,11 @@ def _squashed_too(squashed: str, base: str) -> str:
         return ""
     return (
         f" origin/{base} holds PR {squashed} as one commit, while this branch still carries "
-        "the commits it squashed: their merge base predates them, so git calls every file "
-        "they added add/add. Resolve against the squash commit as the true base (git "
-        "merge-file per file), not against git's merge base."
+        "the commits it squashed: their merge base predates them, so git may report a "
+        "file they added as add/add, or a file they changed as a content conflict, that "
+        "only their squash caused. Read what `git merge` actually reports, and resolve "
+        "each such file against the squash commit as the true base (git merge-file per "
+        "file), not against git's merge base."
     )
 
 
@@ -444,7 +539,18 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
         + _head_state(tree, failure)
         + _described(failure.number)
         + " Fix what the gate is failing on, and nothing else about "
-        f"the PR.{tree_notes} {FINISH}"
+        f"the PR.{_obsolete(failure.number, failure.base)}{tree_notes} {FINISH}"
+    )
+
+
+def _obsolete(number: int, base: str) -> str:
+    """The one way a red PR ends without a fix. A PR whose change has no reason left to
+    land was otherwise either fixed for nothing or left open and red forever."""
+    return (
+        f" If the PR is obsolete -- origin/{base} already holds its change, or a newer PR "
+        f"supersedes it -- close it instead (gh pr close {number} --delete-branch --comment "
+        "with why, naming what superseded it) and say so in the intent; never leave it open "
+        "and red."
     )
 
 
@@ -568,21 +674,50 @@ def _held(failure: Failure) -> str:
 # stopped here with the fix in plain view. `fix_cycle.classify` routes a devkit PR to
 # its own branch first; this is what a session does when one arrives anyway. The pass
 # ships an intent from any worktree (`ship_intent.find_intents`), so it pushes this too.
+#
+# A head another worktree has checked out cannot get a second one ("is already used by
+# worktree"), a detached tree is refused a commit by the branch policy, and the pass
+# pushes an intent's branch by its own name, so a local branch of another name opens a
+# second PR. The tree that holds the head is where the fix goes: a `git worktree lock`
+# stops its removal, not work in it (photolab #42, 3d8295d6).
 OWN_DIFF = (
     "A PR whose failure does not reproduce here is red on its own diff: fetch its head, "
-    "add a worktree on it, fix it there and ship it with the ship skill from that "
-    "worktree, and name it in the intent here."
+    f"add a worktree on it, fix it there and ship it as {SHIP_INTENT_DOC} says from that "
+    "worktree, and name it in the intent here. If git refuses because the head 'is "
+    "already used by worktree' at a path, that tree is the one to fix and ship from, "
+    "locked or not: never a detached tree, a branch of another name or a push by hand, "
+    "since the pass pushes the intent's branch by name."
 )
 
 
-def branch_prompt(failure: Failure, branch: str) -> str:
-    """A default branch whose own gate is red: fix on a fresh branch, off that red base."""
+def _cut_at(failure: Failure, branch: str, cut: str) -> str:
+    """Where the fresh tree was cut, against the red run's commit.
+
+    4fb406da: the prompt said the failure reproduces here while the tree was cut at a
+    merge past the red run that had already fixed three of its four failures. A tree cut
+    at the red commit itself is the one case that claim holds.
+    """
+    red = failure.sha[:12]
+    where = f"This worktree is on the fresh branch {branch} off origin/{failure.base}"
+    if cut and red and (cut.startswith(red) or failure.sha.startswith(cut[:12])):
+        return f"{where}, cut at {red} itself, so the failure reproduces here."
+    at = f", cut at {cut[:12]}" if cut else ""
+    since = f"git log {red}..HEAD" if red else "git log"
+    return (
+        f"{where}{at}, which may be past the red run: read {since} and run the failing "
+        "tests before changing anything, since a merge since may already fix some of "
+        "them -- one that no longer fails is fixed already, and the intent says by what."
+    )
+
+
+def branch_prompt(failure: Failure, branch: str, cut: str = "") -> str:
+    """A default branch whose own gate is red: fix on a fresh branch, off that red base.
+    `cut` is the commit the tree was cut at, when the caller knows it."""
     return _framed(
         f"The {failure.workflow} workflow in {failure.project} is red on "
         f"origin/{failure.base} itself, at {failure.sha[:12] or 'its head'} ({failure.url}). "
         f"Failing: {_ids(failure.signature)}. {_logs(failure)} "
-        f"This worktree is on the fresh branch {branch} off origin/{failure.base}, "
-        "so the failure reproduces here. Fix it; every PR against this base is red until "
+        f"{_cut_at(failure, branch, cut)} Fix it; every PR against this base is red until "
         f"the fix lands. {FINISH}"
     )
 
@@ -595,6 +730,8 @@ def local_prompt(failure: Failure, branch: str) -> str:
     all (`e2e_results.MISSING`) is sent to write one instead. The medium tier's own red
     has its own shape (`medium_body`).
     """
+    if failure.workflow == RUNTIME_HEALTH:
+        return _framed(health_body(failure, branch))
     medium = failure.workflow == MEDIUM_TIER
     if is_missing(failure.signature):
         return _framed(missing_medium(failure, branch) if medium else missing_tier(failure, branch))
@@ -606,6 +743,39 @@ def local_prompt(failure: Failure, branch: str) -> str:
         f"{failure.sha[:12] or 'its head'}. Failing: {_ids(failure.signature)}. "
         f"{_logs(failure)} This worktree is on the fresh branch {branch} off "
         f"origin/{failure.base}. Fix what the run is failing on. {FINISH}"
+    )
+
+
+def health_body(failure: Failure, branch: str) -> str:
+    """The body of a fixer's prompt for a runtime health red: a program failed in use.
+
+    No test is red, so the fixer writes the one that should have been, and is told not to
+    quiet the check, which is the cheap way to a green. No quotes or backticks, for
+    `_unfetchable_note`'s reason.
+    """
+    evidence = Path(failure.evidence) if failure.evidence else None
+    if evidence is not None and (evidence / "runtime-health.json").is_file():
+        where = (
+            f"Its evidence is in {EVIDENCE_DIR}/ in this worktree: read runtime-health.json "
+            "there first, each finding with what was logged around it, then output.log."
+        )
+    elif evidence is not None:
+        where = f"Its output is in {EVIDENCE_DIR}/ in this worktree: read output.log there first."
+    else:
+        where = "Its output did not come down."
+    return (
+        f"The {failure.workflow} check in {failure.project} -- what its programs, installed on "
+        "this machine and in use, crashed on or logged as an error -- is red on "
+        f"origin/{failure.base} at {failure.sha[:12] or 'its head'}. Findings: "
+        f"{_ids(failure.signature)}. {where}{HEALTH_RERUN} This is a defect in running code, "
+        f"not in a test. Find its cause in the code at origin/{failure.base}, write a test "
+        "that fails on it the way the program did -- the crash, the exception, the error it "
+        "logged -- and make that test pass. Never quiet the check instead: change what "
+        f"{HEALTH_CONTRACT} reports only where a finding is no defect of this project at all, "
+        "a third-party program failing on its own, and then say why in the intent. Where the "
+        "evidence is not enough to find the cause, make the program log what would have "
+        "named it, and say so in the intent. This worktree is on the fresh branch "
+        f"{branch} off origin/{failure.base}. {FINISH}"
     )
 
 

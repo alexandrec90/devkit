@@ -77,6 +77,32 @@ def test_a_task_is_identified_by_the_commit_that_added_it():
     assert any(args[0] == "log" and "--diff-filter=A" in args for args in asked)
 
 
+def test_a_revert_that_adds_a_task_file_back_counts_as_the_add_before_it():
+    """02e32438: a reverted cleanup must restore a finished task, not queue it again."""
+    log = 'c3 300 Revert "Remove finished after-merge tasks (#64)" (#82)\nc1 100 Queue it\n'
+    assert board_module.adding_commit(log) == ("c1", "100")
+
+
+def test_a_revert_is_the_add_when_nothing_added_the_file_before_it():
+    """A fix-pass revert writes its own `reland-<sha>.toml`: that is a new task."""
+    assert board_module.adding_commit('c2 200 Revert "Do a thing" (#5)\n') == ("c2", "200")
+
+
+def test_an_ordinary_re_add_is_a_new_task_and_no_add_is_none():
+    assert board_module.adding_commit("c2 200 Queue it again\nc1 100 Queue it\n") == ("c2", "200")
+    assert board_module.adding_commit("") is None
+    assert board_module.adding_commit("c1 notatime x\n") is None
+
+
+def test_the_board_reads_every_sha_a_reland_trailer_names():
+    def git(*args, env=None):
+        if args[0] == "log" and any(str(a).startswith("--grep=") for a in args):
+            return done(args, "Land it\n\nReland-of: ABC1234\n\nOther\n")
+        return done(args, "main\n" if args[0] == "symbolic-ref" else "")
+
+    assert board_module.read_board("carameli", Path("x"), git).relanded == {"abc1234"}
+
+
 def test_read_task_reads_one_file_or_says_it_could_not():
     git = origin({PATH: 'run = "x"'})
     blob = f"{PATH[-8]}{'0' * 39}"
@@ -237,6 +263,35 @@ def test_released_needs_a_tag_containing_the_commit():
     assert facts(tags="v1.0.0\n")[0].released("abc")
     assert not facts(tags="")[0].released("abc")
     assert not facts(tags="v1\n")[0].released("")
+
+
+@pytest.mark.parametrize(
+    ("stamp", "show_code", "ancestor_code", "expected"),
+    [
+        ("fff1234\n", 0, 0, True),
+        ("fff1234\n", 0, 1, False),  # adopted, but a release without it
+        ("fff1234\n", 0, 128, False),  # a commit devkit's checkout does not have
+        ("", 128, 0, False),  # never vendored devkit
+        ("\n", 0, 0, False),
+    ],
+)
+def test_adopted_orders_the_projects_stamp_in_devkits_history(
+    stamp, show_code, ancestor_code, expected
+):
+    asked = []
+
+    def git(*args, env=None):
+        assert args == ("show", "origin/main:DEVKIT_VERSION")
+        return done(args, stamp, show_code)
+
+    def devkit_git(*args, env=None):
+        asked.append(args)
+        return done(args, code=ancestor_code)
+
+    board = board_module.Board("carameli", Path("x"), base="main")
+    assert board_module.adopted_fact(board, git, devkit_git)("1a95849") is expected
+    if stamp.strip():
+        assert asked == [("merge-base", "--is-ancestor", "1a95849", "fff1234")]
 
 
 def test_a_bare_repo_name_is_asked_of_this_checkouts_owner():

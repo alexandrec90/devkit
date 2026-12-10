@@ -14,6 +14,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import project_registry
 from support import load_script
 
 after_merge_pass = load_script("scripts/after-merge-pass.py")
@@ -23,6 +24,7 @@ triage = after_merge_pass.triage
 fix_reports = after_merge_pass.fix_reports
 
 PLENTY = 32 * 1024
+PLENTY_DISK = jc.DISK_FLOOR_MB * 8
 DAY = 86_400.0
 TOUCH = 'run = "echo ran>> ran.txt"\nwhen = "merged"\n'
 
@@ -46,16 +48,25 @@ class World:
         self.trees: list[Path] = []
         self.launch_code = 0
         self.free_mb: int | None = PLENTY
+        # The drive is a seam like memory: read for real, every heavy task in the suite
+        # was held for disk on a PC under the floor, and 47 tests went red with it.
+        self.free_disk_mb: int | None = PLENTY_DISK
         self.docker = False
         self.slept: list[float] = []
         self.merged_prs: set[tuple[str, int]] = set()
         self.merged_branches: set[str] = set()
+        self.pr_states: dict[str, str] = {}
         self.host = "pc-a"
         self.spool = base / "spool"
         self.mode = "dispatch"
         self.session = fix_reports.WORKING
+        # The trees the pass asked to stop an idle session in (`Seams.stop_in`).
+        self.stopped: list[Path] = []
         self.clock: float | None = None
         self.projects: list[str] = []
+        # What the SSH join was handed and answers: the real one writes `~/.ssh`.
+        self.joins: list[Path] = []
+        self.joined = after_merge_pass.fleet_ssh.Joined()
         self.add_project("carameli")
 
     @property
@@ -75,18 +86,6 @@ class World:
         self.write(name, "README.md", "hello\n")
         git(self.base, "clone", "-q", remote.as_posix(), str(self.ws / name))
         self.projects.append(name)
-        self.write_workspace()
-
-    def write_workspace(self) -> None:
-        folders = [{"path": name} for name in self.projects]
-        settings = {"devkit.fixPass": self.mode}
-        self.workspace.write_text(
-            json.dumps({"folders": folders, "settings": settings}), encoding="utf-8"
-        )
-
-    @property
-    def workspace(self) -> Path:
-        return self.ws / "w.code-workspace"
 
     def write(self, project: str, path: str, text: str) -> None:
         """Commit `path` to `main` on the remote, as a merged PR would."""
@@ -128,6 +127,11 @@ class World:
         self.trees.append(tree)
         return 0, "", str(tree), f"agent/after-merge-{task.name}-{len(self.trees)}"
 
+    def stop_in(self, tree: Path) -> list[str]:
+        """What stopping the idle session in `tree` would say: one stopped, by its tree."""
+        self.stopped.append(tree)
+        return [f"bg-{tree.name} in {tree}"]
+
     def ship_from(self, tree: Path) -> None:
         """What a session finishing does: an intent in its tree."""
         (tree / "logs" / "ship-intent.md").write_text("Subject\n\nBody\n", encoding="utf-8")
@@ -139,6 +143,11 @@ class World:
                 repo = args[1].split("/")[2]
                 answer = "true" if (repo, number) in self.merged_prs else "false"
                 return subprocess.CompletedProcess(args, 0, f"{answer}\n", "")
+            if args[:2] == ("pr", "view"):
+                state = self.pr_states.get(args[2], "")
+                return subprocess.CompletedProcess(
+                    args, 0 if state else 1, json.dumps({"state": state}), ""
+                )
             if args[:2] == ("pr", "list") and "--head" in args:
                 merged = args[args.index("--head") + 1] in self.merged_branches
                 return subprocess.CompletedProcess(
@@ -147,6 +156,10 @@ class World:
             return subprocess.CompletedProcess(args, 0, "[]\n", "")
 
         return gh
+
+    def join(self, devkit: Path, git) -> object:
+        self.joins.append(devkit)
+        return self.joined
 
     def now(self) -> float:
         return time.time() if self.clock is None else self.clock
@@ -162,18 +175,20 @@ class World:
             sleep=self.slept.append,
             gh_for=self.gh_for,
             free_mb=lambda: self.free_mb,
+            disk=lambda: self.free_disk_mb,
             docker=lambda: self.docker,
             launch=self.launch,
             session_of=lambda tree, now: self.session,
+            stop_in=self.stop_in,
             provision=lambda tree: [],
             spool=self.spool,
+            fleet=self.join,
         )
         return replace(base, **changes)
 
     def run(self, **changes) -> int:
-        self.write_workspace()
         seams = self.seams(**changes)
-        code = after_merge_pass.run_pass(self.workspace, [], seams)
+        code = after_merge_pass.run_pass(self.ws, [], seams)
         assert not [
             item for item in triage.load(seams.root) if "pass-step-crashed" in str(item.fields)
         ], "a step of the pass raised"
@@ -226,9 +241,15 @@ def refusing_push(world: World):
 
 
 def make_world(tmp_path: Path, monkeypatch) -> World:
-    """A world whose git sees neither this machine's global hooks nor its identity."""
+    """A world whose git sees neither this machine's global hooks nor its identity, and
+    whose checkouts Claude Code trusts, whatever this machine's own `.claude.json` says."""
     config = tmp_path / "gitconfig"
     config.write_text("[user]\n\tname = t\n\temail = t@example.com\n", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    return World(tmp_path)
+    monkeypatch.setattr(after_merge_pass.fix_reports, "trust", lambda _checkout: True)
+    world = World(tmp_path)
+    # The pass reads its projects off the registry, so the registry is the world's list,
+    # read live: a project a test adds or appends is registered from then on.
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(world.projects))
+    return world

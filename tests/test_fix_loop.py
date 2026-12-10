@@ -34,6 +34,13 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(fix_loop.session_friction, "harvest", lambda *a, **k: [])
     # The machine's own Task Scheduler, which `close` would otherwise read and file.
     monkeypatch.setattr(fix_loop.schedule_health, "query", lambda *a, **k: [])
+    # Nor the machine's own boot clock, which excuses a catch-up's overlap.
+    monkeypatch.setattr(fix_loop.schedule_health, "awake_local", lambda now=None: None)
+    # Nor the jobs its operator stood down: a PC with `devkit-worktree-reconcile` off
+    # read the disabled-job tests' own job as deliberate and filed nothing.
+    monkeypatch.setattr(fix_loop.schedule_health, "stood_down", lambda *a, **k: frozenset())
+    # Nor any hand-made task of the machine's that no project claims.
+    monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda *a, **k: [])
     # Nor has it any task asked about by name.
     monkeypatch.setattr(
         fix_loop.collector_tasks,
@@ -42,7 +49,7 @@ def ctx(tmp_path, monkeypatch):
     )
     # And its collectors: this machine's assignment, and a `docker ps` to judge it by.
     monkeypatch.setattr(fix_loop.collectors, "scheduled_tasks", lambda *a, **k: {})
-    monkeypatch.setattr(fix_loop.collectors, "tray_rows", lambda *a, **k: [])
+    monkeypatch.setattr(fix_loop.collectors, "status_rows", lambda *a, **k: [])
     monkeypatch.setattr(
         fix_loop.fix_verify, "verify", lambda *a, **k: fix_loop.fix_verify.Outcome()
     )
@@ -52,6 +59,10 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(fix_loop, "session_listing", list)
     monkeypatch.setattr(fix_loop.friction_pending, "detector_fixes", lambda gh, git: [])
     monkeypatch.setattr(fix_loop, "devkit_fixes", lambda ctx: ())  # GitHub's devkit PRs
+    # And every project's open PRs and default-branch runs, which the tripwires read.
+    monkeypatch.setattr(
+        fix_loop.fix_tripwires, "tripped", lambda *a, **k: fix_loop.fix_tripwires.Trips()
+    )
     return fix_loop.Context(
         tmp_path,
         ["devkit", "carameli"],
@@ -425,6 +436,24 @@ def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, mo
     assert triage.awaiting_person([row]) == {row.signature: step}
 
 
+def test_a_launch_refused_as_untrusted_is_trusted_by_the_pass_and_sent_again(ctx, monkeypatch):
+    """A checkout whose prompt the pass can answer (`fix_reports.trust`) files nothing for
+    a person: its re-send is the next pass's, as for any interrupted session."""
+    fix_ledger.record(ctx.ledger_path, KEY, "n", NOW - _dt.timedelta(hours=2))
+    path = tree(ctx, monkeypatch, sent=NOW - _dt.timedelta(hours=2))
+    done = subprocess.CompletedProcess(["claude"], 1, "", fix_reports.UNTRUSTED_SAID)
+    fix_reports.record_launch(path, ["claude", "--bg", "--", "fix it all"], done)
+    answered: list = []
+    monkeypatch.setattr(fix_reports, "trust", lambda c: answered.append(c) or True)
+    closed, journal = close(ctx)
+    assert closed.lines == [
+        f"carameli agent/x-0919 -- {fix_reports.UNTRUSTED}; trusted carameli, sent again"
+    ]
+    assert journal.findings == [] and answered == [ctx.root / "carameli"]
+    entry = fix_ledger.read_ledger(ctx.ledger_path)[KEY]
+    assert entry["dead"] == fix_reports.UNTRUSTED and fix_ledger.sends(entry) == 0
+
+
 def test_a_session_gone_quiet_without_an_outcome_is_dead(ctx, monkeypatch):
     tree(ctx, monkeypatch, sent=NOW - _dt.timedelta(hours=5), transcript_age=_dt.timedelta(hours=3))
     _, journal = close(ctx)
@@ -476,6 +505,51 @@ def test_a_session_refused_at_login_is_sent_again_and_filed_once_for_a_person(ct
     entry = fix_ledger.read_ledger(ctx.ledger_path)[KEY]
     assert entry["dead"] == fix_reports.LOGGED_OUT and fix_ledger.sends(entry) == 0
     assert fix_ledger.sent_since(fix_ledger.read_ledger(ctx.ledger_path), "dependabot", sent) == 0
+
+
+def test_a_session_a_hook_refused_is_sent_again_and_filed_once_for_a_person(ctx, monkeypatch):
+    """2a1ea923, 31ba56f2 and 18 more: on 2026-12-01 a user-level UserPromptSubmit hook
+    naming an unreadable script refused every dispatched prompt, and each fixer was filed
+    as one with no outcome against its own fresh branch -- twenty groups for one hook."""
+    sent = NOW - _dt.timedelta(minutes=10)
+    fix_ledger.record(ctx.ledger_path, KEY, "n", sent)
+    path = tree(ctx, monkeypatch, sent=sent, transcript_age=_dt.timedelta(minutes=9))
+    log = fix_reports.transcript_dir(path) / "s.jsonl"
+    said = '[python "C:/x/task_slug.py"]: can\'t open file: [Errno 13] Permission denied'
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                {
+                    "type": "system",
+                    "timestamp": sent.isoformat(),
+                    "content": f"UserPromptSubmit operation blocked by hook:\n{said}\n",
+                    "promptSubmitEnding": {"ending": {"kind": fix_reports.HOOK_REFUSED}},
+                }
+            )
+            + "\n"
+        )
+    closed, journal = close(ctx)
+    assert closed.lines == ["carameli agent/x-0919 -- refused its prompt by a hook; sent again"]
+    [found] = journal.findings
+    assert (found.kind, found.project) == (fix_loop.HOOK_KIND, "devkit")
+    assert found.detail == fix_loop.hook_detail(said)
+    assert said in found.detail and fix_loop.triage.PERSON_STEP in found.detail
+    assert found.evidence == str(log)
+    entry = fix_ledger.read_ledger(ctx.ledger_path)[KEY]
+    assert entry["dead"] == fix_reports.HOOK_BLOCKED and fix_ledger.sends(entry) == 0
+
+
+def test_judge_machine_death_files_a_hook_refusal_with_no_transcript_by_its_kind(ctx):
+    """Every MACHINE_DEATHS state is a re-send; a hook refusal with no transcript to read
+    the hook from still files the one group."""
+    assert fix_reports.HOOK_BLOCKED in fix_loop.MACHINE_DEATHS
+    assert fix_reports.NO_OUTCOME not in fix_loop.MACHINE_DEATHS
+    dead = fix_reports.Tree("carameli", ctx.root / "t", "agent/x", {"key": KEY}, ())
+    journal = fix_findings.Journal(ctx.devkit_dir)
+    lines = fix_loop.judge_machine_death(ctx, dead, "w", fix_reports.HOOK_BLOCKED, "", journal)
+    assert lines == ["w -- refused its prompt by a hook; sent again"]
+    [found] = journal.findings
+    assert found.detail == fix_loop.hook_detail("a UserPromptSubmit hook refused the prompt")
 
 
 def test_a_session_cut_off_from_the_api_is_sent_again_not_filed(ctx, monkeypatch):
@@ -602,6 +676,23 @@ def test_retire_login_with_no_sign_in_or_nothing_older_resolves_nothing(ctx):
     assert triage.open_items(triage.load(ctx.devkit_dir)) == []
 
 
+def test_login_refused_reads_only_this_machines_open_refusal():
+    """Each PC's login is its own: another PC's refusal, or one already retired, says
+    nothing about whether a send from here may hold a claim (`fix_claims.Turn.held`)."""
+    row = login_row(NOW - _dt.timedelta(hours=1)) + "\thost=pc-a"
+    history = [triage.parse_line(row)]
+    assert fix_loop.login_refused(history, "pc-a")
+    assert not fix_loop.login_refused(history, "pc-b")
+    assert not fix_loop.login_refused([], "pc-a")
+    assert not fix_loop.login_refused(None, "pc-a")
+    other = f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x\thost=pc-a"
+    assert not fix_loop.login_refused([triage.parse_line(other)], "pc-a")
+    resolved = triage.parse_line(
+        f"{NOW.isoformat()}\tevent=triage-resolved\tref={triage.item_id(row)}\tnote=back"
+    )
+    assert not fix_loop.login_refused([*history, resolved], "pc-a")
+
+
 def untrusted_row(ctx, project: str, when: _dt.datetime = NOW) -> str:
     """A `fixer-workspace-untrusted` ledger row, as `judge_dead` and `fix_send` file it."""
     detail = fix_loop.untrusted_detail(ctx.root / project)
@@ -632,12 +723,150 @@ def test_retire_trusted_retires_only_a_checkout_now_trusted(ctx, monkeypatch):
     assert [item.id for item in left] == [triage.item_id(other)]
 
 
+DOCKER_CAUSE = f"error: Docker Desktop is not running -- {triage.PERSON_STEP} start Docker Desktop"
+
+
+def collectors_failed(when: _dt.datetime, host: str = "", cause: str = DOCKER_CAUSE) -> str:
+    """A `log-wrap.py --always` row for a failed Collectors run, awaiting a person."""
+    row = (
+        ("host", host or triage.harness_events.host_name()),
+        ("project", "devkit"),
+        ("message", "unattended task 'Scheduled: Collectors' failed"),
+        ("cause", cause),
+    )
+    return triage.harness_events.event_line(when.isoformat(), fix_loop.FAILED_RUN_EVENT, row)
+
+
+def _collectors_ran(ctx, when: _dt.datetime, code: int) -> None:
+    """The per-run artifact `log-wrap.py --always` writes, `when` in local wall time."""
+    local = when.astimezone().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    logs = ctx.devkit_dir / "logs"
+    logs.mkdir(exist_ok=True)
+    (logs / "scheduled-collectors.log").write_text(
+        "# source: devkit scripts/log-wrap.py\n# task: Scheduled: Collectors\n"
+        f"# when: {local}\n# exit: {code}\n# result: passed\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_person_step_job_that_passed_since_is_retired(ctx):
+    """f26e1145: "start Docker Desktop" sat in the toast for a month after its last
+    failure, while the job passed every fifteen minutes."""
+    older, newer = (collectors_failed(NOW - _dt.timedelta(hours=h)) for h in (3, 2))
+    seed(ctx, older, newer)
+    _collectors_ran(ctx, NOW - _dt.timedelta(hours=1), 0)
+    [line] = fix_loop.retire_passed_jobs(ctx)
+    assert line.startswith("retired [") and "Scheduled: Collectors passed at " in line
+    assert triage.open_items(triage.load(ctx.devkit_dir)) == []
+
+
+@pytest.mark.parametrize(
+    ("ran", "code"),
+    [(-3, 0), (-1, 1)],
+    ids=["passed-before-the-failure", "failed-again"],
+)
+def test_a_person_step_job_not_passed_since_stays_open(ctx, ran, code):
+    seed(ctx, collectors_failed(NOW - _dt.timedelta(hours=2)))
+    _collectors_ran(ctx, NOW + _dt.timedelta(hours=ran), code)
+    assert fix_loop.retire_passed_jobs(ctx) == []
+    assert len(triage.open_items(triage.load(ctx.devkit_dir))) == 1
+
+
+def test_a_person_step_job_with_no_artifact_stays_open(ctx):
+    seed(ctx, collectors_failed(NOW - _dt.timedelta(hours=2)))
+    assert fix_loop.retire_passed_jobs(ctx) == []
+
+
+def test_a_person_step_job_another_machine_failed_stays_open(ctx):
+    """This machine's artifact cannot speak for another's runs."""
+    seed(
+        ctx,
+        collectors_failed(NOW - _dt.timedelta(hours=3)),
+        collectors_failed(NOW - _dt.timedelta(hours=2), host="other-pc"),
+    )
+    _collectors_ran(ctx, NOW, 0)
+    assert fix_loop.retire_passed_jobs(ctx) == []
+
+
+def test_a_failed_job_a_fixer_owns_is_not_retired_by_its_pass(ctx):
+    """Only a person's step is retired here; a fixer's group goes through `_verify`."""
+    seed(ctx, collectors_failed(NOW - _dt.timedelta(hours=2), cause="error: a bug"))
+    _collectors_ran(ctx, NOW, 0)
+    assert fix_loop.retire_passed_jobs(ctx) == []
+
+
+def test_last_pass_reads_only_a_passing_header(tmp_path):
+    assert fix_loop.last_pass(tmp_path, "Scheduled: Collectors") is None
+    (tmp_path / "logs").mkdir()
+    artifact = tmp_path / "logs" / "scheduled-collectors.log"
+    artifact.write_text("# task: x\n# when: 2026-11-21 21:48:30\n# exit: 0\n", encoding="utf-8")
+    assert fix_loop.last_pass(tmp_path, "Scheduled: Collectors") == _dt.datetime(
+        2026, 11, 21, 21, 48, 30
+    ).astimezone(_dt.UTC)
+    artifact.write_text("# task: x\n# when: 2026-11-21 21:48:30\n# exit: 2\n", encoding="utf-8")
+    assert fix_loop.last_pass(tmp_path, "Scheduled: Collectors") is None
+
+
 def test_retire_trusted_with_nothing_open_reads_nothing(ctx, monkeypatch):
     def asked(_checkout):
         raise AssertionError("no row, no read of the login's own file")
 
     monkeypatch.setattr(fix_reports, "trusted", asked)
     assert fix_loop.retire_trusted(ctx) == []
+
+
+def stall_row(project: str, name: str) -> str:
+    detail = f"waiting since 2026-11-13T22:27: {name} -- held until the harness is clean"
+    found = fix_findings.Finding("stalled", project, detail)
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
+
+
+def test_retire_unstalled_retires_a_stall_whose_wait_the_last_pass_dropped(ctx):
+    """68e4b506 and five more: local-e2e stalls a pass on the code before #787 filed
+    stayed open after the next pass stopped making the waits."""
+    gone = stall_row("roguelike", "roguelike origin/main (local e2e)")
+    held = stall_row("carameli", "carameli #526")
+    seed(ctx, gone, held)
+    row = {"when": NOW.isoformat(), "waiting": {"carameli #526": "held"}, "skipped": {}}
+    ctx.history_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    [line] = fix_loop.retire_unstalled(ctx)
+    assert line.startswith(f"retired [{triage.item_id(gone)}] -- the wait it names is gone")
+    left = triage.open_items(triage.load(ctx.devkit_dir))
+    assert [item.id for item in left] == [triage.item_id(held)]
+
+
+def test_retire_unstalled_with_no_history_retires_nothing(ctx):
+    seed(ctx, stall_row("roguelike", "roguelike origin/main (local e2e)"))
+    ctx.history_path.unlink(missing_ok=True)
+    assert fix_loop.retire_unstalled(ctx) == []
+    assert len(triage.open_items(triage.load(ctx.devkit_dir))) == 1
+
+
+def tripwire_row(project: str, detail: str) -> str:
+    found = fix_findings.Finding(fix_loop.fix_tripwires.KIND, project, detail)
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
+
+
+def test_retire_untripped_retires_a_moved_tripwire_and_keeps_a_live_one(ctx):
+    tw = fix_loop.fix_tripwires
+    live = fix_findings.Finding(tw.KIND, "roguelike", "roguelike #1 open past 12h -- x")
+    gone = tripwire_row("roguelike", "roguelike #2 open past 12h -- x")
+    unread = tripwire_row("data-lake", "data-lake main red past 6h -- x")
+    seed(ctx, tripwire_row("roguelike", live.detail), gone, unread)
+    trips = tw.Trips(findings=[live], read={"roguelike", tw.SPIRAL})
+    [line] = fix_loop.retire_untripped(ctx, trips)
+    assert line.startswith(f"retired [{triage.item_id(gone)}] -- the tripwire no longer trips")
+    assert len(triage.open_items(triage.load(ctx.devkit_dir))) == 2
+
+
+def test_a_tripwire_found_by_the_pass_is_journalled_for_the_devkit_session(ctx, monkeypatch):
+    tw = fix_loop.fix_tripwires
+    found = fix_findings.Finding(tw.KIND, "roguelike", "roguelike #1 open past 12h -- x")
+    monkeypatch.setattr(
+        tw, "tripped", lambda *a, **k: tw.Trips(findings=[found], read={"roguelike"})
+    )
+    _, journal = close(ctx)
+    assert found in journal.findings
 
 
 def test_a_plan_retires_no_login_refusal(ctx, monkeypatch):
@@ -661,7 +890,7 @@ def test_a_tree_with_a_session_at_work_is_named_for_the_record(ctx, monkeypatch)
 
 
 def test_person_steps_name_each_awaited_step_and_owed_counts_the_rest(ctx):
-    """The tray's red rows and its fixers row (`tray_state.fix_pass_states`): a person's
+    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): a person's
     step is owed to the person, every other open group to a fixer."""
     row = login_row(NOW - _dt.timedelta(hours=3))
     seed(ctx, row, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
@@ -972,6 +1201,91 @@ def test_a_failing_scheduled_job_is_filed_whatever_wraps_it(ctx):
     assert fix_loop.job_findings(ctx, [healthy]) == []
 
 
+def test_a_fire_skipped_in_the_catch_up_after_a_boot_is_not_filed(ctx, monkeypatch):
+    """061e40de and two more: one boot's catch-up, filed as three overlapping jobs.
+
+    Not `devkit-fix-pass`: a skip of the pass's own task inside its half hour is
+    `_covered_by_this_pass`, which on a UTC runner hid the long-uptime line too."""
+    overlap = fix_loop.schedule_health.SCHED_REFUSED_ALREADY_RUNNING
+    ran = NOW - _dt.timedelta(minutes=5)
+    skipped = _job("devkit-worktree-reconcile", overlap, ran)
+    up = ran.replace(tzinfo=None) - _dt.timedelta(minutes=12)
+    monkeypatch.setattr(fix_loop.schedule_health, "awake_local", lambda now=None: up)
+    assert fix_loop.job_findings(ctx, [skipped]) == []
+    long_up = up - _dt.timedelta(hours=3)
+    monkeypatch.setattr(fix_loop.schedule_health, "awake_local", lambda now=None: long_up)
+    [found] = fix_loop.job_findings(ctx, [skipped])
+    assert "overlapping" in found.command
+
+
+def test_a_task_a_project_claims_is_filed_against_that_project(ctx):
+    """`SeaweedFS data-lake pool` was disabled for three weeks and no pass filed it: it was
+    not a `devkit-` job, nor a collector's, so nothing asked the scheduler about it."""
+    ran = NOW - _dt.timedelta(minutes=5)
+    seaweed = _job("SeaweedFS data-lake pool", 267014, ran)
+    owners = {"SeaweedFS data-lake pool": "data-lake"}
+    [found] = fix_loop.job_findings(ctx, [seaweed], owners=owners)
+    assert (found.kind, found.project) == (fix_loop.JOB_KIND, "data-lake")
+    assert found.detail.startswith("SeaweedFS data-lake pool: ")
+
+
+def test_a_disabled_claimed_task_awaits_a_person_and_a_devkit_job_does_not(ctx):
+    """68385718: the pool's task sat disabled and each pass sent a fixer, whose
+    `schtasks /Change /ENABLE` was "Access is denied" -- and whether it should run at all
+    is its project's choice, which devkit has no ledger of."""
+    ran = NOW - _dt.timedelta(minutes=5)
+    pool = dataclasses.replace(_job("SeaweedFS data-lake pool", 267014, ran), enabled=False)
+    own = dataclasses.replace(_job("devkit-worktree-reconcile", 0, ran), enabled=False)
+    owners = {"SeaweedFS data-lake pool": "data-lake"}
+    found = {f.project: f for f in fix_loop.job_findings(ctx, [pool, own], owners=owners)}
+    claimed = fix_loop.triage.Item("", fix_loop.JOB_KIND, {"detail": found["data-lake"].detail})
+    assert fix_loop.triage.person_step(claimed).startswith("re-enable it if it should run")
+    assert found["devkit"].detail == "devkit-worktree-reconcile: disabled", "a fixer's to fix"
+    step = fix_loop.claimed_disabled("Pool")
+    assert step.startswith("Pool: disabled -- ") and '/TN "Pool" /ENABLE' in step
+
+
+def test_a_live_pass_asks_the_scheduler_about_every_claimed_task(ctx, monkeypatch):
+    asked: list[frozenset[str]] = []
+    monkeypatch.setattr(
+        fix_loop.schedule_health,
+        "query",
+        lambda *a, also=frozenset(), **k: asked.append(also) or [],
+    )
+    monkeypatch.setattr(
+        fix_loop.collectors, "scheduled_tasks", lambda *a, **k: {"scraper": "x.log"}
+    )
+    monkeypatch.setattr(
+        fix_loop.project_tasks, "declared", lambda root, projects: {"Pool": "data-lake"}
+    )
+    fix_loop.job_findings(ctx)
+    assert asked == [frozenset({"Pool", "scraper"})]
+
+
+def test_a_hand_made_task_no_project_claims_is_a_devkit_finding(ctx, monkeypatch):
+    [found] = fix_loop.job_findings(ctx, [], unowned=["D2R Net Logger"])
+    assert (found.kind, found.project) == (fix_loop.UNOWNED_KIND, "devkit")
+    assert found.detail == f"D2R Net Logger: {fix_loop.UNOWNED}", "stable across recurrences"
+    seen: list[set[str]] = []
+    monkeypatch.setattr(
+        fix_loop.project_tasks,
+        "unowned_on_machine",
+        lambda claimed: seen.append(set(claimed)) or [],
+    )
+    monkeypatch.setattr(fix_loop.project_tasks, "declared", lambda root, projects: {"Pool": "x"})
+    assert fix_loop.job_findings(ctx) == []
+    assert seen == [{"Pool"}], "a claimed task is never asked about as unowned"
+
+
+def test_unowned_findings_files_one_devkit_finding_per_task():
+    found = fix_loop.unowned_findings(["A", "B"])
+    assert [(f.kind, f.project, f.detail) for f in found] == [
+        (fix_loop.UNOWNED_KIND, "devkit", f"A: {fix_loop.UNOWNED}"),
+        (fix_loop.UNOWNED_KIND, "devkit", f"B: {fix_loop.UNOWNED}"),
+    ]
+    assert fix_loop.unowned_findings([]) == []
+
+
 def test_a_job_failure_names_the_failing_runs_kept_copy_as_its_evidence(ctx):
     """3a8c74a3 named `reconcile.log`, which the next clean pass rewrote before any
     sweep read it; the run's `.failed.log` copy is what survives."""
@@ -1210,9 +1524,13 @@ def test_a_pass_does_not_report_the_fire_it_is_running_under(ctx):
     assert fix_loop.job_findings(ctx, [_own_refused_fire(ctx, 1)], tasks={}) == []
 
 
-def test_a_pass_that_outlived_a_fire_of_its_own_is_still_filed(ctx):
-    """Begun before the refused fire: this run is what held the task past it."""
-    [found] = fix_loop.job_findings(ctx, [_own_refused_fire(ctx, -5)], tasks={})
+def test_a_pass_started_by_the_trigger_does_not_report_the_clock_fire_it_met(ctx):
+    """Begun five minutes before the refused fire, which a triggered pass does any day."""
+    assert fix_loop.job_findings(ctx, [_own_refused_fire(ctx, -5)], tasks={}) == []
+
+
+def test_a_pass_that_outlived_a_whole_half_hour_is_still_filed(ctx):
+    [found] = fix_loop.job_findings(ctx, [_own_refused_fire(ctx, -45)], tasks={})
     assert found.kind == fix_loop.JOB_KIND
 
 
@@ -1457,6 +1775,23 @@ def test_a_verdict_failing_on_name_lookups_is_held_for_a_grace(ctx):
     assert len(fix_loop.collector_findings(ctx, [row], lasting)) == 1
 
 
+def test_a_verdict_naming_an_offline_tailnet_peer_awaits_a_person(ctx):
+    """30c7c9d5: ibkr_trader's `social` job failed on desktop-b9fc8vp being off, and each
+    retirement of its group drew the next fixer. The verdict's step rides on the detail,
+    where `triage.person_step` reads it, so the group awaits the person instead."""
+    row = ("collector: ibkr_trader", fix_loop.collectors.WARN, _IBKR_HEALTH)
+    step = "power on desktop-b9fc8vp (100.76.121.58) and let it rejoin the tailnet"
+    health = {"ibkr_trader": {"ok": False, fix_loop.collectors.OFFLINE_PEER_STEP: step}}
+    [found] = fix_loop.collector_findings(ctx, [row], health)
+    assert found.detail.endswith(f" -- {triage.PERSON_STEP} {step}")
+    fix_findings.record_all([found], [], ctx.devkit_dir)
+    awaiting = triage.awaiting_person(triage.open_items(triage.load(ctx.devkit_dir)))
+    assert list(awaiting.values()) == [step]
+    down = ("collector: ibkr_trader", fix_loop.collectors.FAIL, "not running (Exited (1))")
+    [other] = fix_loop.collector_findings(ctx, [down], health)
+    assert triage.PERSON_STEP not in other.detail, "only a failing health verdict carries it"
+
+
 def test_a_silent_engine_is_left_to_the_collectors_job_that_files_it_once(ctx):
     """5cfe1e8a, df8dd4c0: the engine being silent is the machine's, and `collectors.py
     maintain` fails on it under `log-wrap.py --always` -- once, revive and all. Read off
@@ -1518,7 +1853,7 @@ def test_only_a_health_row_is_weighed_against_its_verdict(ctx):
 
 def test_the_read_back_reads_the_verdicts_the_rows_were_drawn_from(ctx, monkeypatch):
     row, made = _resolved_collector(ctx)
-    monkeypatch.setattr(fix_loop.collectors, "tray_rows", lambda root: [row])
+    monkeypatch.setattr(fix_loop.collectors, "status_rows", lambda root: [row])
     monkeypatch.setenv("DEVKIT_DIR", str(ctx.devkit_dir))
     record = {"ibkr_trader": {"ok": False, fix_loop.collectors.CODE_AT: made - 86400}}
     path = ctx.devkit_dir / fix_loop.collectors.HEALTH
@@ -1529,7 +1864,7 @@ def test_the_read_back_reads_the_verdicts_the_rows_were_drawn_from(ctx, monkeypa
 
 def test_the_read_back_files_a_failing_collector(ctx, monkeypatch):
     row = ("collector: ibkr_trader", fix_loop.collectors.WARN, _IBKR_HEALTH)
-    monkeypatch.setattr(fix_loop.collectors, "tray_rows", lambda root: [row])
+    monkeypatch.setattr(fix_loop.collectors, "status_rows", lambda root: [row])
     journal = fix_findings.Journal(ctx.devkit_dir)
     fix_loop.close(ctx, journal)
     assert [f.project for f in journal.findings if f.kind == fix_loop.COLLECTOR_KIND] == [
@@ -1551,23 +1886,23 @@ def test_a_job_the_scheduler_only_remembers_failing_is_not_filed(ctx, monkeypatc
 
 
 def test_the_files_sessions_are_told_to_write_are_the_files_the_pass_reads():
-    """Prose has no compiler: the channel the ship skill, the engineering rule and every
+    """Prose has no compiler: the channel the ship intent reference, the engineering rule and every
     fixer prompt name must be the path `fix_reports` reads, or the lines go nowhere."""
     root = Path(__file__).resolve().parents[1]
     channel = fix_reports.FRICTION_FILE.as_posix()
-    for doc in (".claude/skills/ship/SKILL.md", ".claude/rules/engineering.md"):
+    for doc in (".claude/ship-intent.md", ".claude/rules/engineering.md"):
         assert channel in (root / doc).read_text(encoding="utf-8"), doc
     assert channel in fix_loop.fix_findings.__doc__ or channel in fix_reports.__doc__
 
 
-def test_the_ship_skill_adds_to_the_friction_file_rather_than_replacing_it():
+def test_the_ship_intent_reference_adds_to_the_friction_file_rather_than_replacing_it():
     """ "Write one line per thing" read as the Write tool: a resolver replaced the two lines
     a live ledger sweep had left in the same tree, which only survived because that
     sweep noticed and put them back."""
     root = Path(__file__).resolve().parents[1]
-    skill = " ".join((root / ".claude/skills/ship/SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((root / ".claude/ship-intent.md").read_text(encoding="utf-8").split())
     assert "add one line per thing" in skill and "keeping the lines already there" in skill
-    # Every session ships through the skill, not only a fixer the prompt told.
+    # Every unattended session finishes through it, not only a fixer the prompt told.
     assert "`fixed on this branch`" in skill and fix_reports.fixed_here("fixed on this branch")
 
 
@@ -1614,6 +1949,79 @@ def test_a_recent_transcript_whose_session_the_listing_shows_gone_holds_nothing(
     monkeypatch.setattr(fix_loop, "session_listing", lambda: [elsewhere, here])
     closed, _ = close(ctx)
     assert closed.busy == {("carameli", "agent/x-0919"): str(path)}, "idle, but present"
+
+
+def _git(tree: Path, *argv: str) -> str:
+    who = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    done = subprocess.run(
+        ["git", *who, *argv], cwd=tree, capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
+def _pushed_tree(path: Path, branch: str) -> None:
+    """`path` as `/land` leaves it: one commit on `branch`, origin's ref at that commit,
+    and `logs/` ignored, as every project ignores it."""
+    _git(path, "init", "-q", "-b", branch)
+    (path / ".gitignore").write_text("logs/\n", encoding="utf-8")
+    _git(path, "add", ".gitignore")
+    _git(path, "commit", "-q", "-m", "work")
+    _git(path, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+
+
+def test_an_idle_session_over_a_clean_pushed_tree_holds_nothing(ctx, monkeypatch):
+    """d2-trader #32, 2026-11-25: `/land` told the person the pass would resolve the
+    conflict, and its idle session, still open in the PR's tree, held that tree as
+    "a session is working in" for hours. Compacting it restarted the hold."""
+    path = tree(
+        ctx,
+        monkeypatch,
+        sent=NOW - _dt.timedelta(minutes=20),
+        transcript_age=_dt.timedelta(minutes=10),
+    )
+    _pushed_tree(path, "agent/x-0919")
+    resident = fix_reports.transcript_dir(path) / "resident.jsonl"
+    resident.write_text(
+        f'{{"timestamp": "{(NOW - _dt.timedelta(minutes=2)).isoformat()}"}}\n', encoding="utf-8"
+    )
+    idle = {"kind": "interactive", "pid": 1, "cwd": str(path), "status": "idle"}
+    monkeypatch.setattr(fix_loop, "session_listing", lambda: [idle])
+    closed, _ = close(ctx)
+    assert closed.busy == {}, "idle, clean and pushed: nothing a fixer could race"
+
+    busy = {**idle, "status": "busy"}
+    monkeypatch.setattr(fix_loop, "session_listing", lambda: [busy])
+    closed, _ = close(ctx)
+    assert closed.busy == {("carameli", "agent/x-0919"): str(path)}, "busy is present"
+
+    monkeypatch.setattr(fix_loop, "session_listing", lambda: [idle])
+    (path / "edit.py").write_text("x = 1\n", encoding="utf-8")
+    closed, _ = close(ctx)
+    assert closed.busy == {("carameli", "agent/x-0919"): str(path)}, "uncommitted work"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"kind": "interactive", "pid": 1, "cwd": "elsewhere", "status": "idle"}],
+        [{"kind": "background", "cwd": "HERE", "state": "idle"}],
+    ],
+    ids=["listing-could-not-say", "nobody-listed-here", "listed-with-no-process"],
+)
+def test_left_nothing_needs_a_live_idle_session_listed_in_the_tree(tmp_path, rows):
+    _pushed_tree(tmp_path, "b")
+    rows = [{**row, "cwd": str(tmp_path)} if row["cwd"] == "HERE" else row for row in rows]
+    assert not fix_loop.left_nothing(rows, tmp_path, "b")
+
+
+def test_left_nothing_refuses_a_commit_origin_does_not_have(tmp_path):
+    _pushed_tree(tmp_path, "b")
+    row = {"kind": "interactive", "pid": 1, "cwd": str(tmp_path), "status": "idle"}
+    assert fix_loop.left_nothing([row], tmp_path, "b")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "later")
+    assert not fix_loop.left_nothing([row], tmp_path, "b"), "ahead of origin: unpushed work"
+    assert not fix_loop.left_nothing([row], tmp_path, "other"), "no origin ref for the branch"
 
 
 def test_the_pass_own_session_that_finished_does_not_hold_its_tree(ctx, monkeypatch):

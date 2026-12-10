@@ -270,11 +270,16 @@ def test_a_fix_that_rewrote_a_file_is_said_not_passed_over_as_ok(tmp_path, colou
     env = {k: v for k, v in os.environ.items() if k not in {"FORCE_COLOR", "NO_COLOR"}}
     if colour is not None:
         env["FORCE_COLOR"] = colour
+    # Both ends pinned to UTF-8: the line carries a multiplication sign, and on Windows
+    # the child's stdout and this side's decoding otherwise follow whatever the caller's
+    # environment says -- under the pre-push hook they disagreed and it read as mojibake.
+    env["PYTHONIOENCODING"] = "utf-8"
     result = subprocess.run(
         [sys.executable, "scripts/lint-all.py", "--changed", "--no-secrets"],
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
     )
     said = f"ruff --fix changed mid_edit.py -- 1 {TIMES} F841 (unused-variable)"
@@ -439,6 +444,32 @@ def test_a_skipped_optional_tool_is_still_clean():
     assert lint_all.not_clean_reason() == ""
 
 
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_a_skipped_optional_tool_is_named_rather_than_called_clean(which, capsys):
+    """b1b1014b: d2-trader's fixer read `lint-all: clean` over a `.env.example` the PR
+    gate's dotenv-linter refused; the skip was a line scrolled above the verdict."""
+    module = lint_all if which == "devkit" else _template_lint_all()
+    module._SKIPPED.clear()
+    assert module.unchecked_note() == ""
+    assert module.clean_word() == "clean"
+    module._SKIPPED.extend(["ruff", "dotenv-linter"])
+    note = module.unchecked_note()
+    assert "NOT CHECKED" in note and "dotenv-linter" in note and "ruff" not in note
+    assert module.clean_word() == "clean for what ran"
+    module._SKIPPED.clear()
+
+
+def test_the_verdict_after_an_optional_skip_says_what_went_unchecked(monkeypatch, capsys):
+    monkeypatch.setattr(lint_all, "_write_artifact", lambda sections: None)
+    lint_all._SKIPPED.clear()
+    lint_all._SKIPPED.append("dotenv-linter")
+    assert lint_all.report("") == 0
+    out = capsys.readouterr().out
+    assert "lint-all: clean for what ran" in out
+    assert "NOT CHECKED here — dotenv-linter" in out
+    lint_all._SKIPPED.clear()
+
+
 def test_a_skipped_required_tool_names_itself_and_the_way_out():
     """The bug this whole seam exists for: `run_tool` returns "" both for "passed" and
     for "skipped", so a run where every linter was absent produced no sections and
@@ -580,3 +611,38 @@ def test_no_secrets_keeps_the_stop_hooks_turn_free_of_the_pass(tmp_path):
     result = run_secrets_lint(root, tmp_path, "--paths", "notes.md", "--no-secrets")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "nothing to do" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_echo_in_ci_folds_the_file_only_under_github_actions(which, tmp_path, monkeypatch, capsys):
+    module = lint_all if which == "devkit" else _template_lint_all()
+    artifact = tmp_path / "lint-errors.log"
+    artifact.write_text("x.py:1:1: F401\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    module.echo_in_ci(artifact)
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    module.echo_in_ci(artifact)
+    assert capsys.readouterr().out == "::group::lint-errors.log\nx.py:1:1: F401\n::endgroup::\n"
+
+
+@pytest.mark.parametrize("in_ci", [True, False])
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_a_finding_is_printed_into_a_ci_log_only(which, in_ci, tmp_path, monkeypatch, capsys):
+    """`gh run view --log-failed` showed only "details in logs/lint-errors.log" (1f45577b):
+    in GitHub Actions the artifact's text goes into the log, folded; on a PC it does not."""
+    module = lint_all if which == "devkit" else _template_lint_all()
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(module, "ARTIFACT", tmp_path / "logs" / "lint-errors.log")
+    monkeypatch.setattr(module, "_SKIPPED", [])
+    if in_ci:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    else:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    finish = module.report if which == "devkit" else module._finish
+    assert finish("== ruff ==\nx.py:1:1: F401 `os` imported but unused\n") == 1
+    out = capsys.readouterr().out
+    assert ("F401 `os` imported but unused" in out) is in_ci
+    assert ("::group::lint-errors.log" in out) is in_ci
+    assert out.rstrip().splitlines()[-1].startswith("lint-all: FAILED")

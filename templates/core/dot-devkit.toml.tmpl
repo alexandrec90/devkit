@@ -26,13 +26,16 @@ unit_tests = "{{ unit_tests }}"
 [python]
 version = "{{ python_version }}"
 
-# How a finished session's work reaches the default branch. `gated`, the default, is a
-# PR the gate decides. `direct` merges first: the ship task opens a PR labelled
-# `merge-now`, nothing waits on a gate, and every check runs after the merge and repairs
-# what it finds.
-#
-# [delivery]
-# flow = "direct"
+# How a finished session's work reaches the default branch. `direct` merges first: a PR
+# from `/land` (or Claude Code's built-in `/ship`) merges as soon as it opens, no hook
+# gates its commit or push, and every check runs after the merge and repairs what it
+# finds. `gated`, what an absent or unreadable value means, is a PR the gate decides.
+# `guarded` lists the paths that transact money -- order placement, a bet slip: a PR
+# touching one waits for its gate, then merges itself. A glob where `*` crosses `/`, or a
+# directory ending in `/`. Everything else in the project stays direct.
+[delivery]
+flow = "direct"
+guarded = []
 
 # The Bash output cap `invoke-capped.py` applies. `enforce-capped-bash.py` (vendored,
 # not wired as a hook) quotes the same `max_bytes`, so one field feeds both.
@@ -208,5 +211,31 @@ runtime = "win-x64"
 enabled = false
 {{/desktop}}
 
+# A dashboard, once this project serves one (devkit's `projects.toml` declares it under
+# `devkit.dashboards`). On, the vendored `test_dashboard_tests.py` holds the suite to at
+# least one `dashboard_e2e` and one `dashboard_perf` test, and `budget_ms` is the most one
+# request to the awake dashboard may take (`.claude/rules/dashboards.md`).
+#[dashboard]
+#enabled = true
+#budget_ms = 1000
+
+# Every script under `scripts/`, runnable from the dashboard's scripts page
+# (`/.devkit-gateway/scripts` on its port). On, the vendored `test_script_index.py` fails
+# the suite on a script neither listed under `[[scripts.run]]` nor exempted with a reason
+# (`.claude/rules/dashboards.md`; schema in `scripts/hooks/script_index.py`).
+#[scripts]
+#enabled = true
+#
+#[[scripts.run]]
+#name = "backfill"
+#description = "Re-ingest a date range from the vendor API"
+#command = ["{python}", "scripts/backfill.py"]
+#args = [{ name = "days", kind = "text", flag = "--days", default = "7" }]
+#
+#[scripts.exempt]
+#"scripts/bootstrap.ps1" = "provisions the interpreter, so it runs before any dashboard"
+
 # In a `[delivery]` table, `medium_tier` names the command the medium test tier runs at a
 # commit in place of `scripts/run-tests.py --all`; it is how a project with a database opts in.
+# `e2e = "ci"` there says no test of the end-to-end tier needs this PC: the gate's `E2E`
+# job runs it, and devkit's local job records the project as run in CI rather than run it.

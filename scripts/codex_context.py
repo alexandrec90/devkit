@@ -2,9 +2,8 @@
 """Whether this machine's Codex is wired to read a repo's instruction tier at all.
 
 `workspace-status.py`'s `toolchain_lines` reports the workstation prerequisites nothing
-else mentions -- `uv` on PATH, a git identity, a VS Code extension -- and this is the
-fourth, found the way the third was: by hand, from a claim that had quietly stopped
-being true.
+else mentions -- `uv` on PATH, a git identity -- and this is the third, found the way the
+first two were: by hand, from a claim that had quietly stopped being true.
 
 **Two machine-local files carry devkit's whole Codex story, and neither is in any
 repository.** `README.md` states both as mitigations already in place:
@@ -28,9 +27,9 @@ git, so nothing anywhere was red.
 
 **Never writes, and silent when Codex is not set up.** A machine with no `CODEX_HOME`
 directory is a machine that does not run Codex, and a prerequisite reported to somebody
-who does not have the tool is the line that teaches them to skip the rest. Restoring
-either file is the operator's edit to their own home directory, so the report names the
-file and what belongs in it.
+who does not have the tool is the line that teaches them to skip the rest. The writer is
+`install-codex-context.py`, which `installers.py` runs every maintenance pass: this
+report alone named both files missing here daily for seven weeks (bdd4dfd3, 4dd922ff).
 
 Tested in `tests/test_codex_context.py`.
 """
@@ -54,8 +53,8 @@ BRIDGE_MARKER = ".claude/rules"
 CONFIG_NAME = "config.toml"
 AGENTS_NAME = "AGENTS.md"
 
-# Same list and the same reason as `vscode_extensions.UNREADABLE`: an absent or
-# unreadable file, and one whose bytes are not text. Anything else is a bug here.
+# An absent or unreadable file, and one whose bytes are not text. Anything else is a bug
+# here.
 UNREADABLE = (OSError, ValueError, UnicodeDecodeError)
 
 

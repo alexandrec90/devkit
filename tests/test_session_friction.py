@@ -410,6 +410,16 @@ def test_a_scratch_repository_named_by_a_variable_or_a_step_inside_it_is_still_s
     assert sf.scratch_only("cd ${S:-x}; cd /tmp/x; git push --no-verify")
     scratch = "C:/Users/a/AppData/Local/Temp/x"
     assert sf.entered(scratch, "a") == f"{scratch}/a"
+    # 6c15f5c6: PowerShell's spelling of the step in is the same step.
+    probe = (
+        "Set-Location C:\\Users\\a\\.claude\\jobs\\6ea705ad\\tmp\\probe; "
+        'git commit -q --no-verify -am "probe"; git push -q -u origin probe/x'
+    )
+    assert classes([call(probe, "1")]) == []
+    assert sf.scratch_only("Set-Location -LiteralPath /tmp/x; git commit --no-verify -m x")
+    assert sf.scratch_only("sl /tmp/x; git commit --no-verify -m x")
+    assert not sf.scratch_only("Set-Location /ws/devkit; git commit --no-verify -m x")
+    assert not sf.scratch_only("Set-Location /tmp/x; Set-Location /ws; git commit --no-verify")
     # Out of the scratch tree, by whatever spelling, is the tree the session was in.
     assert sf.entered(scratch, "/ws/devkit") == "/ws/devkit"
     assert sf.entered(scratch, "../../ws") == "../../ws"
@@ -423,6 +433,39 @@ def test_a_scratch_repository_named_by_a_variable_or_a_step_inside_it_is_still_s
         "cd $S; git push --no-verify",
     ):
         assert classes([call(command, "1")]) == ["no-verify"], command
+
+
+def test_a_no_verify_push_of_claim_refs_alone_is_not_a_bypass():
+    """8d22c032: a session cleared a PC's stale failed/handed claims with `git push
+    --no-verify` of `:refs/devkit/...` deletions, computed in a PowerShell loop. A claim
+    ref is no branch and no tag, so the pre-push policy reads nothing of it, and
+    `job_claims._push` sends one the same way."""
+    clearing = (
+        "$targets = @(\n  @('devkit', 'd8e29a792d4a'), @('d2-trader', '0dc6ec366053')\n)\n"
+        "foreach ($t in $targets) {\n"
+        '  $url = "https://github.com/o/$($t[0]).git"\n'
+        '  $refs = @("refs/devkit/failed/$($t[1])/pc-a", "refs/devkit/handed/$($t[1])/pc-a")\n'
+        '  $present = git ls-remote $url @refs | ForEach-Object { $_.Split("`t")[1] }\n'
+        "  if ($present) { git push --no-verify --quiet $url "
+        '($present | ForEach-Object { ":$_" }) 2>&1; "$($t[0]): reset" }\n}'
+    )
+    assert sf.claims_only(clearing)
+    assert classes([call(clearing, "0")]) == []
+    assert sf.claims_only("git push --no-verify origin :refs/devkit/done/abc/pc-a")
+    assert sf.claims_only("git push -q --no-verify origin refs/devkit/a refs/devkit/b")
+    assert not sf.claims_only("git status"), "no --no-verify, nothing to excuse"
+    # Anything a hook does read is still a bypass, beside a claim or not.
+    for command in (
+        "git push --no-verify origin main",
+        "git push --no-verify origin $branch",
+        "git push --no-verify origin refs/devkit/a main",
+        "git push --no-verify origin refs/devkit/a refs/heads/main",
+        "git push --no-verify origin refs/devkit/a refs/tags/v1.0.0",
+        "git push --no-verify origin $r; git ls-remote origin refs/heads/main",
+        "git commit --no-verify -m x; git push origin :refs/devkit/a",
+    ):
+        assert not sf.claims_only(command), command
+        assert classes([call(command, "0")]) == ["no-verify"], command
 
 
 def test_a_no_verify_commit_the_same_call_takes_back_is_not_a_bypass():
@@ -504,6 +547,23 @@ def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     assert classes([call(loop, "1")]) == ["poll"], "in the foreground it holds the turn"
 
 
+STARVED_NOTICE = (
+    "<task-notification>\n<task-id>b8vhnvo3r</task-id>\n<status>killed</status>\n"
+    '<summary>Background command "Wait for and watch main\'s gate on #901" was stopped '
+    "because the system is running low on memory</summary>\n</task-notification>"
+)
+
+
+def test_a_wait_after_claude_code_killed_the_backgrounded_one_for_memory_is_not_a_poll():
+    """9f04f2fa, the third: the session backgrounded its wait as the rule says, Claude
+    Code killed it for memory, and its next wait -- bounded, in the foreground -- was
+    filed as a poll. The backgrounded shape was the one call it could not make."""
+    loop = 'until [ -n "$(gh run list --limit 1)" ] || [ $SECONDS -gt 240 ]; do sleep 15; done'
+    assert classes([call(loop, "1")]) == ["poll"], "with memory to spare it is still one"
+    assert classes([user(STARVED_NOTICE), call(loop, "1")]) == []
+    assert sf.STARVED.search(STARVED_NOTICE)
+
+
 # 2d4d52ac: what Claude Code answers a foreground call it takes out of the foreground, and
 # the one wait a subagent then has, since a subagent that ends its turn has returned.
 MOVED = (
@@ -565,6 +625,15 @@ def test_a_subagent_waiting_on_a_run_it_backgrounded_itself_is_not_polling():
     ], "only the file of a call of its own"
 
 
+def test_a_call_moved_out_at_its_own_timeout_is_moved_too():
+    """fbf4aebc: the other wording Claude Code answers a call it moves out with."""
+    moved = MOVED.replace("Command was", "Command did not complete within its 600s timeout and was")
+    rows = [call("python -m pytest tests/test_x.py", "1"), result(moved, "1", error=False)]
+    rows += [call(WAIT_ON_MOVED, "2"), result("3 passed", "2", error=False)]
+    assert subagent(rows) == []
+    assert classes(rows) == ["poll"], "a top-level session gets the notice, so it can stop"
+
+
 def test_a_subagents_loop_on_anything_else_is_still_a_poll():
     """Only the call Claude Code moved: its other waits are the habit."""
     rows = [call("python -m pytest tests/test_x.py", "1"), result(MOVED, "1", error=False)]
@@ -616,8 +685,12 @@ def test_the_rule_prescribes_every_wait_the_poll_detector_excuses():
     """e1043d81 came back after five resolutions, each excusing one more shape of wait,
     because only a CI gate's wait was written down: a rescue session waited on its own
     probe's file with a foreground `until` loop, the shape Claude Code's sleep guard
-    names. The rule has to say what the detector accepts -- backgrounded, or `Monitor`."""
-    rule = (REPO_ROOT / ".claude" / "rules" / "engineering.md").read_text(encoding="utf-8")
+    names. The rule has to say what the detector accepts -- backgrounded, or `Monitor`.
+    It lives in `fixer.md`: a project session waits on no gate, so it is not hot prose."""
+    rule = (REPO_ROOT / sf.FIXER_RULE).read_text(encoding="utf-8")
+    assert sf.WAITING_RULE in rule
+    engineering = (REPO_ROOT / sf.ENGINEERING_RULE).read_text(encoding="utf-8")
+    assert "## Waiting" not in engineering, "moved out of the always-loaded tier"
     section = rule.split("## Waiting", 1)[1].split("\n## ", 1)[0]
     assert "run_in_background" in section and "`until` loop" in section
     assert all(f"`{tool}`" in section for tool in sf.WAIT_TOOLS)
@@ -637,6 +710,9 @@ def test_the_rule_prescribes_every_wait_the_poll_detector_excuses():
     assert "or it backgrounded it" in flat
     # 977b93dc: Claude Code refuses a leading `sleep`, which cost that subagent three turns.
     assert "never `sleep`" in flat
+    # 26022937: a loop whose pattern missed pytest's last line outlived its session and
+    # held Git Bash open against a Git upgrade, so the loop carries a deadline.
+    assert "`|| [ $SECONDS -gt 900 ]`" in flat
 
 
 def test_a_module_the_tree_itself_holds_is_a_code_defect_not_the_environment(tmp_path):
@@ -791,6 +867,24 @@ def test_command_position_keeps_the_length_and_the_quoted_text():
     assert blanked == "grep -n 'a b' x.py; git log --grep \"c d\""
 
 
+def test_a_heredoc_commit_message_line_is_not_a_test_run():
+    """f2fccb72, filed as a recurrence three times: a commit message in a heredoc had a
+    line opening "pytest its project names.", read as a bare whole-suite pytest."""
+    command = (
+        'cd "C:/x/.claude/worktrees/tab-1" && git add tests/test_a.py && git commit -q -F - '
+        "<<'EOF'\nKeep project sessions out of tests\n\nA session that runs\n"
+        "pytest its project names.\nEOF"
+    )
+    assert not sf.runs_tests(command)
+    assert sf.whole_runs(command) == []
+    assert len(sf.command_position(command)) == len(command)
+
+
+def test_a_heredoc_a_shell_reads_is_still_commands():
+    assert sf.whole_runs("bash <<'EOF'\npytest\nEOF") == [""]
+    assert sf.whole_runs("cat <<'EOF' > x.txt\npytest\nEOF\npytest") == [""], "after EOF it runs"
+
+
 def test_an_error_quoted_inside_a_string_on_its_line_is_not_friction():
     """The first supervised rehearsal would have filed seven groups from text that quoted
     an error: a `git diff` of the rule's prose, pytest echoing an assertion's operands,
@@ -843,6 +937,63 @@ def test_an_error_quoted_inside_a_string_on_its_line_is_not_friction():
     assert what == "ModuleNotFoundError: No module named 'y'"
 
 
+def test_cmd_s_spelling_of_a_missing_host_probe_is_not_a_toolchain_gap():
+    """fc17e901: a session surveying the laptop over ssh met a Windows 11 without `wmic`,
+    in cmd.exe's words, which the host-probe exemption did not read for the name."""
+    command = (
+        'ssh -o BatchMode=yes laptop "schtasks /Query /TN x /FO LIST | findstr Status & '
+        'wmic process get ProcessId,CommandLine /format:list"'
+    )
+    said = (
+        "Exit code 255\nStatus:        Disabled\r\n"
+        "'wmic' is not recognized as an internal or external command,\r\n"
+        "operable program or batch file."
+    )
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    gap = "'uv' is not recognized as an internal or external command,"
+    assert classes([call("uv sync", "1"), result(gap, "1")]) == ["environment"]
+
+
+def test_a_powershell_cmdlet_missing_from_another_shell_is_the_wrong_shell():
+    """73b98043: `ssh laptop 'Get-ChildItem ...'` landed in the laptop's cmd.exe, which
+    has no cmdlets; that is PowerShell sent to the wrong shell, in either shell's words."""
+    command = "ssh -o BatchMode=yes laptop 'Get-ChildItem C:\\x -Force'"
+    said = (
+        "Exit code 255\n'Get-ChildItem' is not recognized as an internal or external "
+        "command,\r\noperable program or batch file."
+    )
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    bash = "bash: Select-Object: command not found"
+    assert classes([call("ls | Select-Object -First 1", "127"), result(bash, "127")]) == []
+    # Only the Verb-Noun shape: a hyphenated tool that is missing is still a gap.
+    for tool in ("pre-commit", "docker-compose"):
+        gap = f"'{tool}' is not recognized as an internal or external command,"
+        assert classes([call(f"{tool} run", "1"), result(gap, "1")]) == ["environment"]
+
+
+def test_a_quoted_regex_another_shell_split_at_its_pipe_is_not_a_missing_tool():
+    """5b28b628: a `-match "docker|vmmem|wsl"` sent over ssh reached the laptop's cmd.exe,
+    which piped into `vmmem` and said it was not recognized."""
+    command = (
+        "ssh desktop-900mt6f 'powershell -NoProfile -Command \"Get-CimInstance "
+        'Win32_Process | Where-Object { $_.Name -match \\"docker|vmmem|wsl\\" }"\''
+    )
+    said = (
+        "Exit code 255\n'vmmem' is not recognized as an internal or external command,\r\n"
+        "operable program or batch file."
+    )
+    assert sf.split_alternative("vmmem", command)
+    assert sf.not_owed("vmmem", command) and not sf.not_owed("uv", "uv sync")
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    # A pipe the session meant, at its own shell's command position, is still a gap.
+    gap = "'uv' is not recognized as an internal or external command,"
+    assert not sf.split_alternative("uv", "echo x | uv sync")
+    assert classes([call("echo x | uv sync", "1"), result(gap, "1")]) == ["environment"]
+    # Spaced, it is a pipe in the remote shell, not an alternative.
+    assert not sf.split_alternative("uv", "ssh pc 'echo x | uv sync'")
+    assert not sf.split_alternative("vm", command), "the whole name, not a prefix"
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,
@@ -866,7 +1017,11 @@ def test_the_rules_every_session_reads_answer_the_two_frictions_they_file():
     and the ban sat in a subordinate clause of the worktree-guard section, below
     bypass mode's own advice to use the shell for small edits. 2ca551a4's session ran
     `uv run pytest` in a fresh `claude --worktree` tree, which no git hook provisions,
-    and got a `.venv` with no pytest. Both answers lead their own sentence now."""
+    and got a `.venv` with no pytest. Both answers lead their own sentence now.
+
+    The second answer was once "run `run-tests.py` bare, it builds the `.venv`", and
+    sessions then spent their turns provisioning trees. A project session now runs no
+    tests and provisions nothing; that work, and the instructions for it, are a fixer's."""
     rules = Path(__file__).resolve().parents[1] / ".claude" / "rules"
     engineering = (rules / "engineering.md").read_text(encoding="utf-8")
     assert (
@@ -874,7 +1029,25 @@ def test_the_rules_every_session_reads_answer_the_two_frictions_they_file():
     )
     assert "`python -` patch script" in engineering
     scope = " ".join((rules / "session-scope.md").read_text(encoding="utf-8").split())
-    assert "run it bare: it builds the `.venv` a `claude --worktree` tree arrives without" in scope
+    assert "run any tests at all, or the linter by hand" in scope
+    assert "A `claude --worktree` tree arrives bare and stays bare;" in scope
+    for told_to_provision in ("run it bare", 'worktree.py" provision', "is part of the fix"):
+        assert told_to_provision not in scope, f"session-scope.md still says {told_to_provision!r}"
+    fixer = " ".join((rules.parent / "fixer.md").read_text(encoding="utf-8").split())
+    assert "## An environment that cannot run the checks is part of the fix" in fixer
+
+
+def test_the_scope_rule_bans_exercising_the_change_by_hand_but_not_research():
+    """polished-petting-possum (agent-terminal, 2026-11-25) ran no test, yet wrote scratch
+    scripts importing its own new module and ran them through the main checkout's `.venv`:
+    a test run in all but name, which "no tests" did not reach. jaunty-swinging-chipmunk,
+    the same night, ran the real `claude` CLI to see what its trust prompt prints -- the
+    research the change needed -- so the ban names its exception too."""
+    rules = Path(__file__).resolve().parents[1] / ".claude" / "rules"
+    scope = " ".join((rules / "session-scope.md").read_text(encoding="utf-8").split())
+    assert "exercise the change by hand: no scratch script importing it" in scope
+    assert "no other checkout's `.venv` to run it" in scope
+    assert "Running something *outside* the change to learn how it behaves is research" in scope
 
 
 def test_the_scope_rule_names_the_whole_run_sessions_type():
@@ -1207,6 +1380,8 @@ def test_a_row_that_cannot_be_rejudged_is_never_called_outdated(tmp_path, monkey
     that is no longer the event the row names (a transcript rewritten since), and a class
     the whole session decides all stay open."""
     session = transcript(tmp_path / "s.jsonl", [user("go"), call("sleep 300", "1")], "c")
+    (tmp_path / ".claude" / "rules").mkdir(parents=True)
+    (tmp_path / sf.ENGINEERING_RULE).write_text(f"{sf.WAITING_RULE}\n", encoding="utf-8")
     [row] = _rows(sf.session_findings(session, st.read_new(session, 0), str(tmp_path), tmp_path))
     monkeypatch.setattr(sf, "COMMAND_PATTERNS", ())
     assert [ref for ref, _ in sf.outdated([row])] == [row.id], "the premise: it would retire"
@@ -1218,6 +1393,8 @@ def test_a_row_that_cannot_be_rejudged_is_never_called_outdated(tmp_path, monkey
 
 def test_a_transcript_first_seen_old_is_not_read_back(tmp_path):
     """Adopting the harvest must not file a month of history in one pass."""
+    (tmp_path / ".claude" / "rules").mkdir(parents=True)
+    (tmp_path / sf.ENGINEERING_RULE).write_text(f"{sf.WAITING_RULE}\n", encoding="utf-8")
     old = transcript(
         tmp_path / "p" / "s.jsonl", [user("go"), call("sleep 300", "1")], str(tmp_path)
     )
@@ -1617,6 +1794,48 @@ def test_a_heredoc_write_is_friction_only_where_the_rule_bans_it(tmp_path):
     )
 
 
+def test_a_poll_is_friction_only_where_the_rules_say_how_to_wait(tmp_path):
+    """507a7a04: a person's session at the workspace root, which is no project and loads no
+    rules, paced a merge inside a script it ran. Filed against a project named `vs-code`."""
+    wait = (
+        "cat > pushpr.sh <<'E'\nfor i in $(seq 1 24); do s=$(gh pr view $1); "
+        'case "$s" in MERGED*) break;; esac; sleep 10; done; echo "PR $1: $s"\nE\n'
+        "bash pushpr.sh 19 worktree-tab"
+    )
+
+    def kinds(cwd: Path, opening: str = "unblock my PRs") -> list[str]:
+        chunk = st.Chunk(((1, user(opening)), (2, call(wait, "1"))), 0)
+        return [
+            f.kind for f in sf.session_findings(tmp_path / "s.jsonl", chunk, str(cwd), tmp_path)
+        ]
+
+    project = tmp_path / "carameli"
+    (project / ".claude" / "rules").mkdir(parents=True)
+    (project / sf.ENGINEERING_RULE).write_text(f"{sf.WAITING_RULE}\n", encoding="utf-8")
+    assert kinds(tmp_path) == [], "the workspace root has no rule to break"
+    assert kinds(project) == ["poll"]
+    assert kinds(tmp_path, f"You are a fixer. ... {sf.DISPATCHED} ...") == ["poll"]
+    assert kinds(tmp_path / "elsewhere") == ["poll"], "nothing to read: it stands"
+    assert sf.asks_for_backgrounded_waits(str(REPO_ROOT), tmp_path, "devkit"), (
+        "devkit's own rule carries the section in the spelling the detector reads"
+    )
+
+
+def test_a_poll_is_judged_by_the_waiting_section_in_fixer_md_too(tmp_path):
+    """The section moved from `engineering.md` to `fixer.md`. A tree on the new copy is
+    still told how to wait, so its poll is friction; one carrying neither file's section
+    was told nothing; one on an old copy still counts by `engineering.md`."""
+    (tmp_path / ".claude" / "rules").mkdir(parents=True)
+    (tmp_path / sf.ENGINEERING_RULE).write_text("no section here\n", encoding="utf-8")
+    assert not sf.asks_for_backgrounded_waits(str(tmp_path), tmp_path, "x")
+    (tmp_path / sf.FIXER_RULE).write_text(f"{sf.WAITING_RULE}\n", encoding="utf-8")
+    assert sf.asks_for_backgrounded_waits(str(tmp_path), tmp_path, "x")
+    old = tmp_path / "old"
+    (old / ".claude" / "rules").mkdir(parents=True)
+    (old / sf.ENGINEERING_RULE).write_text(f"{sf.WAITING_RULE}\n", encoding="utf-8")
+    assert sf.asks_for_backgrounded_waits(str(old), tmp_path, "x"), "no fixer.md: old copy"
+
+
 def test_a_bare_run_tests_is_whole_only_where_the_runner_defaults_to_the_suite(tmp_path):
     """0a9897d7, retired six times before: a fixer ran devkit's `run-tests.py` bare, which
     printed "7 test file(s) for 15 changed path(s) ... --all runs the suite". devkit's
@@ -2000,6 +2219,11 @@ NOT_TO_DOS = (
     "Did the job the row named (once this merges, run scripts/x.py) myself.",
     "Nothing else. The ledger row said: until you run install-foo.py nothing works.",
     "The old doc said you need to run X by hand; I removed that sentence.",
+    # c1292059: the cost of a plan not yet built, laid out for the person to choose, is a
+    # hypothetical, not a job: the conditional says it would only become one.
+    "**Logins:** `social-scraper` would need you to sign in once on each PC.",
+    "Moving it would mean you'd need to sign in to X again.",
+    "That route would also have you run the migration on the laptop by hand.",
 )
 
 
@@ -2528,10 +2752,38 @@ def test_a_scratch_program_under_another_checkouts_venv_is_not_friction(tmp_path
         (".venv/Scripts/python.exe -c 'x'", ""),
         ("cd scripts && ../.venv/Scripts/python.exe -c 'x'", ""),
         ("python -c 'x'", ""),
+        (r"Set-Location C:\tmp\tvshell-tip; uv run --frozen python -c 'x'", r"C:\tmp\tvshell-tip"),
+        ("cd /c/tmp/tip && uv run python -c 'x'", "/c/tmp/tip"),
+        ("uv run python -c 'x'", ""),
+        ("cd scripts && uv run python -c 'x'", ""),
+        ("cd /c/tmp/tip && grep -c 'uv run' scripts/e2e.py", ""),
     ],
 )
 def test_interpreter_home_is_the_checkout_whose_venv_runs(command, home):
     assert sf.interpreter_home(command) == home
+
+
+def test_a_probe_through_uv_run_in_another_checkout_is_not_this_trees_environment(tmp_path):
+    """69c7d774: a devkit fixer reproducing tvshell's e2e failure probed a scratch checkout
+    of tvshell with `uv run ... python -c "import pytest"`. `uv run` is the `.venv` of the
+    directory it runs in, as surely as a `.venv` path is, and that one was not devkit's."""
+    said = "Traceback\nModuleNotFoundError: No module named 'pytest'\nTrue\n M scripts/e2e.py"
+    tree = _git_tree(tmp_path / "devkit", {"tests/test_x.py": "import pytest\n"})
+    other = tmp_path / "jobs" / "tvshell-tip"
+    probe = (
+        "uv run --frozen --all-extras --all-groups python -c "
+        '"import pytest,sys;print(pytest.__version__,sys.version)"'
+    )
+
+    def judged(command: str) -> list[str]:
+        rows = [call(command, "1"), result(said, "1")]
+        events = [e for n, row in enumerate(rows, 1) for e in st.claude_events(row, n)]
+        return [row[0] for row in sf.judged(events, str(tree), tmp_path)]
+
+    assert judged(f"Set-Location {other}; {probe} 2>&1 | Select-Object -Last 8") == []
+    assert judged(f"cd {_bash_spelling(other)} && {probe}") == []
+    assert judged(probe) == ["environment"], "its own tree's"
+    assert judged(f"Set-Location {tree}; {probe}") == ["environment"], "its own, by its path"
 
 
 def test_a_checkout_is_compared_however_it_is_spelled():

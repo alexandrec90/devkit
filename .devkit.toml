@@ -33,6 +33,12 @@ unit_tests = "tests"
 [python]
 version = "3.12"
 
+# The direct flow, like every project the owner runs (2026-11-23). Safe for devkit too:
+# consumers pin a tag, and a tag is cut only after the full suite passes on it
+# (`RELEASING.md`), while the fix pass runs from `green`, not the tip it might break.
+[delivery]
+flow = "direct"
+
 # The Bash output cap `invoke-capped.py` applies (the capped-Bash hook that also read it
 # is no longer wired). devkit takes the
 # defaults; they are stated explicitly rather than omitted so that this file documents
@@ -50,4 +56,18 @@ head_bytes = 2000
 enabled = false
 
 [frontend]
+enabled = false
+
+# devkit serves its own dashboard (`scripts/devkit_dashboard.py`), so it owes the tests
+# every dashboard does; they are in `tests/test_devkit_dashboard_served.py`. The budget is
+# the default, stated so a change to it in harness_config.py shows here as a diff.
+[dashboard]
+enabled = true
+budget_ms = 1000
+
+# The scripts page (`scripts/script_runs.py`) serves devkit's port like every other, but
+# the gate is off here until devkit's own ~100 entry points -- mostly scheduled jobs and
+# their installers -- are listed or exempted, which is a change of its own. Consumers get
+# it on at adoption (`dashboard_switch.SCRIPTS`).
+[scripts]
 enabled = false

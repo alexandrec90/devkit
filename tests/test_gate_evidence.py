@@ -73,6 +73,22 @@ def test_a_run_for_another_sha_is_not_this_prs_evidence():
     assert ev.gate_run(gh, "agent/x", "old") == {}
 
 
+def test_a_run_held_for_approval_yields_to_one_at_the_same_sha_that_ran():
+    """carameli #527: a newer `pull_request` gate held as action_required, and an older
+    dispatched gate that failed, both at the head. Only the second has jobs to read."""
+    runs = [
+        {"databaseId": 3, "headSha": "head", "conclusion": "action_required"},
+        {"databaseId": 2, "headSha": "head", "conclusion": "failure"},
+        {"databaseId": 1, "headSha": "old", "conclusion": "failure"},
+    ]
+    assert ev.gate_run(table({("run", "list"): runs}), "b", "head")["databaseId"] == 2
+
+
+def test_a_run_held_for_approval_is_still_read_when_it_is_all_there_is():
+    runs = [{"databaseId": 3, "headSha": "head", "conclusion": "action_required"}]
+    assert ev.gate_run(table({("run", "list"): runs}), "b", "head")["databaseId"] == 3
+
+
 def test_with_no_sha_the_newest_run_is_taken():
     gh = table({("run", "list"): [{"databaseId": 2, "headSha": "new"}, {"databaseId": 1}]})
     assert ev.gate_run(gh, "agent/x", "")["databaseId"] == 2
@@ -301,6 +317,31 @@ def test_a_run_still_in_progress_is_read_from_each_failed_jobs_own_log(tmp_path)
     assert not any("108897638607" in " ".join(call) for call in gh.calls), "not failed"
 
 
+def test_a_run_read_by_hand_while_still_going_prints_the_failed_jobs_log(monkeypatch, capsys):
+    """a826d159: a session met `--log-failed`'s "still in progress" and then `gh api`'s
+    escape-sequence refusal reading a run by hand; `log` reads it as the pass does."""
+    jobs = [{"databaseId": 5, "name": "Lint", "conclusion": "failure", "steps": []}]
+    endpoint = "repos/{owner}/{repo}/actions/jobs/5/logs"
+    gh = still_running(
+        {
+            ("run", "view", "7"): {"jobs": jobs},
+            ("api", "--allow-escape-sequences", endpoint): "\x1b[31mE501\n",
+        }
+    )
+    assert ev.run_log(gh, "7") == "Lint\t\tE501\n", "colour codes stripped"
+    done = table({("run", "view", "7", "--log-failed"): "Lint\tstep\tE501\n"})
+    assert ev.run_log(done, "7") == "Lint\tstep\tE501\n"
+    assert len(done.calls) == 1, "a finished run is one fetch"
+
+    bound: list[Path] = []
+    monkeypatch.setattr(ev.sweep, "gh_for", lambda path: bound.append(path) or gh)
+    assert ev.main(["log", "7", "--repo-dir", "x"]) == 0
+    assert capsys.readouterr().out == "Lint\t\tE501\n" and bound == [Path("x")]
+    monkeypatch.setattr(ev.sweep, "gh_for", lambda _path: table({}))
+    assert ev.main(["log", "7"]) == 1
+    assert "no failed job with a log yet" in capsys.readouterr().err
+
+
 def test_only_a_failed_job_with_an_id_has_its_log_read():
     jobs = [
         {"databaseId": 1, "name": "A\tB", "conclusion": "failure"},
@@ -463,10 +504,10 @@ def pr(**fields) -> dict:
     return base
 
 
-def test_the_evidence_root_sits_beside_the_workspace_file(tmp_path):
+def test_the_evidence_root_sits_in_the_projects_root(tmp_path):
     """Outside every checkout, so no project's tree gains an untracked directory, and
-    beside the registry so one machine has one place to clear."""
-    assert ev.evidence_root(tmp_path / "alex.code-workspace") == tmp_path / ".evidence"
+    beside the checkouts so one machine has one place to clear."""
+    assert ev.evidence_root(tmp_path) == tmp_path / ".evidence"
 
 
 def test_a_pr_becomes_a_failure_with_its_branch_sha_and_reason():
@@ -835,17 +876,17 @@ def test_a_runs_head_is_its_commit_or_nothing():
 
 
 def test_collect_drops_a_nightly_green_at_the_tip(monkeypatch, tmp_path):
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir()
+    root = tmp_path / "w"
+    root.mkdir()
     monkeypatch.setattr(ev, "read_issue", lambda *a: None)
     issues = [{"number": 9, "title": "Nightly workflow is failing", "body": "", "url": ""}]
     monkeypatch.setattr(ev.sweep, "gh_for", lambda _d: table({("issue", "list"): issues}))
-    assert ev.collect(workspace, {"carameli": []}) == []
+    assert ev.collect(root, {"carameli": []}) == []
 
 
 def test_a_registered_checkout_missing_from_disk_costs_its_issues_not_the_pass():
-    """79505f2b: productivity-tracker was registered with no checkout beside the
-    workspace, `gh` refused its cwd with `NotADirectoryError: [WinError 267]`, and the
+    """79505f2b: productivity-tracker was registered with no checkout in the projects
+    root, `gh` refused its cwd with `NotADirectoryError: [WinError 267]`, and the
     whole collect step raised -- no project's red PRs reached the pass that night.
     `broken_prs` already answers empty on the same failure."""
 
@@ -856,8 +897,8 @@ def test_a_registered_checkout_missing_from_disk_costs_its_issues_not_the_pass()
 
 
 def test_collect_reads_every_red_pr_and_every_tracker_issue(monkeypatch, tmp_path):
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir()
+    root = tmp_path / "w"
+    root.mkdir()
     seen: list[str] = []
     monkeypatch.setattr(
         ev, "read_pr", lambda _d, f, _r: seen.append(f"pr {f.project}#{f.number}") or f
@@ -877,7 +918,7 @@ def test_collect_reads_every_red_pr_and_every_tracker_issue(monkeypatch, tmp_pat
         ev.sweep, "gh_for", lambda d: table({("issue", "list"): issues.get(d.name, [])})
     )
     found = {"carameli": [pr(number=1), pr(number=2)], "devkit": []}
-    failures = ev.collect(workspace, found)
+    failures = ev.collect(root, found)
     assert seen == ["pr carameli#1", "pr carameli#2", "issue carameli#9"]
     assert len(failures) == 3
 
@@ -1112,10 +1153,9 @@ def test_a_pr_github_calls_mergeable_is_never_merged_locally(monkeypatch, tmp_pa
 
 
 def test_every_checkout_on_disk_has_its_default_branch_read(monkeypatch, tmp_path):
-    workspace = tmp_path / "alex.code-workspace"
     (tmp_path / "devkit").mkdir()
     monkeypatch.setattr(ev, "read_default_branch", lambda name, _d, _r: (name == "devkit", None))
-    assert ev.collect_default_branches(workspace, ["devkit", "missing"]) == {"devkit": (True, None)}
+    assert ev.collect_default_branches(tmp_path, ["devkit", "missing"]) == {"devkit": (True, None)}
 
 
 # --- the verdicts that are not verdicts -------------------------------------------------
@@ -1196,6 +1236,38 @@ def test_a_gate_still_running_at_the_tip_is_running_not_unreadable(monkeypatch, 
     assert ev.read_default_branch("devkit", tmp_path, tmp_path / "ev") == (fix_plan.RUNNING, None)
 
 
+def test_a_red_under_a_running_tip_is_that_red(monkeypatch, tmp_path):
+    """The tip of a busy branch is nearly always running, so a red read at the tip alone
+    reached no fixer until merging stopped."""
+    running = {"databaseId": 3, "status": "queued", "conclusion": "", "headSha": "fb17a310"}
+    cancelled = {
+        "databaseId": 2,
+        "status": "completed",
+        "conclusion": "cancelled",
+        "headSha": "b",
+    }
+    red = {"databaseId": 7, "status": "completed", "conclusion": "failure", "headSha": "a"}
+    routes = {("run", "list"): [running, cancelled, red], ("run", "view"): {"jobs": [LINT_JOB]}}
+    monkeypatch.setattr(ev.sweep, "gh_for", lambda _p: table(routes))
+    tip = subprocess.CompletedProcess([], 0, "fb17a310\n", "")
+    monkeypatch.setattr(ev.sweep, "git_for", lambda _p: lambda *a: tip)
+    monkeypatch.setattr(ev.tb, "detect_default_branch", lambda _git, fallback="main": "main")
+    green, failure = ev.read_default_branch("devkit", tmp_path, tmp_path / "ev")
+    assert green is False and failure is not None
+    assert (failure.sha, failure.run_id, failure.tip_running) == ("a", "7", True)
+
+
+def test_the_run_that_last_judged_the_branch_decides_what_a_running_tip_inherits():
+    def run(conclusion, status="completed"):
+        return {"conclusion": conclusion, "status": status}
+
+    running, red, passed = run("", "in_progress"), run("failure"), run("success")
+    assert ev.red_behind([running, red, passed]) is red
+    assert ev.red_behind([running, run("cancelled"), red]) is red
+    assert ev.red_behind([running, passed, red]) == {}, "a later commit passed"
+    assert ev.red_behind([running]) == {} == ev.red_behind([])
+
+
 def test_a_cancelled_run_at_the_tip_is_no_verdict_rather_than_red(monkeypatch, tmp_path):
     """Anything but success read as red, so a cancelled run became a devkit session sent
     at an empty signature."""
@@ -1237,6 +1309,28 @@ def test_the_runs_behind_failing_checks_are_read_off_the_rollup():
     assert ev.run_ids_from_rollup(rollup) == ("91", "93")
     assert ev.run_ids_from_rollup(None) == ()
     assert ev.pr_failure("carameli", pr(statusCheckRollup=rollup)).check_runs == ("91", "93")
+
+
+def test_failing_checks_no_actions_run_is_behind_are_named_with_their_details_url():
+    """c5153bba: personal-website's Cloudflare `Workers Builds` check had no run `gh`
+    could read, and its fixer was told only that no artifact came down."""
+    cloudflare = "https://dash.cloudflare.com/abc/workers/services/view/site/builds/1"
+    rollup = [
+        {"name": "Workers Builds: site", "conclusion": "FAILURE", "detailsUrl": cloudflare},
+        {"name": "Workers Builds: site", "conclusion": "FAILURE", "detailsUrl": cloudflare},
+        {
+            "name": "Tests",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/91/job/5",
+        },
+        {"name": "Preview", "conclusion": "SUCCESS", "detailsUrl": "https://vercel.com/x"},
+        {"context": "ci/legacy", "state": "ERROR", "targetUrl": ""},
+        "junk",
+    ]
+    expected = (("Workers Builds: site", cloudflare), ("ci/legacy", ""))
+    assert ev.outside_checks(rollup) == expected
+    assert ev.outside_checks(None) == ()
+    assert ev.pr_failure("site", pr(statusCheckRollup=rollup)).outside_checks == expected
 
 
 def test_a_failing_check_from_another_workflow_is_its_own_evidence(monkeypatch, tmp_path):

@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT = REPO_ROOT / "logs" / "test-failures.log"
 USAGE = "%(prog)s [-h] [--all | --changed] [--only] [test file or pytest argument ...]"
+# `--changed` is not `lint-all.py --changed`: a fixer took it for the changed files and
+# read "passed" as theirs tested (e6929429), so the run says what it is.
+LAST_FAILED_NOTE = (
+    "run-tests: --changed reruns the tests that failed last time (every test when none "
+    "did), not the files you changed -- run it bare for those"
+)
 
 # Where the whole suite is the point: CI, and the push gate that mirrors it (pre-commit
 # exports `PRE_COMMIT` into every hook's environment).
@@ -64,19 +71,22 @@ TEMPLATE_SUFFIX = ".tmpl"
 COVERED_BY_SOURCE = "tests/test_test_contract.py"
 
 # A data file the suite holds to invariants, -> the tests that read the live file. No
-# name leads there: `ports.toml` is read through `devkit_ports.load(REPO_ROOT)` and
-# `workspace.jsonc` through `devkit_project.canonical_tasks()`, so a change to either
-# alone named no test and the one that gates it ran only by hand (817b82a0). Listed are
+# name leads there: `ports.toml` is read through `devkit_ports.load(REPO_ROOT)`, so a
+# change to it alone named no test and the one that gates it ran only by hand
+# (817b82a0). Listed are
 # the tests whose assertions are about the file's content, not every test that loads it
 # as a fixture; `tests/test_run_tests.py` fails an entry whose file or test is gone.
 READ_BY: dict[str, tuple[str, ...]] = {
     "ports.toml": ("tests/test_devkit_ports.py", "tests/test_worktree_port.py"),
-    "workspace.jsonc": (
+    "projects.toml": (
+        "tests/test_project_registry.py",
+        "tests/test_project_registry_writers.py",
         "tests/test_devkit_ports.py",
         "tests/test_collectors_config.py",
-        "tests/test_agent_options.py",
-        "tests/test_workspace_task_index.py",
-        "tests/test_devkit_project.py",
+        "tests/test_fleet.py",
+        "tests/test_installers.py",
+        "tests/test_e2e_pass.py",
+        "tests/test_rc_config.py",
     ),
     ".pre-commit-config.yaml": ("tests/test_precommit_hooks.py",),
     ".pre-commit-hooks.yaml": ("tests/test_precommit_hooks.py",),
@@ -98,7 +108,7 @@ MAX_LINES_PER_FAILURE = 25
 PYTEST_NO_TESTS_COLLECTED = 5
 
 # The tests that hold every module to a contract -- has a test module, is checked where
-# a scheduled job reaches it, is watched by the tray, cites paths that exist -- so no
+# a scheduled job reaches it, registers what it installs, cites paths that exist -- so no
 # changed file's name maps to them, and a run of "the tests for what changed" skipped
 # exactly the ones a new import or a new script breaks. #467 added an import to
 # fix-pass.py, ran its targeted tests green, and needed a second fixer for
@@ -118,7 +128,6 @@ PYTEST_NO_TESTS_COLLECTED = 5
 CONTRACT_TESTS = (
     "tests/test_test_contract.py",
     "tests/test_scheduled_jobs.py",
-    "tests/test_install_tray.py",
     "tests/test_self_hosting.py",
     "tests/test_doc_claims.py",
     "tests/test_installer_contract.py",
@@ -143,8 +152,14 @@ def filter_output(raw: str) -> str:
     """
     lines = raw.splitlines()
     keep: list[str] = []
-    in_failures = False
+    in_failures = in_durations = False
     for line in lines:
+        # `--durations=0` prints between the failures and the summary: what it times
+        # is `durations_report`'s, not the artifact's.
+        if line.startswith("="):
+            in_durations = bool(DURATIONS_BANNER.search(line))
+        if in_durations:
+            continue
         if "=== FAILURES ===" in line or "= FAILURES =" in line:
             in_failures = True
         if "= short test summary info =" in line:
@@ -157,6 +172,37 @@ def filter_output(raw: str) -> str:
                 continue
             keep.append(line)
     return "\n".join(keep).strip()
+
+
+# What `--durations=0` prints: its banner, and a line per phase of a test that took
+# 5 ms or more, `0.52s call     tests/test_x.py::test_y`.
+DURATIONS_FLAG = "--durations=0"
+DURATIONS_BANNER = re.compile(r"=+ slowest (?:\d+ )?durations =+")
+DURATION_LINE = re.compile(
+    r"^\s*(?P<secs>\d+(?:\.\d+)?)s\s+(?:setup|call|teardown)\s+(?P<file>[^\s:]+)::", re.M
+)
+SLOWEST_FILES = 10
+
+
+def file_durations(raw: str) -> list[tuple[str, float]]:
+    """Seconds per test file in a `--durations=0` run's output, slowest first. Pure."""
+    totals: dict[str, float] = {}
+    for found in DURATION_LINE.finditer(raw):
+        totals[found["file"]] = totals.get(found["file"], 0.0) + float(found["secs"])
+    return sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+
+
+def durations_report(raw: str, limit: int = SLOWEST_FILES) -> list[str]:
+    """The lines naming a run's slowest test files; none where it timed nothing.
+
+    Printed pass or fail, because a passing run otherwise says only "passed", and a
+    session sharding a CI suite by time then measured it by running the whole suite
+    itself (6dfc93ab)."""
+    ranked = file_durations(raw)
+    if not ranked:
+        return []
+    head = f"run-tests: slowest test files, seconds per file ({len(ranked)} timed):"
+    return [head, *(f"run-tests:   {secs:8.2f}  {path}" for path, secs in ranked[:limit])]
 
 
 SUMMARY_BANNER = "= short test summary info ="
@@ -468,10 +514,11 @@ def main(argv: list[str] | None = None) -> int:
     args, extra = parser.parse_known_args(argv)
     targets = [a for a in extra if a]
 
-    cmd = [sys.executable, "-m", "pytest", "--tb=short", "-q"]
+    cmd = [sys.executable, "-m", "pytest", DURATIONS_FLAG, "--tb=short", "-q"]
     cmd += _parallel_args()
     if args.changed:
         cmd += ["--last-failed", "--last-failed-no-failures", "all"]
+        print(LAST_FAILED_NOTE)
     whole = args.all or args.changed or targets or any(os.environ.get(k) for k in FULL_SUITE_ENV)
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
     groups = [targets] if args.only else explicit_runs(targets, REPO_ROOT)
@@ -504,21 +551,70 @@ def _plan_changed(root: Path) -> list[str] | None:
     return targets
 
 
+def serial(cmd: list[str]) -> list[str] | None:
+    """`cmd` without its xdist `-n <workers>`, or None when it carries none."""
+    if "-n" not in cmd[:-1]:
+        return None
+    at = cmd.index("-n")
+    return [*cmd[:at], *cmd[at + 2 :]]
+
+
+def _summarised(raw: str) -> bool:
+    """Whether pytest got as far as reporting its failures."""
+    return SUMMARY_BANNER in raw or "= FAILURES =" in raw
+
+
+# Prefixed to the serial rerun's text, so the reader knows why the run was made twice.
+SERIAL_NOTE = (
+    "# the parallel run ended with no failure summary (a worker or the run itself died);"
+    " this is the same tests run serially\n"
+)
+
+
 def run_pytest(cmd: list[str]) -> str:
-    """Run pytest; the artifact's text for a failure, empty for a pass."""
-    print(f"run-tests: {' '.join(cmd[2:])}")
-    with tempfile.TemporaryDirectory(prefix="pytest-", ignore_cleanup_errors=True) as basetemp:
-        run = with_basetemp(cmd, basetemp)
-        result = subprocess.run(run, cwd=REPO_ROOT, capture_output=True, text=True)
-    raw = result.stdout + result.stderr
-    if result.returncode in (0, PYTEST_NO_TESTS_COLLECTED):
+    """Run pytest; the artifact's text for a failure, empty for a pass.
+
+    A parallel run that dies before pytest summarises -- `[gw0] node down: Not properly
+    terminated` and then nothing -- names no test, and the artifact was that one line
+    (79bdb858). The same tests run serially then, so the artifact names what failed.
+    """
+    raw, code = _pytest(cmd)
+    if code in (0, PYTEST_NO_TESTS_COLLECTED):
         return ""
+    alone = None if _summarised(raw) else serial(cmd)
+    if alone is not None:
+        print("run-tests: the parallel run ended with no summary; running it serially")
+        raw, code = _pytest(alone)
+        if code in (0, PYTEST_NO_TESTS_COLLECTED):
+            return SERIAL_NOTE + "# and serially it passed: the parallel run alone failed\n"
+        return SERIAL_NOTE + _artifact(raw)
+    return _artifact(raw)
+
+
+def _artifact(raw: str) -> str:
+    """The artifact's text for a failed run's output."""
     body = cap_failure_blocks(filter_output(raw))
     # Never leave the agent with nothing: if filtering stripped everything (an
     # unexpected pytest output shape, a collection error), fall back to raw.
     if not body.strip():
         body = raw.strip()
     return "# source: scripts/run-tests.py\n# fix: pytest <the failing test id> --tb=long\n" + body
+
+
+def _pytest(cmd: list[str]) -> tuple[str, int]:
+    """Run `cmd` in a temp root of its own: its whole output and its exit code."""
+    print(f"run-tests: {' '.join(cmd[2:])}")
+    with tempfile.TemporaryDirectory(prefix="pytest-", ignore_cleanup_errors=True) as basetemp:
+        run = with_basetemp(cmd, basetemp)
+        # UTF-8 whatever the locale, and a stream a reader thread lost is empty: in
+        # cp1252 one `0x9d` byte left `stdout` None and crashed the push gate (0f982488).
+        result = subprocess.run(
+            run, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
+    raw = (result.stdout or "") + (result.stderr or "")
+    for line in durations_report(raw):
+        print(line)
+    return raw, result.returncode
 
 
 def _finish(failures: list[str]) -> int:
@@ -531,8 +627,25 @@ def _finish(failures: list[str]) -> int:
         print(f"run-tests: passed (artifact cleared: {ARTIFACT.relative_to(REPO_ROOT)})")
         return 0
     ARTIFACT.write_text("\n\n".join(failures) + "\n", encoding="utf-8")
+    echo_in_ci(ARTIFACT)
     print(f"run-tests: FAILED — details in {ARTIFACT.relative_to(REPO_ROOT)}")
     return 1
+
+
+def echo_in_ci(artifact: Path) -> None:
+    """Print the artifact into a GitHub Actions log, folded; elsewhere, nothing.
+
+    A CI run's own log is the evidence a fixer reads (`gh run view --log-failed`), and
+    the artifact is an upload it has to know to fetch: a reland fixer found only
+    "details in logs/test-failures.log" there and had to reproduce Linux-only failures
+    on Windows (1f45577b). On a workstation the file is on disk and the terminal stays a
+    status line.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    print(f"::group::{artifact.name}")
+    print(artifact.read_text(encoding="utf-8", errors="replace").rstrip("\n"))
+    print("::endgroup::")
 
 
 if __name__ == "__main__":

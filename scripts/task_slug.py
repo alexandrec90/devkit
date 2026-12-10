@@ -196,6 +196,27 @@ def prune(workspace_root: Path, keep: int = 200) -> int:
     return dropped
 
 
+def root_arg(args: list[str]) -> Path:
+    """The projects root the hook was pointed at, resolved: `--root`, else this
+    checkout's projects root (`worktree.root_from`). Off the raw argv: a hook takes no
+    parser."""
+    given = Path(args[args.index("--root") + 1]) if "--root" in args[:-1] else None
+    return worktree.root_from(given)
+
+
+def serves_checkouts(root: Path) -> bool:
+    """Whether any registered project is checked out under the projects root `root`;
+    False for a registry that cannot be read, which is a machine with no box tier.
+
+    `worktree.known_projects` wraps the registry's `RegistryError` in a `WorktreeError`,
+    so both are caught: either escaping would crash the prompt hook this guards."""
+    try:
+        names = worktree.known_projects()
+    except (worktree.WorktreeError, worktree.sweep.project_registry.RegistryError):
+        return False
+    return any((root / name).is_dir() for name in names)
+
+
 def main(argv: list[str] | None = None) -> int:
     # The slug exists to name the box `worktree-guard.py` cuts, so it is switched off by
     # the same name: a recorded slug with no guard to spend it is a file written before
@@ -203,12 +224,10 @@ def main(argv: list[str] | None = None) -> int:
     if harness_config.hooks_off("branch-tier"):
         return 0
 
-    args = sys.argv[1:] if argv is None else argv
-    workspace = Path(args[args.index("--workspace") + 1]) if "--workspace" in args else None
-    workspace = (workspace or worktree.DEFAULT_WORKSPACE).resolve()
-    # No multi-root registry means no box tier to name anything for: a CI runner, a
-    # fresh clone, anyone else's machine. Silence is correct, not an error.
-    if not workspace.is_file():
+    root = root_arg(sys.argv[1:] if argv is None else argv)
+    # No registered checkout beside this one means no box tier to name anything for: a
+    # CI runner, a fresh clone, anyone else's machine. Silence is correct, not an error.
+    if not serves_checkouts(root):
         return 0
 
     # UTF-8, never the platform codec: the payload this reads is a *prompt*, which is
@@ -235,8 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     if _INTERNAL_PROMPT_RE.match(prompt):
         return 0
     slug = tb.slug_from_prompt(prompt)
-    if record(workspace.parent, session, slug):
-        prune(workspace.parent)
+    if record(root, session, slug):
+        prune(root)
     return 0
 
 

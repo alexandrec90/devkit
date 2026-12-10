@@ -33,6 +33,8 @@ import fix_loop
 import fix_plan
 import fix_reports
 import host_memory
+import job_claims
+import machine_role
 import release
 import ship_intent
 import sweep
@@ -170,7 +172,7 @@ def hold_if_moved(
 
 
 SESSION_MB = host_memory.SESSION_MB
-MEMORY_FLOOR_MB = host_memory.FLOOR_MB
+MEMORY_FLOOR_MB = host_memory.FIX_FLOOR_MB
 HELD_FOR_MEMORY = "held for memory"
 # Why a session is not launched by a pass past its deadline (`fix-pass.SEND_RESERVE_SECONDS`
 # before the watchdog's stop). A launch provisions a tree and starts a session, 1-2.5
@@ -191,7 +193,7 @@ def update_branch(failure: fix_plan.Failure, root: Path) -> int:
         return push_clean_merge(failure, root)
     gh = sweep.gh_for(root / failure.project)
     done = gh("pr", "update-branch", str(failure.number))
-    if done.returncode != 0 and (state := _state(gh, failure.number)) not in ("", "OPEN"):
+    if done.returncode != 0 and (state := pr_state(gh, failure.number)) not in ("", "OPEN"):
         # Closed or merged since the pass read it: "update-failed #390" was filed 27s
         # after #390 closed, and a sweep spent two calls finding that out.
         print(f"  {failure.project} #{failure.number}: {state.lower()} meanwhile; nothing to do")
@@ -248,7 +250,7 @@ def push_clean_merge(failure: fix_plan.Failure, root: Path) -> int:
     return EXIT_OK
 
 
-def _state(gh, number: int | str) -> str:
+def pr_state(gh, number: int | str) -> str:
     """The PR's state (`OPEN`, `CLOSED`, `MERGED`), or "" when it cannot be read. A URL
     for `number` reads a PR in any repository, from wherever `gh` runs."""
     try:
@@ -269,7 +271,7 @@ def closed_since(failure: fix_plan.Failure, root: Path) -> str:
     """
     if failure.kind != fix_plan.PR or not failure.number:
         return ""
-    state = _state(sweep.gh_for(root / failure.project), failure.number)
+    state = pr_state(sweep.gh_for(root / failure.project), failure.number)
     if state in ("", "OPEN"):
         return ""
     return f"{state.lower()} since the plan read it; nothing to send"
@@ -321,7 +323,18 @@ def send_all(
     capped: list[tuple[fix_plan.Decision, str]] = []
     worst = EXIT_OK
     room = host_memory.available_mb()
-    turn = fix_claims.Turn(ctx.root, ctx.writes, room, closed.harness_busy, left)
+    turn = fix_claims.Turn(
+        ctx.root,
+        ctx.writes,
+        room,
+        closed.harness_busy,
+        left,
+        # Asked of the devkit checkout, not of a workspace path built here: `machine_role`
+        # owns where this machine's role is kept.
+        role=machine_role.role_beside(ctx.devkit_dir),
+        free_disk_mb=job_claims.free_disk_mb(ctx.root) if ctx.writes else None,
+        login_refused=fix_loop.login_refused(items, fix_claims.host_name()),
+    )
     for decision in go:
         names = ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)
         if why := _held(decision, ctx, closed, items or []):
@@ -330,16 +343,16 @@ def send_all(
         problem = fix_ledger.problem_key(decision)
         escalated = fix_loop.fix_findings.escalation(problem, items or [])
         verdict = fix_budget.budget(
-            decision, ledger, ctx.now, escalated, lambda url: _state(sweep.gh_for(ctx.root), url)
+            decision, ledger, ctx.now, escalated, lambda url: pr_state(sweep.gh_for(ctx.root), url)
         )
         if verdict.finding and journal is not None:
             since = fix_budget.since_for(decision, escalated)
             journal.add(verdict.finding.at(closed.tree_after(problem, since)))
-        if why := _kept_back(decision, verdict, room, left, turn):
+        if why := _kept_back(decision, verdict, room, MEMORY_FLOOR_MB, left, turn):
             capped.append((decision, why))
             continue
-        if room is not None and decision.action not in fix_plan.NO_SESSION:
-            room -= SESSION_MB
+        if decision.action not in fix_plan.NO_SESSION:
+            room = None if room is None else room - SESSION_MB
         line, code = _send_one(decision, ctx, launch, verdict.effort, journal)
         sent.append(f"{names} -- {line}{turn.note(decision)}")
         worst = max(worst, code)
@@ -349,25 +362,24 @@ def send_all(
     return sent, capped, worst
 
 
-def _kept_back(decision, verdict, room, left, turn: fix_claims.Turn) -> str:
+def _kept_back(decision, verdict, room, floor, left, turn: fix_claims.Turn) -> str:
     """Why `decision` is not sent this pass, or "". The claim is asked last: it is the one
     question that pushes a ref, so nothing already held costs a call to GitHub."""
-    why = verdict.why if not verdict.go else _no_memory(decision, room)
+    why = verdict.why if not verdict.go else _no_memory(decision, room, floor)
     return why or _no_time(decision, left) or turn.held(decision)
 
 
-def _no_memory(decision: fix_plan.Decision, room: int | None) -> str:
+def _no_memory(decision: fix_plan.Decision, room: int | None, floor: int) -> str:
     """Why the machine cannot take this session now, or "". Not a cap on sessions --
     the pass has none -- but the one limit the machine sets regardless: round four sent
     nine at once and Claude Code killed the supervisor for low memory. A held decision
-    is not recorded, so the next pass sends it; one held too long is a stale wait."""
+    is not recorded, so the next pass sends it; one held too long is a stale wait.
+    `floor` is the same however many already run (`host_memory.FIX_FLOOR_MB`)."""
     if room is None or decision.action in fix_plan.NO_SESSION:
         return ""
-    if room - SESSION_MB >= MEMORY_FLOOR_MB:
+    if host_memory.room_for_session(room, floor):
         return ""
-    return (
-        f"{HELD_FOR_MEMORY}: {room} MB free, a session needs {SESSION_MB} above {MEMORY_FLOOR_MB}"
-    )
+    return f"{HELD_FOR_MEMORY}: {room} MB free, a session needs {SESSION_MB} above {floor}"
 
 
 def _no_time(decision: fix_plan.Decision, left: Callable[[], float] | None) -> str:
@@ -409,8 +421,8 @@ def _occupied(decision: fix_plan.Decision, closed: fix_loop.Closed) -> str:
 
 def _untrusted(decision: fix_plan.Decision, ctx: fix_loop.Context, history: list) -> str:
     """Why this session would only be refused, or "": its checkout has a launch refusal
-    open and is not trusted yet. The reason names a person's step, so it is no stale wait
-    (`fix_stall.tracked`).
+    open and is not trusted yet, nor can the pass answer its prompt (`fix_reports.trust`).
+    The reason names a person's step, so it is no stale wait (`fix_stall.tracked`).
 
     Each re-send cut a fresh tree and was refused the same way, and a failure with no PR
     has no tree to find again: 94 under photolab in three days (0edfe2b4). The devkit
@@ -421,6 +433,8 @@ def _untrusted(decision: fix_plan.Decision, ctx: fix_loop.Context, history: list
     project = decision.failures[0].project
     checkout = ctx.root / project
     if project not in fix_loop.awaiting_trust(history) or fix_reports.trusted(checkout):
+        return ""
+    if ctx.writes and fix_reports.trust(checkout):
         return ""
     return f"held: {fix_loop.untrusted_detail(checkout)}"
 
@@ -472,8 +486,14 @@ def _send_one(
         names = ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)
         detail, kind = f"{names}: {decision.note[:160]}", f"{decision.action}-failed"
         if fix_reports.untrusted(said):
-            # The machine's setup, not this problem: the group the dead session files
-            # too, awaiting the person who trusts the checkout (`fix_loop.UNTRUSTED_KIND`).
+            if fix_reports.trust(ctx.root / first.project):
+                # The machine's setup, not this problem, and the pass's own to answer.
+                return (
+                    "refused, its checkout untrusted -- trusted it; sent again next pass",
+                    EXIT_OK,
+                )
+            # One the pass cannot answer for: the group the dead session files too,
+            # awaiting the person who trusts the checkout (`fix_loop.UNTRUSTED_KIND`).
             detail = fix_loop.untrusted_detail(ctx.root / first.project)
             kind = fix_loop.UNTRUSTED_KIND
         # Why it failed is only ever printed, and a scheduled pass's streams go nowhere:

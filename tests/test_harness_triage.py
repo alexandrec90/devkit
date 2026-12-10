@@ -785,6 +785,33 @@ def test_a_group_whose_newest_row_names_a_persons_step_awaits_that_person():
     assert triage.person_step(bare) == "start it"
 
 
+def test_an_agent_reports_person_step_is_read_off_its_message():
+    """c480340e: an agent report says its step in `message=`, which the triage log prints
+    as `detail`, and the group was sent a fixer that could not upgrade git."""
+    row = _line(
+        "agent-report",
+        message=f"git 2.40 predates the /* form -- {triage.PERSON_STEP} upgrade Git for Windows",
+    )
+    items = triage.open_items(triage.read_items(row))
+    assert triage.person_step(items[0]) == "upgrade Git for Windows"
+    assert triage.awaiting_person(items) == {items[0].signature: "upgrade Git for Windows"}
+
+
+def test_a_friction_report_quoting_the_marker_asks_for_no_step():
+    """d7296545: baca6a76 reported that nothing names the convention's writer, and read as
+    awaiting a person for quoting it."""
+    step = triage.PERSON_STEP
+    quoted = f'reported: an agent files it as `report.py --message "... {step} <command>"` (docs)'
+    row = triage.read_items(_line("session-friction", detail=quoted))[0]
+    assert triage.person_step(row) == "" and triage.awaiting_person([row]) == {}
+    asked = f'reported: "Access is denied." from `x` -- {step} run it elevated'
+    row = triage.read_items(_line("session-friction", detail=asked))[0]
+    assert triage.person_step(row) == "run it elevated"
+    cut = f"fixer-blocked: the call `schtasks /cha {step} run it elevated"
+    row = triage.read_items(_line("fix-pass-finding", detail=cut))[0]
+    assert triage.person_step(row) == "run it elevated", "a finding's head may be cut mid-quote"
+
+
 def test_a_group_reports_its_count_and_every_id(tmp_path):
     a = _line("agent-report", stamp=_STAMPS[0], message="same")
     b = _line("agent-report", stamp=_STAMPS[1], message="same")
@@ -916,6 +943,18 @@ def test_main_resolves_a_whole_group(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
     assert triage.main(["--resolve-like", triage.item_id(a), "--note", "fixed"]) == 0
     assert "0 open" in capsys.readouterr().out
+
+
+def test_a_resolution_prints_its_lines_and_not_the_backlog(tmp_path, monkeypatch, capsys):
+    """4f483cb6: twelve resolutions in one call printed the whole backlog twelve times."""
+    a = _line("agent-report", message="fixed one")
+    other = _line("agent-report", message="still here")
+    monkeypatch.setenv("DEVKIT_DIR", str(_ledger(tmp_path, a, other)))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+    assert triage.main(["--resolve-like", triage.item_id(a), "--note", "fixed"]) == 0
+    out = capsys.readouterr().out
+    assert "resolved 1 item(s)" in out and "1 open" in out and "still here" not in out
+    assert "still here" in (tmp_path / triage.ARTIFACT).read_text(encoding="utf-8")
 
 
 def test_main_with_no_ledger_anywhere_still_exits_zero(tmp_path, monkeypatch, capsys):
@@ -1087,6 +1126,45 @@ def test_a_session_friction_row_is_open_and_resolve_like_reaches_it(tmp_path, mo
     assert len(triage.open_items(triage.load(tmp_path))) == 3
     assert triage.main(["--resolve-like", triage.item_id(first), "--note", "fixed"]) == 0
     assert [i.event for i in triage.open_items(triage.load(tmp_path))] == ["fix-pass-finding"]
+
+
+def test_unmatched_says_why_a_resolve_like_id_reached_nothing():
+    """801ca260: `--resolve-like 2c8b77cd` printed `resolved 0 item(s): ` and no reason;
+    the group had been retired and refiled as f3cddf68, which only rereading the log
+    showed. Each id that matched nothing now names its state and the group to resolve."""
+    old = _line("session-friction", project="devkit", detail="reported: X")
+    retire = _line(
+        triage.RESOLVED_EVENT, project="devkit", stamp=_STAMPS[0], ref=triage.item_id(old)
+    )
+    gone = _line("session-friction", project="devkit", detail="reported: Y")
+    retire_gone = _line(
+        triage.RESOLVED_EVENT, project="devkit", stamp=_STAMPS[0], ref=triage.item_id(gone)
+    )
+    again = _line("session-friction", project="devkit", detail="reported: X", stamp=_STAMPS[1])
+    items = triage.read_items("\n".join((old, retire, gone, retire_gone, again)))
+    new_id = triage.item_id(again)
+
+    lines = triage.unmatched([triage.item_id(old), triage.item_id(gone), "deadbeef", new_id], items)
+
+    assert lines == [
+        f"{triage.item_id(old)}: already resolved at {_STAMPS[0]}; its group is open again"
+        f" as [{new_id}] -- resolve that",
+        f"{triage.item_id(gone)}: already resolved at {_STAMPS[0]}, and nothing with its"
+        " signature is open",
+        "deadbeef: no row on the ledger has this id",
+    ]
+
+
+def test_main_prints_why_a_resolve_like_reached_nothing(tmp_path, monkeypatch, capsys):
+    """The reason reaches the terminal, beside the count, where the session reads it."""
+    monkeypatch.setenv("DEVKIT_DIR", str(_ledger(tmp_path, _line("agent-report", message="x"))))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+
+    assert triage.main(["--resolve-like", "deadbeef", "--note", "fixed"]) == 0
+
+    out = capsys.readouterr().out
+    assert "resolved 0 item(s)" in out
+    assert "deadbeef: no row on the ledger has this id" in out
 
 
 def test_the_same_job_failing_nightly_stays_one_open_defect():

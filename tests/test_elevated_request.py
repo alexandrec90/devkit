@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def installed(tmp_path, monkeypatch):
     spool = tmp_path / "requests"
     spool.mkdir()
     copy = tmp_path / "elevated_worker.py"
-    copy.touch()
+    copy.write_bytes((REPO_ROOT / "scripts" / "elevated_worker.py").read_bytes())
     return spool, copy
 
 
@@ -34,8 +35,58 @@ def ask(verb, spool, copy, checkout=Path("C:/devkit")):
 
 
 def test_the_verb_list_is_defined_once_and_the_workers_copy_matches():
-    assert request.VERBS == (VERB,)
+    assert request.VERBS == (VERB, request.FLEET_AUTHORIZE, request.UPGRADE_MACHINE_APPS)
     assert set(request.VERBS) == set(worker.VERBS)
+
+
+def test_the_fleet_receipt_is_where_the_worker_writes_it():
+    assert request.FLEET_SEEN == worker.HOME + "\\" + worker.FLEET_SEEN_NAME
+
+
+def test_the_module_loads_in_a_fresh_isolated_interpreter():
+    """How the elevated installer reaches it: `python -I -S`, nothing cached. A constant
+    defined above the one it is built from merged once (#904), unrun, and broke that
+    install and the fix pass's `fix_elevated` with it. This names that failure as a test
+    rather than as a collection error of the whole file."""
+    import sys
+
+    path = REPO_ROOT / "scripts" / "elevated_request.py"
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", f"import runpy; runpy.run_path({str(path)!r})"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_log_machine_apps_waits_on_is_the_one_the_worker_writes():
+    assert request.LOG == worker.HOME + "\\" + worker.LOG_NAME
+
+
+@pytest.mark.parametrize("module", ["elevated_request", "fix_elevated"])
+def test_the_fix_pass_import_chain_loads_in_a_fresh_interpreter(module):
+    """`fix-pass.py` imports `fix_elevated`, which imports this module: a name used at
+    module level before it is assigned (`LOG` ahead of `HOME`) crashed every pass with a
+    NameError before it did anything."""
+    done = subprocess.run(
+        [sys.executable, "-c", f"import {module}"],
+        cwd=REPO_ROOT / "scripts",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_an_installed_copy_without_the_apps_verb_is_told_apart(installed, tmp_path):
+    """A worker installed before this verb deletes its request as junk; `knows` is what
+    turns that into the one person's step instead."""
+    spool, copy = installed
+    copy.write_text('VERBS = {"restart-wsl-service": None}\n', encoding="utf-8")
+    said = ask(request.UPGRADE_MACHINE_APPS, spool, copy, tmp_path)
+    assert "predates upgrade-machine-apps" in said
+    assert list(spool.iterdir()) == []
 
 
 def test_a_request_is_an_empty_file_of_the_exact_name(installed):
@@ -71,13 +122,32 @@ def test_asking_twice_is_one_request(installed):
     assert len(list(spool.iterdir())) == 1
 
 
+def test_a_worker_that_predates_the_verb_is_told_so_and_noted_as_waiting(installed, tmp_path):
+    """An older copy would delete the request as junk, and nothing would say so."""
+    spool, copy = installed
+    copy.write_text('VERBS = {"restart-wsl-service": None}\n', encoding="utf-8")
+    checkout = tmp_path / "devkit"
+    said = ask(request.FLEET_AUTHORIZE, spool, copy, checkout)
+    assert said == request.predates(request.FLEET_AUTHORIZE, checkout)
+    assert "install-elevated-worker.py" in said
+    assert list(spool.iterdir()) == []
+    now = time.time()
+    assert request.read_waiting(checkout, now, request.PREDATES) == [request.FLEET_AUTHORIZE]
+    assert request.read_waiting(checkout, now) == [], "not the no-worker note"
+    assert ask(VERB, spool, copy, checkout).startswith(f"{VERB} requested")
+
+
+def test_an_unreadable_copy_lets_the_request_stand(tmp_path):
+    assert request.knows(VERB, str(tmp_path / "nowhere.py"))
+
+
 def test_no_worker_says_so_and_names_the_exact_command(tmp_path, monkeypatch):
     monkeypatch.setattr(request, "WINDOWS", True)
     checkout = tmp_path / "devkit"
     said = ask(VERB, tmp_path / "absent", tmp_path / "absent.py", checkout)
     assert said == request.not_installed(checkout)
     assert "python -I -S" in said
-    assert "--yes`" in said
+    assert f"`{request.install_command(checkout)}`" in said and "--yes" in said
     assert "install-elevated-worker.py" in said
     assert "elevated terminal" in said
     assert "no job can" in said

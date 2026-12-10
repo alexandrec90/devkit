@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import project_registry
 import pytest
 from support import REPO_ROOT, devkit_project, load_script
 
@@ -38,6 +39,16 @@ def reference(monkeypatch):
 
 
 PROJECTS = ["carameli", "carameli-b", "ibkr_trader", "apt-finder", "apt-finder-b", "devkit"]
+
+# The project registry the hook reads, as `_register` last set it. The hook is silent
+# on a root holding none of these checkouts.
+REGISTERED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    REGISTERED[:] = PROJECTS
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
 
 
 @pytest.fixture
@@ -524,8 +535,8 @@ def test_an_edit_already_inside_a_box_is_left_alone(root):
 
 
 def test_an_edit_outside_every_checkout_is_left_alone(root):
-    """A scratch note beside the projects, the multi-root workspace file itself, the
-    lease file -- none of them belongs to a repo, so none of them needs a box."""
+    """A scratch note beside the projects, the machine settings file, the lease file --
+    none of them belongs to a repo, so none of them needs a box."""
     assert guard.redirect_decision(str(root / "notes.md"), str(root), root, PROJECTS) is None
 
 
@@ -708,18 +719,18 @@ def test_the_reap_check_reads_the_prose_and_not_the_checkout_path(monkeypatch, t
     assert "reap" not in prose_of(message)  # ...and it is not prose
 
 
-def test_the_routed_path_is_absolute_from_a_relative_workspace(root, monkeypatch, capsys):
+def test_the_routed_path_is_absolute_from_a_relative_root(root, monkeypatch, capsys):
     """The path is the actionable part, and it is now also the argument the tool is
     about to be called with -- which cannot be relative to a cwd this hook happens to
     have been invoked from and the tool does not necessarily share."""
-    workspace = _workspace(root)
+    _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.chdir(root)
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    guard.main(["--workspace", workspace.name])
+    guard.main(["--root", "."])
     assert response(capsys)["updatedInput"]["file_path"] == str(
         root / ".worktrees" / "carameli--ws-s1-0806" / "a.py"
     )
@@ -808,37 +819,57 @@ def test_session_slug_survives_a_missing_session_id():
 # --- the shell --------------------------------------------------------------
 
 
-def test_absent_workspace_file_allows_everything(tmp_path, monkeypatch):
-    """CI, a fresh clone, anyone else's machine: no multi-root registry means no
-    cross-checkout edit is possible, so silence is correct rather than an error."""
-    monkeypatch.setattr("sys.stdin", _stdin(payload(path="/anything")))
-    assert guard.main(["--workspace", str(tmp_path / "nope.code-workspace")]) == guard.EXIT_ALLOW
+def test_a_root_holding_no_registered_checkout_allows_everything(tmp_path, monkeypatch):
+    """CI, a fresh clone, anyone else's machine: no registered checkout beside this one
+    means no cross-checkout edit is possible, so silence is correct rather than an error."""
+    monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(tmp_path / "carameli" / "a.py"))))
+    assert guard.main(["--root", str(tmp_path)]) == guard.EXIT_ALLOW
+
+
+def test_root_arg_reads_root_off_the_raw_argv(tmp_path):
+    assert guard.root_arg(["--root", str(tmp_path)]) == tmp_path.resolve()
+    assert guard.root_arg(["--root"]) == guard.worktree.root_from(None)
+    assert guard.root_arg([]) == guard.worktree.root_from(None)
+
+
+def test_the_retired_workspace_flag_no_longer_names_the_root(tmp_path):
+    """The retired flag is gone: a hook reads only `--root`, so the old spelling falls
+    back to this checkout's own projects root rather than naming the one it was given."""
+    assert guard.root_arg(["--workspace", str(tmp_path)]) == guard.worktree.root_from(None)
+
+
+def test_holds_a_checkout_is_any_registered_directory_under_the_root(tmp_path):
+    assert not guard.holds_a_checkout(tmp_path, ["carameli"])
+    (tmp_path / "carameli").write_text("", encoding="utf-8")
+    assert not guard.holds_a_checkout(tmp_path, ["carameli"]), "a file is no checkout"
+    (tmp_path / "devkit").mkdir()
+    assert guard.holds_a_checkout(tmp_path, ["carameli", "devkit"])
 
 
 def test_a_non_mutating_tool_is_allowed(tmp_path, root, monkeypatch):
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(tool="Read", path=str(root / "carameli" / "a.py")))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_an_in_checkout_edit_on_a_task_branch_is_allowed(root, monkeypatch):
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard, "current_branch", on_branch("claude/voicemail-0806"))
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root / "carameli"))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_an_edit_into_a_reference_checkout_is_allowed(root, monkeypatch, reference):
-    """A checkout in `folders` but not in the registry gets no box, whatever branch it
-    is parked on.
+    """A registered checkout in `NOT_PROJECTS` gets no box, whatever branch it is
+    parked on.
 
     The wiring is the assertion: `main` builds its project list with `known_projects`,
-    which subtracts `NOT_PROJECTS`, rather than with `sweep.parse_workspace` directly.
+    which subtracts `NOT_PROJECTS`, rather than with the raw registry directly.
     Read raw, the registry would put a reference checkout behind a block and cut it an
     ephemeral box on an `agent/...` branch -- for a checkout that ships nothing, has no
     harness, and may well have a remote with no PR for that branch to become.
@@ -846,14 +877,14 @@ def test_an_edit_into_a_reference_checkout_is_allowed(root, monkeypatch, referen
     so only the shell can be wrong about it.
     """
     (root / reference).mkdir()
-    workspace = _workspace(root, extra=[reference])
+    where = _register(root, extra=[reference])
     # A home branch, which is the case that would otherwise be boxed.
     monkeypatch.setattr(guard, "current_branch", on_branch("develop"))
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(payload(path=str(root / reference / "AppCode" / "a.cs"), cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_project_scoped_session_may_still_edit_a_reference_checkout(root, monkeypatch, reference):
@@ -865,11 +896,11 @@ def test_a_project_scoped_session_may_still_edit_a_reference_checkout(root, monk
     cwd inside a registered checkout, which is the shape that IS boxed when the target is
     a project. Nothing may make that difference decide this: the reference checkout has
     no PR to open and no branch to open it from, so a box for it is a dead end wherever
-    the edit was issued from. `main` resolves its registry from `--workspace`, never from
+    the edit was issued from. `main` resolves its registry from `--root`, never from
     the cwd, which is what keeps the two shapes identical.
     """
     (root / reference).mkdir()
-    workspace = _workspace(root, extra=[reference])
+    where = _register(root, extra=[reference])
     monkeypatch.setattr(guard, "current_branch", on_branch("develop"))
     monkeypatch.setattr(
         "sys.stdin",
@@ -877,13 +908,13 @@ def test_a_project_scoped_session_may_still_edit_a_reference_checkout(root, monk
             payload(path=str(root / reference / "AppCode" / "a.cs"), cwd=str(root / "carameli"))
         ),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_an_in_checkout_edit_on_a_home_branch_is_re_aimed_and_says_why(root, monkeypatch, capsys):
     """The message must not tell a session sitting in carameli that it "is not inside
     carameli" -- that reads as a hook bug and invites working around it."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard, "current_branch", on_branch("master"))
     monkeypatch.setattr(guard.worktree, "plan_new", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
@@ -891,7 +922,7 @@ def test_an_in_checkout_edit_on_a_home_branch_is_re_aimed_and_says_why(root, mon
         "sys.stdin",
         _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root / "carameli"))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "parked on 'master', a home branch" in said
     assert "not inside" not in said
@@ -906,7 +937,7 @@ def test_the_message_names_the_branch_the_decision_was_made_on(root, monkeypatch
     with no commits of its own -- which `block_reason` alone cannot pin, because it takes
     the branch as an argument and only the shell can fail to supply it.
     """
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard, "current_branch", on_branch("claude/dual-vendor-status-audit-0813"))
     monkeypatch.setattr(guard, "branch_protects_open_work", has_commits(False))
     monkeypatch.setattr(guard.worktree, "plan_new", lambda *a, **k: _plan(root))
@@ -916,7 +947,7 @@ def test_the_message_names_the_branch_the_decision_was_made_on(root, monkeypatch
         _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root / "carameli"))),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "claude/dual-vendor-status-audit-0813" in said
     assert "home branch" not in said
@@ -925,12 +956,12 @@ def test_the_message_names_the_branch_the_decision_was_made_on(root, monkeypatch
 def test_a_session_reuses_the_box_it_already_has(root, monkeypatch, capsys):
     """One box per (session, project). Without this the hook cuts a worktree per edit,
     which would be worse than the problem it solves."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "carameli--ws-s1-0806" in said
     # "a box has been spawned" on the fortieth edit is simply untrue, and a message
@@ -944,7 +975,7 @@ def test_the_hook_never_waits_for_an_install(root, monkeypatch, capsys):
     cold `uv sync` is minutes. Provisioning here is experienced as a hang and eventually
     killed by the harness, leaving a half-installed box and no message at all -- so the
     hook cuts the box, and `deny_message` carries the install command instead."""
-    workspace = _workspace(root)
+    where = _register(root)
     seen: dict = {}
 
     def fake_apply_new(plan, ws, timeout=300.0, provision=True):
@@ -958,7 +989,7 @@ def test_the_hook_never_waits_for_an_install(root, monkeypatch, capsys):
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert seen == {"timeout": guard.SPAWN_TIMEOUT, "provision": False}
     assert "provision carameli--ws-s1-0806 --yes" in guidance(capsys)
 
@@ -971,7 +1002,7 @@ def test_the_spawn_is_planned_quietly(root, monkeypatch, capsys):
     guard block in such a project, ahead of the actual reason, reading as a hook
     failure. The warning is not lost: `worktree.py new` and `provision` still plan
     loudly, and provisioning is where it is actionable."""
-    workspace = _workspace(root)
+    where = _register(root)
     seen: dict = {}
 
     def fake_plan_new(*args, **kwargs):
@@ -984,7 +1015,7 @@ def test_the_spawn_is_planned_quietly(root, monkeypatch, capsys):
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert seen.get("quiet") is True
 
 
@@ -1000,11 +1031,11 @@ def _plan(root):
 def test_an_edit_into_the_sessions_own_box_is_left_alone(root, monkeypatch):
     """The ownership gate must not tax the normal case: the fortieth edit into the box
     this session was routed to stays silent."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="s1")
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_an_edit_into_another_sessions_box_is_routed_toward_its_own(root, monkeypatch, capsys):
@@ -1013,13 +1044,13 @@ def test_an_edit_into_another_sessions_box_is_routed_toward_its_own(root, monkey
     edits interleaved in one worktree until one noticed files changing under it
     mid-turn. One box per (session, project) only holds if the box side of the boundary
     is guarded too, not just the checkout side."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="other-session")
     monkeypatch.setattr(guard.worktree, "plan_new", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "carameli--x-0806" in said and "different session" in said
     # Routed to a box of its own, and told how a sanctioned takeover looks instead.
@@ -1028,7 +1059,7 @@ def test_an_edit_into_another_sessions_box_is_routed_toward_its_own(root, monkey
 
 
 def test_a_foreign_box_edit_reuses_the_sessions_existing_box(root, monkeypatch, capsys):
-    workspace = _workspace(root)
+    where = _register(root)
     (root / ".worktrees" / "carameli--mine-0806").mkdir(parents=True)
     (root / ".worktrees" / "leases.json").write_text(
         json.dumps(
@@ -1051,7 +1082,7 @@ def test_a_foreign_box_edit_reuses_the_sessions_existing_box(root, monkeypatch, 
     )
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "carameli--mine-0806" in said and "already has a box" in said
 
@@ -1060,7 +1091,7 @@ def test_a_box_leased_under_an_abbreviated_session_id_still_admits_its_session(r
     """A hand-cut `worktree.py new --session <first 8 hex>` box must keep admitting the
     session that abbreviation names -- blocking it out of its own box would be the gate
     manufacturing the very collision it exists to prevent."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="da11d826")
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr(
@@ -1073,7 +1104,7 @@ def test_a_box_leased_under_an_abbreviated_session_id_still_admits_its_session(r
             )
         ),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_session_is_never_locked_out_of_the_box_it_is_standing_in(root, monkeypatch, capsys):
@@ -1092,7 +1123,7 @@ def test_a_session_is_never_locked_out_of_the_box_it_is_standing_in(root, monkey
 
     Reversion check: drop the `standing_in` clause in `foreign_box` and this blocks.
     """
-    workspace = _workspace(root)
+    where = _register(root)
     box = root / ".worktrees" / "carameli--x-0806"
     _lease(root, "carameli--x-0806", project="carameli", session="the-id-at-spawn-time")
     target = box / "app" / "main.py"
@@ -1101,7 +1132,7 @@ def test_a_session_is_never_locked_out_of_the_box_it_is_standing_in(root, monkey
         _stdin(payload(path=str(target), cwd=str(box), session="a-different-id-later-on")),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert "different session" not in guidance(capsys)
 
 
@@ -1113,7 +1144,7 @@ def test_standing_elsewhere_still_cannot_write_into_a_leased_box(root, monkeypat
     box, and the exemption above never fires for it. Same lease, same foreign id as the
     test before; only the working directory differs, and it is what decides.
     """
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="the-owner")
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr(
@@ -1121,7 +1152,7 @@ def test_standing_elsewhere_still_cannot_write_into_a_leased_box(root, monkeypat
         _stdin(payload(path=str(target), cwd=str(root), session="a-passer-by")),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "different session" in guidance(capsys)
 
 
@@ -1129,7 +1160,7 @@ def test_a_sibling_box_is_foreign_even_from_inside_another_box(root, monkeypatch
     """`cwd` exempts the box it is *in*, not the tier. A session working in its own box
     that reaches across into a neighbour's is the original collision, arriving from one
     directory further in."""
-    workspace = _workspace(root)
+    where = _register(root)
     mine = root / ".worktrees" / "carameli--mine-0806"
     mine.mkdir(parents=True)
     _lease(root, "carameli--x-0806", project="carameli", session="the-owner")
@@ -1139,7 +1170,7 @@ def test_a_sibling_box_is_foreign_even_from_inside_another_box(root, monkeypatch
         _stdin(payload(path=str(target), cwd=str(mine), session="next-door")),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "different session" in guidance(capsys)
 
 
@@ -1147,21 +1178,21 @@ def test_an_unowned_box_is_left_alone(root, monkeypatch):
     """An adopted orphan carries no session (`worktree.py` cannot rebuild one), so there
     is no owner to defend and blocking would dead-end every box that survived a lost
     lease file."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="")
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_non_box_path_under_worktrees_is_left_alone(root, monkeypatch):
     """`leases.json`, the `slugs/` directory, a stray folder: no lease, no owner, no
     block -- the status quo for everything in `.worktrees/` that is not a live box."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="other-session")
     target = root / ".worktrees" / "slugs" / "some-session"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 # Windows' "A required privilege is not held by the client". Creating a symlink there
@@ -1240,7 +1271,7 @@ def test_the_link_helper_makes_a_link_the_guard_recognises(root):
 def test_removing_a_stray_link_under_worktrees_does_not_follow_it(root, monkeypatch):
     """Deleting the link removes no checkout content; resolving its leaf made the guard
     judge the static checkout the link points at and cut an unrelated box instead."""
-    workspace = _workspace(root)
+    where = _register(root)
     target = root / ".worktrees" / "carameli"
     _link_directory(target, root / "carameli")
     descendant = str(target / "a.py")
@@ -1259,7 +1290,7 @@ def test_removing_a_stray_link_under_worktrees_does_not_follow_it(root, monkeypa
             )
         ),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_refusal_puts_its_reason_on_stderr_because_a_blocked_hooks_stdout_is_dropped(
@@ -1268,13 +1299,13 @@ def test_a_refusal_puts_its_reason_on_stderr_because_a_blocked_hooks_stdout_is_d
     """The two channels are not interchangeable. Claude Code reads an exit-2 hook's
     stderr and discards its stdout, so a fallback block that wrote JSON would refuse the
     edit and say nothing about why."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setenv(guard.ADAPTER_ENV, "codex")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err
@@ -1285,12 +1316,12 @@ def test_a_re_aim_puts_its_response_on_stdout_because_that_is_where_the_rewrite_
 ):
     """And the mirror image: `updatedInput` is only read off a rc-0 hook's stdout, so an
     allow whose reason went to stderr would re-aim the edit and explain nothing."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     captured = capsys.readouterr()
     assert captured.err == ""
     assert json.loads(captured.out)["hookSpecificOutput"]["updatedInput"]
@@ -1307,13 +1338,10 @@ class _stdin:
         return self._text
 
 
-def _workspace(root, extra=()):
-    path = root / "alex-projects.code-workspace"
-    path.write_text(
-        json.dumps({"folders": [{"path": name} for name in [*PROJECTS, *extra]]}),
-        encoding="utf-8",
-    )
-    return path
+def _register(root, extra=()):
+    """Register the projects plus `extra`; the projects root to hand the hook."""
+    REGISTERED[:] = [*PROJECTS, *extra]
+    return root
 
 
 def _lease(root, name, **fields):
@@ -1343,7 +1371,7 @@ def test_the_guard_asks_for_a_resume_before_it_cuts_a_new_branch(root, monkeypat
     still open when the disk is tight, so the session's next edit arrives here with no
     box -- and with `plan_new` in this line, it silently continued the same task on a
     second branch under a second PR. Nothing in either PR said so."""
-    workspace = _workspace(root)
+    where = _register(root)
     asked = {}
     monkeypatch.setattr(
         guard.worktree,
@@ -1354,7 +1382,7 @@ def test_the_guard_asks_for_a_resume_before_it_cuts_a_new_branch(root, monkeypat
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert asked["project"] == "carameli"
     assert asked["session"] == "s1"
 
@@ -1363,13 +1391,13 @@ def test_a_resumed_box_says_it_already_carries_this_sessions_commits(root, monke
     """Said out loud because the alternative is an agent assuming an empty box: a
     resumed one has an open PR, so `/ship` updates that PR rather than opening one, and
     a `git log` in it is otherwise a mystery."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _resumed_plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "resumed agent/voicemail-0806" in said
     assert "reaped" in said and "commits are on this branch" in said
@@ -1377,13 +1405,13 @@ def test_a_resumed_box_says_it_already_carries_this_sessions_commits(root, monke
 
 def test_a_freshly_cut_box_is_not_announced_as_a_resume(root, monkeypatch, capsys):
     """The ordinary case must stay silent about commits it does not have."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert "resumed" not in guidance(capsys)
 
 
@@ -1396,13 +1424,13 @@ def test_the_edit_is_re_aimed_rather_than_refused(root, monkeypatch, capsys):
     time -- and a block message in the transcript on every one of them. `updatedInput`
     rewrites the arguments the tool is called with, so the edit lands in the box on the
     first attempt and the prose arrives as context rather than as an error."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = response(capsys)
     assert said["hookEventName"] == "PreToolUse"
     assert said["updatedInput"]["file_path"] == str(
@@ -1416,13 +1444,13 @@ def test_the_re_aim_names_no_permission_decision(root, monkeypatch, capsys):
     applies `updatedInput` only when the same object sets no `permissionDecision` --
     adding an explicit `"allow"` for symmetry, which reads as harmless, silently drops
     the rewrite and lands the edit on the home branch."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert "permissionDecision" not in response(capsys)
 
 
@@ -1430,7 +1458,7 @@ def test_the_re_aim_keeps_every_other_argument(root, monkeypatch, capsys):
     """`updatedInput` replaces the arguments wholesale rather than merging into them,
     so anything not copied across is dropped -- a `Write` would arrive with no content
     and truncate the file it was re-aimed at."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin",
@@ -1444,7 +1472,7 @@ def test_the_re_aim_keeps_every_other_argument(root, monkeypatch, capsys):
         ),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert response(capsys)["updatedInput"]["content"] == "print('hi')\n"
 
 
@@ -1453,7 +1481,7 @@ def test_the_re_aim_writes_the_path_back_under_the_key_it_was_read_from(root, mo
     `permission_updated_input_invalid` and calls the tool with the ORIGINAL arguments,
     so guessing `file_path` for a `NotebookEdit` is a silent landing on the home
     branch."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin",
@@ -1467,7 +1495,7 @@ def test_the_re_aim_writes_the_path_back_under_the_key_it_was_read_from(root, mo
         ),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     arguments = response(capsys)["updatedInput"]
     assert "file_path" not in arguments
     assert arguments["notebook_path"] == str(
@@ -1480,13 +1508,13 @@ def test_the_re_aim_says_the_original_path_will_now_disagree(root, monkeypatch, 
     a different one changed. Left unsaid, its next `Read` of the path it named returns
     the file without the change, and the obvious reading of that is that the write
     failed."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "Nothing was written to carameli" in said
     assert "contradict" in said
@@ -1498,14 +1526,14 @@ def test_a_tool_whose_arguments_the_guard_cannot_re_aim_is_still_refused(root, m
     model. Rewriting a shape you are guessing at is the one failure mode with no
     symptom -- the tool is called with something it accepts and the guard reports
     success."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(payload(tool="apply_patch", path=str(root / "carameli" / "a.py"), cwd=str(root))),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "not re-aimed automatically" in capsys.readouterr().err
 
 
@@ -1521,14 +1549,14 @@ def test_under_a_hook_adapter_the_edit_is_refused_rather_than_re_aimed(root, mon
     is worse than a needless block. An earlier version of this docstring asserted Codex
     had no such member, which was a guess stated as a fact -- the same guess that got
     the adapter's member classification wrong."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setenv(guard.ADAPTER_ENV, "codex")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert guard.ADAPTER_ENV in capsys.readouterr().err
 
 
@@ -1546,7 +1574,7 @@ def test_an_old_string_the_box_copy_does_not_have_is_refused(root, monkeypatch, 
     checkout's, which may be ahead of it. Re-aiming an `Edit` whose `old_string` is not
     in the box copy turns a clear block into `String to replace not found`, reported
     against a path the agent never named and cannot account for."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     box_copy = root / ".worktrees" / "carameli--ws-s1-0806" / "a.py"
     box_copy.parent.mkdir(parents=True, exist_ok=True)
@@ -1563,14 +1591,14 @@ def test_an_old_string_the_box_copy_does_not_have_is_refused(root, monkeypatch, 
         ),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "not re-aimed automatically" in capsys.readouterr().err
 
 
 def test_an_old_string_the_box_copy_does_have_is_re_aimed(root, monkeypatch, capsys):
     """The check is narrow on purpose: it refuses only the edits that would fail, not
     every `Edit`. A box copy that already carries the text is the ordinary case."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     box_copy = root / ".worktrees" / "carameli--ws-s1-0806" / "a.py"
     box_copy.parent.mkdir(parents=True, exist_ok=True)
@@ -1587,7 +1615,7 @@ def test_an_old_string_the_box_copy_does_have_is_re_aimed(root, monkeypatch, cap
         ),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert response(capsys)["updatedInput"]["new_string"] == "something else"
 
 
@@ -1595,7 +1623,7 @@ def test_a_multi_edit_is_judged_by_every_one_of_its_edits(root, monkeypatch, cap
     """`MultiEdit` applies its edits in sequence and fails the whole call on the first
     `old_string` it cannot find, so one absent string makes the re-aim unsafe however
     many of the others are present."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     box_copy = root / ".worktrees" / "carameli--ws-s1-0806" / "a.py"
     box_copy.parent.mkdir(parents=True, exist_ok=True)
@@ -1615,7 +1643,7 @@ def test_a_multi_edit_is_judged_by_every_one_of_its_edits(root, monkeypatch, cap
         ),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "not re-aimed automatically" in capsys.readouterr().err
 
 
@@ -1625,7 +1653,7 @@ def test_a_box_copy_that_does_not_exist_yet_is_refused_rather_than_guessed_at(
     """A fresh box has only tracked files, and an `Edit` naming an `old_string` for a
     file that is not there cannot succeed. Refusing says so; re-aiming produces a file
     -not-found against the box path instead."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         "sys.stdin",
@@ -1639,7 +1667,7 @@ def test_a_box_copy_that_does_not_exist_yet_is_refused_rather_than_guessed_at(
         ),
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "not re-aimed automatically" in capsys.readouterr().err
 
 
@@ -1647,14 +1675,14 @@ def test_a_refused_re_aim_still_carries_the_whole_way_out(root, monkeypatch, cap
     """A fallback block is the old behaviour and has to stay as actionable as it was:
     the box path, the provision command and the ship instructions, plus the one new
     sentence saying why this particular call was not re-aimed."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setenv(guard.ADAPTER_ENV, "codex")
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     err = capsys.readouterr().err
     assert str(root / ".worktrees" / "carameli--ws-s1-0806" / "a.py") in err
     assert "provision carameli--ws-s1-0806 --yes" in err
@@ -1667,11 +1695,11 @@ def test_a_refused_re_aim_is_recorded_as_a_block_and_not_as_a_route(
     """The ledger is read by grep, so the two outcomes have to stay distinguishable:
     a route costs the agent nothing and is background, while a block is a failed tool
     call and is the thing worth triaging."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setenv(guard.ADAPTER_ENV, "codex")
 
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     (line,) = _events(ledger_root)
     assert "\tevent=guard-block\t" in line
     capsys.readouterr()
@@ -1700,14 +1728,14 @@ def _guarded_edit(root, monkeypatch, target=None):
         "sys.stdin",
         _stdin(payload(path=str(target or root / "carameli" / "a.py"), cwd=str(root))),
     )
-    return _workspace(root)
+    return _register(root)
 
 
 def test_a_route_that_spawns_lands_on_the_ledger(root, monkeypatch, ledger_root, capsys):
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     (line,) = _events(ledger_root)
     assert "\tevent=guard-route\t" in line
     assert "\tproject=carameli\t" in line and "\tsession=s1\t" in line
@@ -1718,10 +1746,10 @@ def test_a_route_that_spawns_lands_on_the_ledger(root, monkeypatch, ledger_root,
 
 
 def test_a_resumed_box_is_recorded_as_a_resume(root, monkeypatch, ledger_root, capsys):
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _resumed_plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     (line,) = _events(ledger_root)
     assert "\toutcome=resumed\t" in line
     assert "\tbranch=agent/voicemail-0806\t" in line
@@ -1729,19 +1757,19 @@ def test_a_resumed_box_is_recorded_as_a_resume(root, monkeypatch, ledger_root, c
 
 
 def test_a_reused_box_is_recorded_as_a_reuse(root, monkeypatch, ledger_root, capsys):
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     (line,) = _events(ledger_root)
     assert "\tevent=guard-route\t" in line and "\toutcome=reused\t" in line
     capsys.readouterr()
 
 
 def test_a_failed_spawn_is_recorded_with_its_detail(root, monkeypatch, ledger_root, capsys):
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (False, ["boom"]))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     (line,) = _events(ledger_root)
     assert "\tevent=guard-spawn-failed\t" in line
     assert "\tdetail=boom" in line
@@ -1749,13 +1777,13 @@ def test_a_failed_spawn_is_recorded_with_its_detail(root, monkeypatch, ledger_ro
 
 
 def test_a_spawn_that_raises_is_recorded_with_the_exception(root, monkeypatch, ledger_root, capsys):
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
 
     def explode(*a, **k):
         raise RuntimeError("kaput")
 
     monkeypatch.setattr(guard.worktree, "plan_respawn", explode)
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     (line,) = _events(ledger_root)
     assert "\tevent=guard-spawn-failed\t" in line
     assert "RuntimeError: kaput" in line
@@ -1794,10 +1822,10 @@ def _lost_the_race(root, name="carameli--ws-s1-0806", session="s1"):
 
 def test_a_spawn_that_lost_the_race_routes_into_the_winners_box(root, monkeypatch, capsys):
     """The regression. Blocking here contradicted the other process's own response."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", _lost_the_race(root))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     answer = response(capsys)
     box = root / ".worktrees" / "carameli--ws-s1-0806" / "a.py"
     assert answer["updatedInput"]["file_path"] == str(box)
@@ -1809,10 +1837,10 @@ def test_a_spawn_that_failed_with_no_box_anywhere_still_blocks(root, monkeypatch
     """The reversion check for the recovery: it must not become an allow. Nothing was
     cut, so there is nowhere to aim, and letting the edit through puts it on the home
     branch -- the one outcome this hook exists to prevent."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (False, ["boom"]))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     said = guidance(capsys)
     assert "Spawning a box for it failed: boom" in said
     assert "the edit was applied there instead" not in said
@@ -1824,10 +1852,10 @@ def test_a_lost_race_is_recorded_as_raced_rather_than_as_a_failure(
     """`workspace-status.py` surfaces `guard-spawn-failed` for triage. A race that
     recovered is not a defect anyone needs to look at, and filing it as one buries the
     spawns that really did fail."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", _lost_the_race(root))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     (line,) = _events(ledger_root)
     assert "\tevent=guard-spawn-raced\t" in line
     assert "\tbox=carameli--ws-s1-0806\t" in line and "\toutcome=raced\t" in line
@@ -1839,7 +1867,7 @@ def test_the_box_cut_while_this_hook_waited_is_found_by_re_reading(root, monkeyp
     """`main` reads the leases before the spawn lock is waited on, so its snapshot is
     the one mapping that cannot answer 'does this session have a box yet'. Re-reading
     under the lock is what turns the second process's spawn into a plain reuse."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     live = guard.worktree.live_boxes
     reads = []
 
@@ -1853,7 +1881,7 @@ def test_the_box_cut_while_this_hook_waited_is_found_by_re_reading(root, monkeyp
     monkeypatch.setattr(
         guard.worktree, "plan_respawn", lambda *a, **k: spawned.append(a) or _plan(root)
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert spawned == []
     assert "already has a box" in response(capsys)["additionalContext"]
 
@@ -1862,7 +1890,7 @@ def test_a_spawn_waits_for_the_lock_the_other_registration_holds(root, monkeypat
     """Waiting is the primary fix; the recovery above is what happens when the wait
     runs out. Left unlocked, both processes reach `git worktree add` and one of them
     always loses."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard, "SPAWN_LOCK_WAIT", 0.2)
     held = root / ".worktrees" / guard.worktree.spawn_lock_name("carameli--s1")
     held.mkdir(parents=True)
@@ -1871,7 +1899,7 @@ def test_a_spawn_waits_for_the_lock_the_other_registration_holds(root, monkeypat
         guard.worktree, "plan_respawn", lambda *a, **k: waited.append(True) or _plan(root)
     )
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert waited == [True]  # it waited its turn, then went ahead anyway
     assert held.is_dir()  # and left the other holder's lock alone
     capsys.readouterr()
@@ -1883,9 +1911,7 @@ def test_spawn_and_route_blocks_on_its_own_when_no_box_can_be_cut(root, monkeypa
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (False, ["boom"]))
     call = json.loads(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
-    code = guard.spawn_and_route(
-        "carameli", "a.py", _workspace(root), root, "s1", call, locked=False
-    )
+    code = guard.spawn_and_route("carameli", "a.py", _register(root), "s1", call, locked=False)
     assert code == guard.EXIT_BLOCK
     assert "boom" in guidance(capsys)
 
@@ -1920,13 +1946,13 @@ def test_current_boxes_falls_back_to_the_snapshot_it_was_given(root, monkeypatch
 
 
 def test_a_foreign_box_route_is_recorded_with_its_kind(root, monkeypatch, ledger_root, capsys):
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="other-session")
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     (line,) = _events(ledger_root)
     assert "\tkind=foreign-box\t" in line
     capsys.readouterr()
@@ -1935,11 +1961,11 @@ def test_a_foreign_box_route_is_recorded_with_its_kind(root, monkeypatch, ledger
 def test_an_allowed_edit_leaves_no_ledger_line(root, monkeypatch, ledger_root):
     """The ledger records what the harness did to an agent; the silent majority of
     calls it waves through must stay off it, or grepping it means wading."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--x-0806", project="carameli", session="s1")
     target = root / ".worktrees" / "carameli--x-0806" / "app" / "main.py"
     monkeypatch.setattr("sys.stdin", _stdin(payload(path=str(target), cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert _events(ledger_root) == []
 
 
@@ -1948,11 +1974,11 @@ def test_a_missing_ledger_module_never_changes_the_decision(root, monkeypatch, c
     rather than lowering them: an unhandled exception in a PreToolUse hook exits non-2
     with nothing on stdout, so there is no `updatedInput` and the edit PROCEEDS at the
     path it named -- onto the home branch. Diagnostics must degrade to silence."""
-    workspace = _guarded_edit(root, monkeypatch)
+    where = _guarded_edit(root, monkeypatch)
     monkeypatch.setattr(guard, "harness_events", None)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert response(capsys)["updatedInput"]
 
 
@@ -2352,14 +2378,14 @@ def test_guarded_targets_reads_a_command_for_a_shell_tool_and_a_path_for_an_edit
 def test_a_shell_write_onto_a_home_branch_is_routed_to_the_box(root, monkeypatch, capsys):
     """The reversion check for the whole tier: take `Bash` back out of `MUTATING_TOOLS`
     and this write lands on carameli's home branch with nothing under it."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(shell_payload(f"sed -i s/a/b/ {root / 'carameli' / 'a.py'}", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     said = guidance(capsys)
     assert "carameli--ws-s1-0806" in said
     assert "shell command, not an editor call" in said
@@ -2370,14 +2396,14 @@ def test_a_shell_write_is_blocked_rather_than_re_aimed(root, monkeypatch, capsys
     would mean editing the command text -- guessing at quoting, at a heredoc body, at
     which of `cp`'s operands moved -- and a rewrite this hook gets wrong lands the write
     on the home branch while reporting success."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(shell_payload(f"tee {root / 'carameli' / 'a.py'}", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     captured = capsys.readouterr()
     assert captured.out.strip() == ""  # no updatedInput anywhere near this
     assert "not re-aimed automatically" in captured.err
@@ -2387,7 +2413,7 @@ def test_a_command_that_writes_nothing_never_reads_the_registry(root, monkeypatc
     """Widening the matcher put this hook on every Bash call in the session, not on the
     handful that edit files. The overwhelming majority write nothing, and what they must
     cost is a payload parse -- not a workspace read and a project list per `grep`."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.devkit_project,
         "known_projects",
@@ -2397,7 +2423,7 @@ def test_a_command_that_writes_nothing_never_reads_the_registry(root, monkeypatc
         "sys.stdin",
         _stdin(shell_payload(f"grep -n foo {root / 'carameli' / 'a.py'}", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_the_shell_note_quotes_the_word_the_command_actually_used():
@@ -2414,7 +2440,7 @@ def test_the_shell_note_quotes_the_word_the_command_actually_used():
 
 def test_a_shell_command_that_only_reads_never_spawns(root, monkeypatch, capsys):
     """A guard that cut a box per `cat` would be switched off within the hour."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.worktree,
         "plan_respawn",
@@ -2424,24 +2450,24 @@ def test_a_shell_command_that_only_reads_never_spawns(root, monkeypatch, capsys)
         "sys.stdin",
         _stdin(shell_payload(f"cat {root / 'carameli' / 'a.py'}", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     assert capsys.readouterr().out.strip() == ""
 
 
 def test_a_shell_write_outside_every_checkout_is_left_alone(root, monkeypatch):
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.worktree,
         "plan_respawn",
         lambda *a, **k: pytest.fail("nothing outside a checkout has a branch to protect"),
     )
     monkeypatch.setattr("sys.stdin", _stdin(shell_payload("cat x > /dev/null", cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_shell_write_into_the_sessions_own_box_is_left_alone(root, monkeypatch):
     """The commonest command in a guarded session, once the routing has worked."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         guard.worktree,
@@ -2450,33 +2476,33 @@ def test_a_shell_write_into_the_sessions_own_box_is_left_alone(root, monkeypatch
     )
     box = root / ".worktrees" / "carameli--ws-s1-0806" / "a.py"
     monkeypatch.setattr("sys.stdin", _stdin(shell_payload(f"tee {box}", cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_the_first_guarded_target_decides_the_whole_command(root, monkeypatch, capsys):
     """There is no partial outcome for a command line: it runs or it does not. So a
     command that writes somewhere harmless *and* onto a home branch is routed on the
     second, and the message names the word that did it."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     command = f"touch /elsewhere/scratch && touch {root / 'carameli' / 'a.py'}"
     monkeypatch.setattr("sys.stdin", _stdin(shell_payload(command, cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert str(root / "carameli" / "a.py") in guidance(capsys)
 
 
 def test_a_routed_shell_command_is_recorded_as_one(root, monkeypatch, ledger_root, capsys):
     """`kind` is what tells a triage pass whether the shell tier is earning its keep or
     manufacturing false positives, and the two cannot be told apart after the fact."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(shell_payload(f"rm {root / 'carameli' / 'a.py'}", cwd=str(root))),
     )
-    guard.main(["--workspace", str(workspace)])
+    guard.main(["--root", str(where)])
     capsys.readouterr()
     assert any("kind=shell" in line for line in _events(ledger_root))
 
@@ -2583,7 +2609,7 @@ def test_a_patch_tool_still_falls_back_to_a_path_argument():
 
 def test_a_patch_onto_a_home_branch_is_routed_to_the_box(root, monkeypatch, capsys):
     """The reversion check for the whole tier, and for the carameli incident above."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
@@ -2594,7 +2620,7 @@ def test_a_patch_onto_a_home_branch_is_routed_to_the_box(root, monkeypatch, caps
             )
         ),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     said = guidance(capsys)
     assert "carameli--ws-s1-0806" in said
     assert "apply_patch envelope, not a path argument" in said
@@ -2603,7 +2629,7 @@ def test_a_patch_onto_a_home_branch_is_routed_to_the_box(root, monkeypatch, caps
 def test_a_patch_is_blocked_rather_than_re_aimed(root, monkeypatch, capsys):
     """Same reason a shell write is: the rewrite replaces a path *argument*, and the path
     here is inside the envelope. Editing it would mean rewriting the patch."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
@@ -2615,7 +2641,7 @@ def test_a_patch_is_blocked_rather_than_re_aimed(root, monkeypatch, capsys):
             )
         ),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     captured = capsys.readouterr()
     assert captured.out.strip() == ""
     assert "not re-aimed automatically" in captured.err
@@ -2630,7 +2656,7 @@ def test_the_patch_note_quotes_the_header_the_envelope_actually_used():
 
 def test_a_patch_into_the_sessions_own_box_is_left_alone(root, monkeypatch):
     """What every Codex edit looks like once the routing has worked."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(
         guard.worktree,
@@ -2641,11 +2667,11 @@ def test_a_patch_into_the_sessions_own_box_is_left_alone(root, monkeypatch):
     monkeypatch.setattr(
         "sys.stdin", _stdin(patch_payload(envelope(f"*** Add File: {box}", "+x"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_patch_outside_every_checkout_is_left_alone(root, monkeypatch):
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.worktree,
         "plan_respawn",
@@ -2655,13 +2681,13 @@ def test_a_patch_outside_every_checkout_is_left_alone(root, monkeypatch):
         "sys.stdin",
         _stdin(patch_payload(envelope("*** Add File: /elsewhere/a.py", "+x"), cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_routed_patch_is_recorded_as_one(root, monkeypatch, ledger_root, capsys):
     """A Codex block and a Claude one are indistinguishable in the ledger otherwise, and
     this tier's whole history is that nobody could see it doing nothing."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
@@ -2670,7 +2696,7 @@ def test_a_routed_patch_is_recorded_as_one(root, monkeypatch, ledger_root, capsy
             patch_payload(envelope(f"*** Delete File: {root / 'carameli' / 'a.py'}"), cwd=str(root))
         ),
     )
-    guard.main(["--workspace", str(workspace)])
+    guard.main(["--root", str(where)])
     capsys.readouterr()
     assert any("kind=patch" in line for line in _events(ledger_root))
 
@@ -2678,7 +2704,7 @@ def test_a_routed_patch_is_recorded_as_one(root, monkeypatch, ledger_root, capsy
 def test_a_patch_names_no_branch_move(root, monkeypatch):
     """`switch_targets` reads `command`, and so, now, does the patch tier. An envelope
     whose content happens to contain a `git checkout` line must not be read as one."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.worktree,
         "live_boxes",
@@ -2693,7 +2719,7 @@ def test_a_patch_names_no_branch_move(root, monkeypatch):
             )
         ),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 # --- two guards, one call ---------------------------------------------------
@@ -2708,7 +2734,7 @@ def test_a_spawn_that_lost_a_race_reuses_the_box_instead_of_blocking(root, monke
     call the winner had just re-aimed. The agent is handed both messages at once -- "the
     edit was applied at <box>" on stdout, "spawning a box failed" on stderr -- with the
     box on disk and the edit nowhere."""
-    workspace = _workspace(root)
+    where = _register(root)
     _lease(root, "carameli--ws-s1-0806", project="carameli", session="s1")
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(
@@ -2722,7 +2748,7 @@ def test_a_spawn_that_lost_a_race_reuses_the_box_instead_of_blocking(root, monke
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
     said = guidance(capsys)
     assert "carameli--ws-s1-0806" in said
     assert "failed" not in said.lower()
@@ -2731,13 +2757,13 @@ def test_a_spawn_that_lost_a_race_reuses_the_box_instead_of_blocking(root, monke
 def test_a_spawn_that_failed_with_no_box_afterwards_still_blocks(root, monkeypatch, capsys):
     """The reuse above must not swallow a genuine failure: with no box on disk there is
     nothing to aim at, and allowing the edit is the outcome this hook exists to prevent."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (False, ["boom"]))
     monkeypatch.setattr(
         "sys.stdin", _stdin(payload(path=str(root / "carameli" / "a.py"), cwd=str(root)))
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "boom" in capsys.readouterr().err
 
 
@@ -2973,7 +2999,7 @@ def test_the_box_message_explains_the_registry_rather_than_the_home_branch():
 def test_a_checkout_switch_onto_a_task_branch_is_blocked(root, monkeypatch, capsys):
     """The reversion check for the whole tier: drop `switch_targets` out of `main` and
     this is once again the one act in the workspace that nothing judges."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.worktree,
         "plan_respawn",
@@ -2983,53 +3009,53 @@ def test_a_checkout_switch_onto_a_task_branch_is_blocked(root, monkeypatch, caps
         "sys.stdin",
         _stdin(shell_payload("git -C carameli checkout agent/x-0821", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     captured = capsys.readouterr()
     assert captured.out.strip() == ""  # no box, no updatedInput, nothing to re-aim
     assert "park the static checkout carameli" in captured.err
 
 
 def test_moving_a_checkout_home_is_allowed_because_it_is_the_repair(root, monkeypatch):
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr("sys.stdin", _stdin(shell_payload("git checkout master", cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_branch_move_that_names_no_task_branch_never_reads_the_registry(root, monkeypatch):
     """Same bound the shell tier keeps: the tiers run on every Bash call in the session,
     so the lease registry is read only once a command names a task branch -- which is the
     case being blocked anyway."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         guard.worktree,
         "live_boxes",
         lambda *a, **k: pytest.fail("an ordinary branch move must not read the lease registry"),
     )
     monkeypatch.setattr("sys.stdin", _stdin(shell_payload("git checkout main", cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_a_restore_is_not_a_park_even_from_a_task_branch(root, monkeypatch):
     """`git checkout <branch> -- <path>` restores file content and leaves HEAD where it
     is. It is ordinary, and blocking it is how a tier earns its way out of the config."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(shell_payload("git -C carameli checkout agent/x-0821 -- app/a.py", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 def test_creating_a_task_branch_in_a_checkout_is_the_same_park(root, monkeypatch, capsys):
     """`branch-on-write.py` used to cut a task branch in place, and retiring it is what the
     box tier replaced. `git checkout -b` is that hook by hand: it solves the branch and
     keeps the problem, because the checkout still outlives the task."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(shell_payload("git -C carameli switch -c agent/new-0823", cwd=str(root))),
     )
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "agent/new-0823" in capsys.readouterr().err
 
 
@@ -3080,12 +3106,12 @@ def test_a_park_is_recorded_on_the_ledger_with_its_own_event(
     """Its own event name, not `guard-block`: a triage pass has to be able to tell a write
     that was routed to a box from a move that was refused outright, and the two have
     nothing in common but the exit code."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(
         "sys.stdin",
         _stdin(shell_payload("git -C carameli checkout agent/x-0821", cwd=str(root))),
     )
-    guard.main(["--workspace", str(workspace)])
+    guard.main(["--root", str(where)])
     capsys.readouterr()
     lines = _events(ledger_root)
     assert any("guard-branch-block" in line and "branch=agent/x-0821" in line for line in lines)
@@ -3094,12 +3120,12 @@ def test_a_park_is_recorded_on_the_ledger_with_its_own_event(
 def test_a_park_is_judged_before_anything_the_same_command_would_write(root, monkeypatch, capsys):
     """A command doing both is pathological, but the order is not arbitrary: the park is
     what would silence the write tier afterwards, so it is the one that has to decide."""
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     command = f"git -C carameli checkout agent/x-0821 && touch {root / 'carameli' / 'a.py'}"
     monkeypatch.setattr("sys.stdin", _stdin(shell_payload(command, cwd=str(root))))
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_BLOCK
+    assert guard.main(["--root", str(where)]) == guard.EXIT_BLOCK
     assert "park the static checkout" in capsys.readouterr().err
 
 
@@ -3107,7 +3133,7 @@ def test_an_editor_call_is_never_read_for_a_branch_move(root, monkeypatch):
     """`switch_targets` reads a `command` key, and only a shell tool has one. An Edit whose
     payload happens to carry that word must not be parsed as a git call."""
     assert guard.switch_targets("") == []
-    workspace = _workspace(root)
+    where = _register(root)
     monkeypatch.setattr(guard.worktree, "plan_respawn", lambda *a, **k: _plan(root))
     monkeypatch.setattr(guard.worktree, "apply_new", lambda *a, **k: (True, []))
     monkeypatch.setattr(
@@ -3121,7 +3147,7 @@ def test_an_editor_call_is_never_read_for_a_branch_move(root, monkeypatch):
         ),
     )
     # Routed as an ordinary edit -- re-aimed into the box, not refused as a park.
-    assert guard.main(["--workspace", str(workspace)]) == guard.EXIT_ALLOW
+    assert guard.main(["--root", str(where)]) == guard.EXIT_ALLOW
 
 
 @pytest.mark.parametrize(

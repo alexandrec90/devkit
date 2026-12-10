@@ -135,7 +135,8 @@ class FakeDocker:
 
     def up(self, checkout, service):
         self.calls.append(("up", Path(checkout).name, service))
-        return self.up_ok, "" if self.up_ok else "Error response from daemon: no space"
+        said = getattr(self, "up_said", "")
+        return self.up_ok, said if self.up_ok else "Error response from daemon: no space"
 
     def stop(self, container):
         self.calls.append(("stop", container.id))
@@ -365,6 +366,57 @@ def test_a_failing_health_check_is_recorded_but_is_not_a_job_failure(tmp_path):
     assert report.failures == 0
     assert health["ibkr_trader"]["ok"] is False
     assert "reddit: stale" in health["ibkr_trader"]["summary"]
+
+
+def test_a_failing_collector_that_predates_its_compose_config_is_recreated_not_judged(tmp_path):
+    """5fd36e0f: sports_betting's `collector` was created before its `.env` reached the PC,
+    and ran with every API key empty while `compose config` interpolated them all."""
+    docker = FakeDocker([ours(tmp_path)], health=(1, "balldontlie stale\n  API key not set"))
+    docker.up_said = (
+        " Container ibkr_trader-app-1  Recreate\n Container ibkr_trader-app-1  Recreated"
+    )
+    report, health = collectors.Report(), {}
+    collectors.maintain([target(tmp_path)], docker, report, health)
+    assert ("up", "ibkr_trader", "app") in docker.calls
+    assert report.failures == 0
+    assert set(health["ibkr_trader"]) == {collectors.STARTED_AT}, "seconds old: not judged"
+    assert any("recreated `app`" in line for line in report.lines)
+
+
+def test_a_failing_collector_whose_container_is_current_keeps_its_verdict(tmp_path):
+    docker = FakeDocker([ours(tmp_path)], health=(1, "reddit: stale since 04:00"))
+    docker.up_said = " Container ibkr_trader-app-1  Running"
+    report, health = collectors.Report(), {}
+    collectors.maintain([target(tmp_path)], docker, report, health)
+    assert ("up", "ibkr_trader", "app") in docker.calls
+    assert health["ibkr_trader"]["ok"] is False
+
+
+def test_a_failing_collector_compose_cannot_bring_up_keeps_its_verdict(tmp_path):
+    docker = FakeDocker([ours(tmp_path)], health=(1, "reddit: stale"), up_ok=False)
+    report, health = collectors.Report(), {}
+    collectors.maintain([target(tmp_path)], docker, report, health)
+    assert health["ibkr_trader"]["ok"] is False and report.failures == 0
+
+
+def test_reconciled_is_true_only_for_a_container_compose_recreated(tmp_path):
+    docker = FakeDocker([ours(tmp_path)])
+    docker.up_said = " Container ibkr_trader-app-1  Recreated"
+    report = collectors.Report()
+    assert collectors.reconciled(target(tmp_path), docker, report)
+    docker.up_said = " Container ibkr_trader-app-1  Running"
+    assert not collectors.reconciled(target(tmp_path), docker, collectors.Report())
+    assert not collectors.reconciled(
+        target(tmp_path), FakeDocker([ours(tmp_path)], up_ok=False), collectors.Report()
+    )
+
+
+def test_judged_keeps_a_passing_verdict(tmp_path):
+    box = ours(tmp_path)
+    docker = FakeDocker([box], health=(0, "ok"))
+    record = collectors.judged(target(tmp_path), box, docker, collectors.Report(), {}, 1e7)
+    assert record["ok"] is True
+    assert not [call for call in docker.calls if call[0] == "up"], "a passing one is left alone"
 
 
 # --- redeploying onto merged code ---------------------------------------------------------
@@ -1149,7 +1201,7 @@ def test_a_hung_wsl_fails_at_once_without_a_restart_it_cannot_reach(tmp_path, in
     assert "elevated" in collectors.WSL_HUNG and "reboot" in collectors.WSL_HUNG
 
 
-@pytest.mark.parametrize("said", ["WSL_HUNG", "DESKTOP_QUIT"])
+@pytest.mark.parametrize("said", ["WSL_HUNG"])
 def test_a_step_only_a_person_can_take_reaches_the_ledger_marked_as_theirs(said):
     """aa6a9022, 28a97046: the fix pass sent a fixer at a hung `WslService`, which its
     unelevated session could not restart. The failure's line, as `log-wrap.py` files it,
@@ -1161,16 +1213,17 @@ def test_a_step_only_a_person_can_take_reaches_the_ledger_marked_as_theirs(said)
         f"2026-10-13T06:01:04+00:00\tevent=scheduled-job-failed\tproject=devkit\tsaid={line}"
     )[0]
     step = triage.person_step(row)
-    assert step and step in {collectors.collector_tasks.WSL_REMEDY, "start Docker Desktop"}
+    assert step == collectors.collector_tasks.WSL_REMEDY
 
 
 def test_engine_down_asks_wsl_only_of_an_engine_a_revival_would_try():
     docker, report = FakeDocker(None), collectors.Report()
     docker.stopped = "user requested"
-    _wedged, refused, _busy = collectors.engine_down(docker, report)
-    assert refused == collectors.DESKTOP_QUIT and docker.wsl_asks == 0, (
-        "a quit Desktop is a person's"
-    )
+    assert collectors.engine_down(docker, report, ["social-scraper"]) == (
+        collectors.DESKTOP_STOPPED,
+        "",
+        (),
+    ), "a quit Desktop is started again, held for no run: it serves none"
     docker.stopped = WSL_HUNG
     assert collectors.engine_down(docker, report, ["social-scraper"]) == (
         "docker is not answering: Docker Desktop's engine failed to start",
@@ -1247,13 +1300,6 @@ def test_an_engine_that_failed_to_start_is_not_held_for_the_run_waiting_on_it(tm
     assert ("restart",) in docker.calls and report.failures == 0
     assert not any("scheduled run" in line for line in report.lines)
     assert collectors.HOLD_SINCE not in collectors.restart_record(restarts)
-
-
-def test_a_desktop_stopped_for_no_failure_is_still_left_to_a_person(tmp_path, instant):
-    docker, report = Wedged(tmp_path / "restarts.json"), collectors.Report()
-    docker.desktop, docker.stopped = False, "user requested"
-    collectors.maintain([target(tmp_path)], docker, report, {})
-    assert ("restart",) not in docker.calls and report.lines[-1] == collectors.DESKTOP_QUIT
 
 
 def test_docker_reads_desktops_stop_reason_only_on_windows(tmp_path, monkeypatch):
@@ -1698,13 +1744,25 @@ def test_off_windows_there_is_no_vm_to_reset(monkeypatch):
     assert docker.reset_vm()[0] is False
 
 
-def test_a_docker_desktop_someone_quit_is_not_started_behind_their_back(tmp_path):
+def test_a_docker_desktop_someone_quit_is_started_again_not_relayed(tmp_path, instant):
+    """ "start Docker Desktop" stood on the tray as a person's step for 32 passes: the
+    machine needs its engine, and a step the pass can take itself is never a person's."""
     docker, report = Wedged(tmp_path / "r.json"), collectors.Report()
-    docker.desktop = False
+    docker.desktop, docker.stopped = False, "user requested"
     collectors.maintain([target(tmp_path)], docker, report, {})
-    assert ("restart",) not in docker.calls
-    assert report.failures == 1 and "Docker Desktop is not running" in report.lines[0]
-    assert not (tmp_path / "r.json").exists()
+    assert ("restart",) in docker.calls and report.failures == 0
+    assert report.lines[0] == collectors.DESKTOP_STOPPED + " (user requested) -- starting it"
+    assert sum(instant.slept) == 0, "no wait for an engine a stopped Desktop cannot answer"
+    assert collectors.last_restart(tmp_path / "r.json") is not None
+
+
+def test_a_quit_desktop_that_will_not_start_fails_the_pass_not_a_person(tmp_path, instant):
+    docker = Wedged(tmp_path / "r.json", revives=False)
+    docker.desktop, report = False, collectors.Report()
+    collectors.maintain([target(tmp_path)], docker, report, {})
+    assert report.failures == 1
+    assert report.lines[-1].startswith(collectors.DESKTOP_STOPPED)
+    assert collectors.PERSON_STEP not in report.lines[-1]
 
 
 def test_a_stop_machine_never_restarts_docker(tmp_path):
@@ -2190,20 +2248,32 @@ def test_a_stop_row_is_green_unless_the_collector_is_running_here(tmp_path):
     assert collectors.row(stop, [ours(tmp_path)], {})[0] == collectors.WARN
 
 
+def toml_value(value) -> str:
+    """`value` as a TOML value: the strings, lists, tables, ints and bools a setting holds."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(item) for item in value) + "]"
+    return "{" + ", ".join(f"{json.dumps(k)} = {toml_value(v)}" for k, v in value.items()) + "}"
+
+
 def devkit_home(tmp_path, monkeypatch, assignment=None, setting=None):
-    """A static devkit checkout beside a workspace file, as `home` resolves it."""
+    """A static devkit checkout whose `projects.toml` declares the collectors, as `home`
+    resolves it: `collectors_config` reads the setting off that file and nothing else."""
     root = tmp_path / "devkit"
     root.mkdir()
     monkeypatch.setenv("DEVKIT_DIR", str(root))
-    settings = {
-        config.SETTING: setting
-        or {
-            "ibkr_trader": {"service": "app", "health": ["h"]},
-            "sports_betting": {"service": "collector"},
-        }
+    value = setting or {
+        "ibkr_trader": {"service": "app", "health": ["h"]},
+        "sports_betting": {"service": "collector"},
     }
-    (tmp_path / "alex-projects.code-workspace").write_text(
-        json.dumps({"folders": [], "settings": settings}), encoding="utf-8"
+    (root / "projects.toml").write_text(
+        f'projects = []\n\n[settings]\n"{config.SETTING}" = {toml_value(value)}\n',
+        encoding="utf-8",
     )
     for name in ("ibkr_trader", "sports_betting"):
         (tmp_path / name / ".git").mkdir(parents=True)
@@ -2215,14 +2285,14 @@ def devkit_home(tmp_path, monkeypatch, assignment=None, setting=None):
 def test_the_tray_on_an_unassigned_machine_shows_nothing_and_spawns_nothing(tmp_path, monkeypatch):
     devkit_home(tmp_path, monkeypatch)
     docker = FakeDocker([])
-    assert collectors.tray_rows(docker=docker) == []
+    assert collectors.status_rows(docker=docker) == []
     assert docker.calls == []
 
 
 def test_the_tray_shows_one_row_per_assigned_collector(tmp_path, monkeypatch):
     devkit_home(tmp_path, monkeypatch, {"ibkr_trader": RUN})
     docker = FakeDocker([box(workdir=str(tmp_path / "ibkr_trader"))])
-    assert collectors.tray_rows(docker=docker) == [
+    assert collectors.status_rows(docker=docker) == [
         ("collector: ibkr_trader", collectors.OK, "running (Up 2h)")
     ]
 
@@ -2241,11 +2311,11 @@ def test_a_container_a_pass_is_starting_is_green_and_red_once_the_pass_is_over(
         root / collectors.IN_PASS,
         json.dumps({collectors.STARTED_AT: 9_900.0, collectors.UNTIL: 12_000.0}),
     )
-    assert collectors.tray_rows(docker=docker) == [
+    assert collectors.status_rows(docker=docker) == [
         ("collector: ibkr_trader", collectors.OK, f"{collectors.STARTING} (Created)")
     ]
     (root / collectors.IN_PASS).unlink()
-    assert collectors.tray_rows(docker=docker) == [
+    assert collectors.status_rows(docker=docker) == [
         ("collector: ibkr_trader", collectors.FAIL, "not running (Created)")
     ]
 
@@ -2323,6 +2393,66 @@ def test_the_marker_goes_even_when_the_pass_raises(tmp_path):
         assert path.is_file()
         raise RuntimeError("boom")
     assert not path.exists()
+
+
+BAKE_FAILURE = """#0 building with "desktop-linux" instance using docker driver
+#1 [internal] load local bake definitions
+#1 reading from stdin 512B done
+#5 [collector 3/6] RUN pip install -r requirements.txt
+#5 ERROR: process "/bin/sh -c pip install -r requirements.txt" did not complete successfully
+failed to solve: process "/bin/sh -c pip install -r requirements.txt" did not complete
+"""
+
+
+def test_a_failed_build_is_named_by_its_error_not_its_first_progress_line():
+    """777a28c5: sports_betting's start failure was filed as `#1 [internal] load local
+    bake definitions`, BuildKit's first progress line, which says nothing about why."""
+    said = collectors.start_failure(BAKE_FAILURE)
+    assert said.startswith("failed to solve:")
+    assert collectors.start_failure("Error response from daemon: no such image\n") == (
+        "Error response from daemon: no such image"
+    )
+    assert collectors.start_failure("just one line\n") == "just one line"
+    assert collectors.start_failure("") == ""
+
+
+def _held_for(monkeypatch, path, refusals):
+    """`path.unlink` refused `refusals` times, as Windows refuses a file a reader holds."""
+    real = Path.unlink
+    left = [refusals]
+
+    def unlink(self, missing_ok=False):
+        if self == path and left[0]:
+            left[0] -= 1
+            raise PermissionError(32, "being used by another process", str(self))
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(collectors._time, "sleep", lambda _s: None)
+
+
+def test_a_marker_a_reader_holds_for_a_moment_still_goes(tmp_path, monkeypatch):
+    """7d71791d: a pass that had done its work went red on WinError 32 removing the marker
+    another process was reading."""
+    path = tmp_path / "logs" / "pass.json"
+    _held_for(monkeypatch, path, collectors.MARKER_TRIES - 1)
+    with collectors.acting(path, [target(tmp_path)]):
+        pass
+    assert not path.exists()
+
+
+def test_a_marker_held_past_every_try_is_left_to_expire_not_raised(tmp_path, monkeypatch):
+    """Left behind, the marker still names its own `until`, so `in_pass` stops honouring
+    it then; raising would only turn a finished pass red."""
+    path = tmp_path / "logs" / "pass.json"
+    _held_for(monkeypatch, path, collectors.MARKER_TRIES + 5)
+    with collectors.acting(path, [target(tmp_path)]):
+        pass
+    assert path.exists()
+
+
+def test_remove_marker_is_quiet_about_a_marker_already_gone(tmp_path):
+    collectors.remove_marker(tmp_path / "never-written.json")
 
 
 @pytest.mark.parametrize(
@@ -2440,7 +2570,7 @@ def test_a_pass_that_only_stops_containers_writes_no_marker(tmp_path):
 
 def test_an_assignment_the_workspace_no_longer_declares_is_amber(tmp_path, monkeypatch):
     devkit_home(tmp_path, monkeypatch, {"retired": RUN})
-    rows = collectors.tray_rows(docker=FakeDocker([]))
+    rows = collectors.status_rows(docker=FakeDocker([]))
     assert (
         rows
         == [
@@ -2554,6 +2684,34 @@ def test_a_verdict_failing_on_name_lookups_says_since_when(tmp_path):
     assert collectors.UNRESOLVED_SINCE not in other, "a different failure starts no grace"
 
 
+def test_a_failing_verdict_carries_the_step_for_an_offline_tailnet_peer(tmp_path, monkeypatch):
+    """30c7c9d5: ibkr_trader's `social` job could not reach desktop-b9fc8vp's S3 endpoint
+    while that PC was off. The verdict carries what only a person can do about it, asked
+    of the output; a healthy check never asks."""
+    out = 'social  failing  EndpointConnectionError: "http://100.76.121.58:9000/raw"\n'
+    asked: list[str] = []
+
+    def step(text: str) -> str:
+        asked.append(text)
+        return "power on desktop-b9fc8vp (100.76.121.58)"
+
+    monkeypatch.setattr(collectors.tailnet_peers, "offline_step", step)
+    record = collectors.check_health(
+        target(tmp_path), ours(tmp_path), FakeDocker(health=(1, out)), collectors.Report()
+    )
+    assert record[collectors.OFFLINE_PEER_STEP] == "power on desktop-b9fc8vp (100.76.121.58)"
+    assert asked == [out]
+    healthy = collectors.check_health(
+        target(tmp_path), ours(tmp_path), FakeDocker(), collectors.Report()
+    )
+    assert collectors.OFFLINE_PEER_STEP not in healthy and asked == [out]
+    monkeypatch.setattr(collectors.tailnet_peers, "offline_step", lambda _t: "")
+    quiet = collectors.check_health(
+        target(tmp_path), ours(tmp_path), FakeDocker(health=(1, out)), collectors.Report()
+    )
+    assert collectors.OFFLINE_PEER_STEP not in quiet
+
+
 def test_a_failing_verdict_names_the_jobs_the_project_says_are_unhealthy(tmp_path):
     """6b140f4e: every failing ibkr_trader job was one row, "health check failing", so its
     `social` job missing boto3 read as the fixed `reddit` failure recurring. The project's
@@ -2633,20 +2791,13 @@ def test_parse_args_defaults_to_read_only_status():
     assert collectors.parse_args(["run-here", "a", "b"]).projects == ["a", "b"]
 
 
-def test_split_pick_takes_the_pickers_one_argument_apart():
-    assert collectors.split_pick(["run-here:ibkr_trader"]) == ["run-here", "ibkr_trader"]
-    assert collectors.split_pick(["stop-here:"]) == ["stop-here"]
-    assert collectors.split_pick(["run-here", "a"]) == ["run-here", "a"]
-    assert collectors.split_pick([]) == []
-    assert collectors.parse_args(["release:sports_betting"]).projects == ["sports_betting"]
-
-
-def test_the_picker_row_that_runs_nothing_runs_nothing(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
-    docker = FakeDocker([])
-    assert collectors.main([collectors.NOTHING], docker=docker) == 0
-    assert docker.calls == [] and not (tmp_path / collectors.ARTIFACT).exists()
-    assert "nothing picked" in capsys.readouterr().out
+def test_the_pickers_joined_spellings_are_no_longer_modes():
+    """`<mode>:<project>` and the `none` row were a VS Code picker's; with the task layer
+    gone they are usage errors, never a silent no-op or a guessed split."""
+    for argv in (["release:sports_betting"], ["none"]):
+        with pytest.raises(SystemExit) as exc:
+            collectors.parse_args(argv)
+        assert exc.value.code == 2
 
 
 def test_reassign_refuses_a_typo_without_writing(tmp_path):
@@ -2873,7 +3024,9 @@ def test_run_once_runs_by_hand_whatever_this_machine_is_set_to(tmp_path, monkeyp
         seen.append((list(argv)[1:], Path(cwd).name))
         return 0
 
-    assert collectors.main(["run-once:social-scraper"], run=FakeSchtasks(), streamer=streamer) == 0
+    assert (
+        collectors.main(["run-once", "social-scraper"], run=FakeSchtasks(), streamer=streamer) == 0
+    )
     assert seen == [(["run", "social-scraper", "scrape"], "social-scraper")]
     assert "social-scraper exited 0" in capsys.readouterr().out
 
@@ -2899,17 +3052,17 @@ def test_the_scheduled_tasks_the_tray_asks_about_are_the_ones_run_here(tmp_path,
 
 
 def test_a_scheduled_collector_this_machine_runs_is_not_a_container_row(tmp_path, monkeypatch):
-    """Its row is the scheduler's (`tray_state.collector_task_states`); asking docker
+    """Its row is the scheduler's (`devkit_dashboard.jobs_view`); asking docker
     about it would report a container that was never meant to exist."""
     scraper_home(tmp_path, monkeypatch, {"social-scraper": RUN})
     docker = FakeDocker([])
-    assert collectors.tray_rows(docker=docker) == []
+    assert collectors.status_rows(docker=docker) == []
     assert docker.calls == []
 
 
 def test_a_scheduled_collector_set_to_stop_is_a_green_row(tmp_path, monkeypatch):
     scraper_home(tmp_path, monkeypatch, {"social-scraper": STOP})
-    assert collectors.tray_rows(docker=FakeDocker([])) == [
+    assert collectors.status_rows(docker=FakeDocker([])) == [
         ("collector: social-scraper", collectors.OK, "off on this machine (by choice)")
     ]
 
@@ -3653,7 +3806,7 @@ def test_status_asks_nothing_of_a_collector_without_a_handoff(tmp_path, monkeypa
 
 def test_the_tray_shows_a_collector_handed_off_from_here(tmp_path, monkeypatch):
     sent_home(tmp_path, monkeypatch, 0.0)
-    assert collectors.tray_rows(docker=FakeDocker([])) == [
+    assert collectors.status_rows(docker=FakeDocker([])) == [
         (
             "collector: ibkr_trader",
             collectors.OK,
@@ -3679,14 +3832,14 @@ def test_the_tray_keeps_a_collector_being_moved_green(tmp_path, monkeypatch):
     }
     with collectors.one_pass(root / collectors.PASS_LOCK, 600, wait=False, extra=holder):
         rows = dict(
-            (name, (level, detail)) for name, level, detail in collectors.tray_rows(docker=docker)
+            (name, (level, detail)) for name, level, detail in collectors.status_rows(docker=docker)
         )
     level, detail = rows["collector: ibkr_trader"]
     assert level == collectors.OK and detail.startswith(
         f"`collectors.py move` to {OTHER} is acting on it"
     )
     assert rows["collector: sports_betting"][0] == collectors.FAIL, "only what the move holds"
-    assert collectors.tray_rows(docker=docker)[0][1] == collectors.FAIL
+    assert collectors.status_rows(docker=docker)[0][1] == collectors.FAIL
 
 
 def test_holding_reads_only_local_files(tmp_path):
@@ -4169,14 +4322,14 @@ def test_a_scheduled_collector_a_move_holds_is_no_scheduler_row_but_a_green_one(
     root = scraper_handoff_home(tmp_path, monkeypatch, {"social-scraper": RUN})
     at(monkeypatch, 1_000.0)
     assert collectors.scheduled_tasks() == {"social-scraper": "logs/collector-social-scraper.log"}
-    assert collectors.tray_rows(docker=FakeDocker([])) == []
+    assert collectors.status_rows(docker=FakeDocker([])) == []
     holder = {
         collectors.HOLDER: f"`collectors.py move` to {OTHER}",
         collectors.PROJECTS: ["social-scraper"],
     }
     assert collectors.take_lock(root / collectors.PASS_LOCK, 2_000.0, 1_000.0, holder)
     assert collectors.scheduled_tasks() == {}
-    [(name, level, detail)] = collectors.tray_rows(docker=FakeDocker([]))
+    [(name, level, detail)] = collectors.status_rows(docker=FakeDocker([]))
     assert (name, level) == ("collector: social-scraper", collectors.OK)
     assert detail.startswith(f"`collectors.py move` to {OTHER} is acting on it")
 
@@ -4186,7 +4339,7 @@ def test_a_scheduled_collector_handed_off_from_here_says_where_it_went(tmp_path,
     collectors.handoff.record_outgoing(
         root / collectors.handoff.OUTGOING, "social-scraper", OTHER, 0.0
     )
-    [(_name, level, detail)] = collectors.tray_rows(docker=FakeDocker([]))
+    [(_name, level, detail)] = collectors.status_rows(docker=FakeDocker([]))
     assert level == collectors.OK and detail.startswith(f"handed off to {OTHER}")
 
 

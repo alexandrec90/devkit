@@ -360,11 +360,19 @@ def person_step(item: Item) -> str:
 
     Read off `said` before `cause`: `cause` is cut at `log-wrap.CAUSE_WIDTH`, and the step
     comes last on its line, after what went wrong. A pass finding has neither and says it
-    in its `detail` (`fix_loop.LOGIN_DETAIL`)."""
-    for name in ("said", "cause", "detail"):
-        text = item.fields.get(name, "")
-        if PERSON_STEP in text:
-            return text.split(PERSON_STEP, 1)[1].strip(" -")
+    in its `detail` (`fix_loop.LOGIN_DETAIL`), and an agent report in its `message`
+    (c480340e).
+
+    A `session-friction` row is a report in prose, so a marker inside its quotation marks
+    or backticks is the convention being quoted, not a step asked for (baca6a76, which no
+    fixer was sent at). Only there: a job's own line may be cut mid-quote."""
+    for name in ("said", "cause", "detail", "message"):
+        before, marker, step = item.fields.get(name, "").partition(PERSON_STEP)
+        if not marker:
+            continue
+        if item.event == "session-friction" and any(before.count(q) % 2 for q in '"`'):
+            continue
+        return step.strip(" -")
     return ""
 
 
@@ -821,6 +829,35 @@ def expand_like(ids: list[str], items: list[Item]) -> list[str]:
     return [i.id for i in opened if i.signature in wanted]
 
 
+def unmatched(ids: list[str], items: list[Item]) -> list[str]:
+    """Why each of `ids` that is not open reached nothing under `--resolve-like`.
+
+    A bare "resolved 0 item(s)" sent a session rereading the whole log to learn its
+    group had been retired and refiled under a new id (801ca260). An id is unknown, or
+    its row is already resolved -- and then either its signature is open again under
+    the group id the log now shows, which is the one to resolve, or nothing of it is."""
+    opened = open_items(items)
+    open_ids = {i.id for i in opened}
+    by_id = {i.id: i for i in items}
+    latest = verdicts(items)
+    lines = []
+    for one in ids:
+        if one in open_ids:
+            continue
+        row = by_id.get(one)
+        if row is None:
+            lines.append(f"{one}: no row on the ledger has this id")
+            continue
+        state = latest.get(one, ("", ""))
+        was = f"already resolved at {state[1]}" if state[0] == RESOLVED_EVENT else "not open"
+        now = [i.id for i in opened if i.signature == row.signature]
+        if now:
+            lines.append(f"{one}: {was}; its group is open again as [{now[0]}] -- resolve that")
+        else:
+            lines.append(f"{one}: {was}, and nothing with its signature is open")
+    return lines
+
+
 def write_artifact(text: str, root: Path | None = None) -> Path:
     """Persist the backlog, per the failure-artifact rule: fix from a file.
 
@@ -866,6 +903,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"harness-triage: {exc}")
             return 2
         print(f"harness-triage: resolved {len(written)} item(s): {' '.join(written)}")
+        for line in unmatched(list(args.resolve_like or []), items):
+            print(f"harness-triage: {line}")
         items = load()
 
     shown = for_agent(items if args.all else open_items(items), args.agent)
@@ -877,7 +916,9 @@ def main(argv: list[str] | None = None) -> int:
     # `logs/harness-triage.log` is what the next session reads, and one written under a
     # `--agent` filter would read as "this is everything" while hiding the other runtime.
     path = write_artifact(render(open_items(items), items, pending, held))
-    print(text, end="")
+    # A resolution owes its one line: twelve in a call buried theirs in 56 KB (4f483cb6).
+    if not (args.resolve or args.resolve_like):
+        print(text, end="")
     still = open_items(items)
     print(f"harness-triage: {count_line(still, pending, awaiting_person(still))} -- {path}")
     return 0

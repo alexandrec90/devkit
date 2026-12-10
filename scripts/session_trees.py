@@ -32,6 +32,15 @@ went past its budget. `stillborn` asks for the pass's own stamp saying so, `QUIE
 old, and for every commit of its `HEAD` to be on origin. The rest of the verdict still
 holds, and `STILLBORN_PER_PASS` bounds what one pass spends on a backlog.
 
+**So may a dispatched tree whose PR was closed unmerged.** A fixer whose work was given
+up -- its PR closed by a person, or by the pass superseding it -- left a provisioned tree,
+`.venv` and `node_modules` included, that no merged PR will ever name, and on a PC with a
+small disk those add up to the floor `job_claims.DISK_FLOOR_MB` stops work at. The tree
+must carry the pass's stamp (`dispatched`), so a person's tree never qualifies, and its
+PR's head must be its `HEAD`, so every commit is still on GitHub under that PR. The rest
+of the verdict holds; `closed_heads` is a second `gh` call, made only for a checkout with
+such a tree.
+
 Anything else keeps the tree, with the reason. The compose project goes first, scoped
 with `-p` to the tree's own name; a name equal to the checkout's would be the static
 checkout's stack and is refused. The worktree is removed without `--force`, so git's
@@ -88,6 +97,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import box_teardown
 import fix_reports
+import project_registry
 import rc_machine
 import sweep
 import worktree_tiers as wt
@@ -110,12 +120,18 @@ QUIET_HOURS = 12
 
 # The states `fix_reports` judges a session dead in without its having done anything.
 # `NO_OUTCOME` and `INTERRUPTED` are not here: those sessions worked, and may have left work.
-STILLBORN = (fix_reports.NEVER_STARTED, fix_reports.LOGGED_OUT, fix_reports.UNTRUSTED)
+STILLBORN = (
+    fix_reports.NEVER_STARTED,
+    fix_reports.LOGGED_OUT,
+    fix_reports.UNTRUSTED,
+    fix_reports.HOOK_BLOCKED,
+)
 # How many stillborn trees one pass of one checkout removes. Each deletes a whole tree,
 # and the job has to finish before its next fire whatever backlog it finds.
 STILLBORN_PER_PASS = 10
 MERGED_SAID = "its PR merged"
 STILLBORN_SAID = "its session never started"
+ABANDONED_SAID = "its PR closed unmerged"
 
 # `reap`'s answer when `compose down` could not reach Docker's engine. The tree is kept
 # whole rather than removed: its stack's containers and volumes would outlive it with
@@ -267,33 +283,84 @@ def stillborn(tree: Tree, run: Run, now: _dt.datetime | None = None) -> bool:
     return only_here.returncode == 0 and only_here.stdout.strip() == "0"
 
 
+def closed_heads(payload: str) -> dict[str, str]:
+    """`{head branch: head sha}` of the PRs closed without merging, from
+    `gh pr list --state closed --json headRefName,headRefOid,state` -- which lists the
+    merged ones too, so a row is kept only when its state says `CLOSED`."""
+    try:
+        rows = json.loads(payload or "[]")
+    except json.JSONDecodeError:
+        return {}
+    return {
+        row["headRefName"]: row["headRefOid"]
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("state") == "CLOSED"
+        and row.get("headRefName")
+        and row.get("headRefOid")
+    }
+
+
+def dispatched(tree: Tree) -> bool:
+    """Whether the fix pass or the queue cut `tree` and sent a session at it: it carries
+    their stamp (`fix_reports.STAMP_FILE`), which a tree a person made never does."""
+    return bool(fix_reports.read_stamp(tree.path))
+
+
+@dataclass(frozen=True)
+class Seen:
+    """What this pass read of one tree. None for `dirty` or `idle` means the question
+    could not be answered, and an unanswered question keeps the tree -- except `idle` on
+    a `stillborn` tree, where no transcript is what never starting looks like."""
+
+    dirty: bool | None
+    idle: float | None
+    stillborn: bool = False
+
+
 def verdict(
     tree: Tree,
     checkout: Path,
-    dirty: bool | None,
+    seen: Seen,
     merged: dict[str, str],
-    idle: float | None,
-    stillborn: bool = False,
+    abandoned: dict[str, str] | None = None,
 ) -> str:
-    """`""` when the tree may be reaped, else why it is kept. None for `dirty` or `idle`
-    means the question could not be answered, and an unanswered question keeps the tree --
-    except `idle` on a `stillborn` tree, where no transcript is what never starting looks
-    like, and which needs no merged PR because no commit of it is anywhere but on origin."""
+    """`""` when the tree may be reaped, else why it is kept. A `stillborn` tree needs no
+    merged PR, because no commit of it is anywhere but on origin.
+
+    `abandoned` is the closed-unmerged heads, handed in only for a `dispatched` tree: a
+    fixer's PR closed at the tree's `HEAD` is work given up, and every commit of it is
+    still on GitHub under the PR, so the tree holds nothing but its `.venv`."""
+    held = _held(tree, checkout, seen)
+    if held or seen.stillborn:
+        return held
+    return _unlanded(tree, merged, abandoned)
+
+
+def _held(tree: Tree, checkout: Path, seen: Seen) -> str:
+    """Why `tree` is kept whatever became of its PR; `""` when nothing holds it."""
     if wt.same_dir(tree.path, checkout) or wt.tier_of(tree.path) is None:
         return "not a session worktree"
     if tree.locked:
         return "locked -- a session is using it"
-    if not (stillborn and idle is None) and (idle is None or idle < QUIET_HOURS * 3600):
+    idle = seen.idle
+    if not (seen.stillborn and idle is None) and (idle is None or idle < QUIET_HOURS * 3600):
         return f"a session wrote in it within {QUIET_HOURS}h, or the store could not be read"
-    if dirty is None:
+    if seen.dirty is None:
         return "its status could not be read"
-    if dirty:
+    if seen.dirty:
         return "holds uncommitted or untracked files"
     if not tree.branch:
         return "detached HEAD"
-    if stillborn:
-        return ""
+    return ""
+
+
+def _unlanded(tree: Tree, merged: dict[str, str], abandoned: dict[str, str] | None) -> str:
+    """Why `tree`'s work is not known to be off it; `""` when its PR merged or was
+    given up at its `HEAD`."""
     if tree.branch not in merged:
+        if abandoned and abandoned.get(tree.branch) == tree.head:
+            return ""
         return f"no merged PR for {tree.branch}"
     if merged[tree.branch] != tree.head:
         return "HEAD is not the head its PR merged"
@@ -501,28 +568,66 @@ def sweep_checkout(
         say(f"session trees in {checkout.name}: merged PRs could not be read -- all kept")
         return failures
     merged = merged_heads(prs.stdout)
-    allowance = STILLBORN_PER_PASS
+    sent = {t.path for t in trees if t.branch and t.branch not in merged and dispatched(t)}
+    closed = _closed(checkout, gh_for, say) if sent else {}
+    one = _Sweep(checkout, apply, say, run, merged)
     for tree in trees:
-        found = changes(tree.path, run)
-        work, noise = found if found is not None else ([], [])
-        dirty = None if found is None else bool(work)
-        unborn = allowance > 0 and stillborn(tree, run)
-        why = verdict(tree, checkout, dirty, merged, idle(tree.path), stillborn=unborn)
-        label = f"session tree {checkout.name}:{wt.label(tree.path)}"
-        if why:
-            continue  # kept trees are the ordinary case; the artifact names only reaps
-        reason = STILLBORN_SAID if unborn else MERGED_SAID
-        if stacks := running_stacks(tree, checkout, run):
-            say(f"{label}: {reason}, but {', '.join(stacks)} runs from it -- kept")
-            continue
-        allowance -= unborn
-        if not apply:
-            say(f"{label}: {reason} at this HEAD -- would reap")
-            continue
-        line, failed = reap_outcome(tree.path, reap(tree, checkout, run, noise), reason)
-        failures += failed
-        say(f"{label}: {line}")
+        failures += one.tree(tree, idle(tree.path), closed if tree.path in sent else None)
     return failures
+
+
+@dataclass
+class _Sweep:
+    """One checkout's pass over its session trees, a tree at a time. `allowance` is the
+    stillborn trees still to be reaped this pass (`STILLBORN_PER_PASS`)."""
+
+    checkout: Path
+    apply: bool
+    say: Callable[[str], None]
+    run: Run
+    merged: dict[str, str]
+    allowance: int = STILLBORN_PER_PASS
+
+    def tree(self, tree: Tree, idle: float | None, given_up: dict[str, str] | None) -> int:
+        """Assess (and with `apply`, reap) `tree`. 1 for a failed reap, else 0."""
+        found = changes(tree.path, self.run)
+        work, noise = found if found is not None else ([], [])
+        unborn = self.allowance > 0 and stillborn(tree, self.run)
+        seen = Seen(None if found is None else bool(work), idle, unborn)
+        if verdict(tree, self.checkout, seen, self.merged, given_up):
+            return 0  # kept trees are the ordinary case; the artifact names only reaps
+        label = f"session tree {self.checkout.name}:{wt.label(tree.path)}"
+        reason = self.reason(tree, unborn)
+        if stacks := running_stacks(tree, self.checkout, self.run):
+            self.say(f"{label}: {reason}, but {', '.join(stacks)} runs from it -- kept")
+            return 0
+        self.allowance -= unborn
+        if not self.apply:
+            self.say(f"{label}: {reason} at this HEAD -- would reap")
+            return 0
+        error = reap(tree, self.checkout, self.run, noise)
+        line, failed = reap_outcome(tree.path, error, reason)
+        self.say(f"{label}: {line}")
+        return int(failed)
+
+    def reason(self, tree: Tree, unborn: bool) -> str:
+        """What the artifact says let `tree` go."""
+        if unborn:
+            return STILLBORN_SAID
+        return MERGED_SAID if tree.branch in self.merged else ABANDONED_SAID
+
+
+def _closed(checkout: Path, gh_for: Callable[[Path], Run], say: Callable[[str], None]) -> dict:
+    """`closed_heads` of `checkout`'s repository; nothing, said, when they cannot be read,
+    which keeps every tree that only a closed PR would let go."""
+    fields = "headRefName,headRefOid,state"
+    prs = gh_for(checkout)(
+        "pr", "list", "--state", "closed", "--limit", str(MERGED_LOOKBACK), "--json", fields
+    )
+    if prs.returncode != 0:
+        say(f"session trees in {checkout.name}: closed PRs could not be read -- those kept")
+        return {}
+    return closed_heads(prs.stdout)
 
 
 def reap_outcome(path: Path, error: str, reason: str = MERGED_SAID) -> tuple[str, bool]:
@@ -543,10 +648,12 @@ def reap_outcome(path: Path, error: str, reason: str = MERGED_SAID) -> tuple[str
     return f"{REAP_REFUSED}: {error}", True
 
 
-def sweep_workspace(workspace: Path, apply: bool, say: Callable[[str], None]) -> int:
-    """Every checkout the workspace file lists. The count of trees that failed to reap."""
+def sweep_root(root: Path, apply: bool, say: Callable[[str], None]) -> int:
+    """Every registered checkout under the projects root `root`. The count of trees that
+    failed to reap. The names are the project registry's.
+    """
     try:
-        names = sweep.parse_workspace(workspace.read_text(encoding="utf-8"))
-    except OSError:
+        names = sweep.managed(project_registry.all_projects())
+    except project_registry.RegistryError:
         return 0
-    return sum(sweep_checkout(workspace.parent / name, apply, say) for name in names)
+    return sum(sweep_checkout(root / name, apply, say) for name in names)

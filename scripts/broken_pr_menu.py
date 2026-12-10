@@ -63,6 +63,16 @@ FAILED_CONCLUSIONS = frozenset(
 # The same, for the legacy status-context shape `statusCheckRollup` still mixes in.
 FAILED_STATES = frozenset({"FAILURE", "ERROR"})
 
+# The workflow file every consumer's gate lives at, as `gh run list --workflow` takes it.
+# Owned here because the scan needs it; `gate_evidence.GATE_WORKFLOW` rebinds this one.
+GATE_WORKFLOW = "pr-gate.yml"
+
+# What GitHub says of a PR whose rollup is clean but whose head commit carries a red
+# check the rollup does not show: a gate run dispatched at the head (`dispatched_gate`).
+UNSTABLE = "UNSTABLE"
+DISPATCHED_FIELDS = "databaseId,headSha,conclusion,url"
+DISPATCHED_LIMIT = 10
+
 # The same question asked of one PR at launch time, plus the base branch, which is what
 # the agent has to merge in when the answer is a conflict, and `state`/`isDraft`, which
 # the scan gets free from `--state open` and this half has to ask for: a closed PR keeps
@@ -106,14 +116,95 @@ def failing_checks(rollup: object) -> int:
     if not isinstance(rollup, list):
         return 0
     failed = 0
-    for node in rollup:
-        if not isinstance(node, dict):
-            continue
+    for node in current_checks(rollup, failing=True):
         if str(node.get("conclusion") or "").upper() in FAILED_CONCLUSIONS:
             failed += 1
         elif str(node.get("state") or "").upper() in FAILED_STATES:
             failed += 1
     return failed
+
+
+def current_checks(rollup: list, failing: bool = False) -> list[dict]:
+    """The rollup's dict nodes, with each named check run kept at its newest run only.
+
+    The rollup holds every run of a check at the head commit, not just the latest: a
+    second push of the same sha, or a `pull_request` event GitHub fires twice, starts a
+    run that `concurrency: cancel-in-progress` cancels, and its `CANCELLED` jobs stay in
+    the rollup beside the green run that replaced them. Counted as red, devkit #888 --
+    every job passing in its newest run -- went to a fixer as "9 checks failing". A
+    check run is identified by its workflow and job name, and the newest is the one that
+    started last (`startedAt`, then `completedAt`). A node with no name -- a legacy status
+    context, or a shape a future API adds -- is kept as it is.
+
+    A `SKIPPED` run never replaces one that ran: it judged nothing. A gate whose jobs carry
+    an `if:` skips on the `pull_request` event it does not serve, and that twin can start
+    after the run that did: photolab #42's skipped "Pre-commit gate" hid its FAILURE, and
+    the tripwire read the PR as green and waiting.
+
+    `failing` asks what is red rather than what is green: then a `CANCELLED` run never
+    replaces one that reached a verdict either. personal-website #22's gate passed, then
+    a later event started a run at the same head that the merge cancelled, and the pass
+    sent a fixer at "1 check failing" (2ba2874c). Asked what is green, a cancelled newest
+    run still holds, since a newer `pull_request` run can be testing a moved base
+    (`adoption_prs._gate_green`). Either way a check with nothing but cancelled runs is
+    red: a job no runner picked up is cancelled with no other run beside it. Asked what is
+    red, a newer skip replaces a cancelled run (`_supersedes`).
+    """
+    weight = _failing_weight if failing else _green_weight
+    newest: dict[tuple[str, str], dict] = {}
+    kept: list[dict] = []
+    for node in rollup:
+        if not isinstance(node, dict):
+            continue
+        name = node.get("name")
+        if not isinstance(name, str) or not name:
+            kept.append(node)
+            continue
+        key = (str(node.get("workflowName") or ""), name)
+        held = newest.get(key)
+        if held is None or _supersedes(node, held, weight):
+            newest[key] = node
+    return kept + list(newest.values())
+
+
+def _conclusion(node: dict) -> str:
+    return str(node.get("conclusion") or "").upper()
+
+
+def _green_weight(node: dict) -> int:
+    """A skip judged nothing; any other run -- cancelled, a verdict, still going -- does."""
+    return 0 if _conclusion(node) == "SKIPPED" else 1
+
+
+def _failing_weight(node: dict) -> int:
+    """As `_green_weight`, with a cancelled run between: stopped before it judged, so
+    below a verdict, yet red when it is all there is."""
+    return {"SKIPPED": 0, "CANCELLED": 1}.get(_conclusion(node), 2)
+
+
+def _supersedes(node: dict, held: dict, weight=_green_weight) -> bool:
+    """Whether `node` is the run of its check to judge by instead of `held`: the one that
+    says more by `weight`, and of two that say as much, the newer.
+
+    Asked what is red, a skip newer than a cancelled run replaces it: `cancel-in-progress`
+    stopped the older run when the newer one started, and the newer one chose not to run
+    the job. ibkr_trader #223's E2E sat CANCELLED beside such a skip while its dispatched
+    gate passed, and the pass sent a fixer at "1 check failing" (0a43ee71). A cancelled
+    run newer than a skip is still red: nothing replaced it.
+    """
+    if weight is _failing_weight and {_conclusion(node), _conclusion(held)} == {
+        "CANCELLED",
+        "SKIPPED",
+    }:
+        return _started(node) >= _started(held)
+    if weight(node) != weight(held):
+        return weight(node) > weight(held)
+    return _started(node) >= _started(held)
+
+
+def _started(node: dict) -> tuple[str, str]:
+    """When a check run started and finished, as ISO strings that sort as times do."""
+    return (str(node.get("startedAt") or ""), str(node.get("completedAt") or ""))
 
 
 def broken_reason(pr: dict) -> str:
@@ -145,6 +236,84 @@ def settle_mergeability(project_dir: Path, entries: list[dict]) -> None:
     mergeability.settle(lambda number: pr_view(project_dir, number), entries)
 
 
+def dispatched_gate(gh, pr: dict) -> dict:
+    """A rollup node for a failed gate run dispatched at the PR's head, or {}.
+
+    A workflow that pushes to a PR branch with `GITHUB_TOKEN` -- a Dependabot lock
+    repair -- raises no `pull_request` event, so it dispatches the gate itself, and a
+    `workflow_dispatch` run is not in the PR's rollup. The PR then reads `UNSTABLE` with
+    nothing failing, and carameli #527 sat red that way with nothing sent at it: the
+    drain would not merge it and this scan did not call it broken. Asked only of that
+    shape, so a scan of green PRs costs no extra call.
+    """
+    if not _clean_but_unstable(pr):
+        return {}
+    head, sha = str(pr.get("headRefName") or ""), str(pr.get("headRefOid") or "")
+    if not head or not sha:
+        return {}
+    for run in _dispatched_runs(gh, head):
+        if str(run.get("headSha") or "") != sha:
+            continue
+        conclusion = str(run.get("conclusion") or "").upper()
+        if conclusion not in FAILED_CONCLUSIONS:
+            return {}
+        return {
+            "name": f"{GATE_WORKFLOW} (dispatched)",
+            "conclusion": conclusion,
+            "detailsUrl": str(run.get("url") or ""),
+        }
+    return {}
+
+
+def _clean_but_unstable(pr: object) -> bool:
+    """A non-draft PR GitHub calls UNSTABLE while its rollup holds nothing failing."""
+    if not isinstance(pr, dict) or pr.get("isDraft"):
+        return False
+    if str(pr.get("mergeStateStatus") or "").upper() != UNSTABLE:
+        return False
+    return not failing_checks(pr.get("statusCheckRollup"))
+
+
+def _dispatched_runs(gh, head: str) -> list[dict]:
+    """The gate's recent `workflow_dispatch` runs on `head`, newest first; [] when `gh`
+    cannot say."""
+    try:
+        result = gh(
+            "run",
+            "list",
+            "--branch",
+            head,
+            "--workflow",
+            GATE_WORKFLOW,
+            "--event",
+            "workflow_dispatch",
+            "--limit",
+            str(DISPATCHED_LIMIT),
+            "--json",
+            DISPATCHED_FIELDS,
+        )
+    except OSError:
+        return []
+    if getattr(result, "returncode", 1) != 0:
+        return []
+    try:
+        runs = json.loads(getattr(result, "stdout", "") or "[]")
+    except json.JSONDecodeError:
+        return []
+    return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
+
+
+def add_dispatched_gates(project_dir: Path, entries: list[dict]) -> None:
+    """Append each PR's `dispatched_gate` to its rollup, so every reader of the rollup --
+    `broken_reason`, `gate_evidence.run_ids_from_rollup` -- sees the red run."""
+    gh = sweep.gh_for(project_dir)
+    for entry in entries:
+        node = dispatched_gate(gh, entry)
+        if node:
+            rollup = entry.get("statusCheckRollup")
+            entry["statusCheckRollup"] = [*(rollup if isinstance(rollup, list) else []), node]
+
+
 def broken_prs(project_dir: Path, limit: int = PR_LIMIT) -> list[dict]:
     """The open PRs of one checkout that are broken, newest first. Empty on any failure.
 
@@ -169,20 +338,21 @@ def broken_prs(project_dir: Path, limit: int = PR_LIMIT) -> list[dict]:
         return []
     entries = [entry for entry in entries if isinstance(entry, dict)]
     settle_mergeability(project_dir, entries)
+    add_dispatched_gates(project_dir, entries)
     return [entry for entry in entries if entry.get("state", OPEN) == OPEN and broken_reason(entry)]
 
 
-def scan(workspace: Path, projects: list[str] | None = None) -> dict[str, list[dict]]:
+def scan(root: Path, projects: list[str] | None = None) -> dict[str, list[dict]]:
     """Every checkout in the registry, and the broken PRs it has.
 
     Concurrent because a person is watching: this runs at the click rather than on a
     scheduled pass, and six serial `gh pr list` calls are five seconds of nothing. The
     calls share nothing and `broken_prs` is total, so a pool of them cannot fail
     differently from the loop it replaced -- only sooner.
+
+    The checkouts are the project registry's, found under the projects root `root`.
     """
-    text = workspace.read_text(encoding="utf-8")
-    names = devkit_project.known_projects(text) if projects is None else projects
-    root = workspace.parent
+    names = devkit_project.known_projects() if projects is None else projects
     if not names:
         return {}
     with futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(names))) as pool:

@@ -15,7 +15,15 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from support import task_slug, worktree
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    """The project registry the hook reads: one project, `carameli`."""
+    registry = worktree.sweep.project_registry
+    monkeypatch.setattr(registry, "all_projects", lambda *_a, **_k: ["carameli"])
 
 
 def test_a_slug_written_by_the_prompt_hook_is_read_back_by_the_guard(tmp_path):
@@ -81,20 +89,20 @@ def _stdin(text: str):
     return _Fake()
 
 
-def _workspace(tmp_path):
-    path = tmp_path / "alex-projects.code-workspace"
-    path.write_text(json.dumps({"folders": [{"path": "carameli"}]}), encoding="utf-8")
-    return path
+def _root(tmp_path):
+    """A projects root holding the registered checkout."""
+    (tmp_path / "carameli").mkdir(exist_ok=True)
+    return tmp_path
 
 
 def test_main_records_the_prompts_topic_for_the_session(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     payload = json.dumps(
         {"session_id": "sess-9", "prompt": "Please add a retry to the voicemail poller"}
     )
     monkeypatch.setattr("sys.stdin", _stdin(payload))
 
-    assert task_slug.main(["--workspace", str(workspace)]) == 0
+    assert task_slug.main(["--root", str(root)]) == 0
 
     # `slug_from_prompt` strips the filler, so the name is what the task is *about*.
     recorded = task_slug.read(tmp_path, "sess-9")
@@ -103,7 +111,7 @@ def test_main_records_the_prompts_topic_for_the_session(tmp_path, monkeypatch):
 
 
 def test_main_does_not_replace_the_task_with_a_task_notification(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     task_slug.record(tmp_path, "sess-9", "serialize-auth-skin-load")
     payload = json.dumps(
         {
@@ -113,21 +121,44 @@ def test_main_does_not_replace_the_task_with_a_task_notification(tmp_path, monke
     )
     monkeypatch.setattr("sys.stdin", _stdin(payload))
 
-    assert task_slug.main(["--workspace", str(workspace)]) == 0
+    assert task_slug.main(["--root", str(root)]) == 0
     assert task_slug.read(tmp_path, "sess-9") == "serialize-auth-skin-load"
 
 
-def test_main_is_silent_without_a_workspace_file(tmp_path, monkeypatch):
+def test_main_is_silent_on_a_root_holding_no_registered_checkout(tmp_path, monkeypatch):
     """A CI runner, a fresh clone, anyone else's machine: there is no box tier."""
     monkeypatch.setattr("sys.stdin", _stdin(json.dumps({"session_id": "s", "prompt": "x"})))
-    assert task_slug.main(["--workspace", str(tmp_path / "nope.code-workspace")]) == 0
+    assert task_slug.main(["--root", str(tmp_path)]) == 0
+    assert task_slug.read(tmp_path, "s") == ""
+    assert not task_slug.serves_checkouts(tmp_path)
+
+
+def test_root_arg_reads_root_off_the_raw_argv(tmp_path):
+    assert task_slug.root_arg(["--root", str(tmp_path)]) == tmp_path.resolve()
+    assert task_slug.root_arg([]) == worktree.root_from(None)
+
+
+def test_the_retired_workspace_flag_no_longer_names_the_root(tmp_path):
+    """Only `--root` is read: the old spelling falls back to this checkout's root."""
+    assert task_slug.root_arg(["--workspace", str(tmp_path)]) == worktree.root_from(None)
+
+
+def test_an_unreadable_registry_serves_nothing(tmp_path, monkeypatch):
+    registry = worktree.sweep.project_registry
+
+    def broken(*_a, **_k):
+        raise registry.RegistryError("no projects.toml")
+
+    monkeypatch.setattr(registry, "all_projects", broken)
+    _root(tmp_path)
+    assert not task_slug.serves_checkouts(tmp_path)
 
 
 def test_main_never_fails_a_prompt_on_malformed_input(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     for raw in ("", "not json", "[]", "null"):
         monkeypatch.setattr("sys.stdin", _stdin(raw))
-        assert task_slug.main(["--workspace", str(workspace)]) == 0
+        assert task_slug.main(["--root", str(root)]) == 0
 
 
 # --- the denylist -----------------------------------------------------------
@@ -197,12 +228,12 @@ def test_no_denylist_leaves_the_slug_exactly_as_it_was(tmp_path):
 
 def test_main_redacts_the_prompt_before_it_becomes_a_branch_name(tmp_path, monkeypatch):
     """End to end from the prompt, which is where the term actually arrives."""
-    workspace = _workspace(tmp_path)
+    root = _root(tmp_path)
     _deny_file(tmp_path, "cloudli\n")
     payload = json.dumps(
         {"session_id": "sess-9", "prompt": "Make sure references to Cloudli are removed"}
     )
     monkeypatch.setattr("sys.stdin", _stdin(payload))
 
-    assert task_slug.main(["--workspace", str(workspace)]) == 0
+    assert task_slug.main(["--root", str(root)]) == 0
     assert "cloudli" not in task_slug.read(tmp_path, "sess-9")

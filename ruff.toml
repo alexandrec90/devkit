@@ -10,7 +10,7 @@ exclude = ["templates"]
 # Make that exclusion hold for explicitly-named paths too. By default `exclude` is
 # only consulted while *walking* a directory, so a file passed on the command line is
 # linted regardless — and the things that lint devkit do exactly that: pre-commit
-# passes the staged files, and `lint-all.py --changed` passes the diff. Without this, editing `templates/core/scripts/notify.py`
+# passes the staged files, and `lint-all.py --changed` passes the diff. Without this, editing `templates/core/scripts/e2e.py`
 # gets it checked under devkit's config (whose `scripts/**` allowances do not match
 # that path, so the bandit subprocess warnings fire on intentional calls) and
 # *reformatted* in place — devkit rewriting its own template content as a side effect
@@ -50,6 +50,11 @@ select = ["E", "F", "B", "ASYNC", "S", "RUF"]
 # Still on: E402, E711/E712/E713/E714 (comparison bugs), E721, E722 (bare except),
 # E902, E999. Those catch real defects.
 ignore = ["E101", "E401", "E501", "E701", "E702", "E703", "E731", "E741", "E742", "E743"]
+# RUF100 (unused noqa) reports, never deletes. `ruff format` moves a trailing
+# `# noqa: S603 - <reason>` onto a wrapped call's closing paren, where it no longer
+# covers the finding, and RUF100's fix then deleted the comment and its reason, leaving
+# S603 live (13d68a2b). Reported, the stale noqa sits beside the finding it was for.
+unfixable = ["RUF100"]
 
 [lint.per-file-ignores]
 # CLI / diagnostic tooling: these scripts orchestrate trusted
@@ -63,8 +68,9 @@ ignore = ["E101", "E401", "E501", "E701", "E702", "E703", "E731", "E741", "E742"
 # Hook-script tests: asserts (S101) and hardcoded test passwords (S105).
 "scripts/hooks/tests/**/*.py" = ["S101", "S105"]
 # devkit's own tests (generator, registry, renderer) — same allowances, plus S603
-# because some drive real `git` in a throwaway repo to test the git-backed helpers.
-"tests/**/*.py" = ["S101", "S105", "S603", "S607"]
+# because some drive real `git` in a throwaway repo to test the git-backed helpers,
+# and S106: a stand-in token handed as a keyword is the same fake password as S105's.
+"tests/**/*.py" = ["S101", "S105", "S106", "S603", "S607"]
 
 [format]
 quote-style = "double"

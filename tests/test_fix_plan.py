@@ -226,6 +226,58 @@ def test_the_signature_is_the_failed_ids_sorted_and_deduped():
     )
 
 
+CAPTURED_FAILED = "\n".join(
+    [
+        "=================================== FAILURES ===================================",
+        "_____________________________ test_the_runner _____________________________",
+        "E   AssertionError: the window never appeared",
+        "----------------------------- Captured stdout call -----------------------------",
+        "FAILED tests/x.py::y",
+        "scripts/x.py:1:1: E501 line too long",
+        "------------------------------ Captured log call -------------------------------",
+        "ERROR tests/z.py::w - logged by the driver",
+        "_____________________________ test_the_next _____________________________",
+        "----------------------------- Captured stderr call -----------------------------",
+        "FAILED tests/q.py::r",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_e2e.py::test_the_runner - AssertionError: the window never appeared",
+        "FAILED tests/test_e2e.py::test_the_next - assert 0",
+        "========================= 2 failed, 9 passed in 3.2s ==========================",
+    ]
+)
+
+
+def test_a_failed_line_a_test_printed_is_not_a_failure():
+    """3320be4a: agent-terminal's `fake_pytest` prints `FAILED tests/x.py::y` on purpose,
+    pytest showed it under `Captured stdout call`, and the dispatch named that as a red
+    test. Only what lies outside a captured section is pytest's own report."""
+    assert fix_plan.signature_from_logs([CAPTURED_FAILED]) == (
+        "tests/test_e2e.py::test_the_next",
+        "tests/test_e2e.py::test_the_runner",
+    )
+
+
+def test_a_captured_section_is_read_through_a_job_logs_prefix():
+    prefixed = "\n".join(
+        f"Tests\tRun tests\t2026-12-01T01:43:42.6787502Z {line}"
+        for line in CAPTURED_FAILED.splitlines()
+    )
+    assert fix_plan.signature_from_logs([prefixed]) == (
+        "tests/test_e2e.py::test_the_next",
+        "tests/test_e2e.py::test_the_runner",
+    )
+
+
+def test_uncaptured_keeps_every_line_outside_a_captured_section():
+    assert fix_plan.uncaptured("") == []
+    assert fix_plan.uncaptured("a\nFAILED t.py::x") == ["a", "FAILED t.py::x"]
+    kept = fix_plan.uncaptured(CAPTURED_FAILED)
+    assert "FAILED tests/x.py::y" not in kept and "FAILED tests/q.py::r" not in kept
+    assert "E   AssertionError: the window never appeared" in kept
+    # A captured section the log ends inside drops what follows: what a test printed.
+    assert fix_plan.uncaptured("---- Captured stdout call ----\nFAILED t.py::x") == []
+
+
 def test_a_lint_finding_is_keyed_by_file_not_by_line():
     """The line moves with every edit; the file is what two runs share."""
     assert fix_plan.signature_from_logs([LINT]) == (
@@ -510,10 +562,27 @@ def test_a_shared_signature_that_is_not_vendored_is_still_one_per_project():
 def test_a_release_pr_is_skipped_and_says_why():
     """Red by construction: `test_fallback_devkit_ref_tracks_the_newest_tag` fails until
     the tag exists, and an agent sent at it can only fail or force."""
-    red = [failure(head="release/v0.11.22", signature=("tests/test_new_project.py::t",))]
+    expected = f"tests/test_new_project.py::{fix_plan.RELEASE_TEST}"
+    red = [failure(head="release/v0.11.22", signature=(expected,))]
     (decision,) = fix_plan.plan(red, "v0-11-21", PREFIXES)
     assert decision.action == fix_plan.SKIP
     assert "red by construction" in decision.note
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        (f"tests/test_new_project.py::{fix_plan.RELEASE_TEST}", "tests/test_x.py::other"),
+        (),  # a red `pre-commit` alone names no test: `ruff format` on #857
+    ],
+)
+def test_a_release_pr_red_beyond_the_newest_tag_test_gets_a_fixer(signature):
+    """17060e27, c9d428c8, 4426677a: #857 sat red three days on `ruff format` and a
+    second test, which `release-pipeline.gate_verdict` will not merge, while the plan
+    skipped it as red by construction -- and consumers' `adopted:` tasks waited on it."""
+    red = [failure(head="release/v0.11.103", number=857, signature=signature)]
+    (decision,) = fix_plan.plan(red, "v0-11-102", PREFIXES)
+    assert decision.action == fix_plan.DISPATCH
 
 
 def test_an_adoption_of_an_older_release_is_skipped_as_superseded():
@@ -846,6 +915,15 @@ def test_a_local_e2e_red_the_tip_has_moved_past_is_held_for_the_next_local_run()
     )
 
 
+def test_a_runtime_health_red_is_sent_however_far_the_tip_has_moved():
+    """271fa7fc: a health red is what installed programs did in use, not a test of the
+    commit, so a re-test at a moved tip proves nothing and waiting lost the red."""
+    moved = _local(workflow=fix_plan.RUNTIME_HEALTH, tip="b31b60cbbbbb")
+    assert not fix_plan.is_stale_local(moved)
+    [decision] = fix_plan.plan([moved], "v0-11-23", PREFIXES)
+    assert decision.action == fix_plan.DISPATCH
+
+
 def test_a_local_e2e_red_whose_tip_git_cannot_read_is_still_dispatched():
     """An unknown tip is not a moved one: holding it would hold it forever."""
     assert not fix_plan.is_stale_local(_local(tip=""))
@@ -863,6 +941,49 @@ def test_a_missing_tier_in_many_projects_is_one_fixer_each_not_one_upstream_sess
         (fix_plan.DISPATCH, "carameli"),
         (fix_plan.DISPATCH, "roguelike"),
     ]
+
+
+def test_owed_dashboard_tests_in_many_adoptions_are_one_fixer_each_not_one_upstream_session():
+    """The v0.11.116 adoption turned `[dashboard] enabled` on in five consumers, each red
+    on the vendored dashboard gate: byte-identical, yet only each project's own tests can
+    turn it green, so the shared-vendored fold must not send it to devkit."""
+    owed = tuple(sorted(fix_plan.OWED_TESTS))
+    reds = [
+        failure(
+            project=name, number=n, head="agent/auto/devkit-upgrade-v0-11-116-1204", signature=owed
+        )
+        for n, name in ((81, "d2-trader"), (140, "data-lake"))
+    ]
+    decisions = fix_plan.plan(reds, "v0.11.116", PREFIXES)
+    assert [(d.action, d.failures[0].project) for d in decisions] == [
+        (fix_plan.DISPATCH, "d2-trader"),
+        (fix_plan.DISPATCH, "data-lake"),
+    ]
+
+
+def test_owing_tests_is_every_id_being_owed_a_conflict_aside():
+    for owed in fix_plan.OWED_TESTS:
+        assert fix_plan.owes_its_own_tests((owed,))
+        assert fix_plan.owes_its_own_tests((owed, fix_plan.CONFLICT))
+        assert not fix_plan.owes_its_own_tests((owed, VENDORED_SIG[0]))
+    assert fix_plan.owes_its_own_tests(tuple(sorted(fix_plan.OWED_TESTS)))
+    assert not fix_plan.owes_its_own_tests((fix_plan.CONFLICT,))
+
+
+def test_an_unlisted_script_is_owed_by_its_project():
+    """The scripts gate turns on in every served project on the same adoption, so it is
+    as shared as the dashboard gate, and as much each project's own to clear."""
+    gate = "scripts/hooks/tests/test_script_index.py::test_this_repo_lists_every_script"
+    assert gate in fix_plan.OWED_TESTS
+    assert not fix_plan.owes_its_own_tests(())
+
+
+def test_folds_upstream_takes_a_shared_vendored_red_but_not_owed_tests():
+    assert fix_plan.folds_upstream(VENDORED_SIG, ["carameli", "roguelike"])
+    assert not fix_plan.folds_upstream(VENDORED_SIG, ["carameli", "carameli"])
+    assert not fix_plan.folds_upstream(("tests/test_x.py::test_y",), ["carameli", "roguelike"])
+    owed = tuple(sorted(fix_plan.OWED_TESTS))
+    assert not fix_plan.folds_upstream(owed, ["d2-trader", "data-lake"])
 
 
 def test_a_local_e2e_red_against_a_red_gate_waits_for_the_gates_fixer():

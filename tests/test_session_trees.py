@@ -43,6 +43,13 @@ def tree(tmp_path: Path, name: str = "fix-nightly-0919", **kw):
     )
 
 
+def judge(one, checkout: Path, dirty, merged: dict, idle, **kw) -> str:
+    """`st.verdict` with what the pass read of the tree spelled out; `stillborn` and
+    `abandoned` by keyword, as the pass hands them."""
+    seen = st.Seen(dirty, idle, kw.get("stillborn", False))
+    return st.verdict(one, checkout, seen, merged, kw.get("abandoned"))
+
+
 # --- reading git and gh -------------------------------------------------------------
 
 
@@ -85,7 +92,7 @@ def test_generated_files_and_line_ending_churn_are_noise_not_work(tmp_path):
 
 def test_a_clean_quiet_tree_whose_pr_merged_at_its_head_is_reaped(tmp_path):
     one = tree(tmp_path)
-    assert st.verdict(one, tmp_path / "carameli", False, {one.branch: "abc"}, QUIET) == ""
+    assert judge(one, tmp_path / "carameli", False, {one.branch: "abc"}, QUIET) == ""
 
 
 def stamped(tmp_path: Path, dead: str, sent: str = "2026-11-01T00:00:00+00:00", **kw):
@@ -108,7 +115,7 @@ def test_a_session_that_never_got_a_word_in_left_nothing_to_keep(tmp_path):
     its launcher refused or never started, then kept for good, because no merged PR will
     ever name them. Over the machine that was 150 of 272 trees, and every delete dropdown
     and every reap pass read each one; worktreeRow went past its budget on them."""
-    assert len(st.STILLBORN) == 3
+    assert len(st.STILLBORN) == 4, "a hook refusing the prompt leaves nothing either"
     for dead in st.STILLBORN:
         assert st.stillborn(stamped(tmp_path, dead), on_origin, NOW)
 
@@ -141,13 +148,108 @@ def test_a_commit_only_this_tree_holds_keeps_it_whatever_the_stamp_says(tmp_path
 def test_a_stillborn_tree_needs_no_merged_pr_and_no_transcript(tmp_path):
     one = tree(tmp_path)
     checkout = tmp_path / "carameli"
-    assert st.verdict(one, checkout, False, {}, None, stillborn=True) == ""
-    assert st.verdict(one, checkout, False, {}, QUIET, stillborn=True) == ""
-    assert "within" in st.verdict(one, checkout, False, {}, 60, stillborn=True), "someone is in it"
-    assert "uncommitted" in st.verdict(one, checkout, True, {}, None, stillborn=True)
-    assert st.verdict(one, checkout, None, {}, None, stillborn=True), "status unreadable"
+    assert judge(one, checkout, False, {}, None, stillborn=True) == ""
+    assert judge(one, checkout, False, {}, QUIET, stillborn=True) == ""
+    assert "within" in judge(one, checkout, False, {}, 60, stillborn=True), "someone is in it"
+    assert "uncommitted" in judge(one, checkout, True, {}, None, stillborn=True)
+    assert judge(one, checkout, None, {}, None, stillborn=True), "status unreadable"
     locked = tree(tmp_path, locked=True)
-    assert "locked" in st.verdict(locked, checkout, False, {}, None, stillborn=True)
+    assert "locked" in judge(locked, checkout, False, {}, None, stillborn=True)
+
+
+def test_seen_defaults_to_a_tree_that_started(tmp_path):
+    """`Seen` without `stillborn` is an ordinary tree: an unknown `idle` keeps it."""
+    one = tree(tmp_path)
+    merged = {one.branch: "abc"}
+    assert st.Seen(False, None).stillborn is False
+    assert st.verdict(one, tmp_path / "carameli", st.Seen(False, None), merged)
+    assert st.verdict(one, tmp_path / "carameli", st.Seen(False, QUIET), merged) == ""
+
+
+def test_closed_heads_keeps_only_prs_closed_without_merging():
+    payload = json.dumps(
+        [
+            {"headRefName": "a", "headRefOid": "1", "state": "CLOSED"},
+            {"headRefName": "b", "headRefOid": "2", "state": "MERGED"},
+            {"headRefName": "c", "state": "CLOSED"},
+            "x",
+        ]
+    )
+    assert st.closed_heads(payload) == {"a": "1"}
+    assert st.closed_heads("not json") == {}
+
+
+def test_only_a_tree_the_pass_stamped_is_dispatched(tmp_path):
+    assert not st.dispatched(tree(tmp_path, name="mine"))
+    assert st.dispatched(stamped(tmp_path, st.fix_reports.NO_OUTCOME, name="sent"))
+
+
+def test_a_dispatched_tree_whose_pr_closed_at_its_head_may_go(tmp_path):
+    one = tree(tmp_path)
+    checkout = tmp_path / "carameli"
+    assert judge(one, checkout, False, {}, QUIET, abandoned={one.branch: "abc"}) == ""
+    kept = {
+        "commits after the close": judge(
+            one, checkout, False, {}, QUIET, abandoned={one.branch: "def"}
+        ),
+        "not dispatched": judge(one, checkout, False, {}, QUIET, abandoned=None),
+        "dirty": judge(one, checkout, True, {}, QUIET, abandoned={one.branch: "abc"}),
+        "recently used": judge(one, checkout, False, {}, 60, abandoned={one.branch: "abc"}),
+    }
+    assert all(kept.values()), [name for name, why in kept.items() if not why]
+
+
+def _abandoned_checkout(tmp_path, closed_code: int = 0):
+    checkout = tmp_path / "carameli"
+    one = stamped(tmp_path, st.fix_reports.NO_OUTCOME)
+    listing = porcelain(
+        (str(checkout), "master", "000", False), (str(one.path), one.branch, one.head, False)
+    )
+
+    def run(argv):
+        if argv[-2:] == ["list", "--porcelain"]:
+            return done(out=listing)
+        return done(out="1\n" if "rev-list" in argv else "")
+
+    asked: list[tuple] = []
+
+    def gh(*args):
+        asked.append(args)
+        if "closed" in args:
+            row = {"headRefName": one.branch, "headRefOid": one.head, "state": "CLOSED"}
+            return done(closed_code, out=json.dumps([row]))
+        return done(out="[]")
+
+    return checkout, run, (lambda path: gh), asked
+
+
+def test_a_pass_reaps_a_fixer_tree_whose_pr_was_closed_and_says_why(tmp_path):
+    checkout, run, gh, asked = _abandoned_checkout(tmp_path)
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, gh, lambda p: QUIET) == 0
+    assert said == [
+        "session tree carameli:fix-nightly-0919: its PR closed unmerged at this HEAD -- reaped"
+    ]
+    assert any("closed" in args for args in asked)
+
+
+def test_closed_prs_that_cannot_be_read_keep_the_tree_and_say_so(tmp_path):
+    checkout, run, gh, _asked = _abandoned_checkout(tmp_path, closed_code=1)
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, gh, lambda p: QUIET) == 0
+    assert said == ["session trees in carameli: closed PRs could not be read -- those kept"]
+
+
+def test_a_checkout_with_no_dispatched_tree_asks_for_no_closed_prs(tmp_path):
+    checkout, run, gh, _calls = _checkout(tmp_path, head="newer")
+    asked: list[tuple] = []
+
+    def counting(path):
+        inner = gh(path)
+        return lambda *args: asked.append(args) or inner(*args)
+
+    st.sweep_checkout(checkout, False, [].append, run, counting, lambda p: QUIET)
+    assert not any("closed" in args for args in asked)
 
 
 def _stillborn_checkout(tmp_path, count: int):
@@ -192,24 +294,24 @@ def test_every_reason_to_keep_a_tree_keeps_it(tmp_path):
     one = tree(tmp_path)
     merged = {one.branch: "abc"}
     kept = {
-        "the checkout itself": st.verdict(
+        "the checkout itself": judge(
             st.Tree(checkout, "master", "abc", False), checkout, False, merged, QUIET
         ),
-        "a box": st.verdict(
+        "a box": judge(
             st.Tree(tmp_path / ".worktrees" / "carameli--x", one.branch, "abc", False),
             checkout,
             False,
             merged,
             QUIET,
         ),
-        "locked": st.verdict(tree(tmp_path, locked=True), checkout, False, merged, QUIET),
-        "recently used": st.verdict(one, checkout, False, merged, 60),
-        "unknown activity": st.verdict(one, checkout, False, merged, None),
-        "unreadable status": st.verdict(one, checkout, None, merged, QUIET),
-        "dirty": st.verdict(one, checkout, True, merged, QUIET),
-        "detached": st.verdict(tree(tmp_path, branch=""), checkout, False, merged, QUIET),
-        "no merged PR": st.verdict(one, checkout, False, {}, QUIET),
-        "commits after the merge": st.verdict(one, checkout, False, {one.branch: "def"}, QUIET),
+        "locked": judge(tree(tmp_path, locked=True), checkout, False, merged, QUIET),
+        "recently used": judge(one, checkout, False, merged, 60),
+        "unknown activity": judge(one, checkout, False, merged, None),
+        "unreadable status": judge(one, checkout, None, merged, QUIET),
+        "dirty": judge(one, checkout, True, merged, QUIET),
+        "detached": judge(tree(tmp_path, branch=""), checkout, False, merged, QUIET),
+        "no merged PR": judge(one, checkout, False, {}, QUIET),
+        "commits after the merge": judge(one, checkout, False, {one.branch: "def"}, QUIET),
     }
     assert all(kept.values()), [name for name, why in kept.items() if not why]
 
@@ -742,11 +844,20 @@ def test_idle_seconds_reads_the_transcript_store(tmp_path):
     assert st.idle_seconds(target, tmp_path / "missing") is None
 
 
-def test_sweep_workspace_walks_each_listed_checkout_and_survives_a_missing_file(tmp_path):
-    workspace = tmp_path / "w.code-workspace"
-    assert st.sweep_workspace(workspace, False, print) == 0
-    workspace.write_text('{"folders": [{"path": "not-a-repo"}]}', "utf-8")
+def test_sweep_root_walks_each_registered_checkout_and_survives_a_bad_registry(
+    tmp_path, monkeypatch
+):
+    import project_registry
+
+    monkeypatch.setattr(
+        project_registry,
+        "all_projects",
+        lambda *_a, **_k: project_registry.parse_registry("projects = ["),
+    )
+    assert st.sweep_root(tmp_path, False, print) == 0
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: ["not-a-repo"])
     (tmp_path / "not-a-repo").mkdir()
-    said: list[str] = []
-    assert st.sweep_workspace(workspace, True, said.append) == 0
-    assert said == []
+    walked: list[Path] = []
+    monkeypatch.setattr(st, "sweep_checkout", lambda path, apply, say: walked.append(path) or 0)
+    assert st.sweep_root(tmp_path, True, print) == 0
+    assert walked == [tmp_path / "not-a-repo"]

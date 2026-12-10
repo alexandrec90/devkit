@@ -25,6 +25,7 @@ import fix_findings
 import fix_ledger
 import fix_plan
 import fix_stall
+import fix_tripwires
 import ship_intent
 import ship_step
 
@@ -49,6 +50,12 @@ def tools_on_path(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_tripwires(monkeypatch):
+    """The tripwires read every project's PRs and runs on GitHub: none, unless a test says."""
+    monkeypatch.setattr(fix_tripwires, "tripped", lambda *a, **k: fix_tripwires.Trips())
+
+
+@pytest.fixture(autouse=True)
 def online(monkeypatch):
     """GitHub resolves unless a test says otherwise: the suite never asks the real DNS."""
     monkeypatch.setattr(fix_pass, "offline", lambda: False)
@@ -70,6 +77,15 @@ def git_trusted(monkeypatch):
         fix_pass.git_trust, "adopt", lambda root, write: adopted.append((root, write)) or ""
     )
     return adopted
+
+
+@pytest.fixture(autouse=True)
+def store_healed(monkeypatch):
+    """Every `precommit_store.heal` the pass makes, counted and never run: the real one
+    edits pre-commit's database, which is this machine's, not the suite's."""
+    calls: list[int] = []
+    monkeypatch.setattr(fix_pass.precommit_store, "heal", lambda: calls.append(1) or [])
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -106,7 +122,7 @@ class NoOtherPC:
 
     held_for = ""
 
-    def __init__(self, *args) -> None:
+    def __init__(self, *args, **kwargs) -> None:
         self.given_back: list = []
 
     def held(self, decision) -> str:
@@ -272,16 +288,12 @@ def failure(**fields) -> fix_plan.Failure:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """A workspace with devkit and carameli, every outside call stubbed, and a log of
+    """A projects root with devkit and carameli, every outside call stubbed, and a log of
     what the pass did. Returns the mutable stub table."""
     for name in ("devkit", "carameli"):
         (tmp_path / name).mkdir()
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text(
-        '{"folders": [{"path": "devkit"}, {"path": "carameli"}], "settings": {}}', encoding="utf-8"
-    )
     table = {
-        "workspace": workspace,
+        "root": tmp_path,
         "intents": [],
         "failures": [],
         "branches": {"devkit": (True, None), "carameli": (True, None)},
@@ -342,14 +354,14 @@ def world(tmp_path, monkeypatch):
         "main",
         lambda argv: table["installers"].append(list(argv)) or table["installers_code"],
     )
+    # Nor its disk: a send held by the floor runs `reclaim.py --yes`, which deletes.
+    monkeypatch.setattr(fix_pass, "reclaim_disk", lambda capped, journal: None)
     monkeypatch.setattr(fix_pass.fix_send.host_memory, "available_mb", lambda: table["memory"])
     # The machine's real boot: a runner started minutes ago would read every stamped
     # session before it as stopped by a restart.
     monkeypatch.setattr(fix_pass.fix_loop.fix_reports, "booted_at", lambda now=None: None)
     monkeypatch.setattr(fix_pass.fix_send, "code_moved", lambda root: table["moved"])
-    monkeypatch.setattr(
-        fix_pass.devkit_project, "known_projects", lambda _t: ["devkit", "carameli"]
-    )
+    monkeypatch.setattr(fix_pass.devkit_project, "known_projects", lambda: ["devkit", "carameli"])
     monkeypatch.setattr(
         fix_pass.ship_intent, "find_intents", lambda root, projects: table["intents"]
     )
@@ -381,8 +393,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(loop.fix_reports, "read_trees", lambda root, projects: list(table["trees"]))
     monkeypatch.setattr(loop.session_friction, "harvest", lambda *a, **k: list(table["friction"]))
     monkeypatch.setattr(loop.schedule_health, "query", lambda *a, **k: list(table["jobs"]))
+    # The hand-made tasks no project claims are read off this PC's scheduler, so on a
+    # Windows PC with any (D2R Net Logger, 2026-11-21) each became an open finding here.
+    monkeypatch.setattr(loop.project_tasks, "unowned_on_machine", lambda claimed: [])
     monkeypatch.setattr(loop.collectors, "scheduled_tasks", lambda *a, **k: {})
-    monkeypatch.setattr(loop.collectors, "tray_rows", lambda *a, **k: [])
+    monkeypatch.setattr(loop.collectors, "status_rows", lambda *a, **k: [])
     monkeypatch.setattr(
         loop.fix_verify,
         "verify",
@@ -428,16 +443,18 @@ def world(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(fix_pass, "REPO_ROOT", tmp_path / "devkit")
+    # `devkit.localE2e` from this world's files, never the committed `projects.toml`.
+    monkeypatch.setattr(fix_pass.fix_red, "REPO_ROOT", tmp_path / "devkit")
     return table
 
 
 def artifact(world) -> str:
-    return (world["workspace"].parent / "devkit" / fix_pass.ARTIFACT).read_text(encoding="utf-8")
+    return (world["root"] / "devkit" / fix_pass.ARTIFACT).read_text(encoding="utf-8")
 
 
 def test_off_writes_one_line_and_touches_nothing(world):
     world["failures"] = [failure()]
-    assert fix_pass.run(world["workspace"], fix_cycle.OFF, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.OFF, "claude-bg", NOW) == 0
     assert "mode=off" in artifact(world)
     assert world["dispatched"] == [] and world["shipped"] == []
 
@@ -445,14 +462,14 @@ def test_off_writes_one_line_and_touches_nothing(world):
 def test_a_switched_off_fire_leaves_a_manual_passs_record_alone(world):
     """The scheduled job fires every half hour; during the manual week the record of a
     hand-run pass is what is being read, and an `off` fire has nothing to say over it."""
-    fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW)
+    fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW)
     before = artifact(world)
     assert "mode=plan" in before
-    assert fix_pass.run(world["workspace"], fix_cycle.OFF, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.OFF, "claude-bg", NOW) == 0
     assert artifact(world) == before
 
 
-def test_the_workspace_is_trusted_before_any_git_call_and_written_only_by_a_dispatch(
+def test_the_root_is_trusted_before_any_git_call_and_written_only_by_a_dispatch(
     world, git_trusted, monkeypatch
 ):
     """5025d284, e1463857: trees an elevated session made are refused to this unelevated
@@ -460,14 +477,34 @@ def test_the_workspace_is_trusted_before_any_git_call_and_written_only_by_a_disp
     git's global config is written only by a pass that acts."""
     order = []
     monkeypatch.setattr(fix_pass, "run", lambda *a, **k: order.append(len(git_trusted)) or 0)
-    workspace = str(world["workspace"])
-    root = world["workspace"].parent.resolve()
-    assert fix_pass.main(["--mode", "off", "--workspace", workspace]) == 0
+    given = str(world["root"])
+    root = world["root"].resolve()
+    assert fix_pass.main(["--mode", "off", "--root", given]) == 0
     assert git_trusted == [], "a switched-off pass runs no git"
     for mode in ("plan", "dispatch"):
-        assert fix_pass.main(["--mode", mode, "--workspace", workspace]) == 0
+        assert fix_pass.main(["--mode", mode, "--root", given]) == 0
     assert git_trusted == [(root, False), (root, True)]
     assert order == [0, 1, 2], "trusted before the pass runs"
+
+
+def test_undo_elevated_leftovers_trusts_the_tree_and_heals_the_store(
+    tmp_path, git_trusted, store_healed, monkeypatch, capsys
+):
+    """f8a7d7be: the ship step's commit failed on a pre-commit clone only an elevated
+    process could read. A pass that runs heals the store as it trusts the trees, and
+    says what it dropped."""
+    fix_pass.undo_elevated_leftovers(tmp_path, write=False)
+    assert git_trusted == [(tmp_path, False)]
+    assert store_healed == [1]
+    assert capsys.readouterr().out == "", "nothing dropped, nothing said"
+    monkeypatch.setattr(fix_pass.precommit_store, "heal", lambda: ["https://x/hooks@v1 (r)"])
+    fix_pass.undo_elevated_leftovers(tmp_path, write=True)
+    assert "hooks@v1" in capsys.readouterr().out
+
+
+def test_a_switched_off_pass_leaves_the_pre_commit_store_alone(world, store_healed):
+    assert fix_pass.main(["--mode", "off", "--root", str(world["root"])]) == 0
+    assert store_healed == []
 
 
 def test_plan_writes_the_whole_plan_and_sends_nothing(world):
@@ -477,7 +514,7 @@ def test_plan_writes_the_whole_plan_and_sends_nothing(world):
         ship_intent.Intent("carameli", Path("u"), "agent/old-0919", "Old", "B"),
     ]
     world["spent"] = ["agent/old-0919"]
-    assert fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW) == 0
     text = artifact(world)
     assert "agent/i-0919 -- would ship: S" in text
     assert "agent/old-0919 -- would set aside, already shipped: Old" in text, (
@@ -491,11 +528,11 @@ def test_dispatch_ships_intents_sends_fixers_records_them_and_merges_adoptions(w
     world["failures"] = [failure()]
     world["intents"] = [ship_intent.Intent("carameli", Path("t"), "agent/i-0919", "S", "B")]
     world["merged"] = ["carameli #9 -- merged"]
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "codex", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "codex", NOW) == 0
     assert world["shipped"] == ["agent/i-0919"]
     assert world["dispatched"] == [(fix_plan.DISPATCH, "codex")]
     ledger = fix_ledger.read_ledger(
-        fix_pass.worktree.boxes_root(world["workspace"].parent) / fix_ledger.LEDGER_NAME
+        fix_pass.worktree.boxes_root(world["root"]) / fix_ledger.LEDGER_NAME
     )
     assert list(ledger) == [
         fix_ledger.decision_key(fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),)))
@@ -510,10 +547,10 @@ def test_a_dispatching_pass_brings_every_installer_current_and_a_plan_does_not(w
     running the pass bare until `installers.py maintain`'s next daily fire. The pass
     merges such changes and fires half-hourly, so a dispatching one applies them; a plan
     writes nothing, the scheduler included."""
-    assert fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW) == 0
     assert world["installers"] == []
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
-    assert world["installers"] == [["maintain", "--workspace", str(world["workspace"])]]
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
+    assert world["installers"] == [["maintain"]]
 
 
 def dependabot_failure(project: str = "carameli") -> fix_plan.Failure:
@@ -533,15 +570,15 @@ def test_what_dependabot_cannot_do_is_sent_recorded_under_its_source_and_capped(
     failure like any other -- and a new kind of dispatch, so it has a daily cap."""
     world["dependabot"] = [dependabot_failure("carameli"), dependabot_failure("devkit")]
     world["dependabot_notes"] = ["data-lake -- Dependabot Updates fails only because ..."]
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
     assert len(world["dispatched"]) == 2
-    path = fix_pass.worktree.boxes_root(world["workspace"].parent) / fix_ledger.LEDGER_NAME
+    path = fix_pass.worktree.boxes_root(world["root"]) / fix_ledger.LEDGER_NAME
     ledger = fix_ledger.read_ledger(path)
     assert {entry["source"] for entry in ledger.values()} == {fix_plan.DEPENDABOT}
     text = artifact(world)
     assert "dependabot data-lake -- Dependabot Updates fails only because" in text
     world["dependabot"] = [dependabot_failure("sports_betting")]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW)
     assert len(world["dispatched"]) == 2, "the third of the day waits"
     assert "dependabot daily cap: 2 of 2" in artifact(world)
 
@@ -552,7 +589,7 @@ def test_upkeep_runs_in_every_mode_and_lands_on_the_record(world):
     ]
     world["issues"] = ["carameli #12 (Nightly) -- would close: green on origin/main at the tip"]
     world["migrated"] = ["carameli -- would upgrade its database to head"]
-    assert fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW) == 0
     assert world["upkeep"] == [
         ("drift", fix_cycle.PLAN),
         ("issues", fix_cycle.PLAN),
@@ -569,8 +606,8 @@ def test_an_upkeep_line_that_failed_is_filed_against_its_checkout(world, tmp_pat
     world["issues"] = ["carameli #12 (Nightly) -- FAILED to close: HTTP 403"]
     world["migrated"] = ["ibkr_trader -- FAILED to upgrade its database: DuplicateTable"]
     journal = fix_pass.Journal(tmp_path)
-    ctx = fix_pass.context(world["workspace"], fix_cycle.DISPATCH, NOW)
-    upkeep = fix_pass.tend(world["workspace"], ctx, journal, [])
+    ctx = fix_pass.context(world["root"], fix_cycle.DISPATCH, NOW)
+    upkeep = fix_pass.tend(world["root"], ctx, journal, [])
     assert upkeep == (world["drift"], world["issues"], world["migrated"], [])
     assert [(f.kind, f.project) for f in journal.findings] == [
         ("drift-failed", "ibkr_trader"),
@@ -588,9 +625,9 @@ def test_a_gated_project_reaches_no_revert_and_a_failed_one_is_filed(world, monk
         fix_pass.fix_revert, "tend", lambda ctx, failures, journal: asked.append(failures) or lines
     )
     journal = fix_pass.Journal(tmp_path)
-    ctx = fix_pass.context(world["workspace"], fix_cycle.DISPATCH, NOW)
+    ctx = fix_pass.context(world["root"], fix_cycle.DISPATCH, NOW)
     assert ctx.direct == frozenset()
-    assert fix_pass.tend(world["workspace"], ctx, journal, [red])[3] == lines
+    assert fix_pass.tend(world["root"], ctx, journal, [red])[3] == lines
     assert asked == [[red]]
     assert ("revert-failed", "carameli") in [(f.kind, f.project) for f in journal.findings]
 
@@ -599,7 +636,7 @@ def test_the_pass_reads_which_projects_are_direct_once_and_decides_with_them(wor
     (tmp_path / "carameli" / ".devkit.toml").write_text(
         '[delivery]\nflow = "direct"\n', encoding="utf-8"
     )
-    ctx = fix_pass.context(world["workspace"], fix_cycle.PLAN, NOW)
+    ctx = fix_pass.context(world["root"], fix_cycle.PLAN, NOW)
     assert ctx.direct == frozenset({"carameli"})
     conflict = (fix_plan.CONFLICT,)
     base = failure(kind=fix_plan.BRANCH, number=0, signature=("tests/test_x.py::t",))
@@ -686,7 +723,7 @@ def test_a_failed_installer_is_filed_for_the_devkit_session(world, monkeypatch, 
     artifact.write_text("install-x.py: failed -- Access is denied\n", encoding="utf-8")
     world["installers_code"] = 2
     journal = fix_pass.Journal(tmp_path)
-    assert fix_pass.refresh_installers(world["workspace"], journal) == 2
+    assert fix_pass.refresh_installers(journal) == 2
     (finding,) = journal.findings
     assert finding.kind == "installer-failed" and finding.project == "devkit"
     kept = Path(finding.evidence)
@@ -694,8 +731,67 @@ def test_a_failed_installer_is_filed_for_the_devkit_session(world, monkeypatch, 
     artifact.write_text("rewritten by the next run\n", encoding="utf-8")
     assert "Access is denied" in kept.read_text(encoding="utf-8")
     world["installers_code"] = 1  # stale, and repaired: nothing to file
-    assert fix_pass.refresh_installers(world["workspace"], journal) == 1
+    assert fix_pass.refresh_installers(journal) == 1
     assert len(journal.findings) == 1
+
+
+def _disk_held(free_mb: int = 7930) -> list:
+    return [(object(), fix_pass.job_claims.disk_refusal(free_mb))]
+
+
+def test_a_send_held_for_disk_runs_the_machine_reclaim(tmp_path):
+    """e41a8eac, 459923c3: productivity-tracker #43 and the devkit session filed about it
+    were held for disk for 14 hours, and nothing freed any."""
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, "freed 3.1 GB\n", "")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 0
+    ((argv, kwargs),) = calls
+    assert argv[1:] == [str(fix_pass.RECLAIM_SCRIPT), "--yes", "--keep-stacks"]
+    assert kwargs["timeout"] == fix_pass.RECLAIM_SECONDS
+    assert (tmp_path / fix_pass.RECLAIM_ARTIFACT).read_text(encoding="utf-8") == "freed 3.1 GB\n"
+    assert journal.findings == []
+
+
+def test_no_disk_hold_runs_no_reclaim(tmp_path):
+    def run(*args, **kwargs):
+        pytest.fail("nothing was held for disk")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk([], journal, run) is None
+    assert fix_pass.reclaim_disk([(object(), "held for memory: 900 MB free")], journal, run) is None
+    assert not (tmp_path / fix_pass.RECLAIM_ARTIFACT).exists()
+
+
+def test_held_for_disk_reads_only_the_disk_floor_refusal():
+    assert fix_pass.held_for_disk(_disk_held())
+    assert not fix_pass.held_for_disk([])
+    assert not fix_pass.held_for_disk([(object(), "held for memory: 900 MB free")])
+
+
+def test_a_reclaim_that_fails_is_filed_with_its_output(tmp_path):
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "  [failed] search index\n")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 1
+    (finding,) = journal.findings
+    assert finding.kind == "reclaim-failed" and finding.project == "devkit"
+    assert "search index" in Path(finding.evidence).read_text(encoding="utf-8")
+
+
+def test_a_reclaim_that_hangs_is_a_failure_not_a_crash(tmp_path):
+    def run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 1
+    assert "did not finish" in (tmp_path / fix_pass.RECLAIM_ARTIFACT).read_text(encoding="utf-8")
+    assert [f.kind for f in journal.findings] == ["reclaim-failed"]
 
 
 def test_a_pass_whose_code_moved_under_it_sends_no_one_and_asks_to_be_rerun(world, monkeypatch):
@@ -704,7 +800,7 @@ def test_a_pass_whose_code_moved_under_it_sends_no_one_and_asks_to_be_rerun(worl
     monkeypatch.setenv(fix_pass.WINDOW_ENV, "1500")
     world["failures"] = [failure()]
     world["moved"] = "be69035aa..6276e81bb"
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 75
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 75
     assert world["dispatched"] == []
     assert "held     carameli #412 -- devkit's scripts/ moved be69035aa..6276e81bb" in artifact(
         world
@@ -727,7 +823,7 @@ def test_a_moved_pass_asks_for_a_rerun_only_of_the_watchdog_that_reruns_it():
 def test_plan_mode_never_asks_whether_the_code_moved(world, monkeypatch):
     monkeypatch.setattr(fix_pass.fix_send, "code_moved", lambda root: pytest.fail("fetched"))
     world["failures"] = [failure()]
-    assert fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW) == 0
 
 
 def test_hold_if_moved_holds_every_decision_behind_the_range(monkeypatch, tmp_path):
@@ -885,31 +981,35 @@ def test_a_dispatch_from_a_stale_worktree_runs_as_a_plan(monkeypatch, capsys):
 
 
 def test_the_cli_run_from_a_stale_worktree_plans_and_says_why(monkeypatch, tmp_path, capsys):
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "dispatch"}}', encoding="utf-8")
+    (tmp_path / ".devkit-machine.json").write_text(
+        '{"devkit.fixPass": "dispatch"}', encoding="utf-8"
+    )
     seen = []
     monkeypatch.setattr(fix_pass, "run", lambda ws, mode, launch, **k: seen.append(mode) or 0)
     monkeypatch.setattr(fix_pass.fix_send, "stale_tree", lambda root: "aaa..bbb")
-    assert fix_pass.main(["--workspace", str(workspace)]) == 0
+    assert fix_pass.main(["--root", str(tmp_path)]) == 0
     assert seen == [fix_cycle.PLAN]
     assert "aaa..bbb" in capsys.readouterr().err
 
 
 def test_a_second_pass_sends_nothing_at_the_same_failure(world):
     world["failures"] = [failure()]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW)
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW)
     assert len(world["dispatched"]) == 1
     assert "already dispatched" in artifact(world)
 
 
 def test_while_the_harness_is_red_only_one_devkit_session_goes(world):
+    """carameli #2 is red beside a vendored lint finding, which the red harness explains."""
     world["failures"] = [
         failure(project="carameli", number=1, signature=VENDORED),
-        failure(project="carameli", number=2),
+        failure(
+            project="carameli", number=2, signature=("lint scripts/hooks/stop.py", "tests/t.py::a")
+        ),
     ]
     world["branches"]["devkit"] = (False, red_main())
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
     assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude-bg")]
     text = artifact(world)
     assert "harness  RED" in text and "held     carameli #2" in text
@@ -935,32 +1035,49 @@ def red_main(**fields) -> fix_plan.Failure:
     return failure(**base)
 
 
-def test_a_red_devkit_main_alone_sends_one_devkit_session_and_holds_the_projects(world):
-    """What the first manual pass did not do: it held four carameli PRs behind a red
-    devkit main and sent nobody at the main, because the red was a reason and not a
-    failure. Now it is both."""
+def test_a_red_devkit_main_sends_one_devkit_session_and_the_unrelated_project_fixer(world):
+    """The first manual pass held four carameli PRs behind a red devkit main and sent
+    nobody at the main, because the red was a reason and not a failure. Then, made a
+    failure, it held every project behind it: agent-terminal's own red sat for hours
+    behind an unrelated devkit red, though a project's gate pins a devkit tag and a red
+    main cannot reach it. A project red on nothing the harness is red on goes too."""
     world["failures"] = [failure(number=2)]
     world["branches"]["devkit"] = (False, red_main())
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == 0
-    assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude")]
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude"), (fix_plan.DISPATCH, "claude")]
     text = artifact(world)
     assert "harness  RED -- 1 harness failure(s) open; devkit's default-branch gate is red" in text
     assert "upstream devkit origin/main" in text
-    assert "held     carameli #2" in text and "sent     devkit origin/main -- upstream" in text
+    assert "sent     carameli #2 -- dispatch" in text
+    assert "sent     devkit origin/main -- upstream" in text
 
 
-def test_an_untagged_release_commits_red_main_holds_everything_and_sends_nobody(world):
-    """Between the release merge and its tag, main is red by construction: the pass says
-    which red it is holding behind, and sends no session at a test the tag will fix."""
+def test_a_red_devkit_main_holds_the_project_red_on_what_main_is_red_on(world):
+    """Not the same signature, which would be shared and so the harness's own: one entry
+    in common is enough for the red harness to be a cause."""
+    both = ("tests/test_devkit.py::t", "tests/test_x.py::t")
+    world["failures"] = [failure(number=2, signature=both)]
+    world["branches"]["devkit"] = (False, red_main())
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude")]
+    assert (
+        "held     carameli #2 -- held until the harness is clean: carameli is red on "
+        "tests/test_devkit.py::t, as the harness is"
+    ) in artifact(world)
+
+
+def test_an_untagged_release_commits_red_main_sends_no_session_at_it(world):
+    """Between the release merge and its tag, main is red by construction: the pass sends
+    no session at a test the tag will fix, and holds no unrelated project behind it."""
     world["failures"] = [failure(number=2)]
     world["branches"]["devkit"] = (
         False,
         red_main(signature=("tests/test_new_project.py::" + fix_plan.RELEASE_TEST,)),
     )
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == 0
-    assert world["dispatched"] == []
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert world["dispatched"] == [(fix_plan.DISPATCH, "claude")]
     text = artifact(world)
-    assert "harness  RED" in text and "held     carameli #2" in text
+    assert "harness  RED" in text and "sent     carameli #2" in text
     assert "skip     devkit origin/main -- red by construction" in text
 
 
@@ -972,27 +1089,32 @@ def test_collect_red_gathers_prs_and_default_branches_and_the_backlog_is_read_ap
     world["branches"] = {"devkit": (False, red_main()), "carameli": (True, None)}
     world["backlog"] = backlog
     failures, green, unread = fix_pass.fix_red.collect_red(
-        world["workspace"], ["devkit", "carameli"], []
+        world["root"], ["devkit", "carameli"], []
     )
     assert [f.kind for f in failures] == [fix_plan.PR, fix_plan.BRANCH]
     assert green is False and unread == []
-    assert fix_pass.fix_red.backlog_failure(world["workspace"]) == backlog
+    assert fix_pass.fix_red.backlog_failure(world["root"]) == backlog
 
 
-def test_collect_red_reads_both_local_tiers(world, monkeypatch):
-    """A medium tier red reaches the pass by the road a local end-to-end red takes."""
+def test_collect_red_reads_every_local_tier(world, monkeypatch):
+    """A medium tier red and a runtime health red reach the pass by the road a local
+    end-to-end red takes."""
     results = fix_pass.fix_red.e2e_results
     world["failures"], world["branches"] = [], {}
     asked = []
 
-    def collect(_workspace, _projects, _git_for, root=None, tier=results.E2E):
+    def collect(_checkouts, _projects, _git_for, root=None, tier=results.E2E):
         asked.append(tier)
         return [failure(kind=fix_plan.LOCAL, workflow=tier.workflow)]
 
     monkeypatch.setattr(results, "collect", collect)
-    failures, _, _ = fix_pass.fix_red.collect_red(world["workspace"], ["carameli"], [])
-    assert asked == [results.E2E, results.MEDIUM]
-    assert [f.workflow for f in failures] == ["Local E2E", fix_plan.MEDIUM_TIER]
+    failures, _, _ = fix_pass.fix_red.collect_red(world["root"], ["carameli"], [])
+    assert asked == [results.E2E, results.MEDIUM, results.HEALTH]
+    assert [f.workflow for f in failures] == [
+        "Local E2E",
+        fix_plan.MEDIUM_TIER,
+        fix_plan.RUNTIME_HEALTH,
+    ]
 
 
 def test_an_unreadable_devkit_main_is_re_gated_and_holds_nothing_meanwhile(world, monkeypatch):
@@ -1007,7 +1129,7 @@ def test_an_unreadable_devkit_main_is_re_gated_and_holds_nothing_meanwhile(world
     )
     world["failures"] = [failure(number=2)]
     world["branches"] = {"devkit": (None, None), "carameli": (None, None)}
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
     assert regated == ["devkit", "carameli"]
     text = artifact(world)
     assert "regate   devkit main -- gate re-run" in text
@@ -1021,16 +1143,16 @@ def test_a_regate_that_failed_leaves_the_harness_unreadable(world, monkeypatch):
     )
     world["failures"] = [failure(number=2)]
     world["branches"]["devkit"] = (None, None)
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
     text = artifact(world)
     assert "regate   devkit main -- FAILED" in text and "could not be read" in text
-    assert "held     carameli #2" in text
+    assert "sent     carameli #2" in text, "an unreadable main explains no project's own red"
 
 
 def test_plan_mode_only_says_it_would_re_gate(world, monkeypatch):
     monkeypatch.setattr(fix_pass.fix_red, "regate", lambda _d: pytest.fail("plan re-gated"))
     world["branches"]["devkit"] = (None, None)
-    fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.PLAN, "claude", NOW)
     assert "regate   devkit -- would re-run the gate" in artifact(world)
 
 
@@ -1048,7 +1170,7 @@ def test_the_ledgers_open_backlog_rides_in_the_devkit_session(world):
         workflow="harness ledger",
         signature=("scheduled-job-failed devkit [84ada64c] x1",),
     )
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
     assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude"), (fix_plan.DISPATCH, "claude")]
     text = artifact(world)
     assert "harness  clean" in text
@@ -1058,7 +1180,7 @@ def test_the_ledgers_open_backlog_rides_in_the_devkit_session(world):
 
 def test_a_projects_red_main_is_a_project_failure_sent_once_the_harness_is_clean(world):
     world["branches"]["carameli"] = (False, red_main(project="carameli"))
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == 0
     assert world["dispatched"] == [(fix_plan.DISPATCH, "claude")]
     assert "harness  clean" in artifact(world)
     assert "sent     carameli origin/main -- dispatch" in artifact(world)
@@ -1079,7 +1201,7 @@ def test_a_refused_commit_is_a_failure_the_pass_sends_at_the_same_worktree(
     ship_intent.write_state(
         tree, {"stage": ship_intent.REFUSED, "step": "commit", "output": "detect secrets Failed"}
     )
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
     assert world["dispatched"] == [(fix_plan.DISPATCH, "claude-bg")]
     assert "carameli agent/i-0919 -- dispatch" in artifact(world)
 
@@ -1087,11 +1209,9 @@ def test_a_refused_commit_is_a_failure_the_pass_sends_at_the_same_worktree(
 def test_a_session_that_failed_to_open_is_the_exit_code_not_recorded_and_filed(world, monkeypatch):
     world["failures"] = [failure()]
     monkeypatch.setattr(fix_pass.fix_send, "dispatch", lambda *a, **k: 1)
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 1
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 1
     assert (
-        fix_ledger.read_ledger(
-            fix_pass.worktree.boxes_root(world["workspace"].parent) / fix_ledger.LEDGER_NAME
-        )
+        fix_ledger.read_ledger(fix_pass.worktree.boxes_root(world["root"]) / fix_ledger.LEDGER_NAME)
         == {}
     )
     text = artifact(world)
@@ -1110,11 +1230,11 @@ def test_a_dispatch_refused_as_untrusted_files_the_checkouts_person_step(world, 
         return 1
 
     monkeypatch.setattr(fix_pass.fix_send, "dispatch", refused)
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 1
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 1
     text = artifact(world)
     assert "FAILED to dispatch" not in text and "dispatch-failed" not in text
     assert f"refused, its checkout untrusted ({fix_pass.fix_loop.UNTRUSTED_KIND} filed)" in text
-    detail = fix_pass.fix_loop.untrusted_detail(world["workspace"] / "carameli")
+    detail = fix_pass.fix_loop.untrusted_detail(world["root"] / "carameli")
     assert f"filed    carameli {fix_pass.fix_loop.UNTRUSTED_KIND}: {detail[:40]}" in text
 
 
@@ -1421,7 +1541,7 @@ def test_plan_mode_says_a_rerun_would_be_a_rerun(world, tmp_path):
 
 def test_plan_mode_says_an_update_would_be_an_update(world):
     world["failures"] = [failure(behind=True)]
-    fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW)
+    fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW)
     assert "carameli #412 -- would update the branch" in artifact(world)
 
 
@@ -1430,9 +1550,9 @@ def test_the_context_carries_when_the_machine_last_started(world, monkeypatch):
     one that died, which the 2026-09-30 power-off filed three of as harness defects."""
     booted = NOW - _dt.timedelta(minutes=3)
     monkeypatch.setattr(fix_pass.fix_loop.fix_reports, "booted_at", lambda now=None: booted)
-    ctx = fix_pass.context(world["workspace"], fix_cycle.DISPATCH, NOW)
+    ctx = fix_pass.context(world["root"], fix_cycle.DISPATCH, NOW)
     assert (ctx.booted, ctx.now, ctx.projects) == (booted, NOW, ["devkit", "carameli"])
-    assert ctx.root == world["workspace"].parent and ctx.devkit_dir == ctx.root / "devkit"
+    assert ctx.root == world["root"] and ctx.devkit_dir == ctx.root / "devkit"
 
 
 def _ctx(tmp_path, mode=fix_cycle.DISPATCH, now=NOW):
@@ -1498,7 +1618,7 @@ def test_saying_keeps_what_was_printed_and_returns_the_code(capsys):
 def test_a_send_that_failed_gives_its_claim_back(world, tmp_path, monkeypatch):
     turns: list[NoOtherPC] = []
 
-    def record(*args):
+    def record(*args, **kwargs):
         turns.append(NoOtherPC())
         return turns[-1]
 
@@ -1533,6 +1653,34 @@ def test_a_session_the_machine_has_no_memory_for_is_held_for_the_next_pass(world
     )
 
 
+def test_a_fixer_is_held_to_one_floor_however_many_already_run(world, tmp_path):
+    """2026-11-24: the PC held 1.0-1.8 GB free all evening, and no fixer went, behind a
+    floor raised whenever one already ran -- though the running ones were in the probe
+    already. Each fixer leaves the same room; what this pass sends is charged as it goes."""
+    send = fix_pass.fix_send
+    assert send.MEMORY_FLOOR_MB < send.host_memory.FLOOR_MB
+    one = send.MEMORY_FLOOR_MB + send.SESSION_MB
+    world["memory"] = one + send.SESSION_MB - 1
+    go = [
+        fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=1),)),
+        fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=2),)),
+    ]
+    ctx = _ctx(tmp_path)
+    sent, capped, _ = send.send_all(go, ctx, "claude")
+    assert sent == ["carameli #1 -- dispatch"]
+    [(held, why)] = capped
+    assert held.failures[0].number == 2 and why.startswith(send.HELD_FOR_MEMORY)
+
+    world["memory"] = one
+    assert send.send_all(go[1:], ctx, "claude")[0] == ["carameli #2 -- dispatch"], (
+        "the one still working is in the probe: it raises no floor"
+    )
+    world["memory"] = one - 1
+    third = [fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=3),))]
+    sent, [(_, why)], _ = send.send_all(third, ctx, "claude")
+    assert sent == [] and why.startswith(send.HELD_FOR_MEMORY)
+
+
 def test_no_session_is_launched_once_the_pass_is_out_of_time(world, tmp_path):
     """2026-10-08 01:00: a five-minute ship and fifteen minutes of reading left the send
     to start at minute 20, and its three launches took five more -- the watchdog stopped
@@ -1562,13 +1710,13 @@ def test_a_pass_out_of_time_still_writes_its_record_and_leaves_the_rest(world, t
     world["failures"] = [failure()]
     world["intents"] = [ship_intent.Intent("carameli", tmp_path / "t", "agent/i", "S", "B")]
     history = tmp_path / "devkit" / fix_pass.HISTORY
-    code = fix_pass.run(world["workspace"], fix_cycle.DISPATCH, _launch(), NOW, deadline=0.0)
+    code = fix_pass.run(world["root"], fix_cycle.DISPATCH, _launch(), NOW, deadline=0.0)
     assert code == fix_pass.EXIT_OK
     assert world["shipped"] == [] and world["dispatched"] == []
     assert world["installers"] == [] and world["upkeep"] == []
     [late] = [line for line in artifact(world).splitlines() if line.startswith("late")]
     assert late.startswith(f"late     {fix_pass.LATE}: ship, merge, read-back, collect")
-    assert late.endswith("current, installers, drift, issues, migrate, revert"), (
+    assert late.endswith("current, installers, reclaim, drift, issues, migrate, revert"), (
         "the send runs regardless"
     )
     assert history.is_file()
@@ -1668,6 +1816,25 @@ def test_release_and_plan_falls_back_to_the_harness_alone(monkeypatch, tmp_path)
     assert release == "released v10" and cut[0][:4] == (Path("ws"), "v9", True, True)
     assert planned == fix_cycle.only_the_harness(None)
     assert journal.crashed, "the plan's crash is the journal's"
+    assert all(f.kind != fix_stall.KIND for f in journal.findings), "it judges no blocker"
+
+
+def test_release_and_plan_files_a_blocker_on_this_passes_own_harness(monkeypatch, tmp_path):
+    """2026-12-01 21:44: blockers judged off the line before were filed in the pass that
+    had merged one and seen the other go green. Judged here, on this pass's own verdict."""
+    monkeypatch.setattr(fix_pass.gate_evidence, "newest_release", lambda devkit_dir: "v9")
+    monkeypatch.setattr(fix_pass.fix_release, "cut_release", lambda *a: "")
+    monkeypatch.setattr(fix_pass.fix_release, "pending_adoptions", lambda *a: [])
+    ctx = _ctx(tmp_path, fix_cycle.DISPATCH)
+    old = (NOW - _dt.timedelta(hours=5)).isoformat()
+    row = {"when": old, "adopting": ["carameli"], "harness": ["1 harness failure(s) open"]}
+    ctx.history_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    harness = fix_cycle.Harness(True, (), ("carameli",))
+    monkeypatch.setattr(fix_pass, "decide", lambda *a: (harness, [], [], []))
+    journal = fix_pass.Journal(tmp_path)
+    fix_pass.release_and_plan(Path("ws"), ctx, journal, [], True, None)
+    assert [(f.project, f.kind) for f in journal.findings] == [("carameli", fix_stall.KIND)]
+    assert "devkit harness" not in journal.findings[0].detail, "the harness is clean now"
 
 
 def test_the_release_reads_a_main_red_on_its_own_tag_alone_as_green(monkeypatch, tmp_path):
@@ -1709,7 +1876,7 @@ def test_a_plan_left_for_the_deadline_is_not_said_to_have_raised(monkeypatch, tm
 def test_every_step_says_when_it_starts(world, capsys):
     """The 01:00 pass was stopped with nothing in its output past the launches, and the
     rescue had to rebuild the timeline from file times. Each step is now a flushed line."""
-    fix_pass.run(world["workspace"], fix_cycle.PLAN, _launch(), NOW)
+    fix_pass.run(world["root"], fix_cycle.PLAN, _launch(), NOW)
     out = capsys.readouterr().out
     for name in ("ship", "read-back", "collect", "plan", "send", "drift", "issues", "migrate"):
         assert f"fix-pass: step {name} at " in out
@@ -1732,6 +1899,8 @@ def test_a_checkout_nobody_trusted_is_sent_nothing_until_someone_does(world, tmp
     ctx = _ctx(tmp_path)
     history = _untrusted_ledger(ctx)
     monkeypatch.setattr(fix_pass.fix_loop.fix_reports, "trusted", lambda _checkout: False)
+    # Only one whose prompt the pass cannot answer itself (`fix_reports.trust`).
+    monkeypatch.setattr(fix_pass.fix_loop.fix_reports, "trust", lambda _checkout: False)
     go = [fix_plan.Decision(fix_plan.DISPATCH, "red", (failure(),))]
     sent, capped, worst = fix_pass.fix_send.send_all(go, ctx, "claude", items=history)
     assert sent == [] and world["dispatched"] == [] and worst == fix_pass.fix_send.EXIT_OK
@@ -1746,6 +1915,38 @@ def test_a_checkout_trusted_since_its_refusal_is_sent_at_once(world, tmp_path, m
     go = [fix_plan.Decision(fix_plan.DISPATCH, "red", (failure(),))]
     sent, capped, _ = fix_pass.fix_send.send_all(go, ctx, "claude", items=history)
     assert len(sent) == 1 and capped == []
+
+
+def test_an_untrusted_checkout_the_pass_can_answer_for_is_trusted_and_sent(
+    world, tmp_path, monkeypatch
+):
+    """ "run `claude` in <checkout> once and accept the trust prompt" stood on the tray 8
+    times; the pass answers the prompt itself and sends the session the same pass."""
+    ctx = _ctx(tmp_path)
+    history = _untrusted_ledger(ctx)
+    monkeypatch.setattr(fix_pass.fix_loop.fix_reports, "trusted", lambda _checkout: False)
+    answered: list = []
+    monkeypatch.setattr(
+        fix_pass.fix_loop.fix_reports, "trust", lambda c: answered.append(c.name) or True
+    )
+    go = [fix_plan.Decision(fix_plan.DISPATCH, "red", (failure(),))]
+    sent, capped, _ = fix_pass.fix_send.send_all(go, ctx, "claude", items=history)
+    assert len(sent) == 1 and capped == [] and answered == ["carameli"]
+
+
+def test_a_dispatch_refused_untrusted_is_answered_not_filed(world, monkeypatch):
+    world["failures"] = [failure()]
+
+    def refused(*_args, **_kwargs):
+        print("Workspace not trusted. Run `claude` in C:\\x once and accept it.", file=sys.stderr)
+        return 1
+
+    monkeypatch.setattr(fix_pass.fix_send, "dispatch", refused)
+    monkeypatch.setattr(fix_pass.fix_send.fix_reports, "trust", lambda _checkout: True)
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
+    text = artifact(world)
+    assert "trusted it; sent again next pass" in text
+    assert fix_pass.fix_loop.UNTRUSTED_KIND not in text
 
 
 def test_what_an_untrusted_checkout_cannot_stop(world, tmp_path, monkeypatch):
@@ -1849,27 +2050,24 @@ def test_the_release_step_reads_devkits_verdict_and_lands_on_the_record(world):
     succeed, and whether this pass dispatches -- `plan` only says it would."""
     world["branches"]["devkit"] = ("running", None)
     world["release"] = "started -- 1 change(s) v0.11.22 cannot deliver: x"
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
-    fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude-bg", NOW)
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW) == 0
+    fix_pass.run(world["root"], fix_cycle.PLAN, "claude-bg", NOW)
     assert world["releases"] == [("v0.11.22", "running", True), ("v0.11.22", "running", False)]
     assert "release  started -- 1 change(s)" in artifact(world)
 
 
-def test_the_cli_reads_the_switch_from_the_workspace_and_forces_the_background_agent_when_scheduled(
+def test_the_cli_reads_the_switch_from_the_machine_file_and_forces_the_background_agent_when_scheduled(
     monkeypatch, tmp_path
 ):
-    workspace = tmp_path / "alex.code-workspace"
-    workspace.write_text('{"settings": {"devkit.fixPass": "plan"}}', encoding="utf-8")
+    (tmp_path / ".devkit-machine.json").write_text('{"devkit.fixPass": "plan"}', encoding="utf-8")
+    root = str(tmp_path)
     seen = []
     monkeypatch.setattr(
         fix_pass, "run", lambda ws, mode, launch, **k: seen.append((mode, launch.agent)) or 0
     )
-    assert fix_pass.main(["--scheduled", "--agent", "codex", "--workspace", str(workspace)]) == 0
-    assert (
-        fix_pass.main(["--mode", "dispatch", "--agent", "codex", "--workspace", str(workspace)])
-        == 0
-    )
-    assert fix_pass.main(["--workspace", str(workspace)]) == 0
+    assert fix_pass.main(["--scheduled", "--agent", "codex", "--root", root]) == 0
+    assert fix_pass.main(["--mode", "dispatch", "--agent", "codex", "--root", root]) == 0
+    assert fix_pass.main(["--root", root]) == 0
     assert seen == [
         (fix_cycle.PLAN, "claude-bg"),
         (fix_cycle.DISPATCH, "codex"),
@@ -1877,8 +2075,25 @@ def test_the_cli_reads_the_switch_from_the_workspace_and_forces_the_background_a
     ]
 
 
+def test_the_scheduled_pass_reads_its_mode_from_the_machine_file_in_root(monkeypatch, tmp_path):
+    (tmp_path / ".devkit-machine.json").write_text('{"devkit.fixPass": "plan"}', encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(fix_pass, "run", lambda r, mode, launch, **k: seen.append((r, mode)) or 0)
+    assert fix_pass.main(["--scheduled", "--root", str(tmp_path)]) == 0
+    assert seen == [(tmp_path.resolve(), fix_cycle.PLAN)]
+
+
+def test_the_retired_workspace_flag_is_a_usage_error(monkeypatch, tmp_path):
+    """Every scheduled task now passes `--root`; the VS Code workspace file is gone, and a
+    flag naming it is refused rather than quietly read for its directory."""
+    monkeypatch.setattr(fix_pass, "run", lambda *a, **k: pytest.fail("the pass ran"))
+    with pytest.raises(SystemExit) as refused:
+        fix_pass.main(["--scheduled", "--workspace", str(tmp_path / "alex.code-workspace")])
+    assert refused.value.code == 2
+
+
 def test_the_parser_defaults_to_the_background_agent_and_no_mode():
-    """No mode means the workspace file decides, which is the scheduled job's whole
+    """No mode means the machine file decides, which is the scheduled job's whole
     contract; the agent default is the one a scheduler can open."""
     args = fix_pass.build_parser().parse_args([])
     assert (args.mode, args.agent, args.scheduled) == (None, "claude-bg", False)
@@ -1894,13 +2109,12 @@ def test_a_dispatching_pass_beside_a_running_one_ships_and_sends_nothing(
     """babfee68: a supervised pass and the scheduled one started 21 seconds apart and
     shipped the same intents; the loser's push was refused ("cannot lock ref") and filed
     as a ship failure of a branch that had just shipped."""
-    workspace = tmp_path / "alex.code-workspace"
     monkeypatch.setattr(fix_pass, "REPO_ROOT", tmp_path / "devkit")
     fix_pass.write_artifact("fix-pass: mode=dispatch\nharness  clean")
     monkeypatch.setattr(fix_pass, "run", lambda *a, **k: pytest.fail("a second pass ran"))
     with fix_pass.worktree.named_lock(tmp_path, fix_pass.RUN_LOCK_NAME, 0.1, 60.0) as held:
         assert held
-        code = fix_pass.run_alone(workspace, fix_cycle.DISPATCH, _launch(), wait=0.2, stale=60.0)
+        code = fix_pass.run_alone(tmp_path, fix_cycle.DISPATCH, _launch(), wait=0.2, stale=60.0)
     assert code == fix_pass.EXIT_OK
     assert "another dispatching pass holds" in capsys.readouterr().out
     # The running pass is usually the scheduled one, in another checkout: left alone,
@@ -1910,25 +2124,22 @@ def test_a_dispatching_pass_beside_a_running_one_ships_and_sends_nothing(
 
 
 def test_a_dispatching_pass_holds_the_lock_while_it_runs_and_releases_it(tmp_path, monkeypatch):
-    workspace = tmp_path / "alex.code-workspace"
     lock = fix_pass.worktree.boxes_root(tmp_path) / fix_pass.RUN_LOCK_NAME
     monkeypatch.setattr(fix_pass, "run", lambda *a, **k: 7 if lock.is_dir() else 0)
-    assert fix_pass.run_alone(workspace, fix_cycle.DISPATCH, _launch()) == 7
+    assert fix_pass.run_alone(tmp_path, fix_cycle.DISPATCH, _launch()) == 7
     assert not lock.exists()
 
 
 def test_a_plan_pass_and_an_unmakeable_lock_run_regardless(tmp_path, monkeypatch):
     """A plan ships and sends nothing, so it never waits; and a lock that could not be made
     at all is no evidence of another pass, so the pass runs as it did before the lock."""
-    workspace = tmp_path / "alex.code-workspace"
-    monkeypatch.setattr(fix_pass, "run", lambda ws, mode, launch, deadline=None: 5)
+    monkeypatch.setattr(fix_pass, "run", lambda root, mode, launch, deadline=None: 5)
     with fix_pass.worktree.named_lock(tmp_path, fix_pass.RUN_LOCK_NAME, 0.1, 60.0):
-        assert fix_pass.run_alone(workspace, fix_cycle.PLAN, _launch(), wait=0.1) == 5
+        assert fix_pass.run_alone(tmp_path, fix_cycle.PLAN, _launch(), wait=0.1) == 5
     unmakeable = tmp_path / "other"
     unmakeable.mkdir()
     fix_pass.worktree.boxes_root(unmakeable).write_text("a file, not a directory", encoding="utf-8")
-    elsewhere = unmakeable / "alex.code-workspace"
-    assert fix_pass.run_alone(elsewhere, fix_cycle.DISPATCH, _launch(), wait=0.1) == 5
+    assert fix_pass.run_alone(unmakeable, fix_cycle.DISPATCH, _launch(), wait=0.1) == 5
 
 
 def test_the_pass_lock_outlives_no_pass_the_watchdog_lets_run():
@@ -1941,11 +2152,6 @@ def test_the_pass_lock_outlives_no_pass_the_watchdog_lets_run():
     assert fix_pass.RUN_LOCK_STALE < watchdog.TIMEOUT.total_seconds() + 5 * 60
 
 
-def test_a_missing_workspace_is_a_usage_error(tmp_path, capsys):
-    assert fix_pass.main(["--workspace", str(tmp_path / "nope")]) == fix_pass.EXIT_USAGE
-    assert "no workspace file" in capsys.readouterr().err
-
-
 def test_a_crash_is_written_to_the_record_before_the_traceback(world, monkeypatch, tmp_path):
     """The first real dispatch died on a TypeError and the artifact still described the
     previous pass; a crash is the one outcome the record must not miss."""
@@ -1955,20 +2161,23 @@ def test_a_crash_is_written_to_the_record_before_the_traceback(world, monkeypatc
 
     monkeypatch.setattr(fix_pass, "run", boom)
     with pytest.raises(TypeError):
-        fix_pass.main(["--mode", "plan", "--workspace", str(world["workspace"])])
+        fix_pass.main(["--mode", "plan", "--root", str(world["root"])])
     assert artifact(world).startswith("fix-pass: CRASHED -- TypeError: run_quiet()")
 
 
 def test_a_cli_missing_from_path_is_named_before_the_pass_starts(world, monkeypatch, capsys):
-    """`gh` installed after VS Code started is absent from every task's PATH; the pass
-    died on a `FileNotFoundError` naming no program. It now names it and never starts."""
+    """`gh` installed after a terminal opened is absent from that terminal's PATH; the
+    pass died on a `FileNotFoundError` naming no program. It now names it and never
+    starts, and tells the reader to open a new terminal -- not to restart a VS Code
+    nothing runs in any more."""
     monkeypatch.setattr(fix_pass, "missing_tools", lambda: ["gh"])
     monkeypatch.setattr(fix_pass, "run", lambda *a, **k: pytest.fail("the pass started"))
-    code = fix_pass.main(["--mode", "dispatch", "--workspace", str(world["workspace"])])
+    code = fix_pass.main(["--mode", "dispatch", "--root", str(world["root"])])
     assert code == fix_pass.EXIT_USAGE
     assert "not usable from this PATH: gh" in capsys.readouterr().err
     assert artifact(world).startswith("fix-pass: FAILED -- not usable from this PATH: gh")
-    assert "restart VS Code" in artifact(world)
+    assert "open a new terminal" in artifact(world)
+    assert "VS Code" not in artifact(world)
 
 
 def test_missing_tools_counts_a_store_alias_and_a_missing_binary_alike(monkeypatch):
@@ -2082,7 +2291,7 @@ def test_an_offline_pass_runs_nothing_and_files_nothing(world, monkeypatch, caps
     monkeypatch.setattr(fix_pass, "offline", lambda: True)
     monkeypatch.setattr(fix_pass, "missing_tools", lambda: pytest.fail("probed offline"))
     monkeypatch.setattr(fix_pass, "run", lambda *a, **k: pytest.fail("the pass started"))
-    code = fix_pass.main(["--mode", "dispatch", "--workspace", str(world["workspace"])])
+    code = fix_pass.main(["--mode", "dispatch", "--root", str(world["root"])])
     assert code == fix_pass.EXIT_OK
     assert "offline -- github.com does not resolve" in capsys.readouterr().out
     assert artifact(world).startswith("fix-pass: offline -- github.com does not resolve")
@@ -2102,7 +2311,7 @@ def test_offline_asks_whether_github_resolves():
 
 def test_a_switched_off_pass_needs_no_cli(world, monkeypatch):
     monkeypatch.setattr(fix_pass, "missing_tools", lambda: pytest.fail("probed while off"))
-    assert fix_pass.main(["--mode", "off", "--workspace", str(world["workspace"])]) == 0
+    assert fix_pass.main(["--mode", "off", "--root", str(world["root"])]) == 0
 
 
 def test_the_artifact_is_written_under_logs(tmp_path):
@@ -2147,9 +2356,8 @@ def test_an_elevated_dispatch_hands_the_pass_to_the_scheduled_task(world, monkey
         "run",
         lambda argv, **k: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "SUCCESS", ""),
     )
-    workspace = str(world["workspace"])
     fix_pass.write_artifact("fix-pass: mode=plan\nharness  clean")
-    assert fix_pass.main(["--mode", "dispatch", "--workspace", workspace]) == 0
+    assert fix_pass.main(["--mode", "dispatch", "--root", str(world["root"])]) == 0
     assert [argv for argv in ran if argv[0] == "schtasks"] == [
         ["schtasks", "/Run", "/TN", fix_pass.SCHEDULED_TASK]
     ]
@@ -2179,10 +2387,9 @@ def test_an_elevated_plan_or_scheduled_pass_still_runs_in_place(world, monkeypat
     monkeypatch.setattr(fix_pass, "missing_tools", lambda: [])
     ran = []
     monkeypatch.setattr(
-        fix_pass, "run", lambda ws, mode, launch, deadline=None: ran.append(mode) or 0
+        fix_pass, "run", lambda root, mode, launch, deadline=None: ran.append(mode) or 0
     )
-    workspace = str(world["workspace"])
-    assert fix_pass.main(["--mode", "plan", "--workspace", workspace]) == 0
+    assert fix_pass.main(["--mode", "plan", "--root", str(world["root"])]) == 0
     assert ran == [fix_cycle.PLAN]
 
 
@@ -2310,7 +2517,7 @@ def test_shipped_line_keeps_the_tail_of_a_detail_on_one_line(tmp_path):
 def test_green_adoptions_are_merged_before_the_red_is_read(world):
     """Read first, the release whose adoptions just went green held the projects for
     one more pass; merged first, the hold lifts on this one."""
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert world["order"] == [
         ("merge", ["carameli", "devkit"]),
         ("collect", ["carameli", "devkit"]),
@@ -2321,19 +2528,17 @@ def test_a_project_on_hold_is_read_and_fixed_like_any_other(world, monkeypatch):
     """The pass once skipped `devkit.onHold` checkouts, and three "unwire the agent
     hooks" PRs sat red in them indefinitely: a PR that exists is work in flight, and
     nothing but the pass would ever move it."""
-    world["workspace"].write_text(
-        '{"folders": [{"path": "devkit"}, {"path": "carameli"}, {"path": "paused"}], '
-        '"settings": {"devkit.onHold": ["paused"]}}',
-        encoding="utf-8",
+    (world["root"] / ".devkit-machine.json").write_text(
+        '{"devkit.onHold": ["paused"]}', encoding="utf-8"
     )
     monkeypatch.setattr(
-        fix_pass.devkit_project, "known_projects", lambda _t: ["devkit", "carameli", "paused"]
+        fix_pass.devkit_project, "known_projects", lambda: ["devkit", "carameli", "paused"]
     )
     seen = []
     monkeypatch.setattr(
         fix_pass.ship_intent, "find_intents", lambda root, projects: seen.append(projects) or []
     )
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert seen == [["devkit", "carameli", "paused"]]
     assert world["order"] == [
         ("merge", ["carameli", "devkit", "paused"]),
@@ -2366,10 +2571,10 @@ def test_a_blocked_report_is_escalated_and_fresh_fixers_follow_its_resolution(wo
     finding the devkit session takes over, and once that is resolved the problem gets
     fresh fixers -- no person anywhere in the loop."""
     world["failures"] = [failure()]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     tree = _blocked_tree(world, tmp_path, "needs a database")
     later = NOW + _dt.timedelta(days=30)
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", later)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", later)
     assert len(world["dispatched"]) == 1
     text = artifact(world)
     assert "blocked  carameli agent/x-0919 -- needs a database" in text
@@ -2382,7 +2587,7 @@ def test_a_blocked_report_is_escalated_and_fresh_fixers_follow_its_resolution(wo
     triage = fix_pass.fix_loop.triage
     triage.resolve([finding.id], "the fixture now makes its database", root=tmp_path / "devkit")
     world["trees"] = []
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", later + _dt.timedelta(hours=1))
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", later + _dt.timedelta(hours=1))
     assert len(world["dispatched"]) == 2, "resolved, the problem starts over"
 
 
@@ -2390,10 +2595,10 @@ def test_a_dispatch_past_the_resend_window_is_sent_again(world):
     """A session that died leaves only its ledger entry; after the window the pass looks
     again rather than saying "already dispatched" for a week."""
     world["failures"] = [failure()]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW + _dt.timedelta(hours=5))
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW + _dt.timedelta(hours=5))
     assert len(world["dispatched"]) == 1
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW + _dt.timedelta(hours=7))
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW + _dt.timedelta(hours=7))
     assert len(world["dispatched"]) == 2
 
 
@@ -2403,18 +2608,18 @@ def test_fixers_go_while_the_failure_moves_and_escalate_when_it_does_not(world, 
     fixer that changed what fails made progress, and goes."""
     for sha in ("a1", "b2", "c3"):
         world["failures"] = [failure(sha=sha)]
-        fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+        fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert len(world["dispatched"]) == 2
     text = artifact(world)
     assert "escalated to the devkit session: 2 fixer session(s) left it red and unchanged" in text
     assert "filed    carameli fixers-exhausted: carameli #412" in text
     problem = fix_ledger.problem_key(fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),)))
     assert [i.fields.get("key") for i in _open_findings(tmp_path)] == [problem]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert "escalated: the devkit session has it" in artifact(world)
     assert len(_open_findings(tmp_path)) == 1, "filed once, not once per pass"
     world["failures"] = [failure(sha="d4", signature=("tests/test_other.py::t",))]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert len(world["dispatched"]) == 3
 
 
@@ -2432,9 +2637,7 @@ def test_a_step_that_raises_is_filed_and_the_devkit_session_still_goes(
         raise RuntimeError("gh answered garbage")
 
     monkeypatch.setattr(fix_pass.fix_red, "collect_red", boom)
-    assert (
-        fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
-    )
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
     assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude")]
     text = artifact(world)
     assert "filed    devkit pass-step-crashed: fix-pass step 'collect' raised RuntimeError" in text
@@ -2448,7 +2651,7 @@ def test_a_plan_that_raises_sends_only_the_devkit_session(world, monkeypatch):
         kind=fix_plan.LEDGER, project="devkit", number=0, head="", signature=("x",)
     )
     monkeypatch.setattr(fix_pass.fix_plan, "plan", lambda *a: [][1])
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert world["dispatched"] == [(fix_plan.UPSTREAM, "claude")]
     assert "the plan step raised; only the devkit session goes" in artifact(world)
 
@@ -2459,7 +2662,7 @@ def test_plan_mode_says_what_it_would_file_and_files_nothing(world, tmp_path):
             "poll", "carameli", "sleep N", event=fix_pass.fix_loop.fix_findings.FRICTION
         )
     ]
-    fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.PLAN, "claude", NOW)
     text = artifact(world)
     assert "filed    would file: carameli poll: sleep N" in text
     assert "ledger   0 open on the harness-defect ledger" in text
@@ -2472,8 +2675,8 @@ def test_friction_is_filed_once_while_it_stays_open(world, tmp_path):
             "poll", "carameli", "sleep N", event=fix_pass.fix_loop.fix_findings.FRICTION
         )
     ]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert len(_open_findings(tmp_path)) == 1
     assert "ledger   1 open on the harness-defect ledger" in artifact(world)
 
@@ -2483,8 +2686,8 @@ def test_every_pass_leaves_a_line_in_the_history(world):
     trace of having happened; the history is what shows it."""
     world["failures"] = [failure()]
     for _ in range(2):
-        fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
-    path = world["workspace"].parent / "devkit" / fix_pass.HISTORY
+        fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
+    path = world["root"] / "devkit" / fix_pass.HISTORY
     lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [len(line["sent"]) for line in lines] == [1, 0]
     assert "already dispatched" in lines[1]["capped"][0]
@@ -2494,8 +2697,8 @@ def test_every_pass_leaves_a_line_in_the_history(world):
 def test_the_history_keeps_only_its_last_lines(world, monkeypatch):
     monkeypatch.setattr(fix_pass, "HISTORY_KEEP", 3)
     for _ in range(5):
-        fix_pass.run(world["workspace"], fix_cycle.PLAN, "claude", NOW)
-    path = world["workspace"].parent / "devkit" / fix_pass.HISTORY
+        fix_pass.run(world["root"], fix_cycle.PLAN, "claude", NOW)
+    path = world["root"] / "devkit" / fix_pass.HISTORY
     assert len(path.read_text(encoding="utf-8").splitlines()) == 3
 
 
@@ -2521,7 +2724,7 @@ def test_a_pr_behind_a_red_base_waits_for_the_bases_fixer(world):
     """The 09-19 pass: carameli's master, #379 and #381, three sessions in one second."""
     world["failures"] = [failure(number=379), failure(number=381, signature=())]
     world["branches"]["carameli"] = (False, red_main(project="carameli"))
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert world["dispatched"] == [(fix_plan.DISPATCH, "claude")]
     text = artifact(world)
     assert "sent     carameli origin/main -- dispatch" in text
@@ -2541,7 +2744,7 @@ def test_an_open_adoption_goes_and_holds_only_its_own_projects_other_prs(world):
         failure(number=8),
         failure(project="devkit", number=9, signature=("tests/test_d.py::t",)),
     ]
-    fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW)
+    fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW)
     assert world["dispatched"] == [(fix_plan.DISPATCH, "claude")] * 2
     text = artifact(world)
     assert "harness  clean" in text
@@ -2559,9 +2762,7 @@ def test_a_failed_ship_is_the_exit_code(world, monkeypatch):
         "ship_one",
         lambda intent, python, base: ship_intent.Outcome(intent, ship_intent.FAILED, "push: no"),
     )
-    assert (
-        fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
-    )
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) == fix_pass.EXIT_FAILED
     assert "shipped  carameli agent/i-0919 -- failed: push: no" in artifact(world)
     assert "filed    carameli ship-failed: carameli agent/i-0919: push: no" in artifact(world)
 
@@ -2576,9 +2777,7 @@ def test_a_ship_github_failed_is_deferred_and_filed_nowhere(world, monkeypatch):
         "ship_one",
         lambda intent, python, base: ship_intent.Outcome(intent, ship_intent.DEFERRED, said),
     )
-    assert fix_pass.run(world["workspace"], fix_cycle.DISPATCH, "claude", NOW) != (
-        fix_pass.EXIT_FAILED
-    )
+    assert fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude", NOW) != (fix_pass.EXIT_FAILED)
     assert f"shipped  carameli agent/i-0919 -- deferred: {said}" in artifact(world)
     assert "ship-failed" not in artifact(world)
 
@@ -2739,7 +2938,7 @@ def test_a_refused_ships_detail_is_one_record_line(world, monkeypatch):
     monkeypatch.setattr(
         fix_pass.ship_intent, "refusal_failure", lambda o, b: failure(kind=fix_plan.COMMIT)
     )
-    root = world["workspace"].parent
+    root = world["root"]
     lines, _, _ = fix_pass.ship_intents(root, ["carameli"], fix_cycle.DISPATCH)
     assert lines == [
         "carameli agent/i-0919 -- refused: fixers: check yaml...Passed Detect secrets....Failed - hook id: detect-secrets"

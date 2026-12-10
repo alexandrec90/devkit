@@ -22,7 +22,6 @@ import argparse
 import importlib.util
 import itertools
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -110,10 +109,8 @@ import git_policy
 import guard_probes
 import harness_config
 import harness_state
-import ship
+import project_registry
 import sweep
-import task_branch
-import task_input
 import task_slug
 import worktree
 import worktree_tiers
@@ -124,65 +121,24 @@ import wt_profile
 # it has to be the same module object the code under test holds.
 box_teardown = worktree.box_teardown
 
-# The live multi-root registry: a workstation file that sits *beside* the checkout, so
-# it exists on the desktop this harness drives and never in a CI clone. The handful of
-# tests that assert against the real file (rather than a fixture) carry the marker
-# below: `local` keeps them off a runner, where `addopts` deselects it, and the skip is
-# for a by-hand `-m local` on a machine without the file. The coverage they add is "the
-# registry on *this* machine is intact", which is exactly the thing CI has no opinion about.
-LIVE_WORKSPACE = devkit_project.DEFAULT_WORKSPACE
-
-_live_workspace_skip = pytest.mark.skipif(
-    not LIVE_WORKSPACE.exists(),
-    reason=f"{LIVE_WORKSPACE.name} is a workstation-local registry, not part of the checkout",
-)
-
-# What the two markers below add beside their skip: the test is in the end-to-end tier
-# `scripts/e2e.py` runs nightly on this workstation, and `addopts` deselects it from every
-# other run. Before it each such test ran only when a person happened to run the suite on
-# `main`; the marker is what gives it a runner, and putting it inside the same decorator
-# means no test can be skipped for wanting this machine without also being run on it.
+# The end-to-end tier `scripts/e2e.py` runs nightly on this workstation; `addopts`
+# deselects it from every other run. A test that needs the checkouts beside this one --
+# rather than a fixture -- carries it and reads them through `live_checkouts`.
 local = pytest.mark.local
 
 
-def needs_live_workspace(test):
-    """Skip without the live registry, and run in the nightly local tier (`local`)."""
-    return local(_live_workspace_skip(test))
+def live_checkouts() -> list[tuple[str, Path]]:
+    """Every registered project with a checkout on this machine, as (name, path).
 
-
-def on_a_task_branch(root: Path) -> bool:
-    """Is `root` carrying an edit that has not merged yet?
-
-    The other half of the marker below, and it was missing. That marker's *reason* has
-    always said "after a branch merges", but its predicate asked only WHERE the checkout
-    is -- so a box was skipped and the static checkout on a task branch was not, though
-    both hold exactly the same thing: a canonical `workspace.jsonc` the live file cannot
-    match yet, because rendering happens after the merge.
-
-    The failure that closes is the one `in_an_ephemeral_box` closed for boxes, arriving
-    by the other route: an agent editing the workspace file in the static checkout gets a
-    red suite at the finish line, whose first suggested fix (`--adopt-workspace`) is the
-    one move that deletes the edit it just made.
-
-    Reads the branch rather than the diff: `task_branch.MANAGED_BRANCH_PREFIXES` is the
-    same namespace `ship.py` accepts, plus the `worktree-<topic>` spelling
-    `claude --worktree` cuts. Anything else -- the default branch above all -- is a
-    checkout whose copy is supposed to match, and there the check keeps meaning something.
+    For a `local` test, which asserts "the projects on *this* machine are intact" --
+    exactly what CI has no opinion about. None found is a failure, never an empty pass:
+    the tier runs on the workstation that holds them, so nothing has a reason to skip.
     """
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "branch", "--show-current"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return False
-    branch = (done.stdout or "").strip()
-    return bool(branch) and (
-        branch.startswith(task_branch.MANAGED_BRANCH_PREFIXES)
-        or branch.startswith(ship.CLI_WORKTREE_PREFIX)
-    )
+    root = project_registry.projects_root()
+    names = project_registry.projects(root)
+    if not names:
+        pytest.fail(f"no registered checkout under {root}")
+    return [(name, root / name) for name in names]
 
 
 def in_an_ephemeral_box(root: Path) -> bool:
@@ -193,42 +149,11 @@ def in_an_ephemeral_box(root: Path) -> bool:
     `sweep.cli_worktree_checkout`, because "is this disposable" is answerable from the
     path alone while "whose is it" is not: Codex's tier needs a `.git` read that a
     predicate should not depend on.
-
-    Every tier, because what the marker below actually asks is "is this checkout the one
-    the live workspace file is rendered from", and an agent CLI's worktree is no more
-    that than a box is. It read as one until a branch edited `workspace.jsonc` from
-    inside one and the drift check reported its own un-merged edit as drift -- which is
-    the failure the marker exists to prevent, arriving through the tier that did not
-    exist when it was written.
     """
     return worktree_tiers.is_box(root) or worktree_tiers.is_worktree(root)
 
 
-# The narrower marker, for every assertion that reads the live file expecting *this*
-# checkout's canonical copy. The live workspace is rendered from the static checkout once
-# a branch merges, so from a box the comparison reads a file describing merged `main`
-# against a canonical copy carrying an un-merged edit -- and reports the edit as drift.
-# It holds the registration/retirement pair in `test_devkit_project.py`, after a branch
-# that introduced a picker made both of them assert that its own un-merged edit had
-# already landed; the drift check itself now reads `origin/<default>` from a box instead.
-# Every task that touches `workspace.jsonc` therefore failed the Stop gate at the finish
-# line, with the failure's own first suggestion (`--adopt-workspace`) being the one move
-# that deletes the branch's edit. Rendering early is not the answer either: the live file
-# would then point VS Code at a task shape the *static* checkout's scripts cannot serve
-# until the same branch merges. So the check stays exactly where it means something.
-_static_checkout_skip = pytest.mark.skipif(
-    in_an_ephemeral_box(REPO_ROOT) or on_a_task_branch(REPO_ROOT),
-    reason="the live workspace is rendered from the static checkout after a branch merges",
-)
-
-
-def needs_the_static_checkout(test):
-    """Skip outside the static checkout's default branch, and run in the `local` tier."""
-    return local(_static_checkout_skip(test))
-
-
 __all__ = [
-    "LIVE_WORKSPACE",
     "REPO_ROOT",
     "TEMPLATES",
     "box_teardown",
@@ -242,13 +167,12 @@ __all__ = [
     "harness_config",
     "harness_state",
     "in_an_ephemeral_box",
+    "live_checkouts",
     "load_script",
     "local",
-    "needs_live_workspace",
-    "needs_the_static_checkout",
-    "on_a_task_branch",
+    "project_registry",
+    "refuses_retired_flag",
     "sweep",
-    "task_input",
     "task_slug",
     "vendor_manifest",
     "worktree",
@@ -360,6 +284,47 @@ def vendor_manifest(root: Path) -> None:
     # shape) has Claude Code link its `.venv` into every worktree, and the template is
     # strict JSON before rendering, with no room for a block that only one shape carries.
     load_script("scripts/project_settings.py").settings_pass(root)
+
+
+def _parser_tree(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
+    """`parser` and every subparser under it, however deep."""
+    found = [parser]
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                found += _parser_tree(sub)
+    return found
+
+
+def refuses_retired_flag(monkeypatch, main, argv: list[str], flag: str) -> None:
+    """`main(argv)` stops as a usage error, and no parser it built knows `flag`.
+
+    The retired-flag tests once asserted that argparse's error text named the flag, which
+    holds only while argparse happens to complain about the flag first: with a positional
+    whose choices are fixed it reports the flag's *value* as an invalid choice instead, and
+    the message never names the flag at all. What the test means is the parser's shape --
+    the flag is not an option, nor a prefix argparse would expand to one -- so that is
+    what this reads, from every parser `main` asked to parse, subparsers included.
+    """
+    seen: list[argparse.ArgumentParser] = []
+    original = argparse.ArgumentParser.parse_known_args
+
+    def spy(self, *args, **kwargs):
+        seen.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_known_args", spy)
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == 2
+    assert seen, "main never parsed its arguments"
+    options = {
+        option
+        for parser in seen
+        for each in _parser_tree(parser)
+        for option in each._option_string_actions
+    }
+    assert not [option for option in options if option.startswith(flag)], options
 
 
 def windows_layout(tmp_path, *names: str):

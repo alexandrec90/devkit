@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Run the PR gate locally, before a push: lint, the test suite, then the hook tests.
 
-Published as the `devkit-push-gate` hook and wired at pre-commit's **pre-push** stage.
-The commit stage stays the sub-second fixers; this is the rest of what CI runs, at the
-moment CI would run it, so a failure is read from `logs/` a minute after `git push`
-instead of from a workflow artifact ten minutes after it. It exists because the gap
-between the two was the routine way a green commit became a red PR: nothing between a
-commit and the runner ever ran mypy or a test.
+Published as the `devkit-push-gate` hook, at pre-commit's **pre-push** stage, and **wired
+nowhere** since 2026-11-26: the owner decided nothing gates a commit or a push, and the
+global git dispatcher runs no pre-commit stage. It stays published because projects
+generated while it was wired name it, and pre-commit refuses a config naming an id its
+rev lacks. `ship_step` still borrows `interpreter` from it.
 
 Three of the commands CI runs, stopping at the first failure so each wrapper's artifact is
 the one still on disk when the push is refused, plus one CI has no use for:
@@ -30,13 +29,8 @@ a broken harness still reports when the application suite is red.
 The rehearsal is last because it is the only step that can pass and fail for the same
 reason twice: running it before the suite would report a platform assumption in a test
 that is simply broken, and "fix the real failure first" is the cheaper order. It is also
-the one step with no CI counterpart, which `tests/test_gate_parity.py` requires a written
-reason for -- see `LOCAL_ONLY` there. Running it in CI would rehearse POSIX on a POSIX
-runner, which is the suite a second time and nothing else.
-
-What the gate does *not* reproduce is not a judgement call left to the reader:
-`tests/test_gate_parity.py` reads `.github/workflows/pr-gate.yml` and fails on any `run:`
-step that neither matches a step here nor carries a written reason for the difference.
+the one step with no CI counterpart: in CI it would rehearse POSIX on a POSIX runner,
+which is the suite a second time and nothing else.
 
 Each step is skipped, out loud, when the project does not have the file it needs: the
 wrappers are project-owned (`.claude/rules/engineering.md`, "a missing one is a silent
@@ -60,6 +54,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -396,9 +391,23 @@ def clear_artifact(root: Path, step: Step) -> None:
             (root / step.artifact).unlink(missing_ok=True)
 
 
-def read_from(root: Path, step: Step) -> str:
-    """Where a refusal sends the reader for `step`: only ever a file that is really there."""
+def wrote_under_logs(root: Path, since: float) -> bool:
+    """Whether any file under `root/logs/` was written at or after `since`."""
+    with contextlib.suppress(OSError):
+        return any(p.is_file() and p.stat().st_mtime >= since for p in (root / "logs").rglob("*"))
+    return False
+
+
+def read_from(root: Path, step: Step, since: float | None = None) -> str:
+    """Where a refusal sends the reader for `step`: only ever a file that is really there.
+
+    A wrapper names its own artifact, so for one this says only "under logs/" -- and,
+    given the step's start as `since`, not even that when the step wrote nothing there: a
+    `run-tests.py` that crashed before its artifact sent a session to look for a
+    `logs/test-failures.log` that never existed (ee0a5d2a)."""
     if not step.artifact:
+        if since is not None and not wrote_under_logs(root, since):
+            return "the output above (the step wrote nothing under logs/)"
         return "the artifact under logs/"
     if (root / step.artifact).is_file():
         return step.artifact
@@ -436,6 +445,8 @@ def run_gate(
             continue
         print(f"push-gate: {step.name}: {' '.join(command[1:])}", flush=True)
         clear_artifact(root, step)
+        # A second back, for a filesystem whose mtimes are coarser than the clock.
+        started = time.time() - 1
         # The one bare pytest here gets a temp root of its own, as `run-tests.py` gives
         # its suite: under the machine-wide one, another session's run holding its
         # `pytest-current` link failed a green suite at pytest's exit (97d20f01).
@@ -446,7 +457,7 @@ def run_gate(
         if result.returncode:
             print(
                 f"push-gate: {step.name} failed (exit {result.returncode}). Fix it from "
-                f"{read_from(root, step)}, or push anyway with SKIP={HOOK_ID}."
+                f"{read_from(root, step, started)}, or push anyway with SKIP={HOOK_ID}."
             )
             return int(result.returncode)
     print("push-gate: clean")

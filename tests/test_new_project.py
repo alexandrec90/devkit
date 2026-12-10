@@ -9,6 +9,7 @@ repo.
 """
 
 import dataclasses
+import importlib.util
 import itertools
 import json
 import os
@@ -25,7 +26,6 @@ from support import (
     REPO_ROOT,
     TEMPLATES,
     checks_a_red_check_skips,
-    devkit_jsonc,
     devkit_ports,
     devkit_project,
     generate,
@@ -37,26 +37,10 @@ from support import (
     vendor_manifest,
 )
 
+import project_registry  # on sys.path once `support` is imported
+
 new_project = load_script("scripts/new-project.py")
 GeneratorError = new_project.GeneratorError
-
-
-def _hoisted_task_labels() -> frozenset[str]:
-    """Every label the shared workspace block already defines.
-
-    DERIVED, not listed. A hand-maintained set is the same duplication this whole
-    arrangement exists to remove: it went stale immediately last time (it still named
-    "Test: Run Suite — free" long after the workspace task had been renamed to "Test:
-    Run Suite", so the check was guarding a label nothing could emit). Reading
-    devkit's canonical block instead means every task hoisted from now on becomes
-    forbidden in the template automatically, with nothing to remember.
-    """
-    text = devkit_project.canonical_tasks_text()
-    block = devkit_project.devkit_jsonc.loads(text)
-    return frozenset(task["label"] for task in block.get("tasks", []) if task.get("label"))
-
-
-HOISTED_TASK_LABELS = _hoisted_task_labels()
 
 
 # --------------------------------------------------------------------------
@@ -202,6 +186,142 @@ def test_the_generated_memory_names_the_helper_only_with_a_frontend(tmp_path):
     assert "worktreePort" not in (generate(tmp_path / "b", {}) / "CLAUDE.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_the_generated_memory_speaks_of_docker_only_with_docker(tmp_path):
+    """36f8aba8: `--preset bare` rendered "needs the local Docker Desktop daemon" and a
+    "Docker subprocess calls" section into tvshell, which has no stack."""
+    bare = (generate(tmp_path / "a", {}) / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "Docker Desktop" not in bare and "docker compose exec" not in bare
+    stack = (generate(tmp_path / "b", {"docker": True}) / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "Docker Desktop" in stack and "docker compose exec" in stack
+
+
+def test_the_generated_todo_asks_for_a_dotenv_only_when_one_carries_something(tmp_path):
+    """1a740305: a bare project, with no ports or credentials, was told "nothing works
+    without" `.env`."""
+    bare = (generate(tmp_path / "a", {}) / "TODO.md").read_text(encoding="utf-8")
+    assert "nothing works without it" not in bare
+    stack = (generate(tmp_path / "b", {"docker": True}) / "TODO.md").read_text(encoding="utf-8")
+    assert "Fill in `.env` from `.env.example`" in stack
+
+
+def test_a_python_project_is_generated_with_its_local_tier(tmp_path):
+    """04b8fcee: tvshell was generated with no `scripts/e2e.py`, which
+    `.claude/rules/local-e2e.md` says every project owes, so the night read it red."""
+    root = generate(tmp_path / "a", {})
+    assert (root / "scripts" / "e2e.py").is_file()
+    local = (root / "tests" / "test_local_tier.py").read_text(encoding="utf-8")
+    assert "@pytest.mark.local" in local
+    pytest_options = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "pytest"
+    ]["ini_options"]
+    assert '-m "not local and not ci_e2e"' in pytest_options["addopts"]
+    assert any(m.startswith("local:") for m in pytest_options["markers"])
+    assert any(m.startswith("ci_e2e:") for m in pytest_options["markers"])
+    ci = (root / "tests" / "test_ci_tier.py").read_text(encoding="utf-8")
+    assert "@pytest.mark.ci_e2e" in ci, "the gate's E2E job would start with nothing to run"
+
+
+def _gate_jobs(root: Path) -> dict[str, str]:
+    """Each job of the rendered gate, by id, as its block of text."""
+    text = (root / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8")
+    body = text[text.index("\njobs:\n") :]
+    blocks = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", body)
+    return {block.split(":", 1)[0].strip(): block for block in blocks[1:]}
+
+
+@pytest.mark.parametrize("features", [{}, {"postgres": True, "alembic": True, "redis": True}])
+def test_the_gate_runs_the_ci_tier_on_the_default_branch_only(tmp_path, features):
+    """The tier a runner can run, in the `PR Gate` because the fix pass reads a red from no
+    other workflow, and never on a pull request: those merge without waiting."""
+    jobs = _gate_jobs(generate(tmp_path / "a", features))
+    e2e = jobs["e2e"]
+    assert "name: E2E" in e2e
+    assert "if: ${{ !cancelled() && github.event_name != 'pull_request' }}" in e2e
+    assert "needs: devkit-drift" in e2e, "it would take one more runner at the start of a run"
+    assert "cancel-in-progress: true" in e2e, "a burst of merges would queue a run each"
+    assert "run: uv run python scripts/e2e.py --ci" in e2e
+    assert 'DEVKIT_E2E: "1"' in e2e
+    if features:
+        assert "mirror.gcr.io/library/postgres" in e2e and "DATABASE_URL:" in e2e
+        assert "alembic upgrade head" in e2e and "REDIS_URL:" in e2e
+    else:
+        assert "services:" not in e2e and "DATABASE_URL" not in e2e
+
+
+@pytest.mark.parametrize("shape", ["desktop", "electron"])
+def test_a_shipped_app_gets_no_ci_tier_job(tmp_path, shape):
+    assert "e2e" not in _gate_jobs(generate(tmp_path / "a", {shape: True}))
+
+
+@pytest.mark.parametrize("shape", ["desktop", "electron"])
+def test_a_shipped_app_gets_no_python_local_tier(tmp_path, shape):
+    """Its Python suite is empty, so a Python tier would only ever say nothing ran."""
+    root = generate(tmp_path / "a", {shape: True})
+    assert not (root / "scripts" / "e2e.py").exists()
+    assert not (root / "tests" / "test_local_tier.py").exists()
+    assert not (root / "tests" / "test_ci_tier.py").exists()
+
+
+def test_the_generated_e2e_script_keeps_the_local_e2e_contract(tmp_path, monkeypatch):
+    # No `__pycache__` beside a template (see test_what_running_a_template_leaves...).
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    # Under its own name: `load_script` would hand back devkit's `scripts/e2e.py` when
+    # another test module loaded that first, since both are `e2e`.
+    path = TEMPLATES / "core" / "scripts" / "e2e.py"
+    spec = importlib.util.spec_from_file_location("template_e2e", path)
+    assert spec is not None and spec.loader is not None
+    e2e = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "template_e2e", e2e)  # before exec: @dataclass reads it
+    spec.loader.exec_module(e2e)
+    passed, failed, skipped = (
+        e2e.Case("tests/test_a.py::test_x", e2e.PASSED),
+        e2e.Case("tests/test_a.py::test_y", e2e.FAILED, "boom\nmore"),
+        e2e.Case("tests/test_a.py::test_z", e2e.SKIPPED, "no gpu"),
+    )
+    assert e2e.verdict(0, [passed], strict=True) == (0, [])
+    assert e2e.verdict(1, [failed], strict=False) == (1, ["FAILED tests/test_a.py::test_y - boom"])
+    assert e2e.verdict(0, [], strict=False)[0] != 0, "a run that executed nothing is red"
+    assert e2e.verdict(0, [passed, skipped], strict=True)[0] != 0, "a scheduled skip is red"
+    assert e2e.verdict(0, [passed, skipped], strict=False)[0] == 0
+    assert e2e.pytest_id("tests.test_a.TestB", "test_c") == "tests/test_a.py::TestB::test_c"
+    argv = e2e.pytest_argv(tmp_path / "r.xml")
+    assert argv[:3] == ["uv", "run", "--frozen"]
+    to_pytest = argv[argv.index("pytest") + 1 :]
+    assert to_pytest[to_pytest.index("-m") + 1] == "local"
+    # `--ci` is the half the gate's E2E job runs; the rest of the contract is shared.
+    assert e2e.split_args([]) == ("local", [])
+    assert e2e.split_args(["--ci", "tests/test_b.py"]) == ("ci_e2e", ["tests/test_b.py"])
+    assert e2e.split_args(["tests/test_b.py", "--ci"]) == ("ci_e2e", ["tests/test_b.py"])
+    ci_argv = e2e.pytest_argv(tmp_path / "r.xml", ["tests/test_b.py"], "ci_e2e")
+    # After `pytest`: the argv's first `-m` is `python -m pytest`'s, not the marker's.
+    ci_to_pytest = ci_argv[ci_argv.index("pytest") + 1 :]
+    assert ci_to_pytest[ci_to_pytest.index("-m") + 1] == "ci_e2e"
+    assert "tests/test_b.py" in ci_to_pytest
+    code, lines = e2e.verdict(0, [], strict=True, marker="ci_e2e")
+    assert code != 0 and "no ci_e2e test executed" in lines[-1]
+    # 51e8b20b, the other half: a devkit session's `UV_NO_SYNC` reached a run in a tree
+    # with no `.venv`, where `uv run` then made an empty one and installed nothing.
+    session = {e2e.NO_SYNC: "1", "KEPT": "x"}
+    assert e2e.run_env(session, tmp_path) == {"KEPT": "x", "PYTHONUTF8": "1"}
+    (tmp_path / ".venv").mkdir()
+    assert e2e.run_env(session, tmp_path)[e2e.NO_SYNC] == "1", "a borrowed .venv is left alone"
+
+
+def test_the_generated_e2e_script_installs_what_holds_pytest(tmp_path):
+    """51e8b20b: in a tree with no `.venv`, `uv run --frozen` built one from the default
+    dependencies alone, and the run ended `No module named pytest`. The run has to ask
+    for the extra the generated `pyproject.toml` keeps pytest in."""
+    root = generate(tmp_path / "a", {})
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert any(dep.startswith("pytest") for dep in project["optional-dependencies"]["dev"]), (
+        "pytest moved: point `pytest_argv` at where it lives now"
+    )
+    text = (root / "scripts" / "e2e.py").read_text(encoding="utf-8")
+    argv = text[text.index("def pytest_argv") :]
+    before_python = argv[: argv.index('"python"')]
+    assert '"--all-extras"' in before_python and '"--all-groups"' in before_python
 
 
 def test_alembic_implies_postgres_via_the_cli(tmp_path):
@@ -581,15 +701,9 @@ def test_every_preset_is_generated_by_the_gate():
     """The loop named five of them, RELEASING.md said every one, and the two desktop bugs
     the loop could have shown went unseen until someone launched a generated app."""
     gate = (REPO_ROOT / ".github/workflows/pr-gate.yml").read_text(encoding="utf-8")
-    loop = re.search(r"for preset in ([^;]+);", gate)
-    assert loop and set(loop[1].split()) == set(new_project.PRESETS)
-
-
-def test_every_preset_is_offered_by_the_task_picker():
-    text = (REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8")
-    inputs = devkit_jsonc.loads(text)["tasks"]["inputs"]
-    picker = next(entry for entry in inputs if entry["id"] == "newProjectPreset")
-    assert {option["value"] for option in picker["options"]} == set(new_project.PRESETS)
+    assert "for preset in ${{ matrix.presets }};" in gate
+    halves = re.search(r"presets: \[([^\]]+)\]", gate)
+    assert halves and sorted(re.findall(r"[\w-]+", halves[1])) == sorted(new_project.PRESETS)
 
 
 def test_a_plan_is_the_decisions_and_writes_nothing(tmp_path):
@@ -914,94 +1028,27 @@ def test_a_generated_project_wires_no_agent_hook(tmp_path, features):
 def test_generated_json_parses(tmp_path, features):
     root = generate(tmp_path, features)
     json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    # tasks.json is JSONC — strip the line comments the way VS Code does.
-    tasks = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in tasks.splitlines() if not line.lstrip().startswith("//"))
-    parsed = json.loads(stripped)
-    assert parsed["version"] == "2.0.0"
-    # NOT `assert parsed["tasks"]`. An empty task list is the template's intended
-    # state now: every generic action lives once in the workspace and takes
-    # `--project`, so a preset with no alembic tier legitimately emits none. The file
-    # is still worth rendering for the policy comment that stops the next author
-    # re-adding them. What replaces this assertion is the pair below — nothing
-    # hoisted may come back, and the scripts the workspace calls must still exist.
-    assert isinstance(parsed["tasks"], list)
 
 
 @pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_every_task_has_a_label_and_a_detail(tmp_path, features):
-    # The convention CLAUDE.md states: `detail` is the second line of the quick-pick
-    # and the only place a one-click action can declare its cost or blast radius.
+def test_a_generated_project_ships_nothing_of_vs_code(tmp_path, features):
+    """VS Code is retired. A generated project got an empty `.vscode/tasks.json` kept for
+    its policy comment, and `scripts/notify-wrap.py` + `notify.py` for a clicked task's
+    completion toast; nothing reads any of them now, under any preset."""
     root = generate(tmp_path, features)
-    tasks = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in tasks.splitlines() if not line.lstrip().startswith("//"))
-    for task in json.loads(stripped)["tasks"]:
-        assert task.get("label"), task
-        assert task.get("detail"), f"{task['label']} has no detail"
-        assert re.match(r"^[A-Z][A-Za-z]*: [A-Z]", task["label"]), (
-            f"{task['label']} breaks the 'Domain: Title Case Action' convention"
-        )
-
-
-@pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_every_task_input_referenced_is_defined(tmp_path, features):
-    # A `${input:foo}` with no matching entry makes VS Code fail the task at click
-    # time with an opaque error — and only for the feature combination that emits it.
-    root = generate(tmp_path, features)
-    text = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
-    parsed = json.loads(stripped)
-    defined = {i["id"] for i in parsed.get("inputs", [])}
-    referenced = set(re.findall(r"\$\{input:([A-Za-z_][A-Za-z0-9_]*)\}", json.dumps(parsed)))
-    assert referenced <= defined, f"undefined inputs: {referenced - defined}"
-
-
-@pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_generated_projects_do_not_ship_the_generic_tasks(tmp_path, features):
-    """Test/lint tasks are defined once at workspace level and take --project.
-
-    Shipping copies here is what produced the drift this template was changed to
-    stop — the same task existed at user, workspace and project level with different
-    defaults in each. A regression would recreate it on every new project.
-    """
-    root = generate(tmp_path, features)
-    text = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
-    labels = {task["label"] for task in json.loads(stripped)["tasks"]}
-    assert not (labels & HOISTED_TASK_LABELS), (
-        f"generic tasks are back in the template: {labels & HOISTED_TASK_LABELS}"
-    )
-
-
-@pytest.mark.parametrize("features", FEATURE_MATRIX)
-def test_generated_projects_ship_no_tasks_at_all(tmp_path, features):
-    """The template is empty now, for EVERY preset — including alembic ones.
-
-    Stronger than the label check above, and it has to be: that one only catches a task
-    whose label collides with a hoisted one, so a project-level task under a NEW name
-    would pass it. "DB: New Migration" was the last entry here and went up once carameli
-    and ibkr_trader grew their `scripts/db-revision.py` entrypoints.
-
-    The reason to keep this file empty rather than merely tidy is that a task defined in
-    a repo is rendered once per WORKTREE, and the workspace holds an ephemeral box per
-    agent task in flight — so one entry here becomes N indistinguishable quick-pick rows,
-    one of them the checkout and the rest boxes nobody meant to aim a task at. A
-    generated project that needs a one-click migration joins `DB_PROJECTS` and the
-    `dbCheckout` picker instead.
-    """
-    root = generate(tmp_path, features)
-    text = (root / ".vscode" / "tasks.json").read_text(encoding="utf-8")
-    stripped = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
-    parsed = json.loads(stripped)
-    assert parsed["tasks"] == [], f"the template grew a task back: {parsed['tasks']}"
-    assert parsed["inputs"] == [], f"the template grew an input back: {parsed['inputs']}"
+    assert not (root / ".vscode").exists()
+    for name in ("notify-wrap.py", "notify.py"):
+        assert not (root / "scripts" / name).exists(), name
+    for name in ("CLAUDE.md", "README.md", ".gitignore", ".pre-commit-config.yaml"):
+        text = (root / name).read_text(encoding="utf-8")
+        for stale in ("VS Code", ".vscode", "tasks.json", "notify-wrap"):
+            assert stale not in text, f"{name} still says {stale!r}"
 
 
 @pytest.mark.parametrize("features", FEATURE_MATRIX)
 def test_generated_projects_still_satisfy_the_shared_task_contract(tmp_path, features):
-    """The other half: the workspace tasks call these paths, so they must exist.
+    """The dispatcher calls these paths, so they must exist.
 
-    Dropping the task shims is only safe while the scripts behind them stay put —
     `devkit_project.ACTIONS` addresses them by path with the checkout as cwd.
 
     A project gets each one through one of devkit's two channels: rendered from
@@ -1011,7 +1058,7 @@ def test_generated_projects_still_satisfy_the_shared_task_contract(tmp_path, fea
 
     Project-SCOPED actions (`Action.projects`) are exempt, and that exemption is the
     point of the field. They are the tasks hoisted out of carameli's and ibkr_trader's
-    own `.vscode/tasks.json` — a Playwright suite, an IBKR backtest — which a freshly
+    own editor task files — a Playwright suite, an IBKR backtest — which a freshly
     generated project has no business shipping a script for. Without the exemption,
     consolidating those tasks would have made the generator's own contract
     unsatisfiable by every preset it can emit.
@@ -1028,79 +1075,67 @@ def test_generated_projects_still_satisfy_the_shared_task_contract(tmp_path, fea
 
 
 def test_the_generator_writes_no_per_project_workspace_file(tmp_path):
-    """It registers in the shared workspace instead.
-
-    A per-project `.code-workspace` was invisible to `sweep.py`, which reads only
-    `alex-projects.code-workspace` — so a scaffolded project could strand work with
-    nothing reporting it.
-    """
+    """It registers in devkit's `projects.toml` instead, the registry `sweep.py` reads;
+    an editor workspace file of its own would be read by nothing."""
     generate(tmp_path, {})
     assert not list(tmp_path.glob("**/*.code-workspace"))
 
 
+def _rooted_at(monkeypatch, root: Path, registry_file: Path) -> None:
+    """Make `root` the projects root and `registry_file` devkit's `projects.toml`, so
+    registering cannot edit the real one."""
+    monkeypatch.setattr(new_project, "projects_root", lambda: root)
+    monkeypatch.setattr(new_project, "REGISTRY", registry_file)
+
+
+def _registered_in(path: Path) -> list[str]:
+    return project_registry.parse_registry(path.read_text(encoding="utf-8"))
+
+
 @pytest.fixture
-def canonical_copy(tmp_path, monkeypatch) -> Path:
-    """devkit's `workspace.jsonc`, copied aside so registering cannot edit the real one."""
-    copy = tmp_path / "canonical" / "workspace.jsonc"
+def registry_copy(tmp_path, monkeypatch) -> Path:
+    """devkit's `projects.toml`, copied aside under a projects root of `tmp_path`."""
+    copy = tmp_path / "registry" / project_registry.REGISTRY_NAME
     copy.parent.mkdir()
-    copy.write_text(devkit_project.canonical_text(), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "CANONICAL_WORKSPACE", copy)
+    shipped = (REPO_ROOT / project_registry.REGISTRY_NAME).read_text(encoding="utf-8")
+    copy.write_text(shipped, encoding="utf-8", newline="\n")
+    _rooted_at(monkeypatch, tmp_path, copy)
     return copy
 
 
-def test_registration_is_a_warning_not_a_failure(tmp_path, capsys, monkeypatch, canonical_copy):
+def test_registration_is_a_warning_not_a_failure(tmp_path, capsys, registry_copy):
     """The project is already written by then; a broken registry is fixable by hand."""
-    args = make_args(parent=str(tmp_path))
-    the_plan = new_project.plan(args, registry())
-    broken = tmp_path / "broken.code-workspace"
-    broken.write_text('{"tasks": {}}', encoding="utf-8")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", broken)
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
+    registry_copy.write_text('projects = "not a list"\n', encoding="utf-8")
     new_project.register_in_workspace(the_plan, dry_run=False)
-    assert "WARNING" in capsys.readouterr().out
+    assert "WARNING could not register in projects.toml" in capsys.readouterr().out
 
 
-def test_registration_lands_in_the_canonical_copy_too(
-    tmp_path, capsys, monkeypatch, canonical_copy
-):
-    """The live file is rendered from `workspace.jsonc`, so registering only there is drift.
-
-    It was (8a1c0927): a freshly generated project left `--check-workspace` saying
-    `folder in the workspace but not in devkit` until someone adopted it by hand.
-    """
-    args = make_args(parent=str(tmp_path))
-    the_plan = new_project.plan(args, registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text(canonical_copy.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
-    assert the_plan.name not in devkit_project.known_projects(canonical_copy.read_text("utf-8"))
+def test_registration_lands_in_projects_toml_alone(tmp_path, capsys, registry_copy):
+    """Registering only in an editor's workspace file once left the committed registry
+    without it (8a1c0927). The committed `projects.toml` is the whole registration."""
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
+    assert the_plan.name not in _registered_in(registry_copy)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
-    for path in (canonical_copy, live):
-        assert the_plan.name in devkit_project.known_projects(path.read_text(encoding="utf-8"))
-    assert (
-        devkit_project.workspace_drift(
-            devkit_jsonc.loads(live.read_text(encoding="utf-8")),
-            devkit_jsonc.loads(canonical_copy.read_text(encoding="utf-8")),
-        )
-        == []
-    )
+    assert _registered_in(registry_copy)[-1] == the_plan.name
+    assert not (registry_copy.parent / "workspace.jsonc").exists()
     out = capsys.readouterr().out
     assert "WARNING" not in out
-    assert f"commit devkit's {canonical_copy.name}" in out
+    assert "commit devkit's projects.toml on a branch" in out
 
 
 def _devkit_checkout(path: Path, *, ports: bool = False) -> Path:
-    """A static checkout on `main` holding devkit's `workspace.jsonc` (and, with `ports`,
+    """A static checkout on `main` holding devkit's `projects.toml` (and, with `ports`,
     its `ports.toml`), committed. Its own `core.hooksPath` points nowhere, since this
-    machine installs a global branch policy as a hooks path and a fixture repo must not be
-    judged by it."""
+    machine installs a global branch policy as a hooks path and a fixture repo must not
+    be judged by it. Returns the `projects.toml`."""
     path.mkdir(parents=True)
-    canonical = path / "workspace.jsonc"
-    canonical.write_text(devkit_project.canonical_text(), encoding="utf-8", newline="\n")
-    if ports:
-        shipped = (REPO_ROOT / devkit_ports.REGISTRY_NAME).read_text(encoding="utf-8")
-        (path / devkit_ports.REGISTRY_NAME).write_text(shipped, encoding="utf-8", newline="\n")
+    names = [project_registry.REGISTRY_NAME, *([devkit_ports.REGISTRY_NAME] if ports else [])]
+    for name in names:
+        shipped = (REPO_ROOT / name).read_text(encoding="utf-8")
+        (path / name).write_text(shipped, encoding="utf-8", newline="\n")
     for args in (
         ("init", "--quiet", "-b", "main"),
         ("config", "core.hooksPath", str(path / ".nohooks")),
@@ -1110,7 +1145,7 @@ def _devkit_checkout(path: Path, *, ports: bool = False) -> Path:
         ("commit", "--quiet", "-m", "init"),
     ):
         subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True)
-    return canonical
+    return path / project_registry.REGISTRY_NAME
 
 
 def _git_out(path: Path, *args: str) -> str:
@@ -1122,72 +1157,62 @@ def test_registration_leaves_the_static_checkout_clean(tmp_path, capsys, monkeyp
     """851308ef: skinamp's registration was left uncommitted in devkit's static checkout,
     the one the fix pass runs from, and its watchdog refuses to fast-forward a dirty one --
     so the pass ran stale code. The edit goes onto a task branch with an intent instead."""
-    canonical = _devkit_checkout(tmp_path / "devkit")
-    monkeypatch.setattr(devkit_project, "CANONICAL_WORKSPACE", canonical)
-    args = make_args(parent=str(tmp_path))
-    the_plan = new_project.plan(args, registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text(canonical.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
+    toml = _devkit_checkout(tmp_path / "devkit")
+    _rooted_at(monkeypatch, tmp_path, toml)
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
-    checkout = canonical.parent
+    checkout = toml.parent
     # What `fix-pass-watchdog.self_update` asks before it fast-forwards.
     assert _git_out(checkout, "status", "--porcelain", "--untracked-files=no") == ""
-    assert the_plan.name not in devkit_project.known_projects(canonical.read_text("utf-8"))
-    assert the_plan.name in devkit_project.known_projects(live.read_text(encoding="utf-8"))
+    assert the_plan.name not in _registered_in(toml)
     (tree,) = (checkout / ".claude" / "worktrees").iterdir()
     branch = _git_out(tree, "rev-parse", "--abbrev-ref", "HEAD")
     assert branch.startswith(f"agent/register-{the_plan.name.replace('_', '-')}-")
-    assert _git_out(tree, "status", "--porcelain", "--untracked-files=no") == "M workspace.jsonc"
-    edited = (tree / "workspace.jsonc").read_text(encoding="utf-8")
-    assert the_plan.name in devkit_project.known_projects(edited)
+    assert _git_out(tree, "status", "--porcelain", "--untracked-files=no") == "M projects.toml"
+    assert _registered_in(tree / project_registry.REGISTRY_NAME)[-1] == the_plan.name
     intent = (tree / "logs" / "ship-intent.md").read_text(encoding="utf-8")
-    assert intent.startswith(f"Register {the_plan.name} in the workspace registry\n\n")
+    assert intent.startswith(f"Register {the_plan.name} in the project registry\n\n")
     assert "Automerge" not in intent, "a registry change waits for its reviewer"
     out = capsys.readouterr().out
-    assert f"branch  {branch}" in out and "commit devkit's" not in out
+    assert f"branch  {branch}: projects.toml registration" in out
+    assert "commit devkit's" not in out
 
 
 def test_the_registration_branch_carries_the_slot_too(tmp_path, capsys, monkeypatch):
-    """PR #701's gate: skinamp's registration branch put it in the `project` picker with no
-    `ports.toml` slot, and `test_every_checkout_either_holds_a_slot_or_says_why_not` failed
-    on it, because the slot was only ever a hint printed after the run."""
-    canonical = _devkit_checkout(tmp_path / "devkit", ports=True)
-    monkeypatch.setattr(devkit_project, "CANONICAL_WORKSPACE", canonical)
+    """PR #701's gate: skinamp's registration branch registered it with no `ports.toml`
+    slot, and `test_every_checkout_either_holds_a_slot_or_says_why_not` failed on it,
+    because the slot was only ever a hint printed after the run. The slot hand-off is
+    keyed on `projects.toml` holding the new name."""
+    toml = _devkit_checkout(tmp_path / "devkit", ports=True)
+    _rooted_at(monkeypatch, tmp_path, toml)
     the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text(canonical.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
     new_project.next_steps(the_plan)
 
-    checkout = canonical.parent
+    checkout = toml.parent
     assert _git_out(checkout, "status", "--porcelain", "--untracked-files=no") == ""
     assert the_plan.name not in devkit_ports.load(checkout).slots
     (tree,) = (checkout / ".claude" / "worktrees").iterdir()
     slot = the_plan.context["slot"]
     assert devkit_ports.load(tree).slot_of(the_plan.name) == slot
     changed = _git_out(tree, "diff", "--name-only").splitlines()
-    assert sorted(changed) == ["ports.toml", "workspace.jsonc"]
+    assert sorted(changed) == ["ports.toml", "projects.toml"]
     intent = (tree / "logs" / "ship-intent.md").read_text(encoding="utf-8")
     assert f"`{the_plan.name} = {slot}`" in intent
     out = capsys.readouterr().out
-    assert f"ports.toml slot {slot}" in out
+    assert f"projects.toml registration and ports.toml slot {slot}" in out
     assert "Next: register the slot" not in out, "the branch already carries it"
 
 
-def test_a_registration_branch_without_a_registry_still_leaves_the_slot_hint(
+def test_a_registration_branch_without_a_ports_file_still_leaves_the_slot_hint(
     tmp_path, capsys, monkeypatch
 ):
-    canonical = _devkit_checkout(tmp_path / "devkit")
-    monkeypatch.setattr(devkit_project, "CANONICAL_WORKSPACE", canonical)
+    toml = _devkit_checkout(tmp_path / "devkit")
+    _rooted_at(monkeypatch, tmp_path, toml)
     the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text(canonical.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
     new_project.next_steps(the_plan)
@@ -1244,97 +1269,168 @@ def test_register_slot_refuses_rather_than_guess(text, name, slot, why):
     assert new_project.register_slot(text, name, slot) is None, why
 
 
-def test_a_hand_edit_already_in_the_canonical_copy_is_never_carried_off(
-    tmp_path, capsys, monkeypatch
-):
-    canonical = _devkit_checkout(tmp_path / "devkit")
-    canonical.write_text(canonical.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-    monkeypatch.setattr(devkit_project, "CANONICAL_WORKSPACE", canonical)
+def test_a_hand_edit_already_in_projects_toml_is_never_carried_off(tmp_path, capsys, monkeypatch):
+    toml = _devkit_checkout(tmp_path / "devkit")
+    toml.write_text(toml.read_text(encoding="utf-8") + "\n", encoding="utf-8", newline="\n")
+    _rooted_at(monkeypatch, tmp_path, toml)
     the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text(canonical.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
-    assert not (canonical.parent / ".claude").exists()
-    assert the_plan.name in devkit_project.known_projects(canonical.read_text("utf-8"))
-    assert "commit devkit's workspace.jsonc on a branch" in capsys.readouterr().out
+    assert not (toml.parent / ".claude").exists()
+    assert the_plan.name in _registered_in(toml)
+    assert "commit devkit's projects.toml on a branch" in capsys.readouterr().out
 
 
-def test_a_canonical_copy_on_a_task_branch_is_left_on_it(tmp_path):
-    canonical = _devkit_checkout(tmp_path / "devkit")
+def test_a_registry_on_a_task_branch_is_left_on_it(tmp_path):
+    toml = _devkit_checkout(tmp_path / "devkit")
     subprocess.run(
-        ["git", "-C", str(canonical.parent), "checkout", "--quiet", "-b", "agent/x-1101"],
+        ["git", "-C", str(toml.parent), "checkout", "--quiet", "-b", "agent/x-1101"],
         check=True,
     )
-    canonical.write_text(canonical.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-    assert new_project.hand_off_registration("skinamp", canonical) == new_project.Handoff()
-    assert _git_out(canonical.parent, "status", "--porcelain") == "M workspace.jsonc"
+    toml.write_text(toml.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert new_project.hand_off_registration("skinamp", toml) == new_project.Handoff()
+    assert _git_out(toml.parent, "status", "--porcelain") == "M projects.toml"
 
 
-def test_an_unwritable_canonical_copy_still_registers_the_live_file(tmp_path, capsys, monkeypatch):
-    """Each copy is best-effort on its own: one failing must not skip the other."""
-    args = make_args(parent=str(tmp_path))
-    the_plan = new_project.plan(args, registry())
-    live = tmp_path / "live.code-workspace"
-    live.write_text(devkit_project.canonical_text(), encoding="utf-8", newline="\n")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
-    monkeypatch.setattr(devkit_project, "CANONICAL_WORKSPACE", tmp_path / "nowhere" / "ws.jsonc")
+@pytest.mark.parametrize("where", ["task-branch", "hand-edit-on-main"])
+def test_a_registration_left_in_place_carries_its_slot_beside_it(
+    tmp_path, capsys, monkeypatch, where
+):
+    """radio's registration (PR #779) and tvshell's (#778) were not handed off -- one
+    checkout was already on a task branch, the other dirty -- so the slot was only the
+    printed hint, the session that committed the registration skipped it, and each PR
+    went red on `test_every_checkout_either_holds_a_slot_or_says_why_not`."""
+    toml = _devkit_checkout(tmp_path / "devkit", ports=True)
+    checkout = toml.parent
+    if where == "task-branch":
+        subprocess.run(["git", "-C", str(checkout), "checkout", "--quiet", "-b", "agent/x-1120"])
+    else:
+        toml.write_text(toml.read_text(encoding="utf-8") + "\n", encoding="utf-8", newline="\n")
+    _rooted_at(monkeypatch, tmp_path, toml)
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
+
+    new_project.register_in_workspace(the_plan, dry_run=False)
+    new_project.next_steps(the_plan)
+
+    assert not (checkout / ".claude").exists(), "nothing was handed off"
+    slot = the_plan.context["slot"]
+    assert devkit_ports.load(checkout).slot_of(the_plan.name) == slot
+    changed = _git_out(checkout, "diff", "--name-only").splitlines()
+    assert sorted(changed) == ["ports.toml", "projects.toml"]
+    out = capsys.readouterr().out
+    assert "commit devkit's projects.toml and ports.toml on a branch" in out
+    assert "Next: register the slot" not in out, "the checkout already carries it"
+
+
+def test_a_registry_that_could_not_be_written_gets_no_slot_either(tmp_path, capsys, monkeypatch):
+    """The slot is keyed on `projects.toml` holding the name, never alone: a slot for a
+    checkout the registry does not name is a number spent on nothing."""
+    toml = _devkit_checkout(tmp_path / "devkit", ports=True)
+    toml.write_text('projects = "not a list"\n', encoding="utf-8", newline="\n")
+    _rooted_at(monkeypatch, tmp_path, toml)
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
+
+    new_project.register_in_workspace(the_plan, dry_run=False)
+    new_project.next_steps(the_plan)
+
+    assert not (toml.parent / ".claude").exists()
+    assert the_plan.name not in devkit_ports.load(toml.parent).slots
+    assert "Next: register the slot" in capsys.readouterr().out
+
+
+def test_an_already_registered_project_hands_nothing_off(tmp_path, capsys, monkeypatch):
+    """A re-run finds the name already there: nothing was written, so there is no edit to
+    ship and no slot to carry."""
+    toml = _devkit_checkout(tmp_path / "devkit", ports=True)
+    _rooted_at(monkeypatch, tmp_path, toml)
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
+    project_registry.register_file(toml, the_plan.name)
+    subprocess.run(
+        ["git", "-C", str(toml.parent), "commit", "--quiet", "-am", "registered"],
+        check=True,
+        capture_output=True,
+    )
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
-    assert the_plan.name in devkit_project.known_projects(live.read_text(encoding="utf-8"))
-    assert "WARNING could not register in ws.jsonc" in capsys.readouterr().out
+    assert not (toml.parent / ".claude").exists()
+    assert _git_out(toml.parent, "status", "--porcelain") == ""
+    assert "commit devkit's" not in capsys.readouterr().out
 
 
-def test_a_dry_run_names_both_copies_and_writes_neither(
-    tmp_path, capsys, monkeypatch, canonical_copy
-):
-    args = make_args(parent=str(tmp_path))
-    the_plan = new_project.plan(args, registry())
-    live = tmp_path / "live.code-workspace"
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", live)
-    before = canonical_copy.read_text(encoding="utf-8")
+def test_register_in_registry_writes_once_and_says_so(tmp_path, capsys):
+    toml = tmp_path / project_registry.REGISTRY_NAME
+    toml.write_text('projects = [\n    "devkit",\n]\n', encoding="utf-8", newline="\n")
+    assert new_project.register_in_registry(toml, ["fresh"], dry_run=False) is True
+    assert _registered_in(toml) == ["devkit", "fresh"]
+    assert new_project.register_in_registry(toml, ["fresh"], dry_run=False) is False
+    assert capsys.readouterr().out.count("update  projects.toml") == 1
+
+
+def test_register_in_registry_without_a_file_warns(tmp_path, capsys):
+    """`projects.toml` is the whole registry now, so a missing one is a project nothing
+    reads -- said out loud, and no file conjured holding one name."""
+    toml = tmp_path / project_registry.REGISTRY_NAME
+    assert new_project.register_in_registry(toml, ["fresh"], dry_run=False) is False
+    assert not toml.exists()
+    assert "WARNING no projects.toml" in capsys.readouterr().out
+
+
+def test_register_in_registry_dry_run_names_the_file_and_writes_nothing(tmp_path, capsys):
+    toml = tmp_path / project_registry.REGISTRY_NAME
+    text = 'projects = [\n    "devkit",\n]\n'
+    toml.write_text(text, encoding="utf-8", newline="\n")
+    assert new_project.register_in_registry(toml, ["fresh"], dry_run=True) is False
+    assert toml.read_text(encoding="utf-8") == text
+    assert "update  projects.toml (projects: fresh)" in capsys.readouterr().out
+
+
+def test_a_projects_toml_it_cannot_edit_is_a_warning(tmp_path, capsys):
+    toml = tmp_path / project_registry.REGISTRY_NAME
+    text = 'projects = [\n    "a", "b",\n]\n'
+    toml.write_text(text, encoding="utf-8", newline="\n")
+    assert new_project.register_in_registry(toml, ["fresh"], dry_run=False) is False
+    assert toml.read_text(encoding="utf-8") == text
+    assert "WARNING could not register in projects.toml" in capsys.readouterr().out
+
+
+def test_a_dry_run_names_the_registry_and_writes_nothing(tmp_path, capsys, registry_copy):
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
+    before = registry_copy.read_text(encoding="utf-8")
 
     new_project.register_in_workspace(the_plan, dry_run=True)
 
-    out = capsys.readouterr().out
-    assert f"update  {canonical_copy.name}" in out
-    assert f"update  ../{live.name}" in out
-    assert canonical_copy.read_text(encoding="utf-8") == before
-    assert not live.exists()
+    assert f"update  {registry_copy.name}" in capsys.readouterr().out
+    assert registry_copy.read_text(encoding="utf-8") == before
 
 
-def _recording_register(monkeypatch) -> list[list[str]]:
-    """Record what `register_in_workspace` would write, without a workspace file."""
-    calls: list[list[str]] = []
+def _recording_register(monkeypatch) -> list[tuple[str, ...]]:
+    """Record what `register_in_workspace` would write, without a registry file."""
+    calls: list[tuple[str, ...]] = []
 
-    def fake(text: str, names: list[str]) -> str:
+    def fake(path: Path, *names: str, before: frozenset[str] = frozenset()) -> bool:
         calls.append(names)
-        return text
+        return False
 
-    monkeypatch.setattr(devkit_project, "register", fake)
+    monkeypatch.setattr(project_registry, "register_file", fake)
     return calls
 
 
-def test_no_register_never_opens_the_workspace_file(tmp_path, capsys, monkeypatch):
+def test_no_register_never_opens_the_registry(tmp_path, capsys, monkeypatch):
     """The RELEASING.md acceptance test renders a probe it then deletes.
 
-    Registering that probe edits the *real* workspace file — `folders` plus every
-    scope picker — and the edit outlives the directory, so `sweep.py` inherits a
-    registered checkout under a temp path that no longer exists.
+    Registering that probe would put a checkout under a temp path that no longer exists
+    into the registry every reader shares.
     """
-    args = make_args(parent=str(tmp_path), register=False)
-    the_plan = new_project.plan(args, registry())
-    absent = tmp_path / "nowhere" / "registry.code-workspace"
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", absent)
+    absent = tmp_path / "nowhere" / project_registry.REGISTRY_NAME
+    _rooted_at(monkeypatch, tmp_path, absent)
+    the_plan = new_project.plan(make_args(parent=str(tmp_path), register=False), registry())
     calls = _recording_register(monkeypatch)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
     assert calls == []
-    assert not absent.exists()
     out = capsys.readouterr().out
     assert "--no-register" in out
     # The discriminator: registering against a path that cannot be read warns. A
@@ -1342,41 +1438,48 @@ def test_no_register_never_opens_the_workspace_file(tmp_path, capsys, monkeypatc
     assert "WARNING" not in out
 
 
-def test_registration_is_still_the_default(tmp_path, monkeypatch, canonical_copy):
-    """The flag is opt-out: a real project must stay visible to `sweep.py`."""
-    args = make_args(parent=str(tmp_path))
-    the_plan = new_project.plan(args, registry())
-    workspace = tmp_path / "registry.code-workspace"
-    workspace.write_text('{"folders": []}', encoding="utf-8")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", workspace)
+def test_registration_is_still_the_default(tmp_path, monkeypatch, registry_copy):
+    """The flag is opt-out: a real project must stay visible to every registry reader."""
+    the_plan = new_project.plan(make_args(parent=str(tmp_path)), registry())
     calls = _recording_register(monkeypatch)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
 
-    # Once for devkit's canonical copy, once for the live file.
-    assert calls == [[the_plan.name], [the_plan.name]]
+    assert calls == [(the_plan.name,)]
 
 
-def test_the_default_parent_is_the_directory_the_workspace_registers_from(tmp_path, monkeypatch):
-    """8448080a / b42a921e: the default was `~/Desktop/vs_code` while the workspace sat in
-    `~/vs-code`, so productivity-tracker was generated in one and registered by bare name
-    in the other. Every reader of the registry then resolved a folder that did not
-    exist: `rc-servers.py maintain` failed every fire on `[WinError 267] The directory
-    name is invalid`, and the fix pass's collect step raised the same error."""
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", workspace)
+def test_the_default_parent_is_the_projects_root(tmp_path, monkeypatch):
+    """8448080a / b42a921e: the default was `~/Desktop/vs_code` while the registry's
+    checkouts sat in `~/vs-code`, so productivity-tracker was generated in one and
+    registered by bare name in the other. Every reader of the registry then resolved a
+    folder that did not exist: `rc-servers.py maintain` failed every fire on
+    `[WinError 267] The directory name is invalid`, and the fix pass's collect step
+    raised the same error."""
+    _rooted_at(monkeypatch, tmp_path / "ws", tmp_path / "ws" / project_registry.REGISTRY_NAME)
     the_plan = new_project.plan(make_args(parent=""), registry())
     assert the_plan.root == (tmp_path / "ws").resolve() / the_plan.name
 
 
-def test_a_project_outside_the_workspace_directory_is_not_registered(tmp_path, capsys, monkeypatch):
-    """The registry names a folder relative to its own directory, so registering a
-    project generated anywhere else writes an entry that points at nothing."""
+def test_projects_root_asks_the_registry_about_devkits_own_checkout(monkeypatch, tmp_path):
+    """Run from a box, `DEVKIT_ROOT.parent` is `.worktrees/`; the registry knows better,
+    so the answer is whatever it gives for devkit's root, passed through unchanged."""
+    seen = []
+
+    def resolved(repo_root):
+        seen.append(repo_root)
+        return tmp_path / "checkouts"
+
+    monkeypatch.setattr(new_project.project_registry, "projects_root", resolved)
+    assert new_project.projects_root() == tmp_path / "checkouts"
+    assert seen == [new_project.DEVKIT_ROOT]
+
+
+def test_a_project_outside_the_projects_root_is_not_registered(tmp_path, capsys, monkeypatch):
+    """The registry names a checkout by its directory under the projects root, so
+    registering a project generated anywhere else writes an entry that points at nothing."""
     the_plan = new_project.plan(make_args(parent=str(tmp_path / "elsewhere")), registry())
-    workspace = tmp_path / "ws" / "registry.code-workspace"
-    workspace.parent.mkdir()
-    workspace.write_text('{"folders": []}', encoding="utf-8")
-    monkeypatch.setattr(devkit_project, "DEFAULT_WORKSPACE", workspace)
+    (tmp_path / "ws").mkdir()
+    _rooted_at(monkeypatch, tmp_path / "ws", tmp_path / "ws" / project_registry.REGISTRY_NAME)
     calls = _recording_register(monkeypatch)
 
     new_project.register_in_workspace(the_plan, dry_run=False)
@@ -1387,13 +1490,9 @@ def test_a_project_outside_the_workspace_directory_is_not_registered(tmp_path, c
     assert str(the_plan.root) in out
 
 
-def test_the_no_register_flag_is_reachable_from_the_cli(
-    tmp_path, capsys, monkeypatch, canonical_copy
-):
+def test_the_no_register_flag_is_reachable_from_the_cli(tmp_path, capsys, monkeypatch):
     """RELEASING.md's acceptance test passes it; a renamed dest breaks that silently."""
-    monkeypatch.setattr(
-        devkit_project, "DEFAULT_WORKSPACE", tmp_path / "nowhere" / "ws.code-workspace"
-    )
+    _rooted_at(monkeypatch, tmp_path, tmp_path / "nowhere" / project_registry.REGISTRY_NAME)
     argv = ["probe_tag", "--preset", "bare", "--parent", str(tmp_path), "--devkit-ref", "v0.1.0"]
 
     assert new_project.main([*argv, "--no-remote", "--no-register"]) == 0
@@ -1420,7 +1519,7 @@ def test_the_generator_names_the_trust_step_the_fix_pass_needs(tmp_path, capsys)
 def test_the_generated_diagnostic_scripts_actually_run_and_pass(tmp_path, features):
     """`lint-all.py` and `run-tests.py` must be green in a fresh project.
 
-    These are what `tasks.json` and the PR gate invoke, so a failure here is a red
+    These are what devkit's dispatcher and the PR gate invoke, so a failure here is a red
     gate on a project's first PR. Asserting `ruff`/`pytest` pass directly is not
     enough — it misses everything about how these wrappers *call* them. It did:
     `lint-all.py` ran `mypy .`, which type-checked the vendored harness (upstream
@@ -1440,14 +1539,17 @@ def test_the_generated_diagnostic_scripts_actually_run_and_pass(tmp_path, featur
         assert result.returncode == 0, f"{script} failed in a fresh project:\n{detail}"
 
 
-def _desktop_runners(tmp_path, monkeypatch, *, windows: bool):
-    """A desktop project's two runners on a host with `dotnet`, and what they spawned."""
+def _desktop_runners(tmp_path, monkeypatch, *, windows: bool, sdk: str = "10.0.100 [x]\n"):
+    """A desktop project's two runners on a host with `dotnet`, and what they spawned.
+    `sdk` is what `dotnet --list-sdks` prints."""
     root = generate(tmp_path, {"desktop": True})
     tests = _rendered(root, "scripts/run-tests.py", monkeypatch)
     lint = _rendered(root, "scripts/lint-all.py", monkeypatch)
     spawned: list[str] = []
 
     def spawn(command, **_kwargs):
+        if command[:2] == ["dotnet", "--list-sdks"]:
+            return subprocess.CompletedProcess(command, 0, sdk, "")
         spawned.append(command[-1])
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -1458,7 +1560,7 @@ def _desktop_runners(tmp_path, monkeypatch, *, windows: bool):
     for runner in (tests, lint):
         monkeypatch.setattr(runner, "WINDOWS", windows)
         monkeypatch.setattr(runner.shutil, "which", lambda _name: "/usr/bin/dotnet")
-    monkeypatch.setattr(tests.subprocess, "run", spawn)
+        monkeypatch.setattr(runner.subprocess, "run", spawn)
     monkeypatch.setattr(lint, "run_tool", tool)
     return root, tests, lint, spawned
 
@@ -1486,6 +1588,59 @@ def test_the_desktop_tier_runs_on_windows(tmp_path, monkeypatch):
     assert tests.run_desktop(root) == ""
     assert lint.desktop_section(object(), [], False) == ""
     assert spawned == ["test", "desktop"]
+
+
+def test_the_desktop_tier_skips_a_dotnet_host_with_no_sdk(tmp_path, monkeypatch, capsys):
+    """8448cfc1: this PC carries the `dotnet` host and no SDK, so every build said "No .NET
+    SDKs were found" and a fresh desktop project's own runners went red."""
+    root, tests, lint, spawned = _desktop_runners(tmp_path, monkeypatch, windows=True, sdk="")
+
+    assert tests.run_desktop(root) == ""
+    assert "lists no SDK" in capsys.readouterr().out
+    assert lint.desktop_section(object(), [], False) == ""
+    assert "lists no SDK" in capsys.readouterr().out
+    assert spawned == []
+
+
+def test_the_desktop_tier_skips_a_host_without_the_sdk_global_json_pins(
+    tmp_path, monkeypatch, capsys
+):
+    """176a4fa4: a host listing an SDK, but none `global.json`'s pin rolls forward to,
+    built nothing but "A compatible .NET SDK was not found" -- a red suite, not a skip."""
+    root, tests, lint, spawned = _desktop_runners(
+        tmp_path, monkeypatch, windows=True, sdk="8.0.404 [x]\n9.0.100 [x]\n"
+    )
+    assert tests.run_desktop(root) == ""
+    assert "rolls forward to" in capsys.readouterr().out
+    assert lint.desktop_section(object(), [], False) == ""
+    assert "rolls forward to" in capsys.readouterr().out
+    assert spawned == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "pinned", "ok"),
+    [
+        ("10.0.100 [x]\n", "10.0.100", True),
+        ("8.0.404 [x]\n10.0.203 [x]\n", "10.0.100", True),
+        ("10.0.100-preview.7.25380.108 [x]\n", "10.0.100", True),
+        ("9.0.300 [x]\n", "10.0.100", False),
+        ("10.0.099 [x]\n", "10.0.100", False),
+        ("11.0.100 [x]\n", "10.0.100", False),
+        ("9.0.300 [x]\n", "not-a-version", True),
+    ],
+)
+def test_an_sdk_is_listed_only_where_the_pin_rolls_forward_to_it(
+    tmp_path, monkeypatch, listed, pinned, ok
+):
+    root = generate(tmp_path, {"desktop": True})
+    for script in ("scripts/run-tests.py", "scripts/lint-all.py"):
+        runner = _rendered(root, script, monkeypatch)
+        assert runner.sdk_listed(listed, pinned) is ok, script
+        assert (
+            runner.pinned_sdk(root)
+            == json.loads((root / "global.json").read_text(encoding="utf-8"))["sdk"]["version"]
+        )
+        assert runner.pinned_sdk(tmp_path / "nowhere") == ""
 
 
 # The stand-in for a project's install command: a real venv, handed this interpreter's
@@ -1954,10 +2109,20 @@ def test_generated_lint_runner_covers_the_env_file_and_pre_commit_covers_the_wor
     config = yaml.safe_load((root / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     hooks = {h["id"] for repo in config["repos"] for h in repo["hooks"]}
     assert "actionlint" in hooks
-    assert "devkit-push-gate" in hooks, "the pre-push stage is missing from the project"
-    assert config["default_install_hook_types"] == ["pre-commit", "pre-push"], (
-        "`pre-commit install` must wire both stages, or the push gate never runs"
-    )
+    # Nothing gates a push: every check runs after the change, in CI.
+    assert "devkit-push-gate" not in hooks, "a generated project wires no pre-push stage"
+    assert "default_install_hook_types" not in config
+
+
+def test_a_generated_gate_runs_on_a_pr_only_when_the_pr_waits_for_one(tmp_path):
+    """Rendered, every job of the gate already carries `sync-devkit.PR_GATE_RUNS_IF` and
+    the trigger hears `labeled`, so the rewrite `--pull` applies finds nothing to do."""
+    sync = load_script("scripts/sync-devkit.py")
+    root = generate(tmp_path, {"desktop": True})
+    gate = (root / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8")
+    assert sync.gate_pr_runs(gate) == (gate, [])
+    # pre-commit, lint, test, desktop and devkit-drift
+    assert gate.count(f"if: {sync.PR_GATE_RUNS_IF}") == 5
 
 
 def test_lint_all_does_not_rewrite_the_vendored_harness(tmp_path):
@@ -3138,7 +3303,7 @@ def _pinned_plan(root: Path, parent: Path) -> SimpleNamespace:
 
 
 def _tree_past_its_pin(tmp_path, monkeypatch) -> Path:
-    """A devkit whose vendored file changed after its tag, and a workspace beside it."""
+    """A devkit whose vendored file changed after its tag, and a projects root beside it."""
     repo = _seed_fake_devkit(
         tmp_path,
         ("scripts/hooks/harness_config.py",),
@@ -3148,13 +3313,11 @@ def _tree_past_its_pin(tmp_path, monkeypatch) -> Path:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(new_project, "DEVKIT_ROOT", repo)
-    monkeypatch.setattr(
-        new_project.devkit_project, "DEFAULT_WORKSPACE", workspace / "all.code-workspace"
-    )
+    monkeypatch.setattr(new_project, "projects_root", lambda: workspace)
     return repo
 
 
-def test_lands_in_the_workspace_is_being_beside_the_live_file(tmp_path, monkeypatch):
+def test_lands_in_the_workspace_is_being_in_the_projects_root(tmp_path, monkeypatch):
     repo = _tree_past_its_pin(tmp_path, monkeypatch)
     home = (tmp_path / "workspace").resolve()
     assert new_project.lands_in_the_workspace(_pinned_plan(repo, home))

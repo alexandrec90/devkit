@@ -298,7 +298,7 @@ def test_a_pr_in_a_live_devkit_box_opens_in_that_box(monkeypatch, tmp_path, agen
     monkeypatch.setattr(fix_prs.agent_tabs, "launch_background", record)
 
     launch = agent_models.Launch(agent)
-    assert fix_prs.run_one(menu.Pick("carameli", 412), tmp_path / "w.code-workspace", launch) == 0
+    assert fix_prs.run_one(menu.Pick("carameli", 412), tmp_path, launch) == 0
     assert opened == [(launch.cli, held)]
 
 
@@ -452,6 +452,66 @@ def test_a_tree_that_has_a_venv_is_left_alone(tmp_path):
     """A reused tree may hold a session still working; nothing is reinstalled under it."""
     (tmp_path / ".venv").mkdir()
     assert real_provision_tree(tmp_path, plan=lambda t: pytest.fail("must not plan")) == []
+
+
+def test_every_tree_gets_its_database_started_installed_or_not(tmp_path):
+    """f9ad1eed: a reused tree with a `.venv` is not reinstalled, but its database is
+    still started, and an install's notes come first."""
+    started = ["started d2-trader's compose service `db`"]
+    (tmp_path / ".venv").mkdir()
+    assert (
+        real_provision_tree(
+            tmp_path, plan=lambda t: pytest.fail("must not plan"), database=lambda t: started
+        )
+        == started
+    )
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    notes = real_provision_tree(
+        bare,
+        plan=lambda tree: ("uv sync",),
+        run=lambda tree, steps: (True, ["provisioned: uv"]),
+        database=lambda t: started,
+    )
+    assert notes == ["provisioned: uv", *started]
+
+
+def test_a_venv_without_the_pytest_its_project_names_is_provisioned(tmp_path):
+    """2ca551a4: a bare `uv run pytest` builds a `.venv` without the dev extra, and the
+    fixer that reused the tree spent its first turns on `uv sync`."""
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        '[project.optional-dependencies]\ndev = ["pytest"]\n', encoding="utf-8"
+    )
+    assert fix_trees.venv_lacks_pytest(tmp_path)
+    ran = []
+    real_provision_tree(
+        tmp_path, plan=lambda t: ("uv sync",), run=lambda t, s: ran.append(s) or (True, [])
+    )
+    assert ran == [("uv sync",)]
+
+
+@pytest.mark.parametrize("script", fix_trees.PYTEST_SCRIPTS)
+def test_a_venv_holding_pytest_is_left_alone(tmp_path, script):
+    (tmp_path / ".venv" / script).parent.mkdir(parents=True)
+    (tmp_path / ".venv" / script).write_bytes(b"")
+    (tmp_path / "requirements-dev.txt").write_text("pytest\n", encoding="utf-8")
+    assert not fix_trees.venv_lacks_pytest(tmp_path)
+    assert real_provision_tree(tmp_path, plan=lambda t: pytest.fail("must not plan")) == []
+
+
+def test_a_project_that_names_no_pytest_is_not_judged_by_it(tmp_path):
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert not fix_trees.venv_lacks_pytest(tmp_path)
+
+
+def test_a_borrowed_venv_is_the_checkouts_to_sync(tmp_path, monkeypatch):
+    """A `.venv` linked to the checkout's would be installed into through the link."""
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / "pyproject.toml").write_text('dev = ["pytest"]\n', encoding="utf-8")
+    monkeypatch.setattr(fix_trees.worktree_env, "borrowed", lambda path: tmp_path / "home")
+    assert not fix_trees.venv_lacks_pytest(tmp_path)
 
 
 def test_a_tree_with_a_venv_and_an_empty_node_modules_is_provisioned(tmp_path):
@@ -800,6 +860,29 @@ def test_open_session_tells_a_tree_whose_runner_runs_the_suite_bare_so(monkeypat
     assert sent[1] == prompt
 
 
+def test_open_session_names_the_ship_reference_the_tree_holds(monkeypatch, tmp_path):
+    """b9dc71cd: tvshell, on v0.11.99, had no `.claude/ship-intent.md` to read."""
+    sent = []
+    monkeypatch.setattr(
+        fix_prs.agent_tabs,
+        "launch_background",
+        lambda launch, tree, prompt, off, run: sent.append(prompt) or 0,
+    )
+    prompt = fix_prs.tab_safe(fix_prs.fix_prompts.pr_prompt(failure()))
+    new, old = fix_prs.fix_prompts.SHIP_INTENT_DOC, fix_prs.fix_prompts.OLD_SHIP_DOC
+
+    def send():
+        fix_prs.open_session(agent_models.Launch("claude-bg"), tmp_path, "agent/x", prompt, "t")
+        return sent[-1]
+
+    assert new in send(), "neither file: nothing better to name"
+    for doc in (old, new):
+        (tmp_path / doc).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / doc).write_text("x", encoding="utf-8")
+        assert doc in send()
+        assert (new if doc == old else old) not in sent[-1]
+
+
 def test_the_model_and_effort_reach_both_modes_and_neither_invents_a_default(monkeypatch, tmp_path):
     """One pick, two ways of opening, the same flags -- and nothing when nothing was picked.
 
@@ -841,8 +924,8 @@ def run_one_with(monkeypatch, tmp_path, view: dict, mode: str = "claude", then: 
     ever asks for -- see the re-ask on the launch path.
     """
     (tmp_path / "carameli").mkdir(exist_ok=True)
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir(exist_ok=True)
+    root = tmp_path / "w"
+    root.mkdir(exist_ok=True)
     opened: dict = {}
     answers = iter([view] if then is None else [view, then])
     monkeypatch.setattr(menu, "pr_view", lambda _dir, _n: next(answers, view))
@@ -857,7 +940,7 @@ def run_one_with(monkeypatch, tmp_path, view: dict, mode: str = "claude", then: 
         fix_prs.agent_tabs, "launch_background", lambda *args, **kwargs: opened.update(bg=args) or 0
     )
     (tmp_path / "w" / "carameli").mkdir(exist_ok=True)
-    code = fix_prs.run_one(menu.Pick("carameli", 412), workspace, agent_models.Launch(mode))
+    code = fix_prs.run_one(menu.Pick("carameli", 412), root, agent_models.Launch(mode))
     return code, opened
 
 
@@ -961,8 +1044,8 @@ def test_an_open_worktree_on_the_head_branch_is_used_and_nothing_is_cut(monkeypa
         raise AssertionError("a worktree already on the branch must not be cut again")
 
     (tmp_path / "carameli").mkdir(exist_ok=True)
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir(exist_ok=True)
+    root = tmp_path / "w"
+    root.mkdir(exist_ok=True)
     (tmp_path / "w" / "carameli").mkdir(exist_ok=True)
     opened: dict = {}
     monkeypatch.setattr(menu, "pr_view", lambda _dir, _n: pr(mergeable="CONFLICTING"))
@@ -973,9 +1056,7 @@ def test_an_open_worktree_on_the_head_branch_is_used_and_nothing_is_cut(monkeypa
         "open_agent",
         lambda *args, **kwargs: opened.update(args=args) or 0,
     )
-    assert (
-        fix_prs.run_one(menu.Pick("carameli", 412), workspace, agent_models.Launch("claude")) == 0
-    )
+    assert fix_prs.run_one(menu.Pick("carameli", 412), root, agent_models.Launch("claude")) == 0
     assert opened["args"][1] == Path("/trees/held")
 
 
@@ -989,8 +1070,8 @@ def test_a_branch_held_outside_the_tier_stops_the_run_and_opens_nothing(
         raise AssertionError("nothing should be cut or opened")
 
     (tmp_path / "carameli").mkdir(exist_ok=True)
-    workspace = tmp_path / "w" / "alex.code-workspace"
-    workspace.parent.mkdir(exist_ok=True)
+    root = tmp_path / "w"
+    root.mkdir(exist_ok=True)
     (tmp_path / "w" / "carameli").mkdir(exist_ok=True)
     monkeypatch.setattr(menu, "pr_view", lambda _dir, _n: pr(mergeable="CONFLICTING"))
     monkeypatch.setattr(
@@ -998,7 +1079,7 @@ def test_a_branch_held_outside_the_tier_stops_the_run_and_opens_nothing(
     )
     monkeypatch.setattr(fix_prs, "cut_tree", explode)
     monkeypatch.setattr(fix_prs.agent_tabs, "open_agent", explode)
-    code = fix_prs.run_one(menu.Pick("carameli", 412), workspace, agent_models.Launch("claude"))
+    code = fix_prs.run_one(menu.Pick("carameli", 412), root, agent_models.Launch("claude"))
     assert code == fix_prs.EXIT_FAILED
     assert "checked out at C:/ws/devkit" in capsys.readouterr().err
 
@@ -1011,11 +1092,10 @@ def test_a_pr_gh_cannot_read_is_a_failure_rather_than_a_silent_skip(monkeypatch,
 
 def test_a_batch_reports_the_worst_outcome(monkeypatch, tmp_path):
     """One failure among three must not be reported as a green run."""
-    workspace = tmp_path / "alex.code-workspace"
     codes = iter([0, 1, 0])
     monkeypatch.setattr(fix_prs, "run_one", lambda *a, **k: next(codes))
     picks = [menu.Pick("a", 1), menu.Pick("a", 2), menu.Pick("a", 3)]
-    assert fix_prs.run(picks, workspace, agent_models.Launch("claude")) == 1
+    assert fix_prs.run(picks, tmp_path, agent_models.Launch("claude")) == 1
 
 
 # --- the planned path ---------------------------------------------------------------
@@ -1023,10 +1103,9 @@ def test_a_batch_reports_the_worst_outcome(monkeypatch, tmp_path):
 
 @pytest.fixture
 def root(tmp_path):
-    """A workspace root with a devkit and a carameli checkout, and the workspace file."""
+    """A projects root with a devkit and a carameli checkout."""
     for name in ("devkit", "carameli"):
         (tmp_path / name).mkdir()
-    (tmp_path / "alex.code-workspace").write_text("{}", encoding="utf-8")
     return tmp_path
 
 
@@ -1133,6 +1212,29 @@ def test_a_red_default_branch_opens_in_its_own_project_with_the_branch_prompt(mo
     assert opened[0]["title"] == "carameli main"
 
 
+def test_a_red_default_branch_prompt_names_the_commit_its_tree_was_cut_at(monkeypatch, root):
+    """4fb406da: the tree was cut past the red run, and the prompt still said the failure
+    reproduces there."""
+    red = failure(
+        kind=fix_plan.BRANCH, head="", number=0, workflow="PR Gate", run_id="55", sha="b421be2daf40"
+    )
+    decision = fix_plan.Decision(fix_plan.DISPATCH, "PR Gate failing", (red,))
+    tree = root / "carameli" / ".claude" / "worktrees" / "m"
+    monkeypatch.setattr(fix_prs, "cut_fresh_tree", lambda *_a: (tree, "agent/fix"))
+    monkeypatch.setattr(evidence, "place", lambda *a, **k: None)
+    monkeypatch.setattr(
+        fix_prs.sweep,
+        "git_for",
+        lambda _path: fake_git({("rev-parse", "HEAD"): (0, "69d1674aaaaabbbb\n")}),
+    )
+    opened = capture_sessions(monkeypatch)
+    assert fix_prs.dispatch_fresh(decision, root, agent_models.Launch("claude")) == 0
+    prompt = opened[0]["prompt"]
+    assert "cut at 69d1674aaaaa" in prompt
+    assert "git log b421be2daf40..HEAD" in prompt
+    assert "so the failure reproduces here" not in prompt
+
+
 def test_a_nightly_decision_opens_in_its_own_project_off_its_default_branch(monkeypatch, root):
     nightly = failure(
         kind=fix_plan.NIGHTLY, head="", base="master", workflow="Nightly", number=9, run_id="55"
@@ -1201,9 +1303,13 @@ def planned(monkeypatch, root, failures, latest="v0.11.21"):
 
 
 def test_the_plan_is_printed_and_a_dry_run_opens_nothing(monkeypatch, root, capsys):
-    sent = planned(monkeypatch, root, [failure(), failure(head="release/v0.12.0", number=2)])
-    workspace = root / "alex.code-workspace"
-    assert fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=True, redo=False) == 0
+    release = failure(
+        head="release/v0.12.0",
+        number=2,
+        signature=("tests/test_new_project.py::" + fix_plan.RELEASE_TEST,),
+    )
+    sent = planned(monkeypatch, root, [failure(), release])
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=True, redo=False) == 0
     out = capsys.readouterr().out
     assert "dispatch carameli #412" in out
     assert "skip     carameli #2 -- red by construction" in out
@@ -1216,10 +1322,7 @@ def test_a_click_sends_what_is_new_records_it_and_a_second_click_sends_nothing(
     """The ledger is the whole reason a click is safe to repeat: the second one reports
     the first rather than spending a second session on the same failure."""
     sent = planned(monkeypatch, root, [failure()])
-    workspace = root / "alex.code-workspace"
-    assert (
-        fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sent == ["pr carameli#412"]
     ledger = fix_ledger.read_ledger(fix_prs.worktree.boxes_root(root) / fix_ledger.LEDGER_NAME)
     assert list(ledger) == [
@@ -1227,13 +1330,11 @@ def test_a_click_sends_what_is_new_records_it_and_a_second_click_sends_nothing(
     ]
 
     capsys.readouterr()
-    assert (
-        fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sent == ["pr carameli#412"]
     assert "already dispatched" in capsys.readouterr().out
 
-    assert fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=True) == 0
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=True) == 0
     assert sent == ["pr carameli#412", "pr carameli#412"]
 
 
@@ -1241,10 +1342,9 @@ def test_a_repushed_pr_that_is_still_red_is_sent_again(monkeypatch, root):
     """A new head sha is a new key: the fix an agent pushed did not work, and that is
     worth a second look rather than a ledger line saying it was handled."""
     sent = planned(monkeypatch, root, [failure(sha="first")])
-    workspace = root / "alex.code-workspace"
-    fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=False)
+    fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False)
     monkeypatch.setattr(evidence, "collect", lambda _ws, _found: [failure(sha="second")])
-    fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=False)
+    fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False)
     assert sent == ["pr carameli#412", "pr carameli#412"]
 
 
@@ -1260,12 +1360,7 @@ def test_a_conflict_and_a_refused_commit_go_through_the_branch_path(monkeypatch,
             ),
         ],
     )
-    assert (
-        fix_prs.run_plan(
-            root / "alex.code-workspace", agent_models.Launch("claude"), dry_run=False, redo=False
-        )
-        == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sorted(sent) == ["pr carameli#0", "pr carameli#1"]
 
 
@@ -1281,12 +1376,7 @@ def test_a_held_decision_is_neither_sent_nor_recorded(monkeypatch, root):
         signature=("t::a",),
     )
     sent = planned(monkeypatch, root, [red, failure(number=1, head="agent/a", signature=("t::a",))])
-    assert (
-        fix_prs.run_plan(
-            root / "alex.code-workspace", agent_models.Launch("claude"), dry_run=False, redo=False
-        )
-        == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sent == ["dispatch carameli"]
     ledger = fix_ledger.read_ledger(fix_prs.worktree.boxes_root(root) / fix_ledger.LEDGER_NAME)
     assert [fix_ledger.key_kind(k) for k in ledger] == [fix_plan.BRANCH]
@@ -1494,12 +1584,7 @@ def test_an_upstream_group_and_a_nightly_go_through_the_fresh_branch_path(monkey
             ),
         ],
     )
-    assert (
-        fix_prs.run_plan(
-            root / "alex.code-workspace", agent_models.Launch("claude"), dry_run=False, redo=False
-        )
-        == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sorted(sent) == ["dispatch carameli", "upstream carameli,roguelike"]
 
 
@@ -1511,19 +1596,15 @@ def test_a_nightly_behind_its_tip_is_re_run_by_the_click_too_not_sent_a_session(
     monkeypatch.setattr(
         fix_prs, "rerun_workflow", lambda f, _root: sent.append(f"rerun #{f.number}") or 0
     )
-    workspace = root / "alex.code-workspace"
-    assert (
-        fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sent == ["rerun #69"]
 
 
 def test_a_dispatch_that_failed_to_open_is_not_recorded_and_is_the_exit_code(monkeypatch, root):
     planned(monkeypatch, root, [failure()])
     monkeypatch.setattr(fix_prs, "dispatch_pr", lambda *_a: fix_prs.EXIT_FAILED)
-    workspace = root / "alex.code-workspace"
     assert (
-        fix_prs.run_plan(workspace, agent_models.Launch("claude"), dry_run=False, redo=False)
+        fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False)
         == fix_prs.EXIT_FAILED
     )
     assert fix_ledger.read_ledger(fix_prs.worktree.boxes_root(root) / fix_ledger.LEDGER_NAME) == {}
@@ -1531,12 +1612,7 @@ def test_a_dispatch_that_failed_to_open_is_not_recorded_and_is_the_exit_code(mon
 
 def test_a_superseded_adoption_is_neither_sent_nor_recorded(monkeypatch, root):
     sent = planned(monkeypatch, root, [failure(head="agent/auto/devkit-upgrade-v0-11-20-0916")])
-    assert (
-        fix_prs.run_plan(
-            root / "alex.code-workspace", agent_models.Launch("claude"), dry_run=False, redo=False
-        )
-        == 0
-    )
+    assert fix_prs.run_plan(root, agent_models.Launch("claude"), dry_run=False, redo=False) == 0
     assert sent == []
 
 
@@ -1544,39 +1620,36 @@ def test_a_superseded_adoption_is_neither_sent_nor_recorded(monkeypatch, root):
 
 
 @pytest.fixture
-def workspace(tmp_path):
-    path = tmp_path / "alex.code-workspace"
-    path.write_text("{}", encoding="utf-8")
-    return path
+def projects_dir(tmp_path):
+    return tmp_path
 
 
-def test_a_dismissed_picker_runs_nothing_and_is_not_a_failure(workspace, capsys):
-    """Ahead of argparse: a cancel reported as a usage error is a red icon, a toast and
-    a `logs/` artifact for a run the user called off. `--agent` carries `choices=`, which
-    would turn the literal into a usage error on its own."""
-    code = fix_prs.main(["--agent", "${input:fixAgent}", "--workspace", str(workspace)])
-    assert code == 0
-    assert "cancelled" in capsys.readouterr().out
+def test_an_unknown_agent_is_a_usage_error(projects_dir):
+    """No picker literal is read as a cancel any more: an agent `choices=` does not
+    know is argparse's usage error, exit 2, whatever it looks like."""
+    with pytest.raises(SystemExit) as exc:
+        fix_prs.main(["--agent", "${input:fixAgent}", "--root", str(projects_dir)])
+    assert exc.value.code == 2
 
 
-def test_no_picks_is_the_planned_path(workspace, monkeypatch):
+def test_no_picks_is_the_planned_path(projects_dir, monkeypatch):
     seen = {}
     monkeypatch.setattr(
         fix_prs, "run_plan", lambda ws, launch, dry_run, redo: seen.update(locals()) or 0
     )
-    assert fix_prs.main(["--agent", "codex", "--dry-run", "--workspace", str(workspace)]) == 0
+    assert fix_prs.main(["--agent", "codex", "--dry-run", "--root", str(projects_dir)]) == 0
     assert (seen["launch"].agent, seen["dry_run"], seen["redo"]) == ("codex", True, False)
-    assert seen["ws"] == workspace.resolve()
+    assert seen["ws"] == projects_dir.resolve()
 
 
-def test_picks_by_hand_skip_the_plan(workspace, monkeypatch):
+def test_picks_by_hand_skip_the_plan(projects_dir, monkeypatch):
     ran = {}
     monkeypatch.setattr(fix_prs, "run_plan", lambda *a, **k: pytest.fail("picks must not plan"))
     monkeypatch.setattr(
         fix_prs, "run", lambda picks, ws, launch: ran.update(picks=picks, mode=launch.agent) or 0
     )
     code = fix_prs.main(
-        ["--picks", "devkit:88 roguelike:16", "--agent", "claude-bg", "--workspace", str(workspace)]
+        ["--picks", "devkit:88 roguelike:16", "--agent", "claude-bg", "--root", str(projects_dir)]
     )
     assert code == 0
     assert ran == {
@@ -1585,7 +1658,7 @@ def test_picks_by_hand_skip_the_plan(workspace, monkeypatch):
     }
 
 
-def test_the_cli_carries_the_model_pick_to_every_session_it_opens(workspace, monkeypatch):
+def test_the_cli_carries_the_model_pick_to_every_session_it_opens(projects_dir, monkeypatch):
     """`--model`/`--effort` are carried, never interpreted, all the way from the picker.
 
     The pair reaches `main` as the quick-pick's own tokens -- `<agent>:<id>` and a bare
@@ -1606,8 +1679,8 @@ def test_the_cli_carries_the_model_pick_to_every_session_it_opens(workspace, mon
                 "--dry-run",
                 "--model=codex:gpt-6-astra",
                 "--effort=xhigh",
-                "--workspace",
-                str(workspace),
+                "--root",
+                str(projects_dir),
             ]
         )
         == 0
@@ -1620,7 +1693,7 @@ def test_the_cli_carries_the_model_pick_to_every_session_it_opens(workspace, mon
     ]
 
 
-def test_the_default_rows_reach_the_cli_as_no_flags_at_all(workspace, monkeypatch):
+def test_the_default_rows_reach_the_cli_as_no_flags_at_all(projects_dir, monkeypatch):
     """`default` is the picker's "leave it alone", and it must not become a flag.
 
     Both pickers always draw a first row, so `--model=default --effort=default` is the
@@ -1638,38 +1711,49 @@ def test_the_default_rows_reach_the_cli_as_no_flags_at_all(workspace, monkeypatc
             "--dry-run",
             "--model=default",
             "--effort=default",
-            "--workspace",
-            str(workspace),
+            "--root",
+            str(projects_dir),
         ]
     )
     assert seen["o"].flags("claude") == [] and seen["o"].flags("codex") == []
 
 
-def test_a_missing_workspace_file_is_a_usage_error(tmp_path, capsys):
-    assert fix_prs.main(["--workspace", str(tmp_path / "nope")]) == fix_prs.EXIT_USAGE
-    assert "no workspace file" in capsys.readouterr().err
+def test_the_scan_is_handed_the_root_itself(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(menu, "scan", lambda root: seen.append(root) or {})
+    assert fix_prs.main(["--list", "--root", str(tmp_path / "r")]) == 0
+    assert seen == [(tmp_path / "r").resolve()]
 
 
-def test_list_prints_what_is_red_per_checkout(workspace, monkeypatch, capsys):
+def test_workspace_is_no_longer_a_flag(tmp_path, monkeypatch):
+    """The retired workspace file's `--workspace` is a usage error, not a silent alias:
+    every scheduled task now passes `--root`."""
+    monkeypatch.setattr(menu, "scan", lambda root: pytest.fail("nothing may be scanned"))
+    with pytest.raises(SystemExit) as exc:
+        fix_prs.main(["--list", "--workspace", str(tmp_path / "alex.code-workspace")])
+    assert exc.value.code == 2
+
+
+def test_list_prints_what_is_red_per_checkout(projects_dir, monkeypatch, capsys):
     monkeypatch.setattr(
         menu, "scan", lambda _ws: {"devkit": [pr(mergeable="CONFLICTING")], "carameli": []}
     )
-    assert fix_prs.main(["--list", "--workspace", str(workspace)]) == 0
+    assert fix_prs.main(["--list", "--root", str(projects_dir)]) == 0
     out = capsys.readouterr().out
     assert "devkit: 1 broken" in out
     assert "#412 agent/sweep-labels-0904 -- merge conflict" in out
     assert "carameli: nothing broken" in out
 
 
-def test_an_unknown_checkout_is_a_usage_error_not_a_traceback(workspace, capsys):
-    code = fix_prs.main(["--picks", "nosuch:1", "--workspace", str(workspace)])
+def test_an_unknown_checkout_is_a_usage_error_not_a_traceback(projects_dir, capsys):
+    code = fix_prs.main(["--picks", "nosuch:1", "--root", str(projects_dir)])
     assert code == fix_prs.EXIT_USAGE
     assert "unknown checkout" in capsys.readouterr().err
 
 
-def test_a_malformed_pick_is_a_usage_error(workspace, capsys):
+def test_a_malformed_pick_is_a_usage_error(projects_dir, capsys):
     assert (
-        fix_prs.main(["--picks", "carameli:head", "--workspace", str(workspace)])
+        fix_prs.main(["--picks", "carameli:head", "--root", str(projects_dir)])
         == fix_prs.EXIT_USAGE
     )
     assert "does not name a PR number" in capsys.readouterr().err

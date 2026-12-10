@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+from pathlib import Path
 
+import project_registry
 import pytest
-from support import load_script
+from support import load_script, refuses_retired_flag
 
 rc_config = load_script("scripts/rc_config.py")
 rc_machine = load_script("scripts/rc_machine.py")
@@ -35,13 +37,39 @@ def plan_for(tmp_path, names=("devkit",), servers=None, config=None):
     )
 
 
-def workspace(tmp_path, setting=None, folders=("devkit", "carameli")):
-    payload: dict = {"folders": [{"path": name} for name in folders], "settings": {}}
+# The project registry the plan validates against, as the last `opted` set it:
+# `folders` stands for the machine's registered projects.
+REGISTERED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    REGISTERED.clear()
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: list(REGISTERED))
+
+
+def _toml(value) -> str:
+    """`value` as a TOML value: the strings, lists, tables, ints and bools a setting holds."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(item) for item in value) + "]"
+    return "{" + ", ".join(f"{json.dumps(k)} = {_toml(v)}" for k, v in value.items()) + "}"
+
+
+def opted(tmp_path, setting=None, folders=("devkit", "carameli")) -> Path:
+    """`tmp_path` as both the devkit checkout and the projects root, its `projects.toml`
+    carrying `setting` as `RC_SETTING`; the root, which is what the pass is handed."""
+    REGISTERED[:] = folders
+    text = "[settings]\n"
     if setting is not None:
-        payload["settings"][rc_config.RC_SETTING] = setting
-    path = tmp_path / "alex-projects.code-workspace"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
+        text += f'"{rc_config.RC_SETTING}" = {_toml(setting)}\n'
+    (tmp_path / "projects.toml").write_text(text, encoding="utf-8")
+    return tmp_path
 
 
 class Outcome:
@@ -326,28 +354,34 @@ def test_write_artifact_creates_the_logs_directory(tmp_path):
 # --- build_plan and the CLI --------------------------------------------------
 
 
-def test_build_plan_reports_a_workspace_that_opts_nothing_in(tmp_path):
+def test_build_plan_reports_a_registry_that_opts_nothing_in(tmp_path):
     report = rc.Pass()
-    assert rc.build_plan(workspace(tmp_path), tmp_path, report) is None
+    assert rc.build_plan(opted(tmp_path), tmp_path, report) is None
     assert report.failures == 0 and "nothing to serve" in report.lines[0]
 
 
 def test_build_plan_resolves_the_projects_that_opted_in(tmp_path):
-    plan = rc.build_plan(workspace(tmp_path, ["devkit"]), tmp_path, rc.Pass())
+    plan = rc.build_plan(opted(tmp_path, ["devkit"]), tmp_path, rc.Pass())
     assert plan is not None and plan.names == ["devkit"]
     assert plan.root == tmp_path
 
 
+def test_build_plan_serves_under_the_root_it_is_handed(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    plan = rc.build_plan(elsewhere, opted(tmp_path, ["devkit"]), rc.Pass())
+    assert plan is not None and plan.root == elsewhere
+
+
 def test_build_plan_fails_when_every_named_project_is_unknown(tmp_path):
     report = rc.Pass()
-    assert rc.build_plan(workspace(tmp_path, ["typo"]), tmp_path, report) is None
+    assert rc.build_plan(opted(tmp_path, ["typo"]), tmp_path, report) is None
     assert report.failures == 1
 
 
 def test_build_plan_serves_only_what_hosts_assigns_this_machine(tmp_path):
     setting = {"projects": "all", "hosts": {"*": "desktop-a", "carameli": "desktop-b"}}
     report = rc.Pass()
-    plan = rc.build_plan(workspace(tmp_path, setting), tmp_path, report, host="desktop-b")
+    plan = rc.build_plan(opted(tmp_path, setting), tmp_path, report, host="desktop-b")
     assert plan is not None and plan.names == ["carameli"]
     assert report.failures == 0
     assert report.lines == ["devkit: served by desktop-a, not here (desktop-b)"]
@@ -357,8 +391,37 @@ def test_a_machine_hosts_assigns_nothing_still_gets_a_plan_to_retire_with(tmp_pa
     """`None` would end the pass before `retire`, leaving the servers it ran before the
     assignment moved up for good."""
     setting = {"projects": "all", "hosts": "desktop-a"}
-    plan = rc.build_plan(workspace(tmp_path, setting), tmp_path, rc.Pass(), host="desktop-b")
+    plan = rc.build_plan(opted(tmp_path, setting), tmp_path, rc.Pass(), host="desktop-b")
     assert plan is not None and plan.names == []
+
+
+def test_a_removed_setting_still_gets_a_plan_while_servers_are_held(tmp_path):
+    """Removing `devkit.remoteControl` outright returned `None` before `retire`, and the
+    serving PC kept all fifteen of its servers up with nothing left to stop them."""
+    (tmp_path / rc.STATE).parent.mkdir(parents=True, exist_ok=True)
+    rc_machine.State(servers={"devkit": 42}).save(tmp_path / rc.STATE)
+    report = rc.Pass()
+    plan = rc.build_plan(opted(tmp_path), tmp_path, report)
+    assert plan is not None and plan.names == []
+    assert plan.state.servers == {"devkit": 42}
+    assert report.failures == 0 and "nothing to serve" in report.lines[0]
+
+
+def test_a_removed_setting_retires_its_servers_and_owes_no_update(monkeypatch, tmp_path):
+    stopped = []
+    monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: True)
+    monkeypatch.setattr(rc_machine, "stop_server", lambda pid: stopped.append(pid) or "")
+
+    def no_update(**_kwargs):
+        raise AssertionError("nothing is served, so no cycle and no CLI update is owed")
+
+    monkeypatch.setattr(rc.agent_clis, "run_pass", no_update)
+    plan = plan_for(tmp_path, names=(), servers={"devkit": 7}, config=rc_config.Config(()))
+    report = rc.Pass()
+    rc.run_mode("maintain", plan, report, _dt.datetime.now())
+    assert stopped == [7]
+    assert plan.state.servers == {}
+    assert report.failures == 0
 
 
 def test_parse_args_defaults_to_the_read_only_mode():
@@ -402,23 +465,27 @@ def test_a_deferred_cycle_does_not_record_the_day(monkeypatch, tmp_path):
     assert plan.state.last_update == ""
 
 
-def test_main_writes_the_artifact_when_there_is_no_workspace_file(tmp_path, capsys):
-    code = rc.main(["status", "--workspace", str(tmp_path / "nope"), "--devkit", str(tmp_path)])
-    assert code == 2
-    assert "no workspace file" in (tmp_path / rc.ARTIFACT).read_text(encoding="utf-8")
+def test_main_refuses_the_retired_workspace_flag(monkeypatch, tmp_path):
+    """`--workspace` named the root by a retired VS Code file; `--root` replaced it."""
+    monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: False)
+    root = opted(tmp_path, ["devkit"])
+    refuses_retired_flag(
+        monkeypatch,
+        rc.main,
+        ["status", "--workspace", str(tmp_path / "w"), "--devkit", str(root)],
+        "--workspace",
+    )
 
 
-def test_main_is_a_no_op_on_a_workspace_that_opted_nothing_in(tmp_path):
-    code = rc.main(["status", "--workspace", str(workspace(tmp_path)), "--devkit", str(tmp_path)])
+def test_main_is_a_no_op_on_a_registry_that_opted_nothing_in(tmp_path):
+    code = rc.main(["status", "--root", str(opted(tmp_path)), "--devkit", str(tmp_path)])
     assert code == 0
     assert "nothing to serve" in (tmp_path / rc.ARTIFACT).read_text(encoding="utf-8")
 
 
 def test_main_refuses_to_start_anything_without_a_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(rc_machine, "claude_executable", lambda: "")
-    code = rc.main(
-        ["up", "--workspace", str(workspace(tmp_path, ["devkit"])), "--devkit", str(tmp_path)]
-    )
+    code = rc.main(["up", "--root", str(opted(tmp_path, ["devkit"])), "--devkit", str(tmp_path)])
     assert code == 2
     assert "claude is not on PATH" in (tmp_path / rc.ARTIFACT).read_text(encoding="utf-8")
 
@@ -428,7 +495,7 @@ def test_status_needs_no_cli_at_all(monkeypatch, tmp_path):
     monkeypatch.setattr(rc_machine, "claude_executable", lambda: "")
     monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: False)
     code = rc.main(
-        ["status", "--workspace", str(workspace(tmp_path, ["devkit"])), "--devkit", str(tmp_path)]
+        ["status", "--root", str(opted(tmp_path, ["devkit"])), "--devkit", str(tmp_path)]
     )
     assert code == 0
 
@@ -436,9 +503,7 @@ def test_status_needs_no_cli_at_all(monkeypatch, tmp_path):
 def test_a_status_run_never_rewrites_the_state_file(monkeypatch, tmp_path):
     """`status` is the default mode, so it is the one most likely to run by accident."""
     monkeypatch.setattr(rc_machine, "pid_is_server", lambda pid: False)
-    rc.main(
-        ["status", "--workspace", str(workspace(tmp_path, ["devkit"])), "--devkit", str(tmp_path)]
-    )
+    rc.main(["status", "--root", str(opted(tmp_path, ["devkit"])), "--devkit", str(tmp_path)])
     assert not (tmp_path / rc.STATE).exists()
 
 

@@ -27,7 +27,11 @@ which survives this file crashing). Two rules hold it together:
    runs Actions (`fix_visibility.py`), and a request waiting on a PC with no elevated
    worker (`fix_elevated.py`), are each filed as its owner's step.
 5. **Harness first**: while anything harness-shaped is red, one devkit session gets
-   all of it and project fixers are held, out loud. Only one at a time.
+   all of it, and only one at a time. A project fixer is held behind it, out loud and
+   with the reason, only where the harness could explain that project's red
+   (`fix_cycle.harness_explains`): an adoption, a vendored-tier or drift failure, an
+   entry the harness is red on too, or nothing to read. The rest go, since a project's
+   gate pins a devkit tag and a red devkit main cannot by itself break it.
 6. **Then projects**, conflicts first, each under `fix_budget.budget`: the ledger, the
    escalation ladder.
 7. **Installers current** (`installers.py maintain`), on a dispatching pass, so a
@@ -43,8 +47,8 @@ under way is ended and held, no further step starts and no session is launched, 
 record says what was left. Each step prints a line as it starts.
 
 Every pass appends a line to `logs/fix-pass.history.jsonl`, which `fix_stall` reads.
-`"devkit.fixPass"` in the workspace file is `off` (the default), `plan` (write it all,
-do nothing) or `dispatch`. **`off` means this PC sends no fixers, not that nothing runs:**
+`"devkit.fixPass"` in this PC's machine file (`fix_cycle.mode_here`) is `off` (the
+default), `plan` (write it all, do nothing) or `dispatch`. **`off` means this PC sends no fixers, not that nothing runs:**
 the ship task still ships this machine's intents, gated ones included. `plan` is the dry
 run, and ships nothing gated. `harness-switch.py` is the stop. Scheduled runs use
 `claude-bg`. The record is `logs/fix-pass.log`, overwritten per pass.
@@ -83,10 +87,14 @@ import fix_release
 import fix_red
 import fix_revert
 import fix_send
+import fix_stall
 import fix_visibility
 import gate_evidence
 import git_trust
 import installers
+import job_claims
+import precommit_store
+import projects_root
 import ship_intent
 import ship_step
 import sweep
@@ -231,8 +239,8 @@ def cannot_start() -> int | None:
     if missing := missing_tools():
         why = (
             f"not usable from this PATH: {', '.join(missing)} -- install it, or `gh auth "
-            f"login` (scripts/bootstrap-machine.ps1 -Yes does both), then fully restart VS "
-            f"Code: a task inherits the PATH VS Code started with"
+            f"login` (scripts/bootstrap-machine.ps1 -Yes does both), then open a new "
+            f"terminal: a process inherits the PATH its terminal started with"
         )
         print(f"fix-pass: {why}", file=sys.stderr)
         write_artifact(f"fix-pass: FAILED -- {why}")
@@ -306,7 +314,7 @@ def ship_intents(
         return step()
 
 
-def refresh_installers(workspace: Path, journal: Journal | None = None) -> int:
+def refresh_installers(journal: Journal | None = None) -> int:
     """`installers.py maintain`, in-process: every installer's `--check`, `--yes` where
     stale. Its exit code; a failed installer is filed, with that job's artifact.
 
@@ -317,7 +325,7 @@ def refresh_installers(workspace: Path, journal: Journal | None = None) -> int:
     so a dispatching one applies it. After the send, so a re-registration of the pass's
     own task cannot come between a decision and its dispatch.
     """
-    code = installers.main(["maintain", "--workspace", str(workspace)])
+    code = installers.main(["maintain"])
     if code == 2 and journal is not None:
         artifact = installers.sweep.source_checkout(REPO_ROOT) / installers.ARTIFACT
         fix_loop.fix_findings.file(
@@ -326,6 +334,62 @@ def refresh_installers(workspace: Path, journal: Journal | None = None) -> int:
             fix_cycle.DEVKIT,
             "installer-failed: an installer's --check or --yes failed under the fix pass",
             fix_loop.fix_findings.kept(artifact, journal.devkit_dir, "installers"),
+        )
+    return code
+
+
+RECLAIM_SCRIPT = REPO_ROOT / "scripts" / "reclaim.py"
+RECLAIM_ARTIFACT = Path("logs") / "reclaim-disk.log"
+# The reclaim walks temp trees, caches and superseded installs: minutes, not hours.
+RECLAIM_SECONDS = 15 * 60
+
+
+def held_for_disk(capped: list[tuple[fix_plan.Decision, str]]) -> bool:
+    """Whether any send this pass was held by the disk floor (`job_claims.disk_refusal`)."""
+    return any(why.startswith(job_claims.HELD_FOR_DISK) for _, why in capped)
+
+
+def reclaim_disk(
+    capped: list[tuple[fix_plan.Decision, str]],
+    journal: Journal,
+    run: Callable[..., subprocess.CompletedProcess[str]] = sweep.run_windowless,
+) -> int | None:
+    """`reclaim.py --yes --keep-stacks` when the disk floor held a send; its exit code,
+    or None when nothing was held for disk.
+
+    The floor only ever held: productivity-tracker #43 waited 14 hours on 7.9 GB free
+    against 8 GB, and so did the devkit session the stall was filed for, since it is a
+    heavy job too (e41a8eac, 459923c3). The machine reclaim frees the temp trees, caches
+    and superseded tool versions nothing else clears; the containers are left running,
+    since a stack stopped under a person costs more than the CPU it gives back. A failed
+    reclaim is filed with its output, so the devkit session sees what it could not free.
+    """
+    if not held_for_disk(capped):
+        return None
+    try:
+        done = run(
+            [sweep.console_python(), str(RECLAIM_SCRIPT), "--yes", "--keep-stacks"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=RECLAIM_SECONDS,
+            creationflags=sweep.NO_WINDOW,
+        )
+        code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        code, output = 1, f"reclaim.py did not finish: {exc}\n"
+    artifact = journal.devkit_dir / RECLAIM_ARTIFACT
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text(output, encoding="utf-8")
+    if code != 0:
+        fix_loop.fix_findings.file(
+            journal,
+            "reclaim-failed",
+            fix_cycle.DEVKIT,
+            "reclaim-failed: a send was held for disk and reclaim.py could not free it",
+            fix_loop.fix_findings.kept(artifact, journal.devkit_dir, "reclaim-disk"),
         )
     return code
 
@@ -346,7 +410,7 @@ def _ship_and_merge(
 
 
 def _collect(
-    workspace: Path,
+    root: Path,
     ctx: fix_loop.Context,
     refused: list[fix_plan.Failure],
     journal: Journal,
@@ -356,10 +420,10 @@ def _collect(
     can change)`. A Dependabot read that raised costs its own failures, not the gate's.
     A red only tidy owes is marked once its grace is up, for the plan and the revert step."""
     failures, green, unread = journal.step(
-        "collect", fix_red.collect_red, workspace, ctx.projects, refused, default=([], None, [])
+        "collect", fix_red.collect_red, root, ctx.projects, refused, default=([], None, [])
     )
     found, notes = journal.step(
-        "dependabot", fix_dependabot.collect, workspace, ctx.projects, ctx.now, default=([], [])
+        "dependabot", fix_dependabot.collect, root, ctx.projects, ctx.now, default=([], [])
     )
     marked = journal.step(
         "tidy-grace", fix_revert.mark_tidy_lapsed, ctx, failures, default=failures
@@ -375,7 +439,7 @@ def _file_failures(lines: list[str], kind: str, journal: Journal) -> None:
 
 
 def tend(
-    workspace: Path, ctx: fix_loop.Context, journal: Journal, failures: list[fix_plan.Failure]
+    root: Path, ctx: fix_loop.Context, journal: Journal, failures: list[fix_plan.Failure]
 ) -> tuple[list[str], list[str], list[str], list[str]]:
     """The checkouts' own upkeep, after the send: `(drift, issue, migrate, revert lines)`.
 
@@ -385,13 +449,11 @@ def tend(
     (`fix_revert.tend`). Each step isolated, and a line any of them says `FAILED` on is
     filed against its checkout, as a failed merge is.
     """
-    drift = journal.step("drift", fix_drift.tend, workspace, ctx.projects, ctx.mode, default=[])
+    drift = journal.step("drift", fix_drift.tend, root, ctx.projects, ctx.mode, default=[])
     issues = journal.step(
-        "issues", fix_issues.sweep_green, workspace, ctx.projects, ctx.mode, default=[]
+        "issues", fix_issues.sweep_green, root, ctx.projects, ctx.mode, default=[]
     )
-    migrated = journal.step(
-        "migrate", fix_migrate.tend, workspace, ctx.projects, ctx.mode, default=[]
-    )
+    migrated = journal.step("migrate", fix_migrate.tend, root, ctx.projects, ctx.mode, default=[])
     reverted = journal.step("revert", fix_revert.tend, ctx, failures, journal, default=[])
     _file_failures(drift, "drift-failed", journal)
     _file_failures(issues, "issue-close-failed", journal)
@@ -416,7 +478,7 @@ def decide(
     """Steps 4-6's decisions: `(harness, go, held, skipped)`, pure over what was read."""
     decisions = fix_plan.plan(failures, newest, prefixes, direct)
     classes = fix_cycle.classify_all(failures, prefixes)
-    harness = fix_cycle.harness_state(classes, green, adopting)
+    harness = fix_cycle.harness_state(classes, green, adopting, failures)
     go, held = fix_cycle.phase(decisions, classes, harness, prefixes)
     return harness, go, held, [d for d in decisions if d.action == fix_plan.SKIP]
 
@@ -424,13 +486,12 @@ def decide(
 # --- the pass -----------------------------------------------------------------------------
 
 
-def context(workspace: Path, mode: str, now: _dt.datetime) -> fix_loop.Context:
+def context(root: Path, mode: str, now: _dt.datetime) -> fix_loop.Context:
     """What every step of a pass reads: the checkouts, the two ledgers, the clock, and
     when the machine last started, which tells a fixer a restart killed from a dead one."""
-    root = workspace.parent
     # Every registered checkout, `devkit.onHold` or not: a PR that exists is work in
     # flight whatever the setting says, and the pass is the last thing that would move it.
-    projects = devkit_project.known_projects(workspace.read_text(encoding="utf-8"))
+    projects = devkit_project.known_projects()
     ledger_path = worktree.boxes_root(root) / fix_ledger.LEDGER_NAME
     devkit_dir = root / fix_cycle.DEVKIT
     booted = fix_loop.fix_reports.booted_at(now)
@@ -458,7 +519,7 @@ def pass_journal(devkit_dir: Path, deadline: float) -> Journal:
 
 
 def release_and_plan(
-    workspace: Path,
+    root: Path,
     ctx: fix_loop.Context,
     journal: Journal,
     failures: list[fix_plan.Failure],
@@ -473,7 +534,7 @@ def release_and_plan(
     release = step(
         "release",
         fix_release.cut_release,
-        workspace,
+        root,
         newest,
         fix_release.release_verdict(green, failures),
         dispatching,
@@ -491,6 +552,13 @@ def release_and_plan(
     if "plan" in journal.late:
         # Not the step's fault: the record said it "raised", with nothing filed to match.
         return release, fix_cycle.only_the_harness(backlog, fix_cycle.PLAN_LATE)
+    if planned is not fallback:
+        # A blocker is judged on this pass's own harness, after its merges, and filed by
+        # the pass's last record: the next pass sends it, if it still stands then. A plan
+        # that raised knows neither the harness nor the adoptions, so judges nothing.
+        history = fix_stall.read_history(ctx.history_path)
+        harness = planned[0]
+        journal.add(*step("blocking", fix_stall.blocking, history, ctx.now, harness, default=[]))
     return release, planned
 
 
@@ -518,7 +586,7 @@ def owners_steps(ctx: fix_loop.Context, journal: Journal) -> list[str]:
 
 
 def run(
-    workspace: Path,
+    root: Path,
     mode: str,
     launch: agent_models.Launch,
     now: _dt.datetime | None = None,
@@ -531,14 +599,14 @@ def run(
     deadline = send_deadline(time.monotonic()) if deadline is None else deadline
     if mode == fix_cycle.OFF:
         return _switched_off()
-    ctx = context(workspace, mode, now)
-    root, projects, devkit_dir = ctx.root, ctx.projects, ctx.devkit_dir
+    ctx = context(root, mode, now)
+    projects, devkit_dir = ctx.projects, ctx.devkit_dir
     journal = pass_journal(devkit_dir, deadline)
     step = journal.step
 
     shipped, refused, ship_failed, merged = _ship_and_merge(root, projects, mode, journal)
     closed = step("read-back", fix_loop.close, ctx, journal, default=fix_loop.Closed())
-    failures, green, unread, unsent = _collect(workspace, ctx, refused, journal)
+    failures, green, unread, unsent = _collect(root, ctx, refused, journal)
     regated, rerun = step("regate", fix_red.regate_unread, root, unread, mode, default=([], set()))
     _file_failures(regated, "regate-failed", journal)
     _file_failures(merged, "merge-failed", journal)
@@ -547,10 +615,10 @@ def run(
     # above -- the collect step included -- reaches the devkit session this same pass.
     filed = fix_loop.record(ctx, journal)
     closed.verified += step("pending", fix_loop.recheck_open, ctx, default=[])
-    backlog = step("backlog", fix_red.backlog_failure, workspace, closed.in_flight, default=None)
+    backlog = step("backlog", fix_red.backlog_failure, root, closed.in_flight, default=None)
     failures += [backlog] if backlog else []
     release, (harness, go, held, skipped) = release_and_plan(
-        workspace, ctx, journal, failures, green, backlog
+        root, ctx, journal, failures, green, backlog
     )
     closed.verified += step("billing", fix_red.billing, ctx, journal, skipped, default=[])
     closed.verified += owners_steps(ctx, journal)
@@ -559,14 +627,14 @@ def run(
     # and the next fire routes a click's.
     go, held, moved = step("current", fix_send.hold_if_moved, go, held, ctx, default=(go, held, ""))
     items = fix_loop.triage.load(devkit_dir)
-    # Run past the deadline too, holding each session it would launch out loud: a pass
-    # that skipped it would leave its decisions out of the record altogether.
+    # Past the deadline too, holding each launch out loud, or its decisions go unrecorded.
     sent, capped, worst = step(
         "send", send_all, go, ctx, launch, journal, closed, items, default=UNSENT, always=True
     )
     if mode == fix_cycle.DISPATCH:
-        step("installers", refresh_installers, workspace, journal, default=2)
-    drift, issues, migrated, reverted = tend(workspace, ctx, journal, failures)
+        step("installers", refresh_installers, journal, default=2)
+        step("reclaim", reclaim_disk, capped, journal, default=None)
+    drift, issues, migrated, reverted = tend(root, ctx, journal, failures)
     filed += fix_loop.record(ctx, journal)
     account = fix_cycle.Account(
         mode,
@@ -580,7 +648,7 @@ def run(
         tuple(skipped),
         tuple(closed.lines),
         release,
-        tuple(regated),
+        tuple(regated) + tuple(closed.swept),
         tuple(filed),
         fix_loop.backlog(ctx),
         tuple(closed.stopped),
@@ -627,7 +695,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         choices=fix_cycle.MODES,
         default=None,
-        help=f"off, plan or dispatch (default: the workspace file's {fix_cycle.SETTING}, else off)",
+        help=f"off, plan or dispatch (default: this PC's {fix_cycle.SETTING}, else off)",
     )
     parser.add_argument(
         "--agent",
@@ -638,9 +706,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--scheduled",
         action="store_true",
-        help="the scheduled job: mode from the workspace file, agent forced to claude-bg",
+        help="the scheduled job: mode from this PC's machine file, agent forced to claude-bg",
     )
-    parser.add_argument("--workspace", type=Path, default=worktree.DEFAULT_WORKSPACE)
+    parser.add_argument(
+        "--root", type=Path, default=None, help="the projects root (default: this checkout's)"
+    )
     # Carried, never interpreted: the pair reaches `fix-prs.open_session` unchanged. A
     # scheduled pass passes neither and so opens at whatever the CLI is configured with,
     # except where `fix_budget.budget` climbs the ladder.
@@ -656,7 +726,7 @@ def hand_to_scheduled_task() -> int:
     """Start the scheduled pass now instead of running this one elevated.
 
     An elevated process may not launch a background session (`agent_tabs.ELEVATED`: its
-    service would lock the scheduled pass out), so a pass run from an elevated VS Code
+    service would lock the scheduled pass out), so a pass run from an elevated terminal
     refused every launch and left each to a scheduled pass up to 30 minutes away. The
     task runs with the user's ordinary token, so starting it is that same pass, now.
 
@@ -689,7 +759,7 @@ def hand_to_scheduled_task() -> int:
 
 
 def run_alone(
-    workspace: Path,
+    root: Path,
     mode: str,
     launch: agent_models.Launch,
     wait: float = RUN_LOCK_WAIT,
@@ -707,8 +777,7 @@ def run_alone(
     wait for the lock counts against it.
     """
     if mode != fix_cycle.DISPATCH:
-        return run(workspace, mode, launch, deadline=deadline)
-    root = workspace.parent
+        return run(root, mode, launch, deadline=deadline)
     with worktree.named_lock(root, RUN_LOCK_NAME, wait, stale) as held:
         lock = worktree.boxes_root(root) / RUN_LOCK_NAME
         if not held and lock.is_dir():
@@ -719,7 +788,19 @@ def run_alone(
             print(f"fix-pass: {why}")
             write_artifact(f"fix-pass: yielded -- {why}")
             return EXIT_OK
-        return run(workspace, mode, launch, deadline=deadline)
+        return run(root, mode, launch, deadline=deadline)
+
+
+def undo_elevated_leftovers(root: Path, write: bool) -> None:
+    """What an elevated session left that this unelevated pass is refused, undone before
+    any git call. Its trees are dubious ownership to git, and every push, read and
+    re-gate in them failed (5025d284, e1463857); git's global config is written only by a
+    pass that acts (`write`). Its pre-commit clones fail the ship step's commit
+    (`precommit_store`)."""
+    if trusted := git_trust.adopt(root, write=write):
+        print(trusted)
+    if healed := precommit_store.say_healed(precommit_store.heal()):
+        print(f"fix-pass: {healed}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -727,28 +808,21 @@ def main(argv: list[str] | None = None) -> int:
     deadline = send_deadline(time.monotonic())
     fix_send.pin_loaded(REPO_ROOT)  # before anything can fast-forward the checkout
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    workspace = args.workspace.resolve()
-    if not workspace.is_file():
-        print(f"fix-pass: no workspace file at {workspace}", file=sys.stderr)
-        return EXIT_USAGE
-    text = workspace.read_text(encoding="utf-8")
-    mode = args.mode or fix_cycle.mode_from_workspace(text)
+    root = projects_root.from_flags(args.root, REPO_ROOT).resolve()
+    mode = args.mode or fix_cycle.mode_here(root)
     agent = SCHEDULED_AGENT if args.scheduled else args.agent
     if args.scheduled:
-        mode = fix_cycle.mode_from_workspace(text)
+        mode = fix_cycle.mode_here(root)
     mode = fix_send.dispatch_mode(mode, REPO_ROOT)
     if mode == fix_cycle.DISPATCH and not args.scheduled and agent_tabs.is_elevated():
         return hand_to_scheduled_task()
     launch = agent_models.Launch.parse(agent, args.model, args.effort)
     if mode != fix_cycle.OFF and (code := cannot_start()) is not None:
         return code
-    # Before any git call: a tree an elevated session made is one git refuses this
-    # unelevated pass, and every push, read and re-gate in it failed (5025d284, e1463857).
-    writes = mode == fix_cycle.DISPATCH
-    if mode != fix_cycle.OFF and (trusted := git_trust.adopt(workspace.parent, write=writes)):
-        print(trusted)
+    if mode != fix_cycle.OFF:
+        undo_elevated_leftovers(root, write=mode == fix_cycle.DISPATCH)
     try:
-        return run_alone(workspace, mode, launch, deadline=deadline)
+        return run_alone(root, mode, launch, deadline=deadline)
     except (menu.FixError, worktree.WorktreeError, devkit_project.ProjectError) as exc:
         print(f"fix-pass: {exc}", file=sys.stderr)
         write_artifact(f"fix-pass: FAILED -- {exc}")

@@ -49,13 +49,8 @@ one PR each -- the release is one upstream revision, so adopting it everywhere i
 one operation. Each project is still upgraded on its own terms: a refusal in one
 does not stop the others, and the exit code reports the worst outcome.
 
-**Which consumers is a click, not an argument.** `Devkit: Upgrade Projects` asks with a
-checkbox quick-pick and passes the ticked names in as the positional -- so choosing four
-of five is a gesture rather than a comma-delimited string somebody has to spell from
-memory, in a terminal, correctly. `--all` remains what the unattended callers use, and
-escaping the checklist means *never mind*: `main` recognises the unresolved literal ahead
-of `argparse` (see `task_input`), and `picked_nothing` is the same reading for a caller
-that hands the positional in itself.
+Which consumers is the positional, comma-delimited; `--all` is what the unattended
+callers use.
 
 Safe to run unattended, which is the point: `scripts/install-upgrade-schedule.py`
 registers exactly that.
@@ -86,8 +81,11 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import dashboard_switch
 import harness_events
 import policy_runtime
+import precommit_store
+import project_registry
 from adoption_prs import (
     UPGRADE_SLUG,
     close_superseded,
@@ -98,7 +96,6 @@ from adoption_prs import (
 import release
 import sweep
 import task_branch as tb
-import task_input
 import template_refresh
 import temproot_wiring
 import worktree
@@ -108,8 +105,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # devkit's own `scripts/`, resolved from this file rather than from `REPO_ROOT`:
 # that one is the artifact root, and the tests point it at a temporary directory.
 SCRIPTS_DIR = Path(__file__).resolve().parent
-# Box-aware (see `sweep.default_workspace`).
-DEFAULT_WORKSPACE = sweep.default_workspace(REPO_ROOT)
 SYNC_SCRIPT = "scripts/sync-devkit.py"
 
 # Where this run's refusals and failures are written, relative to the devkit checkout
@@ -137,12 +132,14 @@ UPGRADE_PATHS: tuple[str, ...] = (
 # things that are not consumers, and one of them is devkit itself.
 SKIP_SOURCE = "is the devkit checkout this run pulls from"
 SKIP_UNADOPTED = "has no DEVKIT_VERSION -- it has never vendored devkit"
-# `workspace.jsonc`'s `devkit.onHold` list (`sweep.on_hold`). A paused project is not
+# This PC's `devkit.onHold` list (`worktree.on_hold_projects`). A paused project is not
 # upgraded by the nightly `--all`: the box it would cut has no session to ship it and
 # no reviewer to merge it, so it sits holding a vendored bump until something calls it
 # stranded. Naming the project explicitly still upgrades it -- the skip is for the
 # unattended pass, not a lock.
-SKIP_ON_HOLD = "is on hold (workspace.jsonc `devkit.onHold`) -- name it explicitly to upgrade it"
+SKIP_ON_HOLD = (
+    "is on hold (`devkit.onHold` in .devkit-machine.json) -- name it explicitly to upgrade it"
+)
 
 # How a reader is told to cut the release this run needed and could not have. Named
 # here rather than spelled into each message because there are three of them, and a
@@ -155,7 +152,7 @@ RELEASE_COMMAND = "python scripts/release-pipeline.py patch --yes"
 # `main()` reports it once for the whole run rather than once per project.
 NO_TAG = (
     f"devkit has no release tags -- there is nothing to adopt. Cut one first: "
-    f'the VS Code task "{RELEASE_TASK}", or `{RELEASE_COMMAND}` (RELEASING.md)'
+    f'the dispatcher\'s "{RELEASE_TASK}", or `{RELEASE_COMMAND}` (RELEASING.md)'
 )
 
 # The pseudo-name a run-level outcome carries in place of a checkout's. Parenthesised
@@ -167,30 +164,10 @@ RELEASE_SCOPED = "(release)"
 
 
 def project_selection(value: str | None) -> list[str]:
-    """Comma-delimited checkout selection returned by the VS Code multi-pick."""
+    """A comma-delimited checkout selection, in order, duplicates dropped."""
     if not value:
         return []
     return list(dict.fromkeys(name.strip() for name in value.split(",") if name.strip()))
-
-
-def picked_nothing(value: str | None) -> bool:
-    """Did the VS Code checklist never open at all?
-
-    Escape leaves the input unresolved and VS Code passes the literal
-    `${input:adoptProjects}` straight through to the task, so what reaches argv is a
-    placeholder rather than a selection. Read as a checkout name it lands on "not in
-    workspace.code-workspace" with exit 2 -- an operator error reported for the one
-    gesture that means *never mind*, and written to `logs/upgrade.log` where the next
-    reader finds it as a failure. `plug-projects.picked_nothing` reads an escaped pick
-    the same way and for the same reason.
-
-    The task itself no longer arrives here: `main` recognises the literal in the raw argv
-    ahead of `argparse`, because the checklist is not the only input the task passes and
-    a dismissed `${input:sweepApply}` reached argparse as a stray positional -- a usage
-    error, exit 2, for the same gesture. This stays for callers that build the positional
-    themselves; `release-pipeline.py` is the one that does.
-    """
-    return "${input:" in value if value else False
 
 
 @dataclass(frozen=True)
@@ -287,7 +264,7 @@ def pending_adoption(
     project: Path,
     name: str,
     tag: str,
-    workspace: Path | None = None,
+    root: Path | None = None,
     online: Callable[[], bool] | None = None,
 ) -> str:
     """Why `name` gets no box for `tag` this run, "" when it does: its adoption PR is
@@ -305,11 +282,16 @@ def pending_adoption(
     box's commit was refused by a branch policy that could not reach GitHub either
     (2e881f69). Every step after the box needs the network, so none is cut without it.
     """
+    if task := awaiting_reland(sweep.git_for(project), tag):
+        return (
+            f"its adoption of devkit {tag} was reverted and {task} is re-landing it with "
+            "the failures fixed, so no box adopts it unchanged"
+        )
     if not (online or harness_events.resolves)():
         return f"GitHub cannot be looked up from this machine, so no box is cut for devkit {tag}"
     for closed in close_superseded(project, tag):
         print(f"upgrade: {name} -- closed {closed}, superseded by devkit {tag}")
-    for box in discard_superseded_boxes(name, tag, workspace) if workspace else []:
+    for box in discard_superseded_boxes(name, tag, root) if root else []:
         print(f"upgrade: {name} -- discarded {box}, superseded by devkit {tag}")
     pending = open_adoption_pr(project, tag)
     return f"devkit {tag} is already up for adoption in {pending}" if pending else ""
@@ -319,7 +301,7 @@ def pending_adoption(
 ADOPTION_PREFIX = f"{tb.AUTOMATION_PREFIX}{tb.slugify(UPGRADE_SLUG)}-"
 
 
-def discard_superseded_boxes(name: str, tag: str, workspace: Path) -> list[str]:
+def discard_superseded_boxes(name: str, tag: str, root: Path) -> list[str]:
     """Reap `name`'s adoption boxes for releases before `tag`; the names reaped.
 
     `close_superseded` closes an older adoption's PR and leaves its box to reconcile.
@@ -331,14 +313,14 @@ def discard_superseded_boxes(name: str, tag: str, workspace: Path) -> list[str]:
     """
     current = upgrade_branch_stem(tag)
     gone: list[str] = []
-    for box in worktree.read_leases(workspace.parent).values():
+    for box in worktree.read_leases(root).values():
         if box.project != name or not box.branch.startswith(ADOPTION_PREFIX):
             continue
         if box.branch.startswith(current):
             continue
         try:
-            plan = worktree.plan_reap(box.name, workspace, force=True)
-            if not plan.refusal and worktree.apply_reap(plan, workspace)[0]:
+            plan = worktree.plan_reap(box.name, root, force=True)
+            if not plan.refusal and worktree.apply_reap(plan, root)[0]:
                 gone.append(box.name)
         except worktree.WorktreeError:
             continue  # fails open: the adoption does not wait on an old box
@@ -408,6 +390,39 @@ def version_on(git: sweep.Git, default_branch: str, path: str = "DEVKIT_VERSION"
         return ""
     result = git("show", f"origin/{default_branch}:{path}")
     return result.stdout.strip() if result.returncode == 0 else ""
+
+
+# Where `fix_revert` queues the re-land of a commit it reverted, by its `Commit.task`.
+RELAND_TASKS = ".devkit-queue/"
+RELAND_TASK = re.compile(r"reland-[0-9a-f]+\.toml")
+
+
+def awaiting_reland(git: sweep.Git, tag: str) -> str:
+    """The queue task on `origin/<default>` re-landing a reverted adoption of `tag`, or "".
+
+    When `fix_revert` reverts an adoption it queues `reland-<sha>.toml`, telling a
+    session to land it again *with the failures fixed*, never unchanged. The revert also
+    puts the old stamp back, so to `is_current_on_remote` the project reads as never
+    having adopted `tag`, and the next run adopted it again unchanged: agent-terminal's
+    v0.11.111 went in as #88, was reverted as #89, and went straight back in as #90,
+    byte for byte, red on the same failure (3d2e813a). The task names the reverted
+    commit's subject, which `commit_message` wrote, so that is what is matched. The
+    re-land restamps `tag` itself, and a newer release is adopted as usual.
+    """
+    default_branch = tb.detect_default_branch(git, fallback="")
+    if not default_branch:
+        return ""
+    ref = f"origin/{default_branch}"
+    listed = git("ls-tree", "--name-only", ref, "--", RELAND_TASKS)
+    if listed.returncode != 0:
+        return ""
+    subject = f"({commit_message(tag, '').split(' (')[0]} ("
+    for path in listed.stdout.split():
+        if RELAND_TASK.fullmatch(Path(path).name):
+            shown = git("show", f"{ref}:{path}")
+            if shown.returncode == 0 and subject in shown.stdout:
+                return path
+    return ""
 
 
 def commit_for(devkit: Path, rev: str) -> str:
@@ -559,7 +574,7 @@ def unreleased_line(files: list[str], tag: str) -> str:
     return (
         f"upgrade: devkit main carries {len(files)} vendored change(s) {tag} does not, "
         f"so this run cannot deliver them: {', '.join(files)}\n"
-        f"        Cut a release to deliver them -- the VS Code task "
+        f"        Cut a release to deliver them -- the dispatcher's "
         f'"{RELEASE_TASK}", or `{RELEASE_COMMAND}`. This run adopts {tag}.'
     )
 
@@ -707,7 +722,9 @@ def pull_to_fixpoint(
     )
 
 
-def commit_with_hook_retry(git, message: str) -> tuple[subprocess.CompletedProcess[str], bool]:
+def commit_with_hook_retry(
+    git, message: str, heal: Callable[[], list[str]] = precommit_store.heal
+) -> tuple[subprocess.CompletedProcess[str], bool]:
     """`git commit`, re-staged and retried once when the commit hooks rewrote the tree.
 
     Half of pre-commit's hooks are *fixers*: they reformat, they mirror a directory,
@@ -730,7 +747,14 @@ def commit_with_hook_retry(git, message: str) -> tuple[subprocess.CompletedProce
     vendored skill into `.agents/skills/`, the adoption commit landed without it, and
     the project's `codex-sync` gate went red on the PR (38836107). The box was staged
     whole just before, so anything left afterwards is the hooks' output.
+
+    `heal` runs first: the scheduled run is unelevated, and a pre-commit clone an
+    elevated session left in the store failed data-lake's and sports_betting's commits
+    before any hook ran (2026-09-28). `precommit_store` says why.
     """
+    healed = precommit_store.say_healed(heal())
+    if healed:
+        print(f"upgrade: {healed}")
     before = _status(git)
     committed, retried = git("commit", "-m", message), False
     if committed.returncode != 0:
@@ -790,6 +814,22 @@ def push_with_retry(git, branch: str, sleep=time.sleep) -> subprocess.CompletedP
         sleep(wait)
         pushed = git("push", "-u", "origin", branch, env=env)
     return pushed
+
+
+def open_pr_with_retry(gh, plan: sweep.Plan, sleep=time.sleep) -> tuple[str, bool, str]:
+    """`sweep.ensure_pr`, asked again after each `PUSH_WAITS` while GitHub fails on its own
+    side (`sweep.transient`). Safe to repeat: it reuses a PR an earlier try opened.
+
+    8a1e0b41: GitHub answered HTTP 500, 502 and 503 for minutes while v0.11.101 was being
+    adopted, and six pushed branches were left with no PR.
+    """
+    answer = sweep.ensure_pr(gh, plan)
+    for wait in PUSH_WAITS:
+        if not answer[2] or not sweep.transient(answer[2]):
+            break
+        sleep(wait)
+        answer = sweep.ensure_pr(gh, plan)
+    return answer
 
 
 def _status(git) -> str:
@@ -855,16 +895,97 @@ class Outcome:
     detail: str = ""
 
 
+def failed_outcome(name: str, code: int, *lines: str) -> Outcome:
+    """Report to stderr and to the artifact in one act, so they cannot diverge."""
+    text = "\n".join(line.rstrip() for line in lines if line.strip())
+    print(text, file=sys.stderr)
+    return Outcome(name, code, text)
+
+
+def landed_meanwhile(project: Path, tag: str, source: Path | None = None) -> str:
+    """Why a refused commit or push of `tag`'s adoption is another run's success; ""
+    when it is not.
+
+    Two runs overlap -- `fix_release.py`'s `--all` once a release lands, and the
+    scheduled one -- and each judges a project stale before the other has a PR. The
+    other run's PR is then either still open (`open_adoption_pr`), or, under the direct
+    flow, already merged a minute after it opened. Merged, its branch is the name this
+    run cut too, so the branch policy refuses the commit as a retired name: on
+    2026-12-02 tvshell #59 and host-scripts #33 merged at 06:10 and the overlapping run
+    failed both commits at 06:11 (83ea3d07). `origin/<default>` carrying the release
+    stamp says the release is adopted either way. `source` is the devkit worktree at
+    `tag`, whose HEAD is the stamp; without one the merged half is not asked.
+    """
+    if pending := open_adoption_pr(project, tag):
+        return f"devkit {tag} is already up for adoption in {pending}"
+    if source is not None and is_current_on_remote(project, commit_for(source, "HEAD")):
+        return f"devkit {tag} is already adopted on the default branch"
+    return ""
+
+
+def commit_adoption(
+    name: str, project: Path, tag: str, git, message: str, source: Path | None = None
+) -> Outcome | None:
+    """Commit the staged adoption: None once committed, else how `upgrade_one` ends.
+
+    A refusal is another run's success when `landed_meanwhile` says so -- the release
+    is adopted, or up for adoption, and nothing here is left to do.
+    """
+    committed, retried = commit_with_hook_retry(git, message)
+    if committed.returncode == 0:
+        return None
+    if done := landed_meanwhile(project, tag, source):
+        print(f"upgrade: {name} -- the commit was refused, and {done}: another run did it.")
+        return Outcome(name, 0)
+    return failed_outcome(
+        name,
+        2,
+        f"upgrade: {name} -- FAILED at `git commit` "
+        f"({'the hooks rewrote the tree and it still failed' if retried else 'a gate refused it'})",
+        said_by(committed),
+    )
+
+
+def push_adoption(
+    name: str, project: Path, tag: str, git, branch: str, source: Path | None = None
+) -> Outcome | None:
+    """Push the adoption branch: None once it is pushed, else how `upgrade_one` ends.
+
+    **A refused push with `tag`'s adoption PR already open is not a failure.** Two runs
+    overlap: `fix_release.py` runs `--all` once a release lands, and the 03:00 schedule
+    may already be mid-pass. Both judged host-scripts and tvshell stale before either
+    opened a PR, the first opened #29 and #57 at 08:02 UTC, and the scheduled run's push
+    of the same branch a few minutes later was rejected as non-fast-forward and failed
+    the job (719f7002). The release is up for adoption either way, which is the answer
+    `pending_adoption` gives a run that asks after the PR exists. A refusal with no such
+    PR open is still the failure it was.
+    """
+    pushed = push_with_retry(git, branch)
+    if pushed.returncode == 0:
+        return None
+    if done := landed_meanwhile(project, tag, source):
+        print(f"upgrade: {name} -- the push was refused, and {done}: another run did it.")
+        return Outcome(name, 0)
+    return failed_outcome(name, 2, f"upgrade: {name} -- FAILED at `git push`", said_by(pushed))
+
+
 def _update_owned_files(name: str, box: Path, source: Path) -> None:
     """The adoption's edits to files the project owns, which no pull touches.
 
     The plugin the pull vendored loads only from the project's own pytest config
     (7f011bf8); anything short of a whole wiring leaves the tree as it was. And a
     template is a one-shot copy, so a project that never edited its copy would keep the
-    one it was generated with forever (114da279); its own edits are left alone.
+    one it was generated with forever (114da279); its own edits are left alone. A project
+    whose dashboard devkit serves, by the registry at the release adopted, gets its
+    `[dashboard]` and `[scripts]` switches on, so its own suite holds it to its
+    dashboard tests and to listing every script its dashboard's scripts page runs.
     """
     print(f"upgrade: {name} -- temp-root plugin: {temproot_wiring.wire(box)}")
     print(f"upgrade: {name} -- pytest addopts: {temproot_wiring.unquiet(box)}")
+    served = dashboard_switch.served(source)
+    for table in (dashboard_switch.DASHBOARD, dashboard_switch.SCRIPTS):
+        switch = dashboard_switch.turn_on(box, name, served, table)
+        print(f"upgrade: {name} -- {table}: {switch}")
     for line in template_refresh.refresh(box, source):
         print(f"upgrade: {name} -- {line}")
 
@@ -874,7 +995,7 @@ def upgrade_one(
     project: Path,
     tag: str,
     source: Path | None = None,
-    workspace: Path | None = None,
+    root: Path | None = None,
     tags: list[str] | None = None,
 ) -> Outcome:
     """Adopt `tag` for one project, in a box: 0 done or nothing to do, 1 refused, 2 failed.
@@ -900,30 +1021,27 @@ def upgrade_one(
     """
 
     def failed(code: int, *lines: str) -> Outcome:
-        """Report to stderr and to the artifact in one act, so they cannot diverge."""
-        text = "\n".join(line.rstrip() for line in lines if line.strip())
-        print(text, file=sys.stderr)
-        return Outcome(name, code, text)
+        return failed_outcome(name, code, *lines)
 
     git = sweep.git_for(project)
     default_branch = tb.detect_default_branch(git, fallback="")
     previous = version_on(git, default_branch)
 
     print("\n".join(plan_lines(name, previous, tag, default_branch)))
-    if source is None or workspace is None:
+    if source is None or root is None:
         return Outcome(name, 0)
 
     try:
         spawn = worktree.plan_new(
             name,
-            workspace,
+            root,
             slug=upgrade_slug(tag),
             fetch=True,
             branch_prefix=tb.AUTOMATION_PREFIX,
         )
     except (worktree.WorktreeError, ValueError) as exc:
         return failed(2, f"upgrade: {name} -- could not plan a box: {exc}")
-    ok, notes = worktree.apply_new(spawn, workspace)
+    ok, notes = worktree.apply_new(spawn, root)
     for note in notes:
         print(f"  box: {note}")
     if not ok:
@@ -974,24 +1092,17 @@ def upgrade_one(
             2, f"upgrade: {name} -- FAILED at `git add -A`", staged.stderr or staged.stdout
         )
 
-    committed, retried = commit_with_hook_retry(box_git, commit_message(tag, len(changed)))
-    if committed.returncode != 0:
-        return failed(
-            2,
-            f"upgrade: {name} -- FAILED at `git commit` "
-            f"({'the hooks rewrote the tree and it still failed' if retried else 'a gate refused it'})",
-            said_by(committed),
-        )
-
-    pushed = push_with_retry(box_git, spawn.box.branch)
-    if pushed.returncode != 0:
-        return failed(2, f"upgrade: {name} -- FAILED at `git push`", said_by(pushed))
+    message = commit_message(tag, len(changed))
+    if (ended := commit_adoption(name, project, tag, box_git, message, source)) is not None:
+        return ended
+    if (ended := push_adoption(name, project, tag, box_git, spawn.box.branch, source)) is not None:
+        return ended
 
     # Labelled `automerge` because an upgrade PR is upstream churn the gate already
     # judges: the diff is a vendored copy of an already-released devkit tag, so a
     # green gate is the whole review. The label is what lets `reconcile --merge
     # --merge-label automerge` and the vendored workflow land it unattended.
-    url, created, error = sweep.ensure_pr(
+    url, created, error = open_pr_with_retry(
         sweep.gh_for(box),
         sweep.Plan(
             pr_title=commit_message(tag, len(changed)),
@@ -1002,7 +1113,7 @@ def upgrade_one(
         ),
     )
     if error:
-        return failed(2, f"upgrade: {name} -- pushed, but the PR failed: {error}")
+        return failed(2, f"upgrade: {name} -- {PR_FAILED}{error}")
     print(f"upgrade: PR {'opened' if created else 'already open'}: {url}")
     return Outcome(name, 0)
 
@@ -1078,6 +1189,24 @@ def owes_only_a_release(body: str) -> bool:
     return bool(names) and all(name == RELEASE_SCOPED for name in names)
 
 
+# How a checkout whose branch is pushed and whose PR would not open says so.
+PR_FAILED = "pushed, but the PR failed: "
+
+
+def waits_only_on_github(body: str) -> bool:
+    """Is every checkout this artifact holds against its run a PR that GitHub's own failure
+    kept from opening (an owed release aside)?
+
+    The daily `--all` run reads a release with no open PR as still to adopt, so it retries
+    each one: a GitHub outage is nothing a devkit session can fix (8a1e0b41).
+    """
+    sections = [s for s in re.split(r"^=== ", body, flags=re.M)[1:]]
+    checkouts = [s for s in sections if not s.startswith(f"{RELEASE_SCOPED} ")]
+    return bool(checkouts) and all(
+        PR_FAILED in said and sweep.transient(said.split(PR_FAILED, 1)[1]) for said in checkouts
+    )
+
+
 def write_artifact(root: Path, body: str) -> Path | None:
     """Persist the report under `root`. Best-effort: an unwritable `logs/` is not
     itself a reason to fail an upgrade that otherwise worked."""
@@ -1110,8 +1239,8 @@ def _finish(tag: str, dry_run: bool, outcomes: list[Outcome], unattended: bool =
     """Write the artifact, then return the run's code -- `run_code` says which.
 
     Every exit from `main` goes through here, including the ones that never reach a
-    project: "devkit has no tags" and "that checkout is not in the workspace" are the
-    two failures most likely to be read hours later out of a task terminal. The one
+    project: "devkit has no tags" and "that checkout is not in the registry" are the
+    two failures most likely to be read hours later, out of a scheduled run. The one
     exit that cannot -- argparse's own, raised from inside `parse_args` before `main`
     has anything to finish -- writes the same artifact through
     `_ReportingParser.error` instead.
@@ -1161,33 +1290,12 @@ class _ReportingParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str] | None = None) -> int:
-    # Before argparse, and before `_ReportingParser` can write a failure artifact: a
-    # dismissed quick-pick is not a usage error, and `${input:adoptProjects}` reaching
-    # the positional would be reported as one -- red icon, toast, `logs/upgrade.log` --
-    # for a run the user called off. *Devkit: Upgrade Projects* is wrapped by
-    # `notify-wrap.py`, which recognises the literal too, but the guard belongs here as
-    # well: this script is also the innermost command, and a wrapper's check protects
-    # nothing when the script is invoked directly. See `task_input`.
-    dismissed = task_input.cancelled_inputs(sys.argv[1:] if argv is None else argv)
-    if dismissed:
-        print(task_input.cancel_report("upgrade-project", dismissed))
-        # Emptied for the same reason the "nothing was picked" branch below empties it:
-        # a cancel that leaves the previous run's artifact in place is indistinguishable
-        # from a run that broke.
-        write_artifact(REPO_ROOT, "")
-        return 0
-
     parser = _ReportingParser(description=__doc__.splitlines()[0])
-    # Optional, and paired with --all for the same reason --dry-run is paired with
-    # --yes: the VS Code picker has to emit one real token on the "every project"
-    # branch too, and an empty string would reach argparse as a stray positional.
+    # Optional, because `--all` names the set instead.
     parser.add_argument(
         "project",
         nargs="?",
-        help=(
-            "checkout name(s) to upgrade, comma-delimited, as listed in the workspace. "
-            "This is what the `Devkit: Upgrade Projects` checklist emits"
-        ),
+        help="checkout name(s) to upgrade, comma-delimited, as listed in the registry",
     )
     parser.add_argument(
         "--all",
@@ -1199,7 +1307,7 @@ def main(argv: list[str] | None = None) -> int:
             "a repo already upgraded in this run"
         ),
     )
-    parser.add_argument("--workspace", type=Path, default=DEFAULT_WORKSPACE)
+    sweep.projects_root.add_flags(parser)
     parser.add_argument(
         "--devkit", type=Path, default=REPO_ROOT, help="devkit checkout to pull from"
     )
@@ -1208,13 +1316,6 @@ def main(argv: list[str] | None = None) -> int:
     apply_mode.add_argument("--yes", dest="dry_run", action="store_false")
     parser.raw_argv = tuple(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(list(parser.raw_argv))
-    if picked_nothing(args.project):
-        # Backing out of the checklist is a decision, not a failure. Said out loud and
-        # the artifact emptied, because the alternative -- leaving the previous run's
-        # log in place -- makes "I cancelled it" indistinguishable from "it broke".
-        print("upgrade: nothing was picked -- no checkout was upgraded.")
-        write_artifact(REPO_ROOT, "")
-        return 0
     requested = project_selection(args.project)
     if args.every and requested:
         parser.error(f"--all upgrades every project; drop {args.project} or drop --all")
@@ -1235,19 +1336,17 @@ def main(argv: list[str] | None = None) -> int:
         outcomes = [*preflight, Outcome(RUN_SCOPED, code, message)]
         return _finish(tag, args.dry_run, outcomes, args.every)
 
-    if not args.workspace.is_file():
-        return stopped(2, f"upgrade: no workspace file at {args.workspace}")
-    names = sweep.parse_workspace(args.workspace.read_text(encoding="utf-8"))
+    root = sweep.projects_root.from_flags(args.root)
+    names = sweep.managed(project_registry.all_projects())
     unknown = [name for name in requested if name not in names]
     if unknown:
         return stopped(
             2,
-            f"upgrade: {', '.join(unknown)} not in {args.workspace.name}. "
+            f"upgrade: {', '.join(unknown)} not in the project registry. "
             f"Known checkouts: {', '.join(names)}",
         )
 
-    root = args.workspace.parent
-    tag, tags, refusal = devkit_releases(args.devkit)
+    tag, tags, refusal = devkit_releases(args.devkit, fetch=unattended_apply(args))
     if refusal:
         return stopped(*refusal)
 
@@ -1274,7 +1373,7 @@ def main(argv: list[str] | None = None) -> int:
         preflight.append(Outcome(RELEASE_SCOPED, 1, warning))
 
     scope = names if args.every else requested
-    paused = sweep.on_hold(args.workspace.read_text(encoding="utf-8")) - set(requested)
+    paused = worktree.on_hold_projects(root) - set(requested)
     selected = select_all(candidates_for(root, scope, args.devkit, on_hold=paused))
     todo: list[str] = []
     for name, skip in selected:
@@ -1294,7 +1393,7 @@ def main(argv: list[str] | None = None) -> int:
         # the answer can differ from the stamp's: the adoption exists, it is just not
         # merged yet. Skipping is right whatever is holding it up -- a red gate, a
         # review, a human -- because a second identical PR fixes none of them.
-        elif pending := pending_adoption(root / name, name, tag, args.workspace):
+        elif pending := pending_adoption(root / name, name, tag, root):
             print(f"upgrade: {name} -- {pending}.")
         else:
             todo.append(name)
@@ -1313,9 +1412,7 @@ def main(argv: list[str] | None = None) -> int:
     # it is materialised only once something is actually going to be pulled.
     try:
         with source_at_tag(args.devkit, tag) as source:
-            outcomes = [
-                upgrade_one(name, root / name, tag, source, args.workspace, tags) for name in todo
-            ]
+            outcomes = [upgrade_one(name, root / name, tag, source, root, tags) for name in todo]
     except RuntimeError as exc:
         return stopped(2, f"upgrade: could not check devkit out at {tag}: {exc}", tag)
     return _finish(tag, args.dry_run, preflight + outcomes, args.every)
@@ -1359,8 +1456,38 @@ def latest_tag(devkit: Path) -> str | None:
     return tags[0] if tags else None
 
 
-def devkit_releases(devkit: Path) -> tuple[str, list[str], tuple[int, str] | None]:
+def fetch_tags(devkit: Path) -> str:
+    """Fetch origin's tags into `devkit`: "" when it worked, else the line saying why not.
+
+    The unattended run's tag set was whatever the checkout last fetched. On 2026-10-09
+    v0.11.55 was tagged at 02:05 and the 15:02 run still read v0.11.53 as newest, so it
+    refused a project already on v0.11.55 and exited 1 asking a person to "Fetch devkit's
+    tags" (0ac47914). Never raised: a failed fetch leaves the set this run read before."""
+    done = subprocess.run(
+        ["git", "-C", str(devkit), "fetch", "--quiet", "--tags", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+        creationflags=sweep.NO_WINDOW,
+    )
+    if done.returncode == 0:
+        return ""
+    said = " ".join((done.stderr or done.stdout or "").split()) or f"git exit {done.returncode}"
+    return f"upgrade: could not fetch devkit's tags, reading the ones here: {said}"
+
+
+def unattended_apply(args: argparse.Namespace) -> bool:
+    """The scheduled `--all --yes` pass. Only it fetches devkit's tags (`fetch_tags`): a
+    person's run reads the checkout they are looking at."""
+    return bool(args.every and not args.dry_run)
+
+
+def devkit_releases(
+    devkit: Path, fetch: bool = False
+) -> tuple[str, list[str], tuple[int, str] | None]:
     """The release this run adopts, the whole tag set, and a refusal for `stopped`.
+
+    With `fetch`, origin's tags are fetched first and a failed fetch is said, not raised.
 
     The set is for the projects *ahead* of this checkout; `upgrade_one` cannot read it,
     since it only has the box. Exit 2 when git cannot read the tags -- nothing is known
@@ -1369,6 +1496,8 @@ def devkit_releases(devkit: Path) -> tuple[str, list[str], tuple[int, str] | Non
     first read already stops a checkout git refuses, so the set may degrade to [],
     which `unreleased_adoption` reads as "cannot tell" rather than "ahead".
     """
+    if fetch and (said := fetch_tags(devkit)):
+        print(said, file=sys.stderr)
     try:
         tag = latest_tag(devkit)
     except RuntimeError as exc:

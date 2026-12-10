@@ -39,6 +39,20 @@ landed, so every wait in front of `main` is one the person loses track of. Its P
 conflicted one is passed over rather than waited on: its resolver's push fires the next
 drain, and the rest of the line has no reason to stop for it.
 
+**In the direct flow a PR needs no label at all** (`ships_unlabelled`). Claude Code's
+built-in `/ship` opens a PR and applies nothing, and the person decided the harness
+defers to it, so the queue merges any open PR a collaborator pushed to this repository
+unless something says wait: a draft, a `hold` label, a `Hold: yes` line in the body, a
+bot author (a Dependabot major left unlabelled for review), or a `release/` branch,
+whose PR is red by construction until its tag exists. A label still decides when one is
+there: `automerge` waits for its gate here as everywhere.
+
+**Money never skips its gate.** `[delivery] guarded` lists the paths of a project that
+transact money -- order placement, a bet slip. A PR touching one waits for a green gate
+however it is labelled, and still merges itself once it has one (`guarded_paths`). The
+PR gate cannot read those paths, so it skips a money PR nothing labelled, and the queue
+labels it and starts its gate instead (`request_gate`).
+
 **Everything it merges it also gets checked.** A merge made with `GITHUB_TOKEN` raises no
 `push`, so without `dispatch_gate` the only run a bot merge ever got was the fix pass's
 half-hourly re-gate of whatever the tip was by then, which cannot say which merge broke it.
@@ -49,12 +63,15 @@ repository arrives in the environment and the gate's title is one every project 
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +86,14 @@ AUTOMERGE_LABEL = "automerge"
 # in this file. Spelled again in `dependabot-automerge.yml`'s `sweep` condition.
 MERGE_NOW_LABEL = "merge-now"
 MERGE_LABELS = (AUTOMERGE_LABEL, MERGE_NOW_LABEL)
+
+# What keeps an unlabelled PR in a direct project open (`held`): a label a person applies,
+# or the line a held ship intent leaves in the PR body (`ship_intent.HOLD_TRAILER`).
+HOLD_LABEL = "hold"
+HOLD_LINE = re.compile(r"hold:\s*yes", re.IGNORECASE)
+# `release.py`'s branch. Its PR fails the newest-tag test until the tag exists, and the
+# release pipeline is what merges it, after reading that the failure is that test alone.
+RELEASE_BRANCH_PREFIX = "release/"
 
 # `green-ref.py`'s branch, which a PR's head must never be deleted as.
 GREEN_BRANCH = "green"
@@ -97,10 +122,30 @@ GATE_WORKFLOW = "PR Gate"
 # whose gate has a conditional job.
 PASSING_CONCLUSIONS = ("success", "skipped", "neutral")
 
+# The jobs of `dependabot-automerge.yml`, which report as check runs on the same head as
+# the gate but judge nothing about the code. Reading them as evidence wedged every
+# Dependabot PR: opening one raises several `pull_request` events at once, the drain's
+# `merge-queue` group cancels the queued extras, and each later sweep then refused the
+# PR on "Drain the merge queue (cancelled)" -- its own sibling -- forever. A drain started
+# by a PR event also sees itself `in_progress` on that head. `test_merge_dependabot_prs`
+# holds this set to the workflow's job names.
+OWN_JOBS = frozenset(
+    {
+        "Label for automerge",
+        "Merge if PR Gate passed",
+        "Drain the merge queue",
+        "Tidy, then gate what landed",
+        "Advance green",
+    }
+)
+
 # How many open PRs to scan. A repo with more open PRs than this simply reconciles the
 # first page and picks the rest up on the next pass -- the sweep is idempotent, so a
 # partial pass costs a delay and never a wrong decision.
 PR_SCAN_LIMIT = 100
+
+# GitHub lists at most 3000 files of a PR, a hundred a page.
+PR_FILE_PAGES = 30
 
 # GitHub computes `mergeable` lazily, on request, and forgets it whenever the base moves.
 # A gate that finishes just after another PR merged reads null, and so does the hourly
@@ -166,6 +211,26 @@ def gate_passed(repo: str, sha: str, run, branch: str = "") -> bool:
     return False
 
 
+def newest_per_name(checks: list[dict]) -> list[dict]:
+    """The newest check run of each name, by `started_at` then `id`; a tie goes to the later one listed.
+
+    A head keeps every run's check runs. When Dependabot opens a PR, several events start
+    `PR Gate` together, its concurrency group cancels the earlier ones, and the cancelled
+    jobs stay on the head beside the newer run's green ones. Judged as equals, those
+    cancels held photolab #37-40 open for a day with every gate green: "checks not all
+    green: Lint (cancelled), Tests (cancelled), ...". A re-run is the same shape. Only the
+    latest run of a check says anything about the commit.
+    """
+    newest: dict[str, dict] = {}
+    for check in checks:
+        name = check.get("name") or ""
+        key = (check.get("started_at") or "", check.get("id") or 0)
+        held = newest.get(name)
+        if held is None or key >= (held.get("started_at") or "", held.get("id") or 0):
+            newest[name] = check
+    return list(newest.values())
+
+
 def blocking_checks(repo: str, sha: str, run) -> list[str]:
     """Names of check runs on `sha` that are unfinished or failed.
 
@@ -174,10 +239,15 @@ def blocking_checks(repo: str, sha: str, run) -> list[str]:
     scan -- and a green `PR Gate` says nothing about it. The event-driven job merges on
     the gate alone, which is right for it: it fires *because* the gate completed and has
     no other moment to wait for. A scheduled pass has no such excuse.
+
+    This workflow's own jobs (`OWN_JOBS`) are not evidence either way and are passed over.
+    Only the newest run of each check counts (`newest_per_name`).
     """
     payload = gh_json(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", run) or {}
     blocking = []
-    for check in payload.get("check_runs") or []:
+    for check in newest_per_name(payload.get("check_runs") or []):
+        if check.get("name") in OWN_JOBS:
+            continue
         if check.get("status") != "completed":
             blocking.append(f"{check.get('name')} (still {check.get('status')})")
         elif check.get("conclusion") not in PASSING_CONCLUSIONS:
@@ -241,6 +311,33 @@ def delete_branch(repo: str, pr: dict, run) -> None:
         print(f"Could not delete {ref}: {failed}")
 
 
+# What a run that has not finished reads as, in the runs API.
+UNFINISHED = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+
+
+def cancel_gate(repo: str, pr: dict, run) -> None:
+    """Cancel the gate still running on a PR that merged without waiting for it.
+
+    The merge gets a gate of its own on the default branch, so this one is the same work
+    over again: with no branch protection nothing reads it, and at a hundred merges a day
+    it holds the runners that commit's verdict is waiting for. A failure costs those
+    minutes and is said.
+    """
+    sha = str((pr.get("head") or {}).get("sha") or "")
+    if not sha:
+        return
+    try:
+        payload = gh_json(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", run) or {}
+        for entry in payload.get("workflow_runs") or []:
+            if entry.get("name") != GATE_WORKFLOW or entry.get("event") != "pull_request":
+                continue
+            if entry.get("status") in UNFINISHED:
+                run_id = entry.get("id")
+                gh(["api", "--method", "POST", f"repos/{repo}/actions/runs/{run_id}/cancel"], run)
+    except (GhError, ValueError) as failed:
+        print(f"Could not cancel {GATE_WORKFLOW} on {sha[:7]}: {failed}")
+
+
 def dispatch_gate(repo: str, branch: str, run) -> None:
     """Start `PR Gate` on `branch`, for the commit just merged there.
 
@@ -263,6 +360,29 @@ def dispatch_gate(repo: str, branch: str, run) -> None:
         )
     except GhError as refused:
         print(f"Could not start {GATE_WORKFLOW} on {branch}: {refused}")
+
+
+def request_gate(repo: str, pr: dict, run) -> str:
+    """Label a money PR `automerge` and start its gate on its branch; what was done.
+
+    The PR gate runs on a PR only when the PR waits for one (`sync-devkit.PR_GATE_RUNS_IF`),
+    and it cannot read `[delivery] guarded`, so a money PR opened with no label -- by
+    Claude Code's built-in `/ship` -- got a run whose jobs all skipped, and would wait for a
+    gate nothing starts. The label is what this asks once by: a PR carrying it is not asked
+    again, and its next push gates itself. `gate_passed` takes the dispatched run, which
+    ran on the PR's own head branch. Each failure is said and costs a later drain's retry.
+    """
+    number = int(pr.get("number") or 0)
+    branch = str((pr.get("head") or {}).get("ref") or "")
+    path = f"repos/{repo}/issues/{number}/labels"
+    try:
+        gh(["api", "--method", "POST", path, "-f", f"labels[]={AUTOMERGE_LABEL}"], run)
+    except GhError as refused:
+        return f"could not label it {AUTOMERGE_LABEL}: {refused}"
+    if not branch:
+        return f"labelled {AUTOMERGE_LABEL}, with no head branch to start its gate on"
+    dispatch_gate(repo, branch, run)
+    return f"labelled {AUTOMERGE_LABEL} and its gate started on {branch}"
 
 
 def project_settings(root: Path = REPO_ROOT) -> dict:
@@ -293,11 +413,96 @@ def write_outputs(env: dict[str, str], outputs: dict[str, str]) -> None:
         handle.writelines(f"{key}={value}\n" for key, value in outputs.items())
 
 
-def verdict(repo: str, pr: dict, run, env_sha: str = "", queue: bool = False) -> tuple[bool, str]:
+def held(pr: dict) -> bool:
+    """Whether someone said this PR waits: the `hold` label, or a `Hold: yes` line."""
+    if HOLD_LABEL in labels_of(pr):
+        return True
+    body = str(pr.get("body") or "")
+    return any(HOLD_LINE.fullmatch(line.strip()) for line in body.splitlines())
+
+
+def ships_unlabelled(pr: dict) -> bool:
+    """Whether the direct flow's queue merges `pr` though it carries no merge label.
+
+    Only a PR whose head is a branch of this very repository, so pushing it took write
+    access, which is the authorization a label stands for elsewhere. Every unknown reads
+    as no: a head or base the listing did not describe is not known to be this repo's.
+    """
+    labels = labels_of(pr)
+    if any(label in labels for label in MERGE_LABELS) or held(pr) or pr.get("draft"):
+        return False
+    if not _same_repo(pr) or _by_bot(pr):
+        return False
+    head = pr.get("head") or {}
+    return not str(head.get("ref") or "").startswith(RELEASE_BRANCH_PREFIX)
+
+
+def _same_repo(pr: dict) -> bool:
+    """Whether `pr`'s head is a branch of its base's repository; unknown reads as no."""
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    head_repo = str((head.get("repo") or {}).get("full_name") or "")
+    return bool(head_repo) and head_repo == str((base.get("repo") or {}).get("full_name") or "")
+
+
+def _by_bot(pr: dict) -> bool:
+    """Whether a bot account opened `pr`."""
+    user = pr.get("user") or {}
+    return user.get("type") == "Bot" or str(user.get("login") or "").endswith("[bot]")
+
+
+def guarded_globs(settings: dict) -> tuple[str, ...]:
+    """`[delivery] guarded` in `.devkit.toml`: the paths whose change waits for its gate."""
+    delivery = settings.get("delivery")
+    globs = delivery.get("guarded") if isinstance(delivery, dict) else None
+    if not isinstance(globs, list):
+        return ()
+    return tuple(str(glob).strip() for glob in globs if str(glob).strip())
+
+
+def guarded_paths(paths: list[str], globs: tuple[str, ...]) -> list[str]:
+    """The `paths` a `glob` covers: `fnmatch`, where `*` crosses `/`, or a directory
+    named with a trailing `/`, which covers everything beneath it. Sorted, for a stable
+    message; empty when nothing is guarded."""
+    hits = {
+        path
+        for path in paths
+        for glob in globs
+        if fnmatch.fnmatchcase(path, glob) or (glob.endswith("/") and path.startswith(glob))
+    }
+    return sorted(hits)
+
+
+def pr_files(repo: str, number: int, run) -> list[str]:
+    """Every path `number` changes, both sides of a rename. A `GhError` propagates, so a
+    list nobody could read refuses the merge rather than reading as "nothing guarded"."""
+    paths: list[str] = []
+    for page in range(1, PR_FILE_PAGES + 1):
+        listing = gh_json(f"repos/{repo}/pulls/{number}/files?per_page=100&page={page}", run)
+        entries = [entry for entry in listing or [] if isinstance(entry, dict)]
+        for entry in entries:
+            paths += [
+                str(entry[key]) for key in ("filename", "previous_filename") if entry.get(key)
+            ]
+        if len(entries) < 100:
+            break
+    return paths
+
+
+def verdict(
+    repo: str,
+    pr: dict,
+    run,
+    env_sha: str = "",
+    queue: bool = False,
+    guarded: tuple[str, ...] = (),
+) -> tuple[bool, str]:
     """`(should_merge, why)` for one open PR. Every guard re-derived from scratch.
 
     `env_sha` is the commit the triggering gate run actually tested, and is passed only in
     branch mode; the sweep has no such commit and judges the head as it finds it.
+
+    `guarded` is `[delivery] guarded`: a PR touching one of those paths -- the code that
+    moves money -- never skips its gate, whatever its label says (`guarded_paths`).
 
     `merge-now` skips the gate and nothing else: a draft is still unfinished, and a merge
     nobody can compute is still a conflict. It counts only in `queue`, the job a direct
@@ -308,10 +513,30 @@ def verdict(repo: str, pr: dict, run, env_sha: str = "", queue: bool = False) ->
     # is the whole authorization -- see the module docstring. The head-SHA check below is
     # what defuses a stray human commit on the branch, not the author field.
     labels = labels_of(pr)
-    if not any(label in labels for label in MERGE_LABELS):
-        return False, f"not labelled {AUTOMERGE_LABEL!r} (unclassified, or held for review)"
+    unlabelled = queue and ships_unlabelled(pr)
+    if why := unready(pr, labels, unlabelled):
+        return False, why
+    if not (queue and (MERGE_NOW_LABEL in labels or unlabelled)):
+        return gate_verdict(repo, pr, run, env_sha)
+    number = int(pr.get("number") or 0)
+    touched = guarded_paths(pr_files(repo, number, run), guarded) if guarded else []
+    if touched:
+        should_merge, why = gate_verdict(repo, pr, run, env_sha)
+        if not should_merge and AUTOMERGE_LABEL not in labels:
+            why += f"; {request_gate(repo, pr, run)}"
+        return should_merge, f"it touches guarded {touched[0]}, so it waits for its gate: {why}"
+    if MERGE_NOW_LABEL in labels:
+        return True, f"labelled {MERGE_NOW_LABEL}: its checks run after it lands"
+    return True, "a direct project's PR, unheld: its checks run after it lands"
+
+
+def unready(pr: dict, labels: set[str] | list[str], unlabelled: bool) -> str:
+    """Why `pr` may not merge by any route -- unlabelled, a draft, not known-mergeable --
+    or "" when it may go on to its gate or its label."""
+    if not unlabelled and not any(label in labels for label in MERGE_LABELS):
+        return f"not labelled {AUTOMERGE_LABEL!r} (unclassified, or held for review)"
     if pr.get("draft"):
-        return False, "still a draft"
+        return "still a draft"
     # Anything but an explicit `true` declines. `false` is a conflict; `null` means GitHub
     # has not finished computing the merge commit yet, which is a "come back later" rather
     # than a refusal -- and the next hourly pass is exactly that. Testing `is False` here
@@ -319,10 +544,8 @@ def verdict(repo: str, pr: dict, run, env_sha: str = "", queue: bool = False) ->
     # GitHub, yet knows whether the merge is clean.
     if pr.get("mergeable") is not True:
         state = pr.get("mergeable_state") or "undecided"
-        return False, f"not known-mergeable ({state})"
-    if queue and MERGE_NOW_LABEL in labels:
-        return True, f"labelled {MERGE_NOW_LABEL}: its checks run after it lands"
-    return gate_verdict(repo, pr, run, env_sha)
+        return f"not known-mergeable ({state})"
+    return ""
 
 
 def gate_verdict(repo: str, pr: dict, run, env_sha: str) -> tuple[bool, str]:
@@ -404,12 +627,30 @@ def in_line(found: list[dict], queue: bool = False) -> list[dict]:
     is the other way round. On the label only, so the per-PR read that follows is spent on
     candidates alone; `verdict` re-checks it against the fresh detail regardless."""
     labels = MERGE_LABELS if queue else (AUTOMERGE_LABEL,)
-    labelled = (pr for pr in found if any(label in labels_of(pr) for label in labels))
+    labelled = (
+        pr
+        for pr in found
+        if any(label in labels_of(pr) for label in labels) or (queue and ships_unlabelled(pr))
+    )
     return sorted(labelled, key=lambda pr: pr.get("number") or 0)
 
 
+@dataclass(frozen=True)
+class Lane:
+    """Which line a PR stands in: the direct flow's `queue`, and the project's `guarded`
+    paths, which no PR in it skips its gate for."""
+
+    queue: bool = False
+    guarded: tuple[str, ...] = ()
+
+
+# The line outside the queue. A name because ruff's B008 refuses a call in a default: ruff
+# 0.17 knows a frozen dataclass of this module, and the 0.16 that consumers pin does not.
+SWEEP = Lane()
+
+
 def take_turn(
-    repo: str, pr: dict, run, sleep, gated_sha: str, queue: bool = False
+    repo: str, pr: dict, run, sleep, gated_sha: str, lane: Lane = SWEEP
 ) -> tuple[str, dict]:
     """Judge and merge one PR: `(MERGED, REFUSED or LEFT, the PR as last read)`.
 
@@ -425,7 +666,7 @@ def take_turn(
         # on the PRs before this one.
         detail = gh_json(f"repos/{repo}/pulls/{number}", run) or pr
         detail = settled(repo, number, run, sleep, detail)
-        should_merge, why = verdict(repo, detail, run, gated_sha, queue)
+        should_merge, why = verdict(repo, detail, run, gated_sha, lane.queue, lane.guarded)
         if not should_merge:
             print(f"#{number}: leaving open -- {why}.")
             return LEFT, detail
@@ -436,11 +677,13 @@ def take_turn(
         print(f"#{number}: {failed}", file=sys.stderr)
         return REFUSED, detail
     delete_branch(repo, detail, run)
+    if lane.queue:
+        cancel_gate(repo, detail, run)
     return MERGED, detail
 
 
 def drain(
-    repo: str, line: list[dict], run, sleep, gated_sha: str, queue: bool
+    repo: str, line: list[dict], run, sleep, gated_sha: str, lane: Lane
 ) -> tuple[int, int, str]:
     """Give each PR its turn: `(merged, refused, the default branch that moved, or "")`.
 
@@ -451,14 +694,14 @@ def drain(
         if pr.get("number") is None:
             print("A PR arrived with no number; skipping it rather than guessing.")
             continue
-        outcome, detail = take_turn(repo, pr, run, sleep, gated_sha, queue)
+        outcome, detail = take_turn(repo, pr, run, sleep, gated_sha, lane)
         refused += outcome == REFUSED
         if outcome != MERGED:
             continue
         merged += 1
         branch = default_branch_of(detail)
         moved = branch or moved
-        if branch and not queue:
+        if branch and not lane.queue:
             dispatch_gate(repo, branch, run)
     return merged, refused, moved
 
@@ -492,7 +735,9 @@ def main(
 
     # Only branch mode has a gated commit of the PR's: a sweep's run gated the base.
     gated_sha = "" if scope.startswith("sweep") else env.get("RUN_HEAD_SHA", "").strip()
-    merged, refused, moved = drain(repo, considered, run, sleep, gated_sha, queue)
+    merged, refused, moved = drain(
+        repo, considered, run, sleep, gated_sha, Lane(queue, guarded_globs(settings))
+    )
     write_outputs(
         env,
         {

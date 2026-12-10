@@ -3,8 +3,8 @@
 The command string is what matters, because nothing re-reads it: once `schtasks` has
 it, it runs every half hour for as long as the workstation exists. The one property this
 job has that the others do not is that the registered command carries no switch at all
--- `--scheduled` reads it from the workspace file on every fire, so turning the pass on
-is a setting rather than a re-install.
+-- `--scheduled` reads it from this PC's machine file on every fire, so turning the pass
+on is a setting rather than a re-install.
 """
 
 from __future__ import annotations
@@ -14,30 +14,41 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from support import REPO_ROOT, load_script, sweep
 
 installer = load_script("scripts/install-fix-pass-task.py")
 
 PY = r"C:\py\python.exe"
 SCRIPT = Path(r"C:\ws\devkit\scripts\fix-pass.py")
-WORKSPACE = Path(r"C:\ws\alex-projects.code-workspace")
+ROOT = Path(r"C:\ws")
 
 
-def test_the_scheduled_run_reads_its_switch_from_the_workspace_file():
-    """No `--mode` in the registered command: the switch lives in the workspace file,
+def test_the_scheduled_run_reads_its_switch_from_the_machine_file():
+    """No `--mode` in the registered command: the switch lives in the machine file,
     so flipping it is one setting and the task never needs re-registering."""
-    command = installer.pass_arguments(SCRIPT, WORKSPACE)
+    command = installer.pass_arguments(SCRIPT, ROOT)
     assert "--scheduled" in command
     assert "--mode" not in command and "--agent" not in command
 
 
-def test_the_workspace_is_named_not_inferred():
-    command = installer.pass_arguments(SCRIPT, WORKSPACE)
-    assert "--workspace" in command and str(WORKSPACE) in command
+def test_the_root_is_named_not_inferred_and_no_workspace_file_is():
+    command = installer.pass_arguments(SCRIPT, ROOT)
+    assert f'--root "{ROOT}"' in command
+    assert "--workspace" not in command and "code-workspace" not in command
+
+
+def test_the_root_flag_names_the_root_and_the_retired_one_is_refused(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "WINDOWS", True)
+    assert installer.main(["--root", str(tmp_path / "r")]) == 0
+    assert f'--root "{(tmp_path / "r").resolve()}"' in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stopped:
+        installer.main(["--workspace", str(tmp_path / "w")])
+    assert stopped.value.code == 2
 
 
 def test_paths_are_quoted_for_a_profile_name_with_spaces():
-    quoted = installer.pass_arguments(Path(r"C:\Program Files\ws\fix-pass.py"), WORKSPACE)
+    quoted = installer.pass_arguments(Path(r"C:\Program Files\ws\fix-pass.py"), ROOT)
     assert '"C:\\Program Files\\ws\\fix-pass.py"' in quoted
 
 
@@ -101,11 +112,30 @@ def test_status_and_uninstall_are_answered_before_any_document_is_built(monkeypa
     )
 
 
-def _the_document_main_would_register() -> str:
+def _the_document_main_would_register(retired_flag: bool = False) -> str:
+    """The task `--yes` registers; with `retired_flag`, the same task as one registered
+    before `--root`, naming the projects root with the retired `--workspace` flag."""
     python = installer.windowless(sys.executable)
-    workspace = sweep.default_workspace(REPO_ROOT).resolve()
-    arguments = installer.pass_arguments(installer.pass_script(), workspace)
+    root = sweep.projects_root.projects_root(REPO_ROOT).resolve()
+    arguments = installer.pass_arguments(installer.pass_script(), root)
+    if retired_flag:
+        arguments = arguments.replace(f'--root "{root}"', f'--workspace "{root}"')
     return installer.task_document(python, arguments, installer.DEFAULT_INTERVAL_MINUTES)
+
+
+def test_check_is_red_for_a_task_registered_with_the_retired_workspace_flag(monkeypatch, capsys):
+    """A PC whose task still names `--workspace` is stale, and `installers.py` re-runs
+    `--yes` over it: the check reads it as drift, never as current and never as a crash."""
+    monkeypatch.setattr(installer, "WINDOWS", True)
+    old = _the_document_main_would_register(retired_flag=True)
+    assert "--workspace" in old
+    monkeypatch.setattr(
+        installer,
+        "_run_argv",
+        lambda argv: subprocess.CompletedProcess(list(argv), 0, old, ""),
+    )
+    assert installer.main(["--check"]) == 1
+    assert "Re-run with --yes" in capsys.readouterr().err
 
 
 def test_check_is_green_when_the_scheduler_holds_the_document_yes_would_register(

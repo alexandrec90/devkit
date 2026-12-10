@@ -12,7 +12,7 @@ conventions every project shares.
 | Delivered by | `sync-devkit.py --pull` copies files in | pre-commit clones devkit at a pinned `rev` |
 | Lives in | `scripts/hooks/`, listed in `MANIFEST` | `scripts/precommit/`, listed in `.pre-commit-hooks.yaml` |
 | Versioned by | `DEVKIT_VERSION` + a CI drift job | the `rev` in the consumer's config |
-| Use it when | the code must run with no network and no install | the check runs at commit time and a pinned version is better than a copy |
+| Use it when | the code must run with no network and no install | the check runs in a project's CI `pre-commit` job and a pinned version is better than a copy |
 
 Pre-commit specifics: **`language: script`, stdlib only, executable bit set** — there is
 nothing to install from a virtual project, so pre-commit execs the file directly. The
@@ -21,14 +21,23 @@ clone, so resolve devkit files through `Path(__file__)` and read layout from
 `.devkit.toml`, never from the cwd. devkit wires its own as `repo: local` rather than by
 rev, or a hook fix could never be validated by the hook it fixes. A new hook needs an id
 in both `.pre-commit-hooks.yaml` and `.pre-commit-config.yaml`; a test asserts the sets
-match, with `devkit-drift` as the one documented exception. The channel has two stages:
-commit-time hooks stay sub-second, and `devkit-push-gate` is the PR gate's own commands at
-the pre-push stage — a check that takes minutes belongs there, never on a commit. Its
-steps are `run_push_gate.STEPS`; each is skipped out loud in a project that does not ship
-the file it needs, which is how a devkit-only step (`scripts/posix-rehearsal.py`) rides in
-the published hook without breaking a consumer. What CI runs and the hook does not, and
-what the hook runs and CI does not, are both held to a written reason by
-[`tests/test_gate_parity.py`](../tests/test_gate_parity.py).
+match, with `devkit-drift` and `devkit-push-gate` as the documented exceptions.
+
+**Nothing gates a commit or a push** (2026-11-26). `scripts/git_policy/` keeps the branch
+policy alone and runs no pre-commit stage, in any repository on the machine; the hooks run
+in CI's `pre-commit` job (`--all-files`, on the default branch), and the tidy job
+(`tidy-main.py`) applies the fixers to what merged. `devkit-push-gate` stays published
+only because projects generated while it was wired name it, and pre-commit refuses a
+config naming an id its rev lacks; it is push-stage only, so no CI run reaches it.
+
+**Nor does a PR that merges with no gate run CI.** Each job of a PR gate carries
+`sync-devkit.PR_GATE_RUNS_IF`: true off `pull_request`, and on it only for the PRs that
+wait for a gate before they merge. A consumer's gate is a template, so `--pull` writes the
+condition onto each job with no `if:` of its own (`gate_pr_runs`); a job that has one keeps
+it and runs on every PR. The condition cannot read `[delivery] guarded`, so the queue
+labels an unlabelled money PR `automerge` and dispatches its gate (`request_gate`), which
+`gate_passed` accepts on the PR's own branch. A run whose jobs all skip concludes
+`skipped`, and no merge reads that as a pass.
 
 ## Vendoring rules
 
@@ -45,7 +54,9 @@ what the hook runs and CI does not, are both held to a written reason by
   fix made here after a project was generated stays here. The one exception is a copy the
   project never edited: `template_refresh.py`, run in every adoption box, replaces one
   byte-identical to an earlier version of a template it lists, a rendered line it names
-  (`RENDERED_LINES`) aside. A project's own edits
+  (`RENDERED_LINES`) aside, and deletes one of a template devkit retired (`RETIRED`)
+  unless the project's own code still imports or names it.
+  A project's own edits
   keep it out of reach, so when a file stops having a per-project value, move it into
   `MANIFEST` rather than leaving it rendered.
 - **A file that only one tier can use goes in `GATED_MANIFEST`, not in `templates/`.**
@@ -82,8 +93,6 @@ project — which carries `scripts/**` allowances devkit's own config does not a
 those paths. So `templates/` is excluded from ruff (`force-exclude = true`, so the
 exclusion holds for the explicitly-named paths that `lint-all.py --changed` and
 pre-commit pass), from mypy, and from `lint-all.py`'s `--changed` scope.
-`scripts/notify.py` and `scripts/notify-wrap.py` are **byte-identical copies** of the
-files under `templates/core/scripts/`, and a test enforces that.
 
 ## Loading a module by path
 
@@ -107,7 +116,7 @@ and requires a written reason for each exception.
 ## Ephemeral boxes
 
 One static checkout per repo, for a human browsing the stack, plus as many ephemeral boxes
-under `<workspace>/.worktrees/` as there are agent tasks in flight. `README.md` covers the
+under `<projects-root>/.worktrees/` as there are agent tasks in flight. `README.md` covers the
 commands; [`worktree-guard.md`](worktree-guard.md) covers what the guard judges, what it
 declines, and what `agent-box.py` couples to when `harness-switch.py` has stood the tier
 down.
@@ -118,7 +127,7 @@ machine — the box tier beside the two an agent CLI cuts — because the module
 it are vendored hooks in checkouts that have no `worktree.py` and no `sweep.py`. Six of
 them had spelled it privately, each with a comment saying why its copy had to exist;
 `tests/test_worktree_tiers_single_source.py` is what stops a seventh. The box tier stays
-out of `TIERS` and in `ALL_TIERS`: it anchors on the workspace, not a checkout, and it is
+out of `TIERS` and in `ALL_TIERS`: it anchors on the projects root, not a checkout, and it is
 the one tier with a lease and a reaper, so `git worktree remove` on it leaks both.
 
 The static tier's problem is that a checkout **outlives its task** — `needs-branch`,
@@ -157,7 +166,7 @@ state a checkout can only reach by surviving the work done in it. A box cut fres
   names it too, and killing the session that asked for the reap is worse than the husk.
   A session *standing in* the box maps nothing there, so `reconcile` asks `claude agents`
   (`box_teardown.vacate`): an idle background one is stopped, any other is a `WAIT`.
-- **A box is never registered in the workspace file.** That would put it in `sweep.py`'s
+- **A box is never registered in `projects.toml`.** That would put it in `sweep.py`'s
   scope and give its lifecycle two owners; `workspace-status.py` reports boxes instead.
 - **`worktree-guard.py` is the one caller that skips provisioning.** It was built as a
   PreToolUse hook (unwired now, like every agent hook), where minutes read as a hang — so
@@ -217,7 +226,10 @@ looks like the house pattern and is a privilege escalation here:
   before anything there runs, on a reinstall too, refusing rather than reusing.
 - **The name of an empty file is the whole interface** (`elevated_worker.py`): no content
   read, no argument, nothing from the environment, which here is the user's. It is
-  Windows-only, and elsewhere each part says so and exits 0.
+  Windows-only, and elsewhere each part says so and exits 0. A verb that needs data
+  fetches it itself from a source no unelevated process here controls: `fleet-authorize`
+  reads peers' keys from devkit's origin by a literal URL and admits one only where
+  Tailscale agrees, so its trust is push access to devkit plus a place on the tailnet.
 
 Every installer declares `TASK_NAME` and `ARTIFACT`, because `pythonw.exe` sends stdout
 nowhere and a job leaves exactly what it writes itself;
@@ -226,7 +238,7 @@ either. **And every job's arguments go through `devkit_schtasks.logged`**, which
 them under `log-wrap.py --always` -- a runner that writes its own artifact included,
 because that artifact is overwritten by the next run and the wrapper's ledger event is
 not. Its label must not slug to the runner's own artifact. The exemptions -- the
-resident tray, the fix pass, whose runner files its own, and the elevated worker -- are
+resident dashboard gateway and alert listener, the fix pass, whose runner files its own, and the elevated worker -- are
 `OFF_THE_LEDGER` in `tests/test_installer_contract.py`, each with its reason.
 
 **An installer is driven, not remembered.** `scripts/installers.py` runs every
@@ -262,9 +274,11 @@ runs after the last, and none stands between a change and `main`.
 
 | Tier | Runs | Where | When | Job |
 | --- | --- | --- | --- | --- |
-| fast | the `PR Gate` workflow | CI | every commit | `.github/workflows/pr-gate.yml` |
+| fast | the `PR Gate` workflow | CI | every commit of the default branch, and a PR that waits for a gate | `.github/workflows/pr-gate.yml` |
 | medium | each project's `scripts/run-tests.py`, whole suite | a PC whose `devkit.fixPass` is `dispatch`, one project at a time | every 15 minutes, whatever the person is doing; never takes focus | `devkit-medium-tier` |
-| heavy | each project's `scripts/e2e.py`, may take focus | the PC `devkit.localE2e` assigns | nightly, once the PC is idle | `devkit-local-e2e` |
+| end-to-end, CI half | each project's `scripts/e2e.py --ci` | CI | each default-branch commit, the newest of a burst | the gate's `E2E` job |
+| heavy | each project's `scripts/e2e.py`, may take focus | the PC `devkit.localE2e` assigns | every half hour, what moved, only while the PC is idle; never a project whose `[delivery] e2e` is `ci` | `devkit-local-e2e` |
+| runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on | the same PC | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
 | full | the `Nightly` workflow | CI | nightly | `.github/workflows/nightly.yml` |
 
 The medium tier is `e2e_results.MEDIUM`: the same result file in its own folder, and the
@@ -275,13 +289,26 @@ is `tier-pass.py`'s to say. It tests only the tip, in a tree nobody works in
 not applicable, never red (`tier_command.not_applicable`), and what stops a run judging
 at all is a backoff and a count, not a ledger row (`tier_state.py`).
 
+The runtime health check is `e2e_results.HEALTH`, the same shape again, with two
+differences a change must keep (`runtime_health.py` says why): it is **optional**, so a
+project with no script has no result rather than a missing-tier red, and each id it
+records is **prefixed with its project**, since `fix_cycle.shared_signatures` folds one
+id seen in two projects into a devkit session. The heavy tier's skip of a checkout off
+its default branch is a status line for a day and a failure of the job after
+(`e2e-pass.SKIP_CEILING`): tvshell's sat on a spent `land/` branch for eleven days with
+its health test inside that tier, unrun.
+
 ## The after-merge queue, and claims across PCs
 
 `.devkit-queue/<name>.toml` is data a project commits; `after_merge.py` decides,
 `after-merge-pass.py` acts, and neither is vendored. **A claim is a ref only one PC can
 create** (`job_claims.py`, which says why each detail of the push is the way it is): keep
 its commit unique per call, keep `FAILED` distinct from `LOST`, and keep `--no-verify`
-inside `_push`, which refuses anything outside `refs/devkit/`.
+inside `_push`, which refuses anything outside `refs/devkit/`. The same push carries each
+PC's SSH record (`refs/devkit/fleet/<host>`, `fleet_ssh.py`), so adding a PC to the fleet
+is no hand-copied key and no person's step: what a record may hold is refused rather than
+escaped, because it lands in `~/.ssh/config` and an authorized_keys file, and an
+administrator's file is written only by the elevated worker's `fleet-authorize`.
 
 **No task may be silently lost, so a change here keeps these:**
 
@@ -312,7 +339,37 @@ it solves.** What stays per machine, and is not papered over:
   twice. A PC with `devkit.fixPass` off drains nothing, so a finding the queue files there
   waits for pooling or for that switch.
 - **The pass's other writes.** `merge_green_adoptions`, `cut_release` and `tend` take no
-  claim.
+  claim, bar `tend`'s revert, which claims each commit (`fix_revert.revert_claim`): two
+  PCs once reverted one commit within a second, and the twin's push failed every pass.
+
+**Which PC takes a heavy job is a per-machine role, not a race** (`machine_role.py`,
+`devkit.machineRole` in `<projects-root>/.devkit-machine.json` beside `devkit.fixPass` and
+`devkit.onHold` -- `project_registry.MACHINE_KEYS`, read from that file alone).
+Free memory alone handed heavy work to the desk a person works at whenever it had a
+moment free. A `workstation` waits `job_claims.WORKER_FIRST` from its first sight of a job
+(`job_claims.Sightings`, under `logs/claims/`) before claiming; a `worker` claims at once;
+unset is the memory order. Keep four things when touching it:
+
+- **A workstation waits only for a worker that says it is alive.** Each worker's
+  after-merge pass refreshes `refs/devkit/worker/<host>` on devkit's origin
+  (`job_claims.worker_beat`), and a workstation defers only while another host's beat is
+  younger than `job_claims.WORKER_ALIVE`. No beat readable fails toward running here, said
+  in the log: with the only worker offline for two weeks, every heavy job on the
+  workstation -- the devkit session at a red main among them -- had waited half an hour
+  for nobody.
+- **The window is the fallback for a live worker that never claims, so it must close.**
+  It is the workstation's job at the window's end, and the window stays shorter than
+  every heavy kind's TTL, or a claim a worker won and finished would expire first and be
+  broken rather than lost to.
+- **Heavy is said by the caller, and is short.** The medium tier, the local e2e with no
+  `hosts`, a fix-pass send that opens a session, a queue `run` or `agent`. A cheap job --
+  the trigger, ship, an elevated request, an update or rerun send -- asks neither the
+  role nor `job_claims.DISK_FLOOR_MB`, which every heavy job does ask. A runtime health
+  send asks the floor and not the role (`fix_claims.on_this_machine`): its evidence is
+  on the PC that ran the check, so no worker could take it.
+- **A job judged at a commit marks its claim finished** (`job_claims.finish`). The medium
+  tier and the local e2e record a result only where they ran, so the other PC reads the
+  commit as unjudged, and without the mark it broke the claim at the TTL and ran it again.
 
 ## The events ledger: append-only, and that is why resolution is an event
 

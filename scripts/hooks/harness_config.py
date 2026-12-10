@@ -90,6 +90,17 @@ class DesktopConfig:
     runtime: str = "win-x64"
 
 
+@dataclass(frozen=True)
+class NotifyConfig:
+    """The notify tier: the project alerts its owner through devkit's one sender.
+
+    `enabled=True` vendors `devkit_notify.py` into the `[paths] app` package and its
+    test into `scripts/hooks/tests/`; off, the project holds neither.
+    """
+
+    enabled: bool = False
+
+
 # Floor for `invoke-capped.py --max-bytes`, enforced there and quoted by
 # `enforce-capped-bash.py`'s block message. Below this a cap costs more than it saves:
 # the truncation marker alone is ~30 bytes, and a window too small to hold one error
@@ -277,9 +288,91 @@ class DeliveryConfig:
     `flow` is `gated` -- a PR the gate decides -- or `direct`, which merges first and
     runs every check after the merge. Devkit's fix pass and ship task are what read it,
     from each project's checkout; the field is here so the manifest's schema names it.
+
+    `guarded` names the paths that transact money -- order placement, a bet slip. A
+    change to one waits for its gate and then merges itself; nothing else does. A glob
+    where `*` crosses `/`, or a directory with a trailing `/`. Read by
+    `merge-dependabot-prs.guarded_paths`, which `land.py` shares.
+
+    `e2e` is `ci` when no test of the end-to-end tier needs this PC: the `PR Gate`'s `E2E`
+    job runs `scripts/e2e.py --ci`, and devkit's local job records the project as run in
+    CI rather than run it (`e2e-pass.runs_in_ci`, which reads the file itself). Anything
+    else is "", the tier on the PC.
     """
 
     flow: str = "gated"
+    guarded: tuple[str, ...] = ()
+    e2e: str = ""
+
+
+@dataclass(frozen=True)
+class ScheduleConfig:
+    """The Windows scheduled tasks this project owns, by their scheduler names.
+
+    Devkit's fix pass reads it from every registered project's checkout and judges those
+    tasks beside its own `devkit-` jobs, filing a failure against the project that
+    claims it (`project_tasks.py`). The field is here so the manifest's schema names it.
+    """
+
+    tasks: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DashboardConfig:
+    """This project serves a dashboard, and so owes its tests (`dashboard_tests.py`).
+
+    `enabled` is what the vendored `test_dashboard_tests.py` keys on: with it, the suite
+    must hold at least one test marked `dashboard_e2e` and one marked `dashboard_perf`.
+    devkit's own `local` tier checks every project its `projects.toml` gives a dashboard
+    says so here. `budget_ms` is the most one request to an awake dashboard may take --
+    the page or any data it fetches -- and what `dashboard_tests.budget_seconds` hands a
+    perf test. A wake is the gateway's `startSeconds`, not this.
+    """
+
+    enabled: bool = False
+    budget_ms: int = 1000
+
+
+@dataclass(frozen=True)
+class ScriptArg:
+    """One input a listed script takes, drawn as a field on the gateway's scripts page.
+
+    `kind` is `text`, `choice` (one of `choices`) or `flag` (a checkbox that adds
+    `flag`). `flag` empty makes a text or choice value positional. Kept as written:
+    `script_index.problems` says what is wrong with one, rather than this dropping it.
+    """
+
+    name: str = ""
+    kind: str = "text"
+    flag: str = ""
+    choices: tuple[str, ...] = ()
+    default: str = ""
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class ScriptEntry:
+    """One script a person can run from the gateway's scripts page (`[[scripts.run]]`)."""
+
+    name: str = ""
+    description: str = ""
+    command: tuple[str, ...] = ()
+    args: tuple[ScriptArg, ...] = ()
+
+
+@dataclass(frozen=True)
+class ScriptsConfig:
+    """Every script this project keeps is runnable from its dashboard, or says why not.
+
+    `enabled` is what the vendored `test_script_index.py` keys on: with it, each entry
+    point under `dirs` must be named by a `run` entry's command or matched by an `exempt`
+    pattern, whose value is the reason. `script_index.py` is the check and the index.
+    """
+
+    enabled: bool = False
+    dirs: tuple[str, ...] = ("scripts/",)
+    run: tuple[ScriptEntry, ...] = ()
+    exempt: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -295,6 +388,7 @@ class Config:
     db: DbConfig = field(default_factory=DbConfig)
     frontend: FrontendConfig = field(default_factory=FrontendConfig)
     desktop: DesktopConfig = field(default_factory=DesktopConfig)
+    notify: NotifyConfig = field(default_factory=NotifyConfig)
     python: PythonConfig = field(default_factory=PythonConfig)
     bash: BashConfig = field(default_factory=BashConfig)
     docker: DockerConfig = field(default_factory=DockerConfig)
@@ -302,6 +396,9 @@ class Config:
     test_contract: TestContractConfig = field(default_factory=TestContractConfig)
     structure: StructureConfig = field(default_factory=StructureConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
+    schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
+    scripts: ScriptsConfig = field(default_factory=ScriptsConfig)
 
     def env(self, suffix: str) -> str:
         """The prefixed control-env name, e.g. env("SKIP_STOP_VERIFY")."""
@@ -362,6 +459,12 @@ def _desktop_from(raw: dict[str, Any], default: DesktopConfig) -> DesktopConfig:
         pack_title=str(raw.get("pack_title", default.pack_title)),
         runtime=str(raw.get("runtime", default.runtime)),
     )
+
+
+def _notify_from(raw: dict[str, Any], default: NotifyConfig) -> NotifyConfig:
+    # `is True`, as `[desktop] enabled` reads it: this key vendors code into the app
+    # package, so a typo ("yes") must read as the default, not as truthy.
+    return replace(default, enabled=raw.get("enabled", default.enabled) is True)
 
 
 def _python_from(raw: dict[str, Any], default: PythonConfig) -> PythonConfig:
@@ -493,39 +596,103 @@ def _delivery_from(raw: dict[str, Any], default: DeliveryConfig) -> DeliveryConf
     # An unknown word is the default: the other flow takes a gate away, so nothing but
     # its exact name selects it.
     flow = raw.get("flow")
-    return replace(default, flow=flow) if flow in ("gated", "direct") else default
+    chosen = replace(default, flow=flow) if flow in ("gated", "direct") else default
+    guarded = _as_str_tuple(raw.get("guarded"), default.guarded)
+    # The same exactness as `flow`: only its one word moves the tier off the PC.
+    e2e = "ci" if raw.get("e2e") == "ci" else default.e2e
+    return replace(chosen, guarded=tuple(g.strip() for g in guarded if g.strip()), e2e=e2e)
+
+
+def _schedule_from(raw: dict[str, Any], default: ScheduleConfig) -> ScheduleConfig:
+    # A blank name claims nothing the scheduler could list, so it is dropped, not kept.
+    tasks = _as_str_tuple(raw.get("tasks"), default.tasks)
+    return replace(default, tasks=tuple(t.strip() for t in tasks if t.strip()))
+
+
+def _dashboard_from(raw: dict[str, Any], default: DashboardConfig) -> DashboardConfig:
+    # `is True`, as `[desktop] enabled` reads it: this key adds a gate, and a typo must
+    # not switch one on. A budget that is not a positive whole number keeps the default.
+    budget = _int_or(raw.get("budget_ms"), default.budget_ms)
+    return replace(
+        default,
+        enabled=raw.get("enabled", default.enabled) is True,
+        budget_ms=budget if budget > 0 else default.budget_ms,
+    )
+
+
+def _script_args(value: Any) -> tuple[ScriptArg, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        ScriptArg(
+            name=str(raw.get("name", "")),
+            kind=str(raw.get("kind", "text")),
+            flag=str(raw.get("flag", "")),
+            choices=_as_str_tuple(raw.get("choices"), ()),
+            default=str(raw.get("default", "")),
+            # `is True`, so a typo reads as optional rather than refusing every run.
+            required=raw.get("required") is True,
+        )
+        for raw in value
+        if isinstance(raw, dict)
+    )
+
+
+def _script_entries(value: Any) -> tuple[ScriptEntry, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        ScriptEntry(
+            name=str(raw.get("name", "")),
+            description=str(raw.get("description", "")),
+            command=_as_str_tuple(raw.get("command"), ()),
+            args=_script_args(raw.get("args")),
+        )
+        for raw in value
+        if isinstance(raw, dict)
+    )
+
+
+def _scripts_from(raw: dict[str, Any], default: ScriptsConfig) -> ScriptsConfig:
+    # `is True`, as `[dashboard] enabled` reads it: this key adds a gate.
+    return replace(
+        default,
+        enabled=raw.get("enabled", default.enabled) is True,
+        dirs=_as_str_tuple(raw.get("dirs"), default.dirs),
+        run=_script_entries(raw.get("run")),
+        exempt=_env_map(raw.get("exempt"), default.exempt),
+    )
 
 
 def from_dict(data: dict[str, Any]) -> Config:
     """Build a Config from an already-parsed manifest dict. Pure; never raises."""
     default = Config()
-    project = data.get("project", {}) if isinstance(data.get("project"), dict) else {}
-    paths = data.get("paths", {}) if isinstance(data.get("paths"), dict) else {}
-    db_raw = data.get("db", {}) if isinstance(data.get("db"), dict) else {}
-    fe_raw = data.get("frontend", {}) if isinstance(data.get("frontend"), dict) else {}
-    desk_raw = data.get("desktop", {}) if isinstance(data.get("desktop"), dict) else {}
-    py_raw = data.get("python", {}) if isinstance(data.get("python"), dict) else {}
-    bash_raw = data.get("bash", {}) if isinstance(data.get("bash"), dict) else {}
-    docker_raw = data.get("docker", {}) if isinstance(data.get("docker"), dict) else {}
-    wt_raw = data.get("worktree", {}) if isinstance(data.get("worktree"), dict) else {}
-    tc_raw = data.get("test_contract", {}) if isinstance(data.get("test_contract"), dict) else {}
-    st_raw = data.get("structure", {}) if isinstance(data.get("structure"), dict) else {}
-    deliv_raw = data.get("delivery", {}) if isinstance(data.get("delivery"), dict) else {}
+
+    def table(name: str) -> dict[str, Any]:
+        # A section that is not a table (`db = 1`) reads as absent, so its defaults hold.
+        raw = data.get(name)
+        return raw if isinstance(raw, dict) else {}
+
+    project, paths = table("project"), table("paths")
     return Config(
         env_prefix=str(project.get("env_prefix", default.env_prefix)),
         app_dir=str(paths.get("app", default.app_dir)),
         tests_dir=str(paths.get("tests", default.tests_dir)),
         unit_tests=str(paths.get("unit_tests", default.unit_tests)),
-        db=_db_from(db_raw, default.db),
-        frontend=_frontend_from(fe_raw, default.frontend),
-        desktop=_desktop_from(desk_raw, default.desktop),
-        python=_python_from(py_raw, default.python),
-        bash=_bash_from(bash_raw, default.bash),
-        docker=_docker_from(docker_raw, default.docker),
-        worktree=_worktree_from(wt_raw, default.worktree),
-        test_contract=_test_contract_from(tc_raw, default.test_contract),
-        structure=_structure_from(st_raw, default.structure),
-        delivery=_delivery_from(deliv_raw, default.delivery),
+        db=_db_from(table("db"), default.db),
+        frontend=_frontend_from(table("frontend"), default.frontend),
+        desktop=_desktop_from(table("desktop"), default.desktop),
+        notify=_notify_from(table("notify"), default.notify),
+        python=_python_from(table("python"), default.python),
+        bash=_bash_from(table("bash"), default.bash),
+        docker=_docker_from(table("docker"), default.docker),
+        worktree=_worktree_from(table("worktree"), default.worktree),
+        test_contract=_test_contract_from(table("test_contract"), default.test_contract),
+        structure=_structure_from(table("structure"), default.structure),
+        delivery=_delivery_from(table("delivery"), default.delivery),
+        schedule=_schedule_from(table("schedule"), default.schedule),
+        dashboard=_dashboard_from(table("dashboard"), default.dashboard),
+        scripts=_scripts_from(table("scripts"), default.scripts),
     )
 
 

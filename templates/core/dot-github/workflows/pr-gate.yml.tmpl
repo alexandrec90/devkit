@@ -1,9 +1,19 @@
 name: PR Gate
 
+# A PR runs it only when the PR waits for a gate before it merges: every job carries the
+# same `if:` (devkit's `sync-devkit.PR_GATE_RUNS_IF`, which `--pull` writes onto a job that
+# has no `if:` of its own). On `pull_request` it is true for a bot's PR, a fork's, a
+# `release/` branch, one labelled `automerge` or `hold`, or one whose body says
+# `Hold: yes`. Every other PR merges as it opens, and the run on {{ default_branch }} after
+# the merge is its check. `labeled` is how a label applied after opening turns it on: a
+# money PR (`[delivery] guarded`) is labelled `automerge` by `land.py`, and in the gated
+# flow so is every PR `land.py` opens. A run whose jobs all skip concludes `skipped`, and
+# nothing reads that as a pass.
 on:
   push:
     branches: [{{ default_branch }}]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   # Re-runnable by hand. Cheap to have, and the only way to re-gate a commit whose
   # run was cancelled by the concurrency rule below.
   workflow_dispatch:
@@ -33,10 +43,11 @@ concurrency:
 
 jobs:
   pre-commit:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Pre-commit gate
     runs-on: ubuntu-latest
-    # The same hooks `.pre-commit-config.yaml` runs locally, so a contributor who has not
-    # run `pre-commit install` cannot land what the gate would have caught. Its own job
+    # The hooks `.pre-commit-config.yaml` holds, which nothing runs at a commit: this job
+    # is where they are checked, and the tidy job applies the fixers after a merge. Its own job
     # because it clones pinned hook repos and builds their isolated environments — a
     # different failure mode and cache from the lint job.
     steps:
@@ -56,6 +67,7 @@ jobs:
         run: uv run pre-commit run --all-files --show-diff-on-failure
 
   lint:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Lint
     runs-on: ubuntu-latest
     steps:
@@ -68,13 +80,16 @@ jobs:
       - name: Install dotenv-linter
         # Fail loudly, no `|| true`: `lint-all.py` degrades a missing linter to a
         # terminal note by design, so a silently skipped install here would leave
-        # `.env.example` unchecked while the job still reported green for it. The same
-        # installer `.claude/hooks/session-start.sh` uses, so the gate and a local
-        # session check the same way. The workflow files are actionlint's, which runs
-        # from `.pre-commit-config.yaml` in the pre-commit job above.
+        # `.env.example` unchecked while the job still reported green for it. A pinned
+        # release, with retries: `install.sh` from `master` made one bare fetch of
+        # `latest`, and a transient answer from GitHub's asset host reddened the gate.
+        # `sync-devkit.DOTENV_INSTALL` is this step, which `--pull` writes over the old
+        # one. The workflow files are actionlint's, which runs from
+        # `.pre-commit-config.yaml` in the pre-commit job above.
         run: |
-          curl -sSfL https://raw.githubusercontent.com/dotenv-linter/dotenv-linter/master/install.sh \
-            | sh -s -- -b /usr/local/bin
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \
+            https://github.com/dotenv-linter/dotenv-linter/releases/download/v4.0.0/dotenv-linter-linux-x86_64.tar.gz
+          sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter
       - name: Lint
         run: uv run python scripts/lint-all.py
       - name: Upload lint artifact
@@ -87,6 +102,7 @@ jobs:
           path: logs/lint-errors.log
 
   test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Tests
     runs-on: ubuntu-latest
 {{#postgres}}
@@ -164,6 +180,7 @@ jobs:
 {{#desktop}}
 
   desktop:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Desktop build and tests
     # Windows, because WPF runs only there. The Linux jobs above skip the desktop tier
     # with a note, whatever `dotnet` their image carries; this job is where it is gated.
@@ -206,6 +223,7 @@ jobs:
 {{#electron}}
 
   electron:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Electron build and UI tests
     # Windows, because that is what `release.yml` ships, and a hosted Windows runner has
     # the desktop session Electron needs with nothing to set up. `test:e2e:packaged`
@@ -248,6 +266,7 @@ jobs:
 {{/electron}}
 
   devkit-drift:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Vendored harness drift
     runs-on: ubuntu-latest
     steps:
@@ -278,3 +297,81 @@ jobs:
         env:
           DEVKIT_DIR: ${{ github.workspace }}/.devkit-src
         run: python scripts/sync-devkit.py --check
+{{^shipped}}
+
+  e2e:
+    name: E2E
+    # The end-to-end tests a hosted runner can run (`ci_e2e`), through the same
+    # `scripts/e2e.py` the PC runs for `local` (`.claude/rules/local-e2e.md`). In this
+    # workflow, not one of its own: devkit's fix pass reads a red default branch from the
+    # `PR Gate` alone.
+    #
+    # The default branch only: a PR merges without waiting for a gate, so a PR run of this
+    # would decide nothing. After the drift job, whatever it said, so a push run takes one
+    # runner fewer at once: the account runs a fixed number of jobs across every repository.
+    # A burst of merges collapses to the newest commit; the run it cancels concludes
+    # `cancelled`, which the fix pass reads as no verdict, never as a red.
+    needs: devkit-drift
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-e2e-${{ github.ref }}
+      cancel-in-progress: true
+{{#postgres}}
+    # The same service containers as the Tests job, for the same reasons.
+    services:
+      db:
+        image: mirror.gcr.io/library/postgres:18
+        env:
+          POSTGRES_USER: {{ db_user }}
+          POSTGRES_PASSWORD: {{ db_password }} # pragma: allowlist secret
+          POSTGRES_DB: {{ db_name }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+{{#redis}}
+      redis:
+        image: mirror.gcr.io/library/redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+{{/redis}}
+{{/postgres}}
+    env:
+      # What devkit's scheduler sets for the tier: a skip in it is a failure.
+      DEVKIT_E2E: "1"
+{{#postgres}}
+      DATABASE_URL: {{ db_url_scheme }}://{{ db_user }}:{{ db_password }}@127.0.0.1:5432/{{ db_name }} # pragma: allowlist secret
+{{#redis}}
+      REDIS_URL: redis://127.0.0.1:6379/0
+{{/redis}}
+{{/postgres}}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-python-env
+        with:
+          # Explicit at every call site: the action is copied from devkit verbatim
+          # rather than rendered, so its own default cannot know this project's version.
+          python-version: "{{ python_version }}"
+{{#alembic}}
+      - name: Apply migrations
+        run: uv run python -m alembic upgrade head
+{{/alembic}}
+      - name: End-to-end tests a runner can run
+        run: uv run python scripts/e2e.py --ci
+      - name: Upload e2e artifact
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-failures
+          path: logs/e2e-junit.xml
+          if-no-files-found: ignore
+{{/shipped}}

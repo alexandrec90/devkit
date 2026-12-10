@@ -118,11 +118,21 @@ SETTLE_MAX = 30  # seconds: longer than a run takes to attach is a wait, not a s
 # whatever the call's `timeout` said. A top-level session is told when it ends and can
 # stop; a subagent that stops has returned, so the rule has it run the job in the
 # foreground, and this leaves it one loop on the file it was told to read (2d4d52ac).
-MOVED_TO_BACKGROUND = re.compile(r"\ACommand was moved to the background \(ID: (\w+)\)")
+# A call that outlives its own `timeout` is told so in other words (fbf4aebc).
+MOVED_TO_BACKGROUND = re.compile(
+    r"\ACommand (?:did not complete within its \w+ timeout and )?"
+    r"was moved to the background \(ID: (\w+)\)"
+)
 # And a call it ran with `run_in_background` itself: the notice that answer promises
 # cannot reach a subagent either, so its one loop on that file is the same wait at the
 # same cost -- filed as the poll group's thirteenth recurrence (be233ab6).
 BACKGROUNDED = re.compile(r"\ACommand running in background with ID: (\w+)")
+# Claude Code stopping a session's background task for memory: the backgrounded wait the
+# rule prescribes is then the call it will kill again, and one foreground wait is what is
+# left. 9f04f2fa's third recurrence was a devkit session whose "Wait for and watch main's
+# gate" was "stopped because the system is running low on memory", and whose next wait,
+# bounded and in the foreground, was filed as a poll. The memory is the machine's.
+STARVED = re.compile(r"was stopped because the system is running low on memory")
 # A pause between the *different* runs of one experiment re-reads nothing: `for S in
 # "set a" "set b"; do restart; run "$S"; sleep 20; done` paces three measurements, each
 # its own work, where a poll asks one question again. A session comparing a database's
@@ -185,6 +195,13 @@ SHELL_OWN = frozenset(
 # --version` in one line, was filed as a toolchain gap (1ae862a1). Listed by name, since
 # a survey alone proves nothing: a missing `uv` in that line would be a real gap.
 HOST_PROBES = frozenset({"nvidia-smi", "lspci", "lscpu", "lsusb", "free", "vmstat", "wmic"})
+# A PowerShell cmdlet's Verb-Noun name, which cmd.exe and bash never have: either saying
+# it is missing is PowerShell sent to the wrong shell, not a tool any tree is owed.
+# `ssh laptop 'Get-ChildItem ...'` landed in the laptop's cmd.exe and was filed as an
+# environment defect (73b98043) after `wmic` alone had been exempted (fc17e901). A
+# PowerShell missing a cmdlet says "is not recognized as a name of a cmdlet" instead,
+# which no `RESULT_PATTERNS` entry reads, so nothing real is hidden by the shape.
+POWERSHELL_CMDLET = re.compile(r"[A-Z][a-z]+-[A-Z][A-Za-z]+")
 # A session looking a tool up by name and running it only to have it describe itself asked
 # whether the machine has it, so "command not found" is the answer: `which dotnet; dotnet
 # --list-runtimes`, from a fixer that then moved on, was filed against a machine where no
@@ -218,7 +235,7 @@ NO_VERIFY = re.compile(r"\bgit\b[^\n]*--no-verify")
 COMMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("no-verify", NO_VERIFY),
     # In command position, so a heredoc's text is not a poll; and not `gh pr checks
-    # --watch`, which `.claude/rules/engineering.md` prescribes as the one blocking wait.
+    # --watch`, which `.claude/fixer.md` prescribes as the one blocking wait.
     # Nor one settle right before that same `--watch`, which returns at once when a push
     # has no checks yet: one call, not a loop (44a5ff19).
     (
@@ -281,6 +298,10 @@ GIT_C = re.compile(r"\bgit\s(?:[^\n]*?\s)?-C\s+(\S+)")
 ASSIGNMENT = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)=(?P<value>\"[^\"$`]*\"|'[^']*'|[^\s\"'$`]*)\s*")
 EXPANSION = re.compile(r"\$(?:(?P<bare>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)\})")
 ROOTED = re.compile(r"[\\/~$]|\w:")
+# Every spelling of a step into a directory, lower-cased: PowerShell's own and its aliases
+# beside the shell's, flags such as `-LiteralPath` skipped (6c15f5c6, a probe worktree under
+# the job's `tmp/` entered with `Set-Location`).
+CHANGES_DIRECTORY = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-location"})
 # What `taken_back` reads. A WIP commit is how a session carries a dirty tree over a rebase,
 # since the stash stack is shared: undone in the call that made it, it reached nothing a
 # hook guards (ded3ca52). `GIT_UNDO` is a `reset` to some steps behind `HEAD`.
@@ -289,13 +310,26 @@ GIT_PUSH = re.compile(r"\bgit\s(?:[^\n]*?\s)?push\b")
 GIT_UNDO = re.compile(
     r"\bgit\s+reset\b(?:\s+-\S+)*\s+(?:HEAD|@)(?:~(?P<steps>\d*)|(?P<carets>\^+))"
 )
+# What `claims_only` reads. A claim ref under `refs/devkit/` is no branch and no tag, so the
+# pre-push policy reads nothing of it, and `job_claims._push` sends one `--no-verify`
+# itself: a session clearing a PC's stale claims by hand skipped nothing (8d22c032).
+# `PUSH_ARGS` is what follows `push`; `NAMED_REF` every `refs/` path a command spells.
+CLAIM_REFS = "refs/devkit/"
+PUSH_ARGS = re.compile(r"\bgit\s(?:[^\n]*?\s)?push\b(?P<args>.*)")
+NAMED_REF = re.compile(r"\brefs/[\w./-]+")
+# A word of a push statement that names no ref of its own: shell syntax, a redirect, or a
+# PowerShell cmdlet feeding a computed refspec.
+PUSH_SYNTAX = re.compile(r"[|{}()]*|\d?>&?\d?|[A-Z][A-Za-z]+-[A-Z]\w*|%")
 # A heredoc and the rest of its `<<TAG` line, which can name the file it writes
 # (`cat <<EOF > a.txt`); `printed_back` drops the body.
 HEREDOC_SPAN = re.compile(
     r"<<-?\s*(['\"]?)(?P<tag>\w+)\1(?P<rest>[^\n]*)\n[\s\S]*?(?:^[ \t]*(?P=tag)[ \t]*$|\Z)",
     re.M,
 )
-WRITTEN_HEREDOC = "<<HEREDOC"
+# What `printed_back` leaves where a heredoc was: a word opening `<`, so `heredoc_target`
+# skips it as it skips a redirect, and no heredoc's spelling, so `command_position` does
+# not read it as one and blank the rest of the command.
+WRITTEN_HEREDOC = "<<@heredoc"
 REDIRECT_TARGET = re.compile(r">>?\s*(\"[^\"]*\"|'[^']*'|\S+)")
 # An output redirect, not a descriptor merge like `2>&1` or a `2>/dev/null`.
 WRITES_OUTPUT = re.compile(r"(?<![\d&])>")
@@ -334,6 +368,9 @@ SEES_ENVIRONMENT = re.compile(r"(?:^|[;&|]\s*)(?:\S*python\S*\s+-m\s+pytest|pyte
 # grepped quoted "No module named pytest" (0d422fe7).
 QUOTED_ARGUMENT = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 SEPARATOR = re.compile(r"[;&|\n]")
+# A shell reading a heredoc as its script: `bash <<EOF`, `sh -s <<'EOF'`. That body is
+# commands; any other heredoc's is data, as a commit message is.
+SHELL_READER = re.compile(r"(?:^|[\s;&|(])(?:ba|z|da)?sh(?:\.exe)?\b|\bpwsh\b|\bpowershell\b", re.I)
 # The statements of a command line; within one, only what leads its pipeline prints.
 STATEMENT = re.compile(r"&&|\|\||[;\n]")
 # Git's own voice. Everything else these subcommands print is the repository's text -- a
@@ -476,7 +513,7 @@ HANDED_BACK = re.compile(
 )
 # A session's last words giving the person a job, which they will forget: "you need to run
 # X", "once this merges, rebuild Y", "run Z on each PC". What such a session owed instead
-# is a task in `QUEUE_DIR` (the ship skill's last section). Narrow on purpose, matched a
+# is a task in `QUEUE_DIR` (`.claude/ship-intent.md`'s last section). Narrow on purpose, matched a
 # sentence at a time and held to an instruction, not a mention: a first cut matched 54 of
 # 393 endings, many of them only saying a PR waits for a merge or that something was once
 # done by hand. So no bare "manually", and "merge" and "review" are not among the verbs,
@@ -506,7 +543,10 @@ LEFT_TO_DO = re.compile(
 TODO_EXCUSED = re.compile(
     r"\bnothing (?:for you|you need|to do)|\bno need\b|"
     r"\b(?:don't|do not|won't|will not|never) (?:need|have) to\b|"
-    r"\bif you (?:want|would like|'d like|prefer|need)\b|/ship\b|\byou (?:can|could)\b|\boptional",
+    r"\bif you (?:want|would like|'d like|prefer|need)\b|/ship\b|\byou (?:can|could)\b|\boptional|"
+    # The conditional: what a plan not yet built would cost the person, laid out for them to
+    # choose (c1292059). It becomes a job only once the plan is built, and is filed then.
+    r"\bwould (?:\w+ )?(?:need|have|require|mean)\b|\byou'd (?:\w+ )?(?:need|have) to\b",
     re.I,
 )
 # Someone else's words being reported: a session sent at a `left-to-do` row says what the
@@ -573,8 +613,23 @@ def _snippet(text: str, pattern: re.Pattern[str]) -> str:
 def command_position(command: str) -> str:
     """`command` with every separator inside a quoted argument blanked, so a pattern
     anchored on one finds only what the shell would run. Same length, and the quoted
-    text is otherwise kept: `pytest "tests/x.py"` still names its file."""
+    text is otherwise kept: `pytest "tests/x.py"` still names its file.
+
+    A heredoc's body is blanked whole, unless a shell reads it as its script: its lines
+    start no statement. A `git commit -F - <<'EOF'` whose message had a line opening
+    "pytest its project names." was filed as a whole-suite run (f2fccb72)."""
+    command = HEREDOC_SPAN.sub(lambda found: _blank_body(command, found), command)
     return QUOTED_ARGUMENT.sub(lambda quoted: SEPARATOR.sub(" ", quoted.group()), command)
+
+
+def _blank_body(command: str, found: re.Match[str]) -> str:
+    """`found`, a `HEREDOC_SPAN`, with all past its first line as spaces; kept as it is
+    where the statement feeding it is a shell's."""
+    head, _, body = found.group().partition("\n")
+    line = command[command.rfind("\n", 0, found.start()) + 1 : found.start()]
+    if SHELL_READER.search(line):
+        return found.group()
+    return f"{head} {' ' * len(body)}"
 
 
 def runs_tests(command: str) -> bool:
@@ -733,8 +788,9 @@ def scratch_only(command: str) -> bool:
         words = [word.strip("'\"") for word in part.split()]
         if bound := ASSIGNMENT.fullmatch(part):
             names[bound["name"]] = bound["value"].strip("'\"")
-        elif words and words[0] in ("cd", "pushd"):
-            where = entered(where, expanded(words[1]) if len(words) > 1 else "")
+        elif words and words[0].lower() in CHANGES_DIRECTORY:
+            places = [word for word in words[1:] if not word.startswith("-")]
+            where = entered(where, expanded(places[0]) if places else "")
         elif NO_VERIFY.search(part):
             target = GIT_C.search(part)
             at = entered(where, expanded(target[1].strip("'\""))) if target else where
@@ -757,6 +813,28 @@ def taken_back(command: str) -> bool:
         elif commits and (undo := GIT_UNDO.search(part)):
             undone += int(undo["steps"] or len(undo["carets"] or "^"))
     return skipped and undone >= commits
+
+
+def _pushes_claims(statement: str) -> bool:
+    """`statement` is a `git push` whose every refspec after the remote is a claim ref,
+    spelled out or computed from a variable."""
+    args = PUSH_ARGS.search(statement)
+    if args is None:
+        return False
+    words = [word.strip("'\"(){}") for word in args["args"].split()]
+    places = [w for w in words if w and not w.startswith("-") and not PUSH_SYNTAX.fullmatch(w)]
+    return all(CLAIM_REFS in word or "$" in word for word in places[1:])
+
+
+def claims_only(command: str) -> bool:
+    """Every `--no-verify` in `command` is on a push of claim refs alone: `command` names
+    at least one `refs/` path and every one is under `refs/devkit/`, so a refspec computed
+    from a variable can only be one of those."""
+    named = NAMED_REF.findall(command)
+    if not named or any(not ref.startswith(CLAIM_REFS) for ref in named):
+        return False
+    skipping = [part for part in STATEMENT.split(command) if NO_VERIFY.search(part)]
+    return bool(skipping) and all(_pushes_claims(part) for part in skipping)
 
 
 def changes_the_suite(event: Event) -> bool:
@@ -799,7 +877,9 @@ def _command_classes(
     for cls, pattern in COMMAND_PATTERNS:
         if cls == "heredoc-write" and not damageable_heredoc(command):
             continue
-        if cls == "no-verify" and (scratch_only(command) or taken_back(command)):
+        if cls == "no-verify" and (
+            scratch_only(command) or taken_back(command) or claims_only(command)
+        ):
             continue
         if pattern.search(command):
             yield cls, COMMAND_DETAIL[cls]
@@ -904,7 +984,7 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
             ):
                 continue
             missing = _missing_command(text, found)
-            if missing in SHELL_OWN or missing in HOST_PROBES or looked_up(missing, command):
+            if not_owed(missing or _cmd_missing(text, found), command):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"
@@ -918,6 +998,47 @@ def _missing_command(text: str, found: re.Match[str]) -> str:
         return ""
     named = SHELL_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.end() + 1])
     return named.group(1) if named else ""
+
+
+# cmd.exe's spelling of a missing command: `'wmic' is not recognized as an internal ...`.
+CMD_MISSING = re.compile(r"'([\w.+-]+)' $")
+
+
+def _cmd_missing(text: str, found: re.Match[str]) -> str:
+    """The command cmd.exe's "is not recognized" at `found` names, or "" for none.
+
+    Only for telling a host probe from a toolchain gap: `wmic` gone from a Windows 11
+    laptop, asked over `ssh` by a session surveying it, was filed as an environment
+    defect (fc17e901) because only the Bash spelling was read for its name."""
+    if not found.group().lower().startswith("is not recognized"):
+        return ""
+    named = CMD_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.start()])
+    return named.group(1) if named else ""
+
+
+def not_owed(named: str, command: str) -> bool:
+    """A missing `named` that no tree is owed: the shell's own builtin, a host probe, a
+    cmdlet sent to the wrong shell, a regex split at its `|`, or a lookup's answer."""
+    return bool(
+        named in SHELL_OWN
+        or named in HOST_PROBES
+        or POWERSHELL_CMDLET.fullmatch(named)
+        or split_alternative(named, command)
+        or looked_up(named, command)
+    )
+
+
+def split_alternative(tool: str, command: str) -> bool:
+    """`command` spells `tool` as an unspaced alternative, `docker|vmmem`, inside quotes:
+    a regex another shell split at its `|` and then ran the half as a program.
+
+    `ssh laptop 'powershell -Command "... -match \\"docker|vmmem|wsl\\" ..."'` reached the
+    laptop's cmd.exe, which piped into `vmmem` and said it was not recognized; filed as an
+    environment gap (5b28b628) after `wmic` (fc17e901) and the cmdlet shape (73b98043)
+    had been exempted. A shell pipe a session meant has the name at a command position of
+    its own shell, unquoted, so a real gap is still filed."""
+    alternative = re.compile(rf"\w\|{re.escape(tool)}(?![\w.+-])")
+    return any(alternative.search(quoted.group()) for quoted in QUOTED_ARGUMENT.finditer(command))
 
 
 def looked_up(tool: str, command: str) -> bool:
@@ -1021,6 +1142,7 @@ class _Session:
     rejected: tuple[str, str] | None = None
     started: dict[str, str] = field(default_factory=dict)  # call id -> when it was made
     settled: bool = False  # it spent the one `SETTLE` a session is excused
+    starved: bool = False  # Claude Code killed a background task of it for memory
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
     moved: set[str] = field(default_factory=set)
@@ -1039,6 +1161,8 @@ class _Session:
             self.at.get(noted.line, set()).discard(cls)
 
     def user(self, event: Event) -> None:
+        if STARVED.search(event.text):
+            self.starved = True
         if self.rejected and not event.text.lstrip().startswith(INTERRUPTED):
             if RESUMED.search(event.text):
                 self.retract("user-rejected", *self.rejected)
@@ -1093,6 +1217,8 @@ class _Session:
         call and its completion notice -- the shape the engineering rule asks a long wait
         to take, not a loop of turns."""
         if event.tool in WAIT_TOOLS or event.background or paced(event.command):
+            return True
+        if self.starved:  # the backgrounded shape is the one Claude Code just killed
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
@@ -1221,7 +1347,7 @@ def detect(events: Iterable[Event], targeted_runner: bool = False) -> list[tuple
 SETTLED_BY_THE_SESSION = frozenset({"user-frustration"})
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 # The vendored rule that takes the suite off a session. A project without it -- one held
-# back from adoption (workspace.jsonc `devkit.onHold`), or never adopted -- asked for no
+# back from adoption (`devkit.onHold`), or never adopted -- asked for no
 # targeted run, so a whole one there is no friction: 0a4b17f3 was a data-lake session
 # whose CLAUDE.md names `run-tests.py` as "the suite", filed as if it had been told not to.
 SCOPE_RULE = ".claude/rules/session-scope.md"
@@ -1284,16 +1410,46 @@ ENGINEERING_RULE = ".claude/rules/engineering.md"
 FILE_WRITES_BAN = "**Write and edit files with the Write and Edit tools, never through Bash**"
 
 
-def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
-    """The session's tree carries `FILE_WRITES_BAN`; its project's checkout decides once
-    the tree is gone. Neither there to read: it may well have, so the finding stands."""
+def _engineering_says(
+    phrase: str, cwd: str, workspace_root: Path, project: str, files=(ENGINEERING_RULE,)
+) -> bool:
+    """The session's tree carries `phrase` in one of `files`; its project's checkout
+    decides once the tree is gone. Neither there to read: it may well have, so the
+    finding stands."""
     for root in (Path(cwd), workspace_root / project):
         if root.is_dir():
-            try:
-                return FILE_WRITES_BAN in (root / ENGINEERING_RULE).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return False
+            return any(phrase in _text_of(root / name) for name in files)
     return True
+
+
+def _text_of(path: Path) -> str:
+    """The file's text, or "" when it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
+    """The session's rules carried `FILE_WRITES_BAN`, per `_engineering_says`."""
+    return _engineering_says(FILE_WRITES_BAN, cwd, workspace_root, project)
+
+
+# The vendored rule's section on waiting. A session started at the workspace root loads
+# no project's rules, so nobody told it how to wait and no project can fix that it was
+# not: 507a7a04, a person's session at `C:\Users\alexa\vs-code` pacing a merge, was filed
+# against a project named `vs-code`. A poll's cost is an instruction unheeded, and it is
+# judged as a heredoc write is: where the instruction was. The section moved from the
+# always-loaded rule to `FIXER_RULE`, since a project session waits on no gate, so a copy
+# from before the move still counts.
+WAITING_RULE = "## Waiting: one backgrounded call, not a poll loop"
+FIXER_RULE = ".claude/fixer.md"
+
+
+def asks_for_backgrounded_waits(cwd: str, workspace_root: Path, project: str) -> bool:
+    """The session's rules carried `WAITING_RULE`, per `_engineering_says`."""
+    files = (FIXER_RULE, ENGINEERING_RULE)
+    return _engineering_says(WAITING_RULE, cwd, workspace_root, project, files)
 
 
 # "No module named 'x'" -- quoted, as Python names a module import failed on. Unquoted
@@ -1394,6 +1550,9 @@ def imported_by_tree(name: str, roots: Iterable[Path], runner=sweep.run_windowle
 
 # A `.venv`'s interpreter named in a call, and the checkout before it ("" when relative).
 VENV_INTERPRETER = re.compile(r"(?P<home>[^\s\"';&|]*?)\.venv[\\/](?:Scripts|bin)[\\/]python", re.I)
+# `uv run` in command position: the `.venv` of the directory it runs in, by no path at all
+# (69c7d774, a devkit fixer probing a scratch checkout of tvshell for pytest).
+UV_RUN = re.compile(r"(?:^|[;&|]\s*)uv(?:\.exe)?\s+run\b", re.M)
 # Git Bash's spelling of a drive: `/c/Users/...` is `C:/Users/...`.
 BASH_DRIVE = re.compile(r"^/([a-z])(?=/|$)")
 
@@ -1406,11 +1565,16 @@ def _comparable(path: str | Path) -> str:
 
 def interpreter_home(command: str) -> str:
     """The checkout whose `.venv` interpreter `command` runs, as an absolute path; "" when
-    it runs none, or one relative to the session's own directory."""
+    it runs none, or one relative to the session's own directory. A `uv run` is the
+    `.venv` of the directory it runs in (`UV_RUN`), looked for outside quoted arguments,
+    which are blanked in place so the match still says where in `command` it stands."""
     found = VENV_INTERPRETER.search(command)
+    by_path = found is not None
+    if not found:
+        found = UV_RUN.search(QUOTED_ARGUMENT.sub(lambda m: " " * len(m[0]), command))
     if not found:
         return ""
-    home = found["home"].strip("\"'").rstrip("\\/")
+    home = found["home"].strip("\"'").rstrip("\\/") if by_path else ""
     if home and ABSOLUTE_PATH.match(home):
         return home
     beside = [m["dir"].strip().strip("\"'") for m in CD_INTO.finditer(command[: found.start()])]
@@ -1509,8 +1673,9 @@ def judged(events: Iterable[Event], cwd: str, workspace_root: Path) -> list[tupl
     targeted bare, whether it was asked for targeted runs at all, and whether it had a
     suite to narrow (`suite_is_this_change`). The one judgement
     both the pass's filing and `fix-pass-supervise.py`'s audit make, so they agree.
-    A dispatched session was handed the ban in its system prompt (`agent_tabs.FILE_WRITES`),
-    so a stale rule excuses none of its heredoc writes."""
+    A dispatched session was handed the ban in its system prompt (`agent_tabs.FILE_WRITES`)
+    and how to wait in its opening one (`fix_prompts.WAIT_SENTENCE`), so a stale rule
+    excuses none of its heredoc writes or polls."""
     events = list(events)
     project = harness_events.project_name(Path(cwd))
     targeted = runner_defaults_targeted(cwd, workspace_root, project)
@@ -1522,10 +1687,19 @@ def judged(events: Iterable[Event], cwd: str, workspace_root: Path) -> list[tupl
     ]
     if _whole_run_excused(found, cwd, workspace_root, project):
         found = [row for row in found if row[0] != "full-suite"]
-    dispatched = any(event.kind == "user" and DISPATCHED in event.text for event in events)
-    if not dispatched and not bans_shell_writes(cwd, workspace_root, project):
-        found = [row for row in found if row[0] != "heredoc-write"]
+    if not any(event.kind == "user" and DISPATCHED in event.text for event in events):
+        untold = _untold(cwd, workspace_root, project)
+        found = [row for row in found if row[0] not in untold]
     return _unqueued(found, cwd)
+
+
+def _untold(cwd: str, workspace_root: Path, project: str) -> set[str]:
+    """The classes whose instruction the session's rules did not carry."""
+    told = {
+        "heredoc-write": bans_shell_writes(cwd, workspace_root, project),
+        "poll": asks_for_backgrounded_waits(cwd, workspace_root, project),
+    }
+    return {cls for cls, was in told.items() if not was}
 
 
 def _unqueued(found: list, cwd: str) -> list:

@@ -143,6 +143,95 @@ def test_pull_moves_both_consumer_pins(tmp_path, monkeypatch):
     assert "ref: v0.5.3" in (repo / sh.PR_GATE_FILE).read_text()
 
 
+PR_GATE = """\
+name: PR Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Re-runnable by hand.
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
+        if: always()
+
+  e2e:
+    name: E2E
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+"""
+
+
+LINT_GATED = f"  lint:\n    if: {sh.PR_GATE_RUNS_IF}\n    name: Lint\n"
+
+
+def test_a_gate_runs_on_a_pr_only_when_the_pr_waits_for_one():
+    """A direct project's PR merges as it opens; its gate ran anyway, and was cancelled at
+    the merge, holding the account's runners from the default branch's verdict."""
+    updated, notes = sh.gate_pr_runs(PR_GATE)
+    assert f"  pull_request:\n    {sh.PR_GATE_EVENT_TYPES}\n  # Re-runnable" in updated
+    assert LINT_GATED in updated
+    assert "    name: E2E\n    if: github.event_name == 'push'\n" in updated
+    assert "      - run: echo lint\n        if: always()\n" in updated, "a step's if is not a job's"
+    assert notes == ["job `e2e` keeps its own `if:`, so it still runs on every PR"]
+
+
+def test_the_condition_is_a_valid_unquoted_yaml_value():
+    """#849 wrote `'hold: yes'` into it: YAML ends an unquoted value at `: `, so GitHub
+    rejected every gate carrying it, and the default branch's run had no jobs."""
+    for breaker in sh.PLAIN_SCALAR_BREAKERS:
+        assert breaker not in sh.PR_GATE_RUNS_IF, breaker
+    assert not sh.PR_GATE_RUNS_IF.endswith(":")
+
+
+def test_the_rewrite_is_idempotent():
+    once, _ = sh.gate_pr_runs(PR_GATE)
+    twice, _ = sh.gate_pr_runs(once)
+    assert twice == once
+
+
+def test_a_pull_request_trigger_with_settings_of_its_own_is_left_alone():
+    """Its events may not include `labeled`, and a job gated on a label whose event never
+    arrives leaves a money PR with no gate at all."""
+    text = PR_GATE.replace("  pull_request:\n", "  pull_request:\n    branches: [main]\n")
+    updated, notes = sh.gate_pr_runs(text)
+    assert updated == text
+    assert notes == ["its `pull_request:` trigger has settings of its own: left as it is"]
+
+
+@pytest.mark.parametrize(
+    "text", ["on: [push, pull_request]\njobs:\n  a:\n    runs-on: x\n", "on:\n  push:\n"]
+)
+def test_a_gate_with_no_bare_pull_request_trigger_is_left_alone(text):
+    updated, notes = sh.gate_pr_runs(text)
+    assert updated == text
+    assert notes == ["no bare `pull_request:` trigger under `on:`: left as it is"]
+
+
+def test_a_last_line_with_no_newline_still_gets_its_if():
+    updated, _ = sh.gate_pr_runs("on:\n  pull_request:\njobs:\n  a:")
+    assert updated.endswith(f"jobs:\n  a:\n    if: {sh.PR_GATE_RUNS_IF}\n")
+
+
+def test_pull_wires_the_gate_to_run_on_a_pr_only_when_it_waits(tmp_path, monkeypatch, capsys):
+    src = _repo(tmp_path / "src", tag="v0.5.3", files={"scripts/hooks/x.py": "upstream"})
+    repo = tmp_path / "proj"
+    _seed(repo, sh.PRECOMMIT_FILE, CONFIG)
+    _seed(repo, sh.PR_GATE_FILE, PR_GATE)
+    monkeypatch.setattr(sh, "REPO_ROOT", repo)
+    monkeypatch.setattr(sh, "MANIFEST", ("scripts/hooks/x.py",))
+
+    assert sh.main(["--pull", "--src", str(src)]) == 0
+    assert LINT_GATED in (repo / sh.PR_GATE_FILE).read_text(encoding="utf-8")
+    assert "keeps its own `if:`" in capsys.readouterr().out
+
+
 def test_a_project_with_no_pr_gate_still_pulls(tmp_path, monkeypatch):
     # Not every consumer has a PR gate; its absence is not a failure.
     src = _repo(tmp_path / "src", tag="v0.5.3", files={"scripts/hooks/x.py": "upstream"})
@@ -1377,16 +1466,19 @@ def _mirrored_project(root: Path) -> Path:
         (sh.REPO_ROOT / sh.CODEX_CONTEXT_SCRIPT).read_text(encoding="utf-8"),
     )
     for tier in (".claude/skills", sh.CODEX_SKILLS_DIR):
-        _seed(root, f"{tier}/ship/SKILL.md", "old ship")
+        _seed(root, f"{tier}/review/SKILL.md", "old review")
         _seed(root, f"{tier}/local/SKILL.md", "the project's own")
     return root
 
 
 def test_pull_re_mirrors_the_skills_it_changed(tmp_path, monkeypatch, capsys):
-    """social-scraper #26: v0.11.38 changed `ship` and added `go-nuts`, the pull copied
+    """social-scraper #26: v0.11.38 changed a vendored skill and added `go-nuts`, the pull copied
     both into `.claude/skills/`, and the vendored mirror test failed the adoption PR on
     the `.agents/skills/` copy nothing rewrote."""
-    skills = {".claude/skills/ship/SKILL.md": "new ship", ".claude/skills/go-nuts/SKILL.md": "go"}
+    skills = {
+        ".claude/skills/review/SKILL.md": "new review",
+        ".claude/skills/go-nuts/SKILL.md": "go",
+    }
     src = _repo(tmp_path / "src", tag="v0.5.3", files=skills)
     repo = _mirrored_project(tmp_path / "proj")
     _seed(repo, sh.PRECOMMIT_FILE, CONFIG)
@@ -1395,7 +1487,7 @@ def test_pull_re_mirrors_the_skills_it_changed(tmp_path, monkeypatch, capsys):
 
     assert sh.main(["--pull", "--src", str(src)]) == 0
     mirror = repo / sh.CODEX_SKILLS_DIR
-    assert (mirror / "ship/SKILL.md").read_text() == "new ship"
+    assert (mirror / "review/SKILL.md").read_text() == "new review"
     assert (mirror / "go-nuts/SKILL.md").read_text() == "go"
     assert (mirror / "local/SKILL.md").read_text() == "the project's own"
     out = capsys.readouterr().out
@@ -1411,7 +1503,7 @@ def test_a_project_with_no_mirror_gets_none(tmp_path):
     """No `.agents/skills/` is a project that never opted into Codex."""
     root = _mirrored_project(tmp_path)
     shutil.rmtree(root / sh.CODEX_SKILLS_DIR)
-    _seed(root, ".claude/skills/ship/SKILL.md", "new ship")
+    _seed(root, ".claude/skills/review/SKILL.md", "new review")
     assert sh.remirror_codex_skills(root) == []
     assert not (root / sh.CODEX_SKILLS_DIR).exists()
 
@@ -1420,9 +1512,9 @@ def test_a_mirror_without_its_script_is_left_alone(tmp_path):
     """A consumer several releases behind: its gate names the drift, not a crash here."""
     root = _mirrored_project(tmp_path)
     (root / sh.CODEX_CONTEXT_SCRIPT).unlink()
-    _seed(root, ".claude/skills/ship/SKILL.md", "new ship")
+    _seed(root, ".claude/skills/review/SKILL.md", "new review")
     assert sh.remirror_codex_skills(root) == []
-    assert (root / sh.CODEX_SKILLS_DIR / "ship/SKILL.md").read_text() == "old ship"
+    assert (root / sh.CODEX_SKILLS_DIR / "review/SKILL.md").read_text() == "old review"
 
 
 # --- the interpreter the generator is spawned with --------------------------
@@ -1988,11 +2080,14 @@ def test_devkits_own_paths_for_the_gated_tier_never_depend_on_a_consumer():
         "frontend/src/worktreePort.test.ts",
         "scripts/desktop.py",
         "scripts/hooks/tests/test_desktop.py",
+        "scripts/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
     )
 
 
 DESKTOP_ON = '[desktop]\nenabled = true\nsolution = "App.slnx"\n'
 DESKTOP_FILES = ("scripts/desktop.py", "scripts/hooks/tests/test_desktop.py")
+NOTIFY_FILES = ("scripts/devkit_notify.py", "scripts/hooks/tests/test_devkit_notify.py")
 
 
 def test_the_desktop_gate_delivers_its_files_from_the_repo_root(tmp_path):
@@ -2018,7 +2113,46 @@ def test_the_two_gates_resolve_independently(tmp_path):
     assert set(sh.gated_source_paths_off(desk)) == {
         "frontend/src/worktreePort.ts",
         "frontend/src/worktreePort.test.ts",
+        "scripts/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
     }
+
+
+NOTIFY_ON = '[paths]\napp = "src/pkg/"\n[notify]\nenabled = true\n'
+
+
+def test_the_notify_gate_puts_the_sender_in_the_app_package(tmp_path):
+    """The sender lands where a container image built from the app package holds it, and
+    is read from devkit's `scripts/`; its test is named from the root on both sides."""
+    on = _consumer(tmp_path / "app", NOTIFY_ON)
+    assert sh.notify_app(on) == "src/pkg/"
+    assert sh.gate_prefixes(on) == {"notify": "src/pkg/", "notify-tests": ""}
+    assert sh.gated_paths(on) == (
+        "src/pkg/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
+    )
+    assert sh.source_map(on) == {"src/pkg/devkit_notify.py": "scripts/devkit_notify.py"}
+
+
+def test_the_notify_gate_is_off_unless_the_table_says_true(tmp_path):
+    for table in ("", "[notify]\nenabled = false\n", '[notify]\nenabled = "yes"\n'):
+        off = _consumer(tmp_path / str(len(table)), '[paths]\napp = "pkg/"\n' + table)
+        assert sh.notify_app(off) == ""
+        assert sh.gated_paths(off) == ()
+        assert set(sh.gated_source_paths_off(off)) >= {
+            "scripts/devkit_notify.py",
+            "scripts/hooks/tests/test_devkit_notify.py",
+        }
+
+
+def test_a_consumer_whose_app_is_scripts_needs_no_translation(tmp_path):
+    """devkit's own layout: the sender is at the same path on both sides."""
+    same = _consumer(tmp_path / "same", '[paths]\napp = "scripts"\n[notify]\nenabled = true\n')
+    assert sh.gated_paths(same) == (
+        "scripts/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
+    )
+    assert sh.source_map(same) == {}
 
 
 def test_a_desktop_tier_typo_is_off(tmp_path):
@@ -2089,7 +2223,10 @@ def test_the_on_disk_check_asks_a_flat_consumer_for_its_own_path(tmp_path):
     present, absent = _gated_expectations(flat, vendored=True)
 
     assert present == ("src/worktreePort.ts", "src/worktreePort.test.ts")
-    assert absent == DESKTOP_FILES, "only the tier it keeps off is looked for as a leak"
+    # Derived, not listed: a literal here went red the day a third gate (notify) landed.
+    off = tuple(p for p in sh.gated_source_paths() if not p.startswith("frontend/"))
+    assert absent == off, "only the tiers it keeps off are looked for as a leak"
+    assert set(DESKTOP_FILES + NOTIFY_FILES) <= set(absent)
     assert "frontend/src/worktreePort.ts" not in present
 
 

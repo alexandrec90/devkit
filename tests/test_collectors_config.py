@@ -7,28 +7,33 @@ neither starts a second writer on a laptop nor stops the only one on the desktop
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
-from support import REPO_ROOT, devkit_jsonc, load_script
+from support import REPO_ROOT, load_script
 
 config = load_script("scripts/collectors_config.py")
 
 
-def workspace(settings: dict) -> str:
-    return "// a comment, as the real file has\n" + json.dumps(
-        {"folders": [], "settings": settings}
-    )
+def workspace(settings: dict):
+    """`SETTING`'s value out of `settings`, as `project_registry.setting` hands it over."""
+    return settings.get(config.SETTING)
 
 
-# --- the workspace setting -------------------------------------------------------
+def committed() -> list:
+    """What devkit's own `projects.toml` declares, read the way the job reads it."""
+    found, notes = config.declared(REPO_ROOT)
+    assert notes == []
+    return found
+
+
+# --- the setting -----------------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", [{"service": "app"}, {"command": ["x"], "minutes": 5}])
 def test_either_kind_may_declare_its_placement(kind):
     entry = {**kind, "handoff": ["x"], "memoryGb": 1.5, "rebalance": True}
-    collectors, errors = config.parse_setting(workspace({config.SETTING: {"p": entry}}))
+    collectors, errors = config.parse_value(workspace({config.SETTING: {"p": entry}}))
     assert errors == []
     assert (collectors[0].memory_gb, collectors[0].rebalance) == (1.5, True)
 
@@ -46,7 +51,7 @@ def test_either_kind_may_declare_its_placement(kind):
 @pytest.mark.parametrize("kind", [{"service": "app"}, {"command": ["x"], "minutes": 5}])
 def test_a_malformed_placement_is_refused(kind, placement, refused):
     entry = {**kind, **placement}
-    collectors, errors = config.parse_setting(workspace({config.SETTING: {"p": entry}}))
+    collectors, errors = config.parse_value(workspace({config.SETTING: {"p": entry}}))
     assert collectors == []
     assert refused in errors[0]
 
@@ -55,13 +60,13 @@ def test_a_declared_collector_is_read_with_its_health_command():
     text = workspace(
         {config.SETTING: {"ibkr_trader": {"service": "app", "health": ["ibkr-trader", "health"]}}}
     )
-    found, notes = config.parse_setting(text)
+    found, notes = config.parse_value(text)
     assert found == [config.Collector("ibkr_trader", "app", ("ibkr-trader", "health"))]
     assert notes == []
 
 
 def test_health_is_optional():
-    found, _ = config.parse_setting(workspace({config.SETTING: {"p": {"service": "s"}}}))
+    found, _ = config.parse_value(workspace({config.SETTING: {"p": {"service": "s"}}}))
     assert found == [config.Collector("p", "s", ())]
     assert found[0].settle == config.DEFAULT_SETTLE
 
@@ -69,36 +74,33 @@ def test_health_is_optional():
 @pytest.mark.parametrize("settle", [0, 180])
 def test_a_container_collector_may_set_its_settle(settle):
     text = workspace({config.SETTING: {"p": {"service": "s", "settle": settle}}})
-    found, notes = config.parse_setting(text)
+    found, notes = config.parse_value(text)
     assert found == [config.Collector("p", "s", (), settle=settle)] and notes == []
 
 
 def test_a_container_collector_may_name_the_checkouts_its_image_copies():
     text = workspace({config.SETTING: {"p": {"service": "s", "buildsFrom": ["data-lake"]}}})
-    found, notes = config.parse_setting(text)
+    found, notes = config.parse_value(text)
     assert found == [config.Collector("p", "s", (), builds_from=("data-lake",))] and notes == []
 
 
 def test_the_workspace_declares_what_ibkr_trader_s_image_copies():
     """Its Dockerfile `COPY`s the sibling data-lake checkout (110defb0)."""
-    found, _notes = config.parse_setting(
-        (REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8")
-    )
-    [ibkr] = [c for c in found if c.project == "ibkr_trader"]
+    [ibkr] = [c for c in committed() if c.project == "ibkr_trader"]
     assert ibkr.builds_from == ("data-lake",)
 
 
 def test_a_container_collector_may_declare_its_handoff():
     handoff = ["uv", "run", "python", "scripts/handoff.py"]
     text = workspace({config.SETTING: {"p": {"service": "s", "handoff": handoff}}})
-    found, notes = config.parse_setting(text)
+    found, notes = config.parse_value(text)
     assert found == [config.Collector("p", "s", (), handoff=tuple(handoff))] and notes == []
 
 
 def test_no_handoff_is_a_collector_moved_by_hand():
-    found, _ = config.parse_setting(workspace({config.SETTING: {"p": {"service": "s"}}}))
+    found, _ = config.parse_value(workspace({config.SETTING: {"p": {"service": "s"}}}))
     assert found[0].handoff == ()
-    found, _ = config.parse_setting(
+    found, _ = config.parse_value(
         workspace({config.SETTING: {"p": {"command": ["x"], "minutes": 5}}})
     )
     assert found[0].handoff == ()
@@ -109,7 +111,7 @@ def test_a_scheduled_collector_may_declare_its_handoff():
     task is removed for the export rather than a service stopped (`collectors.stop_task`)."""
     handoff = ["uv", "run", "python", "scripts/handoff.py"]
     entry = {"command": ["uv", "run", "s"], "minutes": 30, "needs": ["db"], "handoff": handoff}
-    found, notes = config.parse_setting(workspace({config.SETTING: {"s": entry}}))
+    found, notes = config.parse_value(workspace({config.SETTING: {"s": entry}}))
     assert notes == []
     assert found == [
         config.Collector(
@@ -120,10 +122,7 @@ def test_a_scheduled_collector_may_declare_its_handoff():
 
 def test_the_workspace_declares_a_handoff_for_every_collector():
     """The user may keep neither PC, so each collector has to be movable, data and all."""
-    found, _notes = config.parse_setting(
-        (REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8")
-    )
-    by_name = {c.project: c.handoff for c in found}
+    by_name = {c.project: c.handoff for c in committed()}
     plain = ("uv", "run", "python", "scripts/handoff.py")
     assert by_name["social-scraper"] == plain, "boto3 is a core dependency there"
     assert all(by_name.values()), [name for name, argv in by_name.items() if not argv]
@@ -133,10 +132,7 @@ def test_the_workspace_s_sports_betting_handoff_brings_the_sibling_data_lake():
     """7fb217a7: its pyproject declares data-lake in no form, so a hand install into the
     venv was the only thing holding the store's import up -- missing on the second PC,
     and removed by any `uv sync`, so `pending` exited 2 there on every pass."""
-    found, _notes = config.parse_setting(
-        (REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8")
-    )
-    [sports] = [c for c in found if c.project == "sports_betting"]
+    [sports] = [c for c in committed() if c.project == "sports_betting"]
     assert sports.handoff == (
         "uv",
         "run",
@@ -148,15 +144,12 @@ def test_the_workspace_s_sports_betting_handoff_brings_the_sibling_data_lake():
 
 
 def test_the_workspace_declares_ibkr_trader_s_handoff_with_the_extra_boto3_needs():
-    found, _notes = config.parse_setting(
-        (REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8")
-    )
-    [ibkr] = [c for c in found if c.project == "ibkr_trader"]
+    [ibkr] = [c for c in committed() if c.project == "ibkr_trader"]
     assert ibkr.handoff == ("uv", "run", "--extra", "archive", "python", "scripts/handoff.py")
 
 
 def test_no_setting_declares_nothing_and_says_nothing():
-    assert config.parse_setting(workspace({})) == ([], [])
+    assert config.parse_value(workspace({})) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -190,7 +183,7 @@ def test_no_setting_declares_nothing_and_says_nothing():
 def test_a_malformed_entry_is_a_note_not_silence(entry, reason):
     """Hand-edited: an entry that silently declared nothing would read, on the machine
     meant to run it, exactly like a collector nobody asked for."""
-    found, notes = config.parse_setting(
+    found, notes = config.parse_value(
         workspace({config.SETTING: {"bad": entry, "good": {"service": "s"}}})
     )
     assert [c.project for c in found] == ["good"]
@@ -209,7 +202,7 @@ def test_a_scheduled_collector_is_read_with_its_cadence_and_needs():
             }
         }
     )
-    (found,), notes = config.parse_setting(text)
+    (found,), notes = config.parse_value(text)
     assert notes == []
     assert found == config.Collector(
         "social-scraper",
@@ -223,31 +216,53 @@ def test_a_scheduled_collector_is_read_with_its_cadence_and_needs():
 def test_a_scheduled_collector_may_not_take_devkits_task_namespace():
     """Its task is named after it, and a `devkit-` task is read as one of devkit's own
     jobs -- by the fix pass too, which would file the project's failures as devkit's."""
-    found, notes = config.parse_setting(
+    found, notes = config.parse_value(
         workspace({config.SETTING: {"devkit-scraper": {"command": ["x"], "minutes": 5}}})
     )
     assert found == [] and "may not start with `devkit-`" in notes[0]
 
 
 def test_a_setting_of_the_wrong_shape_is_reported():
-    found, notes = config.parse_setting(workspace({config.SETTING: ["ibkr_trader"]}))
+    found, notes = config.parse_value(workspace({config.SETTING: ["ibkr_trader"]}))
     assert found == [] and "keyed by project" in notes[0]
 
 
-def test_an_unparseable_workspace_file_is_reported_rather_than_raised():
-    assert config.parse_setting("{ not json") == ([], ["the workspace file does not parse"])
+def _checkout(tmp_path: Path, registry: str | None) -> Path:
+    devkit = tmp_path / "devkit"
+    devkit.mkdir()
+    if registry is not None:
+        (devkit / "projects.toml").write_text(registry, encoding="utf-8")
+    return devkit
 
 
-def test_a_missing_workspace_file_is_reported(tmp_path):
-    found, notes = config.declared(tmp_path / "devkit")
-    assert found == [] and "no workspace file" in notes[0]
+def test_a_missing_projects_toml_is_reported(tmp_path):
+    devkit = _checkout(tmp_path, None)
+    found, notes = config.declared(devkit)
+    assert found == [] and len(notes) == 1 and "no projects.toml" in notes[0]
 
 
-def test_the_canonical_workspace_declares_the_collectors():
+def test_the_value_parser_reads_nothing_as_nothing():
+    assert config.parse_value(None) == ([], [])
+
+
+def test_declared_reads_projects_toml(tmp_path):
+    devkit = _checkout(tmp_path, '[settings."devkit.collectors".a]\nservice = "app"\n')
+    assert config.declared(devkit) == ([config.Collector("a", "app")], [])
+
+
+def test_a_malformed_projects_toml_is_a_note_not_a_crash(tmp_path):
+    devkit = _checkout(tmp_path, "[settings\n")
+    found, notes = config.declared(devkit)
+    assert found == [] and "projects.toml" in notes[0]
+
+
+def test_a_present_file_without_the_setting_declares_nothing_and_says_nothing(tmp_path):
+    assert config.declared(_checkout(tmp_path, "projects = []\n")) == ([], [])
+
+
+def test_the_committed_registry_declares_the_collectors():
     """The declarations, read the way the job reads them."""
-    text = (REPO_ROOT / "workspace.jsonc").read_text(encoding="utf-8")
-    found, notes = config.parse_setting(text)
-    assert notes == []
+    found = committed()
     containers = [c for c in found if not c.scheduled]
     assert {c.project: c.service for c in containers} == {
         "ibkr_trader": "app",
@@ -257,7 +272,6 @@ def test_the_canonical_workspace_declares_the_collectors():
     scheduled = {c.project: c for c in found if c.scheduled}
     assert set(scheduled) == {"social-scraper"}
     assert scheduled["social-scraper"].needs == ("db",)
-    devkit_jsonc.loads(text)  # and the file as a whole still parses
 
 
 # --- this machine's assignment ---------------------------------------------------

@@ -80,7 +80,5 @@ def test_close_and_its_comment(monkeypatch):
 def test_sweep_green_reads_every_registered_checkout_and_skips_a_missing_one(monkeypatch, tmp_path):
     (tmp_path / "ibkr_trader").mkdir()
     gh, _ = world(monkeypatch, [GREEN])
-    lines = fix_issues.sweep_green(
-        tmp_path / "w.code-workspace", ["ibkr_trader", "gone"], fix_cycle.PLAN, lambda d: gh
-    )
+    lines = fix_issues.sweep_green(tmp_path, ["ibkr_trader", "gone"], fix_cycle.PLAN, lambda d: gh)
     assert [line.split(" ", 1)[0] for line in lines] == ["ibkr_trader"]

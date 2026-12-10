@@ -11,22 +11,31 @@ noticed. So the pass cuts it too, under the same predicate the nightly job uses
 **Started, never awaited.** `release-pipeline.py` blocks on two CI gates; run inline, a
 half-hourly pass would spend twenty minutes on one release. It is spawned detached
 under `log-wrap.py` with its own label, so its record is `logs/<slug>.log` in the devkit
-checkout and a click or the nightly run cannot overwrite it. A start is refused while:
+checkout and a click or the nightly run cannot overwrite it. What is owed is measured
+against `green`, the newest commit whose gate passed, and the release is cut from it,
+so main's tip being red holds no release (on 2026-11-26 it held one for over an hour
+while five projects waited). A start is refused while:
 
-- devkit's own default branch is not green -- the pipeline stops on any red but the
-  release test, so starting would only open a PR it will abandon. A main red on that
-  test alone is a merged bump waiting on its tag, which the start is what delivers
-  (`release_verdict`);
+- there is no `green` and devkit's own default branch is not green -- the release
+  would be main's tip, and the pipeline stops on any red but the release test. A main
+  red on that test alone is a merged bump waiting on its tag, which the start is what
+  delivers (`release_verdict`);
 - a `release/` PR is already open -- one is in flight;
 - this pass started one less than `STARTED_COOLDOWN` ago -- the gap between that PR
   merging and the tag landing has neither a PR nor a tag to see.
 
 Each refusal is one line on the record, as is the start.
+
+**Skew holds.** `land.py` holds a project PR whose `.devkit.toml` uses a key the project's
+pinned devkit does not know (`land_check.skew`). Once an adoption brings a release whose
+vendored schema knows every key the PR names, this pass takes the hold off and the merge
+queue merges it as it would have (`release_skew_holds`).
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -34,9 +43,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
 import adoption_prs
+import devkit_project
 import fix_cycle
 import fix_plan
 import gate_evidence
+import land_check
+import project_registry
 import sweep
 import worktree
 from _loader import load_by_path
@@ -52,12 +64,27 @@ LABEL = "Fix pass: Devkit Release"
 RECORD = Path("logs") / "fix-pass-devkit-release.log"
 # Written in the devkit checkout when a start goes out; its mtime is the cooldown clock.
 STARTED = Path("logs") / "fix-pass-release.started"
-# Longer than the pipeline's slowest honest run: two gates, the tag workflow, adoption.
-STARTED_COOLDOWN = _dt.timedelta(hours=2)
+# Past the pipeline's own run: two gates, the tag workflow, adoption. Its PR and its tag
+# workflow are both seen while they last (`release_pr_in_flight`, `tag_in_flight`), so this
+# covers only the minutes neither exists. At two hours it was the longest wait between a
+# merged fix and the projects that needed it.
+STARTED_COOLDOWN = _dt.timedelta(minutes=45)
+
+# An adoption pass of its own, for a release whose adoptions did not all open.
+ADOPT_LABEL = "Fix pass: Adopt Release"
+ADOPT_RECORD = Path("logs") / "fix-pass-adopt-release.log"
+ADOPT_STARTED = Path("logs") / "fix-pass-adopt.started"
+# How long a tag is the pipeline's own to adopt, and how long between retries: a project
+# whose adoption someone closed is behind for good, and is asked again no oftener.
+ADOPT_AFTER = _dt.timedelta(hours=1)
+ADOPT_COOLDOWN = _dt.timedelta(hours=6)
+PINNED_REF = re.compile(r"^\s*ref:\s*(v\d+\.\d+\.\d+)\s*$", re.M)
 # A child that outlives the pass must not share its console control group.
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 adoption_prefixes = adoption_prs.adoption_prefixes
+# The label the merge queue holds a PR by (`merge-dependabot-prs.HOLD_LABEL`).
+HOLD_LABEL = "hold"
 
 
 def pending_adoptions(root: Path, projects: list[str], tag: str) -> list[str]:
@@ -74,12 +101,15 @@ def pending_adoptions(root: Path, projects: list[str], tag: str) -> list[str]:
 
 
 def merge_green_adoptions(root: Path, projects: list[str]) -> list[str]:
-    """The one merge the pass makes; `(lines for the record)`."""
+    """The merges the pass makes; `(lines for the record)`. A green adoption, and, in
+    devkit too, a green Dependabot action bump, which the CI sweep's token may not merge
+    (`adoption_prs.green_workflow_bumps`). After them, the skew holds an adoption may have
+    answered are released (`release_skew_holds`)."""
     merged: list[str] = []
     prefixes = adoption_prefixes()
     for name in projects:
         project_dir = root / name
-        if name == fix_cycle.DEVKIT or not project_dir.is_dir():
+        if not project_dir.is_dir():
             continue
         gh = sweep.gh_for(project_dir)
         listed = gh(
@@ -90,17 +120,104 @@ def merge_green_adoptions(root: Path, projects: list[str]) -> list[str]:
             "--limit",
             "50",
             "--json",
-            "number,headRefName,isDraft,labels,mergeable,statusCheckRollup",
+            "number,headRefName,isDraft,labels,mergeable,statusCheckRollup,body",
         )
         rows = gate_evidence.gh_json(listed)
         if not isinstance(rows, list):
             rows = []
-        for row in adoption_prs.green_adoptions(rows, prefixes, sweep.AUTOMERGE_LABEL):
+        green = adoption_prs.green_workflow_bumps(rows, sweep.AUTOMERGE_LABEL)
+        if name != fix_cycle.DEVKIT:
+            green = adoption_prs.green_adoptions(rows, prefixes, sweep.AUTOMERGE_LABEL) + green
+        for row in green:
             ok, message = worktree.merge_pr(gh, int(row.get("number", 0)))
-            merged.append(
-                f"{name} #{row.get('number')} -- {message if ok else 'FAILED: ' + message}"
-            )
+            merged.append(f"{name} #{row.get('number')} -- {merge_line(ok, message)}")
+        if name != fix_cycle.DEVKIT:
+            merged.extend(release_skew_holds(name, project_dir, rows, gh))
     return merged
+
+
+def label_names(row: dict) -> list[str]:
+    return [
+        str(item.get("name") or "") if isinstance(item, dict) else str(item)
+        for item in row.get("labels") or []
+    ]
+
+
+def skew_releases(rows: list, schema: land_check.Schema) -> list[dict]:
+    """The skew-held PRs (`land_check.SKEW_LABEL`) whose every named key `schema`, the
+    default branch's vendored one, now knows: the release that adds them was adopted.
+    Pure. Only land's own hold is released; a person's `hold` without the label is not."""
+    return [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and land_check.SKEW_LABEL in label_names(row)
+        and land_check.releasable(str(row.get("body") or ""), schema)
+    ]
+
+
+def routing_label(row: dict) -> str:
+    """The label land routed the held PR by, re-applied on release so the queue (or the
+    gate) runs on its `labeled` event; `merge-now` when it carries neither."""
+    names = label_names(row)
+    return sweep.AUTOMERGE_LABEL if sweep.AUTOMERGE_LABEL in names else sweep.MERGE_NOW_LABEL
+
+
+def default_branch_schema(project_dir: Path) -> land_check.Schema | None:
+    """The `.devkit.toml` schema the project's default branch vendors now, or None."""
+    git = sweep.git_for(project_dir)
+    git("fetch", "--quiet", "origin")
+    shown = git("show", f"origin/HEAD:{land_check.HARNESS_CONFIG}")
+    if shown.returncode != 0 or not shown.stdout:
+        return None
+    try:
+        return land_check.schema_from_source(shown.stdout)
+    except land_check.SOURCE_ERRORS:  # an unreadable copy releases nothing; asked again next pass
+        return None
+
+
+def release_skew_holds(name: str, project_dir: Path, rows: list, gh) -> list[str]:
+    """Un-hold the PRs `land.py` held for version skew once an adopted release knows their
+    keys; a line each for the record. The hold and the skew label go, and the routing label
+    is applied again, so the queue merges it now; one that conflicts is the resolver's."""
+    if not any(land_check.SKEW_LABEL in label_names(r) for r in rows if isinstance(r, dict)):
+        return []
+    schema = default_branch_schema(project_dir)
+    if schema is None:
+        return []
+    lines = []
+    for row in skew_releases(rows, schema):
+        number = str(row.get("number"))
+        failed = ""
+        for flag, labels in unhold_steps(row):
+            done = gh("pr", "edit", number, flag, labels)
+            if done.returncode != 0:
+                failed = (done.stderr or done.stdout or "").strip()
+                break
+        said = f"FAILED to release: {failed}" if failed else "released, its devkit knows the keys"
+        lines.append(f"{name} #{number} skew hold -- {said}")
+    return lines
+
+
+def unhold_steps(row: dict) -> list[tuple[str, str]]:
+    """The `gh pr edit` flags that release a skew hold. Pure. The routing label comes off
+    with the hold when the PR carries it and goes back on after, because only a `labeled`
+    event starts the queue's run (or the gate's) at once."""
+    names = label_names(row)
+    routing = routing_label(row)
+    off = [n for n in (HOLD_LABEL, land_check.SKEW_LABEL, routing) if n in names]
+    return [("--remove-label", ",".join(off)), ("--add-label", routing)]
+
+
+def merge_line(ok: bool, message: str) -> str:
+    """A merge's outcome as the record says it. One that GitHub failed on its own side is
+    deferred, without the `FAILED` that files it: the PR is still green and open, so the
+    next pass merges it (a0e74427: roguelike #165, merged by the pass after)."""
+    if ok:
+        return message
+    if sweep.transient(message):
+        return f"merge deferred to the next pass: {message}"
+    return f"FAILED: {message}"
 
 
 def release_verdict(
@@ -126,6 +243,14 @@ def release_verdict(
     )
 
 
+def base_verdict(devkit_green: bool | str | None, base: str) -> bool | str | None:
+    """The verdict on the commit a release is cut from. Pure. `green`
+    (`release-pipeline.release_base`) is a commit whose gate passed, so main's tip being
+    red holds nothing; only a checkout with no `green` releases main's tip, and that
+    waits for main's own verdict (`release_verdict`)."""
+    return True if base == release_pipeline.release.GREEN else devkit_green
+
+
 def release_refusal(
     owed: list[str],
     tag: str,
@@ -134,7 +259,9 @@ def release_refusal(
     started: _dt.datetime | None,
     now: _dt.datetime,
 ) -> str:
-    """Why no release starts this pass, or "" when one should. Pure."""
+    """Why no release starts this pass, or "" when one should. Pure.
+
+    `devkit_green` is the verdict on what the release is cut from (`base_verdict`)."""
     if not tag:
         return "devkit has no release tag to measure against; cut the first one by hand"
     if not owed:
@@ -161,19 +288,25 @@ def release_pr_in_flight(devkit: Path) -> int:
     return 0
 
 
-def last_started(devkit: Path) -> _dt.datetime | None:
+def tag_in_flight(devkit: Path) -> int:
+    """The tag workflow's run still going, or 0: a release between its merge and its tag."""
+    return release_pipeline.tag_run_in_flight(devkit)
+
+
+def last_started(devkit: Path, stamp_file: Path = STARTED) -> _dt.datetime | None:
     try:
-        stamp = (devkit / STARTED).stat().st_mtime
+        stamp = (devkit / stamp_file).stat().st_mtime
     except OSError:
         return None
     return _dt.datetime.fromtimestamp(stamp, _dt.UTC)
 
 
-def release_argv(devkit: Path, workspace: Path, python: str) -> list[str]:
+def release_argv(devkit: Path, root: Path, python: str) -> list[str]:
     """The nightly job's command, under this pass's label: log-wrap around the pipeline.
 
     `python` is a console interpreter for both hops (`sweep.console_python`), for the
     reason `windowless-jobs.md` gives: `CREATE_NO_WINDOW` is ignored for `pythonw.exe`.
+    The projects root `root` is passed on as `--root`.
     """
     return [
         python,
@@ -184,16 +317,21 @@ def release_argv(devkit: Path, workspace: Path, python: str) -> list[str]:
         python,
         str(devkit / "scripts" / "release-pipeline.py"),
         *release_schedule.PIPELINE_ARGS,
-        "--workspace",
-        str(workspace),
+        "--root",
+        str(root),
     ]
 
 
-def start_release(devkit: Path, workspace: Path) -> str:
+def start_release(devkit: Path, root: Path) -> str:
     """Spawn the pipeline detached and stamp the start; "" on success, else why not."""
+    return spawn(devkit, release_argv(devkit, root, sweep.console_python()), STARTED)
+
+
+def spawn(devkit: Path, argv: list[str], stamp_file: Path) -> str:
+    """`argv` started detached, and `stamp_file` written; "" on success, else why not."""
     try:
         subprocess.Popen(
-            release_argv(devkit, workspace, sweep.console_python()),
+            argv,
             cwd=str(devkit),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -202,33 +340,93 @@ def start_release(devkit: Path, workspace: Path) -> str:
         )
     except OSError as exc:
         return str(exc)
-    stamp = devkit / STARTED
+    stamp = devkit / stamp_file
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text("", encoding="utf-8")
     return ""
 
 
+def unadopted(root: Path, projects: list[str], tag: str) -> list[str]:
+    """Projects whose default branch pins another release than `tag`, with no PR open that
+    would change it. A pin nobody can read is not behind."""
+    behind = []
+    for name in projects:
+        if name == fix_cycle.DEVKIT or not (root / name).is_dir():
+            continue
+        shown = sweep.git_for(root / name)("show", "origin/HEAD:.github/workflows/pr-gate.yml")
+        pins = PINNED_REF.findall(shown.stdout or "") if shown.returncode == 0 else []
+        if pins and tag not in pins and not adoption_prs.open_adoption_pr(root / name, tag):
+            behind.append(name)
+    return behind
+
+
+def tagged_at(devkit: Path, tag: str) -> _dt.datetime | None:
+    """When `tag`'s commit was made, or None."""
+    done = sweep.git_for(devkit)("log", "-1", "--format=%ct", tag)
+    stamp = (done.stdout or "").strip() if done.returncode == 0 else ""
+    return _dt.datetime.fromtimestamp(int(stamp), _dt.UTC) if stamp.isdigit() else None
+
+
+def retry_adoptions(root: Path, tag: str, dispatching: bool, now: _dt.datetime) -> str:
+    """Open the adoptions a release's own pass did not: a line for the record, or "".
+
+    On 2026-11-25 GitHub answered 500 to six of them, and the next thing to try was the
+    03:00 job (8a1e0b41).
+    """
+    devkit = root / fix_cycle.DEVKIT
+    made = tagged_at(devkit, tag)
+    if made is None or now - made < ADOPT_AFTER:
+        return ""
+    last = last_started(devkit, ADOPT_STARTED)
+    if last and now - last < ADOPT_COOLDOWN:
+        return ""
+    try:
+        projects = devkit_project.known_projects()
+    except project_registry.RegistryError:
+        return ""
+    behind = unadopted(root, projects, tag)
+    if not behind:
+        return ""
+    what = f"{tag} has no adoption PR in {', '.join(behind)}"
+    if not dispatching:
+        return f"would open the adoptions -- {what}"
+    if failed := spawn(devkit, adopt_argv(devkit, sweep.console_python()), ADOPT_STARTED):
+        return f"FAILED to start the adoptions -- {failed}"
+    return f"opening the adoptions -- {what}; record at {ADOPT_RECORD.as_posix()}"
+
+
+def adopt_argv(devkit: Path, python: str) -> list[str]:
+    """The daily upgrade job's command, under this pass's own label."""
+    upgrade = [python, str(devkit / "scripts" / "upgrade-project.py"), "--all", "--yes"]
+    wrapper = [python, str(devkit / "scripts" / "log-wrap.py"), "--always", ADOPT_LABEL, "--"]
+    return wrapper + upgrade
+
+
 def cut_release(
-    workspace: Path,
+    root: Path,
     tag: str,
     devkit_green: bool | str | None,
     dispatching: bool,
     now: _dt.datetime,
 ) -> str:
     """The pass's release step: one line for the record, or "" when nothing is owed."""
-    devkit = workspace.parent / fix_cycle.DEVKIT
+    devkit = root / fix_cycle.DEVKIT
     if not devkit.is_dir():
         return ""
     sweep.git_for(devkit)("fetch", "--quiet", "--tags", "origin")
-    owed = release_pipeline.release_needed(devkit, tag) if tag else []
+    base = release_pipeline.release_base(devkit)
+    owed = release_pipeline.release_needed(devkit, tag, base) if tag else []
     in_flight = release_pr_in_flight(devkit) if owed else 0
-    if why := release_refusal(owed, tag, devkit_green, in_flight, last_started(devkit), now):
+    verdict = base_verdict(devkit_green, base)
+    if why := release_refusal(owed, tag, verdict, in_flight, last_started(devkit), now):
         return f"not started -- {why}"
     if not owed:
-        return ""
-    what = f"{len(owed)} change(s) {tag} cannot deliver: {', '.join(owed)}"
+        return retry_adoptions(root, tag, dispatching, now)
+    what = f"{len(owed)} change(s) {tag} cannot deliver from {base}: {', '.join(owed)}"
     if not dispatching:
         return f"would start -- {what}"
-    if failed := start_release(devkit, workspace):
+    if run_id := tag_in_flight(devkit):
+        return f"not started -- {what}; run {run_id} is cutting a tag"
+    if failed := start_release(devkit, root):
         return f"FAILED to start -- {failed}"
     return f"started -- {what}; record at {RECORD.as_posix()}"

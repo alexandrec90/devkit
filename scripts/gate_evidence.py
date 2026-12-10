@@ -18,6 +18,7 @@ Stdlib plus this repo's modules. Tested in `tests/test_gate_evidence.py`.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import shutil
@@ -47,8 +48,11 @@ reporter = load_by_path(
 )
 
 # The workflow file every consumer's gate lives at; `sync-devkit.PR_GATE_FILE` is the
-# path, this is the name `gh run list --workflow` filters by.
-GATE_WORKFLOW = "pr-gate.yml"
+# path, this is the name `gh run list --workflow` filters by. The scan owns it.
+GATE_WORKFLOW = menu.GATE_WORKFLOW
+
+# A run GitHub held for approval and never started: no jobs, no logs, no verdict.
+UNSTARTED = "action_required"
 
 # How the tracker issue is titled, less the workflow name: `issue_title` is a pure
 # function of that name, so asking it about an empty one yields the suffix.
@@ -87,7 +91,12 @@ def gh_json(result: object) -> object:
 
 
 def gate_run(gh: Gh, head: str, sha: str) -> dict:
-    """The gate run at `sha` on `head`, or the newest on `head` when `sha` is unknown."""
+    """The gate run at `sha` on `head`, or the newest on `head` when `sha` is unknown.
+
+    A run that never started is passed over for one at the same sha that did: carameli
+    #527's head held a dispatched gate that failed and, newer, a `pull_request` gate held
+    for approval, and the newer one has no job to read evidence from.
+    """
     listed = gh_json(
         gh(
             "run",
@@ -105,10 +114,11 @@ def gate_run(gh: Gh, head: str, sha: str) -> dict:
     if not isinstance(listed, list):
         return {}
     runs = [run for run in listed if isinstance(run, dict)]
-    for run in runs:
-        if sha and str(run.get("headSha", "")) == sha:
-            return run
-    return {} if sha else (runs[0] if runs else {})
+    if not sha:
+        return runs[0] if runs else {}
+    at_sha = [run for run in runs if str(run.get("headSha", "")) == sha]
+    started = [run for run in at_sha if str(run.get("conclusion") or "") != UNSTARTED]
+    return (started or at_sha or [{}])[0]
 
 
 def run_jobs(gh: Gh, run_id: str) -> list[dict]:
@@ -371,6 +381,16 @@ def failed_job_logs(gh: Gh, jobs: list[dict]) -> str:
     return "".join(f"{line}\n" for line in logs)
 
 
+def run_log(gh: Gh, run_id: str) -> str:
+    """The run's failed jobs' log, colour codes stripped: `--log-failed`, else each failed
+    job's own once `--log-failed` refuses a run still going, which `log` prints for a
+    session reading a run by hand (a826d159 met both refusals doing it with `gh`)."""
+    text = _stdout(gh("run", "view", str(run_id), "--log-failed"))
+    if not text.strip():
+        text = failed_job_logs(gh, run_jobs(gh, run_id))
+    return fix_plan.ANSI.sub("", text)
+
+
 # --- scheduled failures ----------------------------------------------------------------
 
 
@@ -469,6 +489,20 @@ def _tip_verdict(runs: list[dict], tip: str) -> tuple[bool | str | None, dict]:
     return (None, {}) if conclusion in NO_VERDICT else (False, run)
 
 
+def red_behind(runs: list[dict]) -> dict:
+    """The run that last judged the branch, when it judged it red; {} otherwise.
+
+    What a tip whose gate is still running is known to inherit. At a hundred merges a day
+    the tip is nearly always running, so reading the tip alone left a red unfixed for as
+    long as merges kept landing on it.
+    """
+    for run in runs:
+        conclusion = str(run.get("conclusion", "")).lower()
+        if str(run.get("status", "")) == "completed" and conclusion not in NO_VERDICT:
+            return {} if conclusion == "success" else run
+    return {}
+
+
 def last_green(runs: list[dict]) -> str:
     """When the newest run among `runs` that passed was started, ISO; "" when none did.
 
@@ -500,12 +534,38 @@ def run_ids_from_rollup(rollup: object) -> tuple[str, ...]:
     return tuple(found)
 
 
+def outside_checks(rollup: object) -> tuple[tuple[str, str], ...]:
+    """`(name, url)` for each failing check off `statusCheckRollup` that no GitHub Actions
+    run is behind, deduped in order.
+
+    personal-website's `Workers Builds` check is Cloudflare's: its `detailsUrl` is the
+    Cloudflare dashboard and its output carries only a build id, so nothing `gh` can
+    download exists, and its fixer was told "No artifact came down from the run" with no
+    hint that the run was not GitHub's (c5153bba).
+    """
+    found: list[tuple[str, str]] = []
+    for node in rollup if isinstance(rollup, list) else []:
+        if not isinstance(node, dict):
+            continue
+        verdict = str(node.get("conclusion") or node.get("state") or "").upper()
+        if verdict not in ("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"):
+            continue
+        url = str(node.get("detailsUrl") or node.get("targetUrl") or "")
+        if RUN_URL.search(url):
+            continue
+        name = str(node.get("name") or node.get("context") or "?")
+        if (name, url) not in found:
+            found.append((name, url))
+    return tuple(found)
+
+
 # --- collecting everything red ------------------------------------------------------------
 
 
-def evidence_root(workspace: Path) -> Path:
-    """Where downloads land before a worktree exists to copy them into."""
-    return workspace.parent / ".evidence"
+def evidence_root(root: Path) -> Path:
+    """Where downloads land before a worktree exists to copy them into: `.evidence` in
+    the projects root `root`."""
+    return root / ".evidence"
 
 
 def evidence_slot(failure: fix_plan.Failure) -> str:
@@ -533,6 +593,7 @@ def pr_failure(project: str, pr: dict) -> fix_plan.Failure:
         sha=str(pr.get("headRefOid", "")),
         reason=menu.broken_reason(pr),
         check_runs=run_ids_from_rollup(pr.get("statusCheckRollup")),
+        outside_checks=outside_checks(pr.get("statusCheckRollup")),
     )
 
 
@@ -614,6 +675,8 @@ def read_default_branch(
     proving it stale; a verdict that is not about the current commit is no verdict. It
     is `fix_plan.RUNNING` when the run at the tip has not finished: the pass after every
     merge to devkit main used to read that as unreadable and hold every project fixer.
+    A running tip over a commit that was judged red is that red (`red_behind`), marked
+    `tip_running`: its fixer goes now, and nothing is reverted until the tip has spoken.
     A red run whose only failure is the newest-tag test is a release commit's: green
     once the tag points at that commit (the release workflow accepted it, and the test
     passes on the next push), and a failure the plan skips out loud while the tag does
@@ -627,7 +690,10 @@ def read_default_branch(
     if not tip:
         return None, None
     verdict, run = _tip_verdict(runs, tip)
-    if verdict is not False:
+    running = verdict == fix_plan.RUNNING
+    if running:
+        run = red_behind(runs)
+    if not run:
         return verdict, None
     run_id = str(run.get("databaseId", "") or "")
     failure = fix_plan.Failure(
@@ -641,6 +707,7 @@ def read_default_branch(
         run_id=run_id,
         workflow=str(run.get("workflowName") or GATE_WORKFLOW),
         green_at=last_green(runs),
+        tip_running=running,
     )
     where = root / evidence_slot(failure)
     texts, jobs = run_evidence(gh, run_id, where) if run_id else ([], [])
@@ -663,13 +730,13 @@ def read_default_branch(
 
 
 def collect_default_branches(
-    workspace: Path, projects: list[str]
+    projects_root: Path, projects: list[str]
 ) -> dict[str, tuple[bool | str | None, fix_plan.Failure | None]]:
     """Every checkout's default branch, read the same way a PR's gate is."""
-    root = evidence_root(workspace)
+    root = evidence_root(projects_root)
     verdicts = {}
     for name in projects:
-        project_dir = workspace.parent / name
+        project_dir = projects_root / name
         if not project_dir.is_dir():
             continue
         sweep.git_for(project_dir)("fetch", "--quiet", "origin")
@@ -760,17 +827,17 @@ def read_issue(project: str, project_dir: Path, issue: dict, root: Path) -> fix_
     )
 
 
-def collect(workspace: Path, found: dict[str, list[dict]]) -> list[fix_plan.Failure]:
+def collect(projects_root: Path, found: dict[str, list[dict]]) -> list[fix_plan.Failure]:
     """Every red PR in `found` and every open tracker issue, each with its evidence.
 
     `found` is `broken_pr_menu.scan`'s answer, passed in rather than taken here so the
     one scan the CLI already runs is not run twice. Issues are asked about per project
     in `found`, which is the registry.
     """
-    root = evidence_root(workspace)
+    root = evidence_root(projects_root)
     failures: list[fix_plan.Failure] = []
     for project, prs in found.items():
-        project_dir = workspace.parent / project
+        project_dir = projects_root / project
         # One fetch per checkout, so `is_behind` and the tip checks compare against
         # what origin has now rather than whenever this checkout last looked.
         sweep.git_for(project_dir)("fetch", "--quiet", "origin")
@@ -797,3 +864,22 @@ def place(failure: fix_plan.Failure, tree: Path, subdir: str = "") -> Path | Non
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(source, target)
     return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    log = sub.add_parser("log", help="print a run's failed jobs' log, even while it runs")
+    log.add_argument("run_id")
+    log.add_argument("--repo-dir", type=Path, default=Path.cwd(), help="checkout of the repo")
+    args = parser.parse_args(argv)
+    text = run_log(sweep.gh_for(args.repo_dir), args.run_id)
+    if not text.strip():
+        print(f"gate_evidence: run {args.run_id} has no failed job with a log yet", file=sys.stderr)
+        return 1
+    print(text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

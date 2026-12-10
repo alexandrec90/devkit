@@ -16,6 +16,15 @@ decision and is kept whatever it says -- the same rule the settings pass keeps f
 project's file, and the same function (`project_settings.with_agent_env`). `--uninstall`
 is the mirror: it removes only a key still holding devkit's own value.
 
+**And no devkit hook left in the user tier.** #385 unwired every agent hook, and `--pull`
+strips a project's; nothing took out the ones a machine had registered here, so they
+lingered, each naming a script in that machine's devkit checkout. Copied to a second
+account whose user cannot read that checkout, `task_slug.py` on `UserPromptSubmit` failed
+to open and blocked every prompt: each queued session on the worker went idle with its
+task never sent, every attempt "ended without an outcome" (2026-12-01). So a hook whose
+command runs a script under a `devkit/scripts/` directory is removed (`devkit_hooks`); an
+operator's own hook is kept.
+
 **Exit codes**, matching every other installer: 0 current, 1 needs installing, 2 left
 alone -- no `~/.claude` here (no Claude Code to configure), or a settings file this will
 not rewrite because it cannot read it as a JSON object. Refusing is the point of 2:
@@ -64,6 +73,61 @@ def missing_keys(settings: dict) -> list[str]:
     return project_settings.with_agent_env(settings)[1]
 
 
+def _is_devkit_hook(hook: object) -> bool:
+    """Whether one hook entry runs a script from a devkit checkout."""
+    command = hook.get("command", "") if isinstance(hook, dict) else ""
+    return isinstance(command, str) and "devkit/scripts/" in command.replace("\\", "/")
+
+
+def devkit_hooks(settings: dict) -> list[str]:
+    """The command of every hook in `settings` that runs a devkit script, in file order."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return []
+    return [
+        str(hook["command"])
+        for groups in hooks.values()
+        if isinstance(groups, list)
+        for group in groups
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+        for hook in group["hooks"]
+        if _is_devkit_hook(hook)
+    ]
+
+
+def without_devkit_hooks(settings: dict) -> tuple[dict, list[str]]:
+    """`(settings, commands removed)`: every devkit hook taken out, and a group, an event or
+    the whole `hooks` block left empty by that dropped. Anything else is kept as it was."""
+    removed = devkit_hooks(settings)
+    if not removed:
+        return settings, []
+    kept_events = {}
+    for event, groups in settings["hooks"].items():
+        if not isinstance(groups, list):
+            kept_events[event] = groups
+            continue
+        kept_groups = []
+        for group in groups:
+            if not (isinstance(group, dict) and isinstance(group.get("hooks"), list)):
+                kept_groups.append(group)
+                continue
+            left = [hook for hook in group["hooks"] if not _is_devkit_hook(hook)]
+            if left:
+                kept_groups.append({**group, "hooks": left})
+        if kept_groups:
+            kept_events[event] = kept_groups
+    rest = {key: value for key, value in settings.items() if key != "hooks"}
+    return ({**rest, "hooks": kept_events} if kept_events else rest), removed
+
+
+def installed(settings: dict) -> tuple[dict, list[str]]:
+    """`(settings, what changed)`: the missing `AGENT_ENV` keys added and every devkit hook
+    removed -- what `--yes` writes, and what `--check` reports as owed."""
+    with_env, added = project_settings.with_agent_env(settings)
+    cleaned, removed = without_devkit_hooks(with_env)
+    return cleaned, [*added, *(f"hook {command}" for command in removed)]
+
+
 def without_agent_env(settings: dict) -> tuple[dict, list[str]]:
     """`(settings, keys removed)`: every `AGENT_ENV` key still holding devkit's value
     taken out, and an `env` left empty dropped. A key the operator changed is theirs."""
@@ -92,14 +156,23 @@ def run_check(path: Path) -> int:
         print(f"install-agent-env: {path} is not a JSON object -- left alone", file=sys.stderr)
         return 2
     missing = missing_keys(settings)
-    if not missing:
+    stale = devkit_hooks(settings)
+    if not missing and not stale:
         print(f"install-agent-env: up to date ({len(AGENT_ENV)} keys in {path})")
         return 0
-    print(
-        f"install-agent-env: {', '.join(missing)} missing from {path}. A session started "
-        "outside a project runs without them. Re-run: python scripts/install-agent-env.py --yes",
-        file=sys.stderr,
-    )
+    if missing:
+        print(
+            f"install-agent-env: {', '.join(missing)} missing from {path}. A session started "
+            "outside a project runs without them.",
+            file=sys.stderr,
+        )
+    if stale:
+        print(
+            f"install-agent-env: {len(stale)} devkit hook(s) still registered in {path}, which "
+            f"devkit no longer wires: {'; '.join(stale)}",
+            file=sys.stderr,
+        )
+    print("Re-run: python scripts/install-agent-env.py --yes", file=sys.stderr)
     return 1
 
 
@@ -156,8 +229,8 @@ def main(argv: list[str] | None = None) -> int:
         updated, keys = without_agent_env(settings)
         verb, done = "remove", "removed"
     else:
-        updated, keys = project_settings.with_agent_env(settings)
-        verb, done = "add", "added"
+        updated, keys = installed(settings)
+        verb, done = "change", "changed"
     if not keys:
         print(f"install-agent-env: nothing to {verb} in {path}")
         return 0
@@ -170,7 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:
         print(f"\ninstall-agent-env: REFUSED -- {error}", file=sys.stderr)
         return 2
-    print(f"\ninstall-agent-env: {done} {len(keys)} key(s) in {path}")
+    print(
+        f"\ninstall-agent-env: {done} {len(keys)} entr{'y' if len(keys) == 1 else 'ies'} in {path}"
+    )
     return 0
 
 

@@ -22,6 +22,7 @@ from after_merge_world import (
     make_world,
     out,
     refusing_push,
+    triage,
 )
 
 QUEUED = f"{am.QUEUE_DIR}/job.toml"
@@ -138,6 +139,55 @@ def test_a_dead_session_offers_the_task_again_on_the_next_cycle(world, state):
     assert len(world.launches) == 2
 
 
+@pytest.mark.parametrize(
+    "state", [fix_reports.UNTRUSTED, fix_reports.NEVER_STARTED, fix_reports.NO_OUTCOME]
+)
+def test_a_dead_sessions_tree_is_marked_dead_so_the_reaper_can_take_it(world, state):
+    """25 host-scripts trees were left unmarked while the checkout was untrusted, and
+    `session_trees.stillborn` reaps only a tree whose stamp says it died."""
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = state
+    world.run()
+    assert fix_reports.read_stamp(world.trees[0]).get("dead") == state
+
+
+def test_a_working_sessions_tree_is_not_marked_dead(world):
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert fix_reports.read_stamp(world.trees[0]).get("dead") is None
+
+
+@pytest.mark.parametrize("state", [fix_reports.NO_OUTCOME, fix_reports.INTERRUPTED])
+def test_a_dead_sessions_idle_process_is_stopped_before_the_task_is_offered_again(world, state):
+    """2026-12-01: a worker held 25 idle sessions and 8.4 GB a day after it could first
+    launch them -- every spent attempt stayed resident while the next one started."""
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = state
+    world.run()
+    assert world.stopped == [world.trees[0]]
+
+
+def test_a_shipped_sessions_idle_process_is_stopped_once_the_task_is_done(world):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.ship_from(world.trees[0])
+    world.run()
+    assert world.done(task) and world.stopped == [world.trees[0]]
+
+
+def test_a_working_session_is_never_stopped(world):
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    world.run()
+    assert world.stopped == []
+
+
 def test_attempts_are_counted_on_the_remote_and_then_it_fails_visibly(world):
     task = world.queue('agent = "x"\nwhen = "merged"\n')
     world.run()
@@ -150,6 +200,117 @@ def test_attempts_are_counted_on_the_remote_and_then_it_fails_visibly(world):
     assert any("failed after" in line and "job" in line for line in world.findings())
 
 
+def test_a_logged_out_session_spends_no_attempt_and_holds_agents_until_the_login_works(world):
+    """d512611d, 82f4bec5, e0c7ba83, 8e5f9434, 48decf7f, cc2e90ae: six tasks were failed
+    for good, each after three sessions killed at their first reply by a lapsed login."""
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.LOGGED_OUT
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert len(world.launches) == 1, "held while the login is refused"
+    assert not world.on_remote(jc.failed_ref(task))
+    marker = f"{after_merge_pass.fix_loop.LOGIN_KIND}: "
+    rows = [i for i in triage.load(world.devkit) if i.fields.get("detail", "").startswith(marker)]
+    assert rows and triage.PERSON_STEP in rows[0].fields["detail"]
+    # What `fix_loop.retire_login` does once a session reaches an outcome again.
+    triage.resolve([row.id for row in rows], "the login works again", root=world.devkit)
+    world.session = fix_reports.WORKING
+    world.run()
+    assert len(world.launches) == 2
+    assert world.result(task)["attempt"] == 1, "the logged-out session gave its attempt back"
+
+
+def test_login_refused_here_reads_this_machines_open_login_row(tmp_path):
+    fl = after_merge_pass.fix_loop
+    assert not after_merge_pass.login_refused_here(tmp_path)
+    found = after_merge_pass.Finding(fl.LOGIN_KIND, "devkit", fl.LOGIN_DETAIL)
+    after_merge_pass.fix_findings.record_all([found], [], tmp_path, code=())
+    assert after_merge_pass.login_refused_here(tmp_path)
+    [row] = triage.open_items(triage.load(tmp_path))
+    triage.resolve([row.id], "signed in", root=tmp_path)
+    assert not after_merge_pass.login_refused_here(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "state", [fix_reports.INTERRUPTED, fix_reports.OFFLINE, fix_reports.HOOK_BLOCKED]
+)
+def test_a_session_the_machine_killed_never_fails_the_task(world, state):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = state
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert not world.on_remote(jc.failed_ref(task))
+    assert not any("failed after" in line for line in world.findings())
+
+
+def test_a_dead_session_of_its_own_still_spends_the_attempt(world):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.NO_OUTCOME
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert world.result(task)["attempt"] == 2
+
+
+WAITED = "https://github.com/alexandrec90/devkit/pull/813"
+
+
+def _stopped_waiting(world, state: str) -> str:
+    """A task whose session ended naming `WAITED`, which reads `state`."""
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    blocked = world.trees[0] / fix_reports.BLOCKED_FILE
+    blocked.write_text(f"Waits on: {WAITED}\n", encoding="utf-8")
+    # What the fix pass on this PC does with the report, often before the queue looks.
+    fix_reports.file_away(world.trees[0], fix_reports.BLOCKED_FILE)
+    world.session = fix_reports.NO_OUTCOME
+    world.pr_states[WAITED] = state
+    return task
+
+
+@pytest.mark.parametrize("state", ["OPEN", ""])
+def test_a_session_waiting_on_an_open_pr_holds_the_task_and_spends_nothing(world, state):
+    """7231b0c9, 1a419168: three sessions in a row were sent at a wall only a release
+    removed, and the task failed before the release was out."""
+    task = _stopped_waiting(world, state)
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert len(world.launches) == 1 and not world.on_remote(jc.failed_ref(task))
+    world.pr_states[WAITED] = "MERGED"
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert len(world.launches) == 2
+    assert world.result(task)["attempt"] == 1, "the wait gave its attempt back"
+
+
+def test_pr_state_reads_any_repositorys_pr_by_url_and_an_unreadable_one_as_empty(world):
+    gh = world.gh_for(world.checkout)
+    assert after_merge_pass.fix_send.pr_state(gh, WAITED) == ""
+    world.pr_states[WAITED] = "MERGED"
+    assert after_merge_pass.fix_send.pr_state(gh, WAITED) == "MERGED"
+
+
+def test_a_session_waiting_on_a_pr_already_closed_spends_its_attempt(world):
+    task = _stopped_waiting(world, "CLOSED")
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert len(world.launches) == am.MAX_ATTEMPTS and world.on_remote(jc.failed_ref(task))
+
+
+def test_a_wait_past_its_days_is_an_attempt_spent(world):
+    task = _stopped_waiting(world, "OPEN")
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 1)
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert len(world.launches) == 2 and world.result(task)["attempt"] == 2
+
+
 def test_a_failed_task_is_visible_in_status_and_stays_in_the_repo(world, capsys):
     task = world.queue('agent = "x"\nwhen = "merged"\n')
     world.run()
@@ -157,9 +318,9 @@ def test_a_failed_task_is_visible_in_status_and_stays_in_the_repo(world, capsys)
     for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
         world.run()
     capsys.readouterr()
-    after_merge_pass.status(world.workspace, [], world.seams())
+    after_merge_pass.status(world.ws, [], world.seams())
     assert f"[{task}]: failed" in capsys.readouterr().out
-    boards = after_merge_pass._read_boards(world.workspace, ["carameli"], world.seams())
+    boards = after_merge_pass._read_boards(world.ws, ["carameli"], world.seams())
     assert am.removable(boards["carameli"].tasks, boards["carameli"].done) == []
 
 
@@ -220,7 +381,7 @@ def test_an_elevated_request_is_not_done_until_the_worker_takes_it(world):
 def test_only_done_is_removable_in_the_tidy(world):
     world.queue('agent = "x"\nwhen = "merged"\n')
     world.run()
-    boards = after_merge_pass._read_boards(world.workspace, ["carameli"], world.seams())
+    boards = after_merge_pass._read_boards(world.ws, ["carameli"], world.seams())
     assert am.removable(boards["carameli"].tasks, boards["carameli"].done) == []
 
 
@@ -250,7 +411,7 @@ def test_a_dependency_on_an_every_machine_task_means_this_hosts_own_run(world):
     world.run()
     world.queue('when = "task:a"\non = "pc-b"\nrun = "echo ran>> ran.txt"\n', name="b")
     world.host = "pc-b"
-    facts_board = after_merge_pass._read_boards(world.workspace, ["carameli"], world.seams())
+    facts_board = after_merge_pass._read_boards(world.ws, ["carameli"], world.seams())
     board = facts_board["carameli"]
     assert not am.named_done("a", board.tasks, board.successes, board.done_names, "pc-b")
     assert am.named_done("a", board.tasks, board.successes, board.done_names, "pc-a")
@@ -518,6 +679,21 @@ def test_a_pass_records_its_host_in_devkits_repo_at_most_daily(world):
     assert out(world.remote("devkit"), "rev-parse", ref) != first
 
 
+def test_a_pass_joins_the_fleet_from_devkits_checkout_and_files_no_person_s_step(world, capsys):
+    """A key only an administrator may add is the elevated worker's, so nothing here is."""
+    devkit_world(world)
+    world.joined = after_merge_pass.fleet_ssh.Joined(["pc-b not yet in the file: requested"])
+    world.run()
+    assert world.joins == [world.ws / "devkit"]
+    assert "fleet: pc-b not yet in the file: requested" in capsys.readouterr().out
+    assert not [line for line in world.findings() if triage.PERSON_STEP in line]
+
+
+def test_a_pass_with_no_devkit_checkout_joins_nothing(world):
+    world.run()
+    assert world.joins == []
+
+
 def test_an_every_machine_task_stays_until_each_counted_host_ran_it(world):
     devkit_world(world)
     task = world.queue('when = "merged"\non = "every-machine"\nrun = "echo x"\n')
@@ -525,7 +701,7 @@ def test_an_every_machine_task_stays_until_each_counted_host_ran_it(world):
     world.run(free_mb=lambda: 1000)
     world.host = "pc-a"
     world.run()
-    boards = after_merge_pass._read_boards(world.workspace, ["carameli", "devkit"], world.seams())
+    boards = after_merge_pass._read_boards(world.ws, ["carameli", "devkit"], world.seams())
     board = boards["carameli"]
     hosts = jc.live_hosts(boards["devkit"].refs, world.now())
     assert hosts == {"pc-a", "pc-b"}

@@ -15,9 +15,8 @@ it does today. This tier carries only what neither of those can.
 | [`.claude/rules/authoring.md`](.claude/rules/authoring.md) | writing rules, skills and instruction files |
 | [`.claude/rules/session-scope.md`](.claude/rules/session-scope.md) | what a session leaves to the fix pass: commit, push, PR, the full suite |
 | [`.claude/rules/local-e2e.md`](.claude/rules/local-e2e.md) | tests only this workstation can run |
-| [`.claude/rules/task-scripts.md`](.claude/rules/task-scripts.md) | what a script a task runs starts as |
+| [`.claude/rules/dashboards.md`](.claude/rules/dashboards.md) | dashboards: served not computed, own e2e and perf tests, every script runnable |
 | [`.claude/fixer.md`](.claude/fixer.md) | a fix-pass session, where it differs from the rules above |
-| [`.claude/rules/vscode-tasks.md`](.claude/rules/vscode-tasks.md) | the workspace task block and its dispatcher |
 | [`scripts/CLAUDE.md`](scripts/CLAUDE.md) | vendoring, the two channels, boxes, scheduled jobs, loading a module by path |
 
 The first six are vendored *out* of here, so **point at them, never restate them**:
@@ -26,9 +25,9 @@ clauses, because a second copy is not drift-checked.
 
 ## The docs are vibe-coded too
 
-Every file here was written by an agent, this one included. Prose has no compiler and no
-test, and an instruction file is read as *authority*, so a stale paragraph talks the next
-agent out of a correct change.
+Every file here was written by an agent, this one included. Prose has no compiler, and
+an instruction file is read as *authority*, so a stale paragraph talks the next agent out
+of a correct change.
 
 **The code decides.** Where a document and the repo disagree, the document is the defect:
 fix it in the same change as the work that found it, and never let it veto a change you
@@ -43,9 +42,8 @@ Read the interpreter version and the dev tools off [`pyproject.toml`](pyproject.
 What is not readable there is that the empty runtime dependency list is a **constraint,
 not a state**: the vendored scripts and the git and pre-commit hooks run before a
 virtualenv exists, in a repo devkit does not control, so an import of anything installed
-breaks them on exactly the fresh clones they exist to guard. The same contract is why there is no stack here —
-no database, no frontend, no compose file — which is what lets CI run with no service
-containers and why `.devkit.toml` turns both of those tiers off.
+breaks them on exactly the fresh clones they exist to guard. It is also why there is no
+stack here, so CI needs no service containers and `.devkit.toml` turns both tiers off.
 
 ## One bad commit here reddens every consumer
 

@@ -9,6 +9,7 @@ that cries wolf is one that gets removed, and then the silence is back.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 
 import pytest
@@ -472,6 +473,21 @@ def test_a_failing_query_reports_nothing(monkeypatch):
     assert health.report() == []
 
 
+def test_scheduler_csv_is_the_querys_stdout_or_none(monkeypatch):
+    """The raw half `project_tasks` reads the `Author` column from."""
+    done = __import__("subprocess").CompletedProcess
+    monkeypatch.setattr(health.subprocess, "run", lambda *_a, **_kw: done([], 0, "csv", ""))
+    assert health.scheduler_csv() == "csv"
+    monkeypatch.setattr(health.subprocess, "run", lambda *_a, **_kw: done([], 1, "x", "no"))
+    assert health.scheduler_csv() is None
+
+    def missing(*_a, **_kw):
+        raise FileNotFoundError("schtasks")
+
+    monkeypatch.setattr(health.subprocess, "run", missing)
+    assert health.scheduler_csv() is None
+
+
 # --- Windows' sentinels for "never ran" -----------------------------------------
 # Caught by running the check against the real scheduler rather than by unit tests: a
 # task registered minutes earlier, due to fire that night, was reported as
@@ -515,6 +531,41 @@ def test_a_running_task_is_not_a_failure():
     assert health.problems([running], NOW) == []
 
 
+def test_a_resident_job_stopped_from_outside_is_not_a_failure():
+    """23f4ee82: `devkit-tray` runs from logon until something ends it, so a stop, a
+    sign-out or a reinstall's `/End` leaves `SCHED_S_TASK_TERMINATED` (267014), and it
+    was filed as "last run failed (exit 267014)"."""
+    tray = job(
+        name="devkit-tray",
+        last_result=health.SCHED_S_TASK_TERMINATED,
+        next_run=None,
+        event_only=True,
+    )
+    assert health.problems([tray], NOW) == []
+
+
+def test_a_resident_job_whose_console_closed_is_not_a_failure():
+    """e530fb0a, 4ef3389a: host-scripts' `D2R Net Logger` and `D2R Disconnect Guard` run
+    from logon until the session ends, and a sign-out or shutdown closes their console,
+    which a process reports as `STATUS_CONTROL_C_EXIT` (0xC000013A, signed -1073741510)
+    -- filed as "last run failed (exit -1073741510)". Both spellings reach here."""
+    for code in (health.STATUS_CONTROL_C_EXIT, health.STATUS_CONTROL_C_EXIT_UNSIGNED):
+        logger = job(name="D2R Net Logger", last_result=code, next_run=None, event_only=True)
+        assert health.problems([logger], NOW) == []
+
+
+def test_a_clocked_job_whose_console_closed_is_still_reported():
+    """A clocked job's run is meant to finish, so a closed console mid-run is a failure."""
+    closed = job(last_result=health.STATUS_CONTROL_C_EXIT)
+    assert "failed (exit -1073741510)" in health.problems([closed], NOW)[0]
+
+
+def test_a_clocked_job_ended_from_outside_is_still_reported():
+    """A clocked job is ended that way by its own time limit: a hung run, so a failure."""
+    ended = job(last_result=health.SCHED_S_TASK_TERMINATED)
+    assert "failed (exit 267014)" in health.problems([ended], NOW)[0]
+
+
 def test_a_real_failure_is_still_reported():
     """Reversion check: widen `NOT_A_FAILURE` too far and nothing is ever reported."""
     assert "failed (exit 1)" in health.problems([job(last_result=1)], NOW)[0]
@@ -545,10 +596,209 @@ def test_overlapping_runs_are_reported_as_an_overrun_not_a_failure():
     assert "devkit-upgrade-projects" in line
 
 
+def test_a_fire_skipped_in_the_hour_after_the_machine_came_up_is_its_catch_up():
+    """061e40de, 889ae996, f6ce3419: a boot at 17:48 ran every missed fire at once, and
+    the 18:00 fire found three of them still going -- filed as three overlapping jobs."""
+    skipped = job(last_result=health.SCHED_REFUSED_ALREADY_RUNNING, last_run=NOW)
+    assert health.problems([skipped], NOW, awake=NOW - dt.timedelta(minutes=12)) == []
+    assert health.problems([skipped], NOW, awake=NOW - dt.timedelta(hours=2)), "long up"
+    assert health.problems([skipped], NOW, awake=NOW + dt.timedelta(minutes=1)), "before it"
+    assert health.problems([skipped], NOW, awake=None), "the machine cannot say"
+    failed = job(last_result=1, last_run=NOW)
+    assert health.problems([failed], NOW, awake=NOW), "a failure is no catch-up"
+    assert health.catching_up(skipped, NOW - health.CATCH_UP)
+    assert not health.catching_up(job(last_run=None), NOW)
+
+
+def reconcile_history(tmp_path, *runs):
+    """`logs/reconcile.history.jsonl` holding `(started, ended)` local-time runs."""
+    path = tmp_path / health.HISTORY["devkit-worktree-reconcile"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        json.dumps({"started": s.astimezone().isoformat(), "ended": e.astimezone().isoformat()})
+        for s, e in runs
+    ]
+    path.write_text("\n".join(["not json", *rows]) + "\n", encoding="utf-8")
+
+
+def reconcile_skip():
+    return job(
+        name="devkit-worktree-reconcile",
+        last_result=health.SCHED_REFUSED_ALREADY_RUNNING,
+        last_run=NOW,
+        next_run=NOW + dt.timedelta(minutes=15),
+    )
+
+
+def test_a_fire_meeting_a_run_started_on_demand_is_no_overrun(tmp_path):
+    """797a6aff: `fix_trigger` ran the reconcile at 22:14 when `green` moved; the 22:15
+    clock fire found it still going and was filed as "its runs are overlapping"."""
+    minute = dt.timedelta(minutes=1)
+    reconcile_history(
+        tmp_path, (NOW - 20 * minute, NOW - 18 * minute), (NOW - minute, NOW + 2 * minute)
+    )
+    skipped = reconcile_skip()
+    assert health.started_on_demand(skipped, tmp_path)
+    assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_a_run_that_outlives_its_own_interval_still_overlaps(tmp_path):
+    minute = dt.timedelta(minutes=1)
+    reconcile_history(tmp_path, (NOW - 15 * minute, NOW + minute))
+    skipped = reconcile_skip()
+    assert not health.started_on_demand(skipped, tmp_path)
+    assert "overlapping" in "".join(health.problems([skipped], NOW, root=tmp_path))
+
+
+def test_started_on_demand_needs_a_history_a_spanning_run_and_an_interval(tmp_path):
+    skipped = reconcile_skip()
+    assert not health.started_on_demand(skipped, tmp_path), "no history file"
+    minute = dt.timedelta(minutes=1)
+    reconcile_history(tmp_path, (NOW - 20 * minute, NOW - 18 * minute))
+    assert not health.started_on_demand(skipped, tmp_path), "none spans it or ended since"
+    assert not health.started_on_demand(job(last_result=skipped.last_result), tmp_path)
+    no_interval = health.Job(**{**skipped.__dict__, "next_run": None})
+    assert not health.started_on_demand(no_interval, tmp_path)
+
+
+def wrapped_runs(tmp_path, *runs):
+    """log-wrap's `job-runs.jsonl`: `(task, started, seconds)` rows, started in UTC."""
+    path = tmp_path / health.WRAPPED_RUNS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        json.dumps(
+            {"task": task, "started": s.astimezone(dt.timezone.utc).isoformat(), "seconds": n}
+        )
+        for task, s, n in runs
+    ]
+    path.write_text("\n".join(["not json", "1", *rows]) + "\n", encoding="utf-8")
+
+
+def collectors_skip():
+    return job(
+        name="devkit-collectors",
+        last_result=health.SCHED_REFUSED_ALREADY_RUNNING,
+        last_run=NOW,
+        next_run=NOW + dt.timedelta(minutes=15),
+    )
+
+
+def test_a_collectors_fire_meeting_a_follower_run_is_no_overrun(tmp_path):
+    """9a50bc95: `fix_trigger` ran the collectors at 17:28 when `green` moved, for 218 s;
+    the 17:30 clock fire found it still going and was filed as "its runs are overlapping"."""
+    label = health.WRAPPED["devkit-collectors"]
+    minute = dt.timedelta(minutes=1)
+    wrapped_runs(tmp_path, (label, NOW - 2 * minute, 218.0), ("Scheduled: Other", NOW, 1.0))
+    skipped = collectors_skip()
+    assert health.started_on_demand(skipped, tmp_path)
+    assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_a_fire_meeting_a_run_with_no_row_yet_reads_the_run_before_it(tmp_path):
+    """fdc412d5: the 04:58 follower run met the 05:00 fire and was judged still going,
+    before log-wrap wrote its row; the 04:50 run's, ended at 04:53, was the newest."""
+    label = health.WRAPPED["devkit-collectors"]
+    minute = dt.timedelta(minutes=1)
+    wrapped_runs(tmp_path, (label, NOW - 10 * minute, 194.0), ("Scheduled: Other", NOW, 1.0))
+    skipped = collectors_skip()
+    assert health.started_on_demand(skipped, tmp_path)
+    assert health.problems([skipped], NOW, root=tmp_path) == []
+
+
+def test_met_on_demand_reads_a_spanning_run_or_the_last_one_ended():
+    minute = dt.timedelta(minutes=1)
+    at, every = NOW.astimezone(), 15 * minute
+    assert health.met_on_demand([(at - 2 * minute, at + minute)], at, every)
+    assert not health.met_on_demand([(at - 15 * minute, at + minute)], at, every)
+    assert health.met_on_demand([(at - 9 * minute, at - 6 * minute)], at, every)
+    assert not health.met_on_demand([(at - 19 * minute, at - 16 * minute)], at, every)
+    assert not health.met_on_demand([], at, every)
+
+
+def test_a_clock_run_still_going_with_no_row_still_overlaps(tmp_path):
+    """The run before the overrunning one ended before the last clock fire, so the one
+    still going may have begun at it: a whole interval ago, which is an overrun."""
+    label = health.WRAPPED["devkit-collectors"]
+    wrapped_runs(tmp_path, (label, NOW - dt.timedelta(minutes=19), 194.0))
+    skipped = collectors_skip()
+    assert not health.started_on_demand(skipped, tmp_path)
+    assert "overlapping" in "".join(health.problems([skipped], NOW, root=tmp_path))
+    wrapped_runs(tmp_path, (label, NOW + dt.timedelta(minutes=1), 60.0))
+    assert not health.started_on_demand(skipped, tmp_path), "a run after the fire"
+
+
+def test_a_collectors_run_that_outlives_its_interval_still_overlaps(tmp_path):
+    label = health.WRAPPED["devkit-collectors"]
+    wrapped_runs(tmp_path, (label, NOW - dt.timedelta(minutes=15), 960.0))
+    assert not health.started_on_demand(collectors_skip(), tmp_path)
+    wrapped_runs(tmp_path, ("Scheduled: Other", NOW - dt.timedelta(minutes=1), 120.0))
+    assert not health.started_on_demand(collectors_skip(), tmp_path), "another task's run"
+
+
+def test_run_spans_reads_both_history_shapes():
+    start = dt.datetime(2026, 11, 30, 22, 28, tzinfo=dt.timezone.utc)
+    wrapped = json.dumps({"task": "T", "started": start.isoformat(), "seconds": 60})
+    naive = json.dumps({"task": "T", "started": "2026-11-30T22:00:00", "seconds": 60})
+    own = json.dumps({"started": start.isoformat(), "ended": start.isoformat()})
+    text = "\n".join(["[]", naive, wrapped, own])
+    assert health.run_spans(text, "T") == [(start, start + dt.timedelta(minutes=1))]
+    assert health.run_spans(text) == [(start, start)]
+    assert health.run_spans(text, "T", tail=1) == []
+
+
+def test_every_job_the_trigger_starts_on_demand_has_a_history():
+    """A follower with none reads each fire its on-demand run meets as an overrun."""
+    trigger = load_script("scripts/fix_trigger.py")
+    for name in trigger.FOLLOWERS:
+        assert name in health.HISTORY or name in health.WRAPPED, name
+    wrap = load_script("scripts/log-wrap.py")
+    assert health.WRAPPED_RUNS == f"{wrap.LOGS_DIR}/{wrap.RUNS_FILE}"
+    installer = load_script("scripts/install-collectors.py")
+    assert health.WRAPPED[installer.TASK_NAME] == installer.LABEL
+
+
+def test_awake_local_is_the_machines_own_answer_in_local_time(monkeypatch):
+    monkeypatch.setattr(health.machine_clock, "awake_since", lambda now=None: 1_000_000.0)
+    assert health.awake_local() == dt.datetime.fromtimestamp(1_000_000.0)
+    monkeypatch.setattr(health.machine_clock, "awake_since", lambda now=None: None)
+    assert health.awake_local() is None
+
+
 def test_the_ship_task_outliving_a_fire_is_the_schedule_working():
     """Two minutes is shorter than a slow ship, and the fire it skips loses nothing."""
     ship = job(name="devkit-ship", last_result=health.SCHED_REFUSED_ALREADY_RUNNING)
     assert not [line for line in health.problems([ship], NOW) if "overlapping" in line]
+
+
+def test_an_after_merge_drain_outliving_a_fire_is_the_schedule_working():
+    """85b5acb7: one drain in 231 ran 418 s on a five-minute cadence; the fire it skipped
+    lost nothing, since every queue task is a claim the next fire reads again."""
+    drain = job(name="devkit-after-merge", last_result=health.SCHED_REFUSED_ALREADY_RUNNING)
+    assert not health.overlaps(drain)
+    assert not [line for line in health.problems([drain], NOW) if "overlapping" in line]
+
+
+def test_a_resident_jobs_second_start_refused_is_the_running_one_working():
+    """68357ee3: data-lake's pool restarts its supervisor on a called-off shutdown, which
+    mostly finds it still running; a clocked job refused the same way still overlaps."""
+    pool = job(
+        name="SeaweedFS data-lake pool",
+        event_only=True,
+        last_result=health.SCHED_REFUSED_ALREADY_RUNNING_UNSIGNED,
+        next_run=None,
+    )
+    assert health.problems([pool], NOW) == []
+    assert not health.overlaps(pool)
+    clocked = job(name=pool.name, last_result=pool.last_result)
+    assert health.overlaps(clocked)
+    assert "overlapping" in "".join(health.problems([clocked], NOW))
+
+
+def test_a_resident_job_ended_from_outside_is_still_a_failure():
+    """0x40010004 is a supervisor a shutdown ended; on a machine still up nothing starts
+    it again, so unlike `SCHED_S_TASK_TERMINATED` it stays a line."""
+    pool = job(name="SeaweedFS data-lake pool", event_only=True, last_result=1073807364)
+    assert "last run failed" in "".join(health.problems([pool], NOW))
 
 
 def test_the_medium_tier_outliving_a_fire_is_the_schedule_working():

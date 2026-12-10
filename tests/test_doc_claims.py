@@ -363,14 +363,17 @@ def _instruction_files() -> list:
 ALLOWED_MISSING = {
     "feature/x:./.devkit.toml": "a git revision spec, not a path: engineering.md spells "
     "it out because Git Bash rewrites the bare `rev:path` form into a Windows path list",
-    ".vscode/tasks.json": "the file devkit does NOT own -- its absence is the rule, and "
-    "test_devkit_ships_no_project_level_tasks enforces it",
+    "package.json": "a generated frontend's own file (devkit ships it only as "
+    "`templates/features/electron/frontend/package.json.tmpl`): devkit has no frontend, "
+    "and the README names it as what a consumer's Node pin and Electron recipe read",
     "logs/ship-intent.md": "written by a session into its own worktree when it is done, "
     "read and consumed by the fix pass; under the ignored `logs/`, so never in the repo",
     "logs/ship-state.json": "the fix pass's record beside that intent, under the same "
     "ignored `logs/`",
     "logs/ship-intent.shipped.md": "where the pass sets a shipped intent aside, under the "
     "same ignored `logs/`",
+    "logs/land-body.md": "the PR body a `/land` session writes into its own worktree for "
+    "`scripts/land.py` to read; under the ignored `logs/`",
     "logs/fix-blocked.md": "written by a fixer into its own worktree when it cannot "
     "finish; read by the fix pass; under the ignored `logs/`",
     "logs/friction.md": "written by any session into its own worktree, one line per thing "
@@ -386,6 +389,8 @@ ALLOWED_MISSING = {
     "repo to a second machine",
     "logs/reconcile.running.json": "the step a reconcile pass is in now, written by "
     "`scripts/reconcile_journal.py` and removed when the pass ends; under the ignored `logs/`",
+    "logs/retired-projects.json": "the per-machine record `scripts/plug-projects.py "
+    "--unplug` writes into devkit's static checkout; under the ignored `logs/`",
     "check-lock-markers.py": "a project-owned Stop tier devkit has no lockfiles for; "
     "its absence is an explicit skip, documented in test_repo_contract.py",
     "test_codex_hooks_contract.py": "carameli's, cited as the coupling the vendored "
@@ -399,11 +404,14 @@ ALLOWED_MISSING = {
     "DEVKIT_FILES.json": "the receipt `--pull` writes in a *consumer*; devkit is the "
     "source, so it has none",
     "known-fixes.md": "a consumer's project-owned sibling that retirement must not delete",
+    "scripts/deploy.py": "the optional install contract `deploy_merged.py` runs in a "
+    "consumer (tvshell's); devkit installs nothing, so it has none",
+    "scripts/health.py": "the optional runtime health contract `runtime_health.py` runs "
+    "in a consumer; devkit runs no program to watch, so it has none",
+    "logs/runtime-health.json": "the evidence a consumer's `scripts/health.py` writes in "
+    "the tree it runs in; under the ignored `logs/`",
     "writing-conventions.md": "an illustrative filename in the progressive-disclosure "
     "example, not a file",
-    ".devkit-workspace-render.json": "the render stamp, written beside the LIVE "
-    "workspace file -- which lives outside every repo, so the stamp can never be in one; "
-    "test_the_stamp_sits_beside_the_live_file_not_under_devkit_logs pins where it goes",
     "pyvenv.cfg": "the file that makes a directory a virtualenv, named as the thing "
     "`devkit_schtasks.windowless` reads at runtime; it exists in every `.venv`, all of "
     "which are untracked, and never at the root of the repo",

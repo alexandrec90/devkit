@@ -15,10 +15,22 @@ name: PR Gate
 # agnostic — it runs against whatever `.devkit.toml` it finds, so it may never
 # assert one project's literal values. `tests/` is devkit-only and never vendored,
 # which is what lets the generator grow without forcing a `--pull` in every consumer.
+#
+# A PR runs it only when the PR waits for a gate before it merges: every job carries the
+# same `if:`, `sync-devkit.PR_GATE_RUNS_IF`, which is true off `pull_request` and, on it,
+# for a bot's PR, a fork's, a `release/` branch, one labelled `automerge` (Dependabot, a
+# money PR `land.py` routes there, an upgrade) or `hold`, or one whose body says
+# `Hold: yes`. Every other PR of a direct project merges as it opens and is checked by the
+# run on the default branch after it, so a run on the PR is the same work twice. A run
+# whose jobs all skip concludes `skipped`, which `gate_passed` never reads as a pass.
+# `labeled`, because `land.py` applies `automerge` after opening, and that label is what
+# turns this gate on for the PR. The queue labels an unlabelled money PR and dispatches the
+# gate on its branch (`merge-dependabot-prs.request_gate`).
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   # Re-runnable by hand. Cheap to have, and the only way to re-gate a commit
   # whose run was cancelled by the concurrency rule below.
   workflow_dispatch:
@@ -48,6 +60,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Lint + hook-script tests
     runs-on: ubuntu-latest
     steps:
@@ -59,6 +72,11 @@ jobs:
           # back to FALLBACK_DEVKIT_REF — the exact staleness the tag tests exist to
           # catch, invisible on a runner that cannot see a tag at all.
           fetch-depth: 0
+          # A release PR is judged as its own head -- `green` plus the bump, the exact
+          # commit `release.yml` will tag -- not as GitHub's merge with main, which
+          # carries whatever main's tip is red on and would hold every release behind
+          # it. Every job below says the same; every other PR keeps the merge ref.
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/setup-python-env
         # Every check after the first runs once this has, whatever the check before it
         # said: a red lint here once hid both test tiers, so main's log named 2 of its 4
@@ -87,6 +105,13 @@ jobs:
       - name: Lint
         if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         run: uv run ruff check .
+      - name: Lint under the ruff consumers pin
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
+        # A consumer lints the vendored files with the ruff-pre-commit rev its project
+        # was generated with, not with devkit's ruff. 0.17 accepts a frozen dataclass
+        # in a default that 0.16 refuses (B008), so v0.11.100 was green here and red in
+        # seven adoption PRs. `tests/test_gate_parity.py` holds this to the template's rev.
+        run: uvx ruff@0.16.0 check .
       - name: Lint + typecheck via the wrapper devkit ships
         if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         # Runs devkit's own `scripts/lint-all.py` — the entrypoint the pre-push gate
@@ -103,31 +128,99 @@ jobs:
         with:
           name: lint-errors
           path: logs/lint-errors.log
-      - name: Hook-script tests (vendored tier)
-        id: hooks-tests
-        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
-        # A junit file, because this step fails before `run-tests.py` writes
-        # `logs/test-failures.log`: without it a red vendored suite uploads nothing the
-        # fix pass can read, and its failing ids come out of `gh run view --log-failed`.
-        run: uv run python -m pytest scripts/hooks/tests/ -q --junit-xml=logs/junit-hooks.xml
-      - name: devkit tests (generator, ports, renderer)
-        # Also after a red vendored tier or a red lint: skipped, this tier's failures
-        # reached the fix pass one gate cycle late (ledgers f07541c7, f872ef7c).
+      - name: devkit tests (generator, and a third of the rest)
+        # Also after a red lint: skipped, this tier's failures reached the fix pass one
+        # gate cycle late (ledgers f07541c7, f872ef7c).
         if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         # Via the wrapper, for the same dogfooding reason as the lint step: this is
         # what `run-tests.py` is for, and a broken wrapper should fail devkit's own CI
         # rather than surface first in a generated project.
-        run: uv run python scripts/run-tests.py
+        #
+        # A third of the suite, with `suite` below running the other two: serially the
+        # tiers took eight minutes, which is how long a red main went unread. This job
+        # keeps its name, its artifact and `test_new_project.py` whatever is moved, because
+        # `release-pipeline.py` reads a release commit's one expected red from them
+        # (`GATE_TEST_JOB`, `EXPECTED_RED_TEST`).
+        #
+        # Split by position, not by time, and that is enough while no file dominates: one
+        # did, a test sleeping 549s on a freshly booted runner (`tests/machine_clock_plugin.py`),
+        # and with it gone each third finishes inside the generated-project jobs, which set
+        # the verdict. The junit file is how the next imbalance is found: `run-tests.py`
+        # prints nothing of a passing run, so `--durations` never reaches the log.
+        run: printf '%s\n' tests/test_*.py | awk '$0 == "tests/test_new_project.py" || NR % 3 == 0' | xargs uv run python scripts/run-tests.py --only --junit-xml=logs/junit-tests.xml
       - name: Upload test artifact
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: test-failures
-          path: |
-            logs/test-failures.log
-            logs/junit-hooks.xml
+          path: logs/test-failures.log
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-timings-0
+          path: logs/junit-tests.xml
+          if-no-files-found: ignore
+
+  suite:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
+    name: devkit tests (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      # One shard's red says nothing about the other's, and both belong in one verdict.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
+      - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: "3.12"
+      - name: devkit tests (the rest of the suite)
+        run: printf '%s\n' tests/test_*.py | awk '$0 != "tests/test_new_project.py" && NR % 3 == ${{ matrix.shard }}' | xargs uv run python scripts/run-tests.py --only --junit-xml=logs/junit-tests.xml
+      - name: Upload test artifact
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-failures-${{ matrix.shard }}
+          path: logs/test-failures.log
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-timings-${{ matrix.shard }}
+          path: logs/junit-tests.xml
+          if-no-files-found: ignore
+
+  hook-tests:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
+    name: Hook-script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
+      - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: "3.12"
+      - name: Hook-script tests
+        # A junit file, because this step never reaches `run-tests.py`, which writes
+        # `logs/test-failures.log`: without it a red vendored suite uploads nothing the
+        # fix pass can read, and its failing ids come out of `gh run view --log-failed`.
+        run: uv run python -m pytest scripts/hooks/tests/ -q --junit-xml=logs/junit-hooks.xml
+      - name: Upload test artifact
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-failures-hooks
+          path: logs/junit-hooks.xml
 
   pre-commit:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: Pre-commit gate (the channel devkit publishes)
     runs-on: ubuntu-latest
     # Its own job: it clones pinned third-party hook repos and builds their isolated
@@ -135,6 +228,8 @@ jobs:
     # lint job — and a network hiccup there should not read as a lint failure.
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/setup-python-env
         with:
           python-version: "3.12"
@@ -155,8 +250,15 @@ jobs:
         run: uv run pre-commit run --all-files --show-diff-on-failure
 
   generated-project:
-    name: A generated project is green on arrival
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
+    name: A generated project is green on arrival (${{ matrix.presets }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two halves, not one job each: the account runs a fixed number of jobs at once,
+        # across every repository.
+        presets: ["bare service service-redis data", "fullstack desktop desktop-static desktop-web"]
     # The regression this exists for: the vendored hook tests once pinned carameli's
     # literal credentials and paths, so every generated project failed 12 of them on
     # its very first CI run. Rendering a project and running its suites here is the
@@ -169,6 +271,7 @@ jobs:
           # vendored harness against the pinned tag, which it can only do with the
           # tagged commits present. Shallow, that check degrades to a printed note.
           fetch-depth: 0
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       # Deliberately NOT `./.github/actions/setup-python-env`: that action syncs
       # devkit's own environment, and this job never runs devkit's suite. It needs the
       # bare tools on PATH so the *generated* projects can be linted and tested inside
@@ -189,7 +292,7 @@ jobs:
       - name: Generate a project of each shape and run its checks
         run: |
           set -euo pipefail
-          for preset in bare service service-redis data fullstack desktop desktop-static desktop-web; do
+          for preset in ${{ matrix.presets }}; do
             name="probe_$(echo "$preset" | tr '-' '_')"
             echo "::group::$preset"
             rm -rf /tmp/gen && mkdir -p /tmp/gen
@@ -197,7 +300,7 @@ jobs:
               --preset "$preset" --parent /tmp/gen --no-remote --yes
             cd "/tmp/gen/$name"
             python -m pytest scripts/hooks/tests/ -q
-            # The wrappers tasks.json and the generated PR gate actually invoke.
+            # The wrappers devkit's dispatcher and the generated PR gate actually invoke.
             # Running pytest/ruff directly misses how these call them.
             python scripts/run-tests.py
             # BEFORE lint-all.py, which auto-fixes: a generated project must arrive
@@ -213,6 +316,7 @@ jobs:
           done
 
   upgrade-rehearsal:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'automerge') || contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.body, format('hold:{0}yes', ' ')) }}
     name: A project on the previous release survives adopting this one
     runs-on: ubuntu-latest
     # The regression this exists for: v0.11.21 widened a vendored gate
@@ -234,6 +338,7 @@ jobs:
           # Full history and tags: the previous release is found by tag, and the
           # generator at that tag pins the newest tag it can see.
           fetch-depth: 0
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

@@ -1,0 +1,480 @@
+"""What the nightly machine-apps pass has to keep true.
+
+The properties that carry the weight, each a way this job could be worse than none:
+
+1. **Docker is never stopped under someone**: only an idle PC with no container running.
+2. **A Docker it stopped is started again**, and one the worker may still be upgrading is not.
+3. **Only the listed apps, only on their major**, which the worker's own lists decide.
+4. **Every move leaves a rollback line**, kept across runs.
+
+Nothing here spawns winget or docker, and nothing asks the real worker: every test drives
+the pass through a `Host` whose every callable is fake.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import subprocess
+
+import pytest
+from support import load_script
+
+apps = load_script("scripts/machine-apps.py")
+worker = apps.worker
+
+WINGET = r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\winget.exe"
+DOCKER = r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
+LISTING = (
+    "Name            Id                    Version   Available  Source\r\n"
+    "----------------------------------------------------------------\r\n"
+    "Docker Desktop  Docker.DockerDesktop  4.98.0    4.100.1    winget\r\n"
+    "GitHub CLI      GitHub.cli            2.101.0   2.106.0    winget\r\n"
+    "Node.js         OpenJS.NodeJS.18      18.15.0   19.0.1     winget\r\n"
+    "uv              astral-sh.uv          0.12.18   0.13.10    winget\r\n"
+    "7-Zip           7zip.7zip             22.01     26.06      winget\r\n"
+)
+NOW = 1_800_000_000.0
+
+
+class Machine:
+    """The fake world: what winget lists, whether Docker is up and busy, and a worker that
+    answers into its log when asked."""
+
+    def __init__(
+        self,
+        *,
+        listing: str = LISTING,
+        listing_code: int = 0,
+        engine: bool = True,
+        containers: int | None = 0,
+        idle: float | None = 3600.0,
+        worker_says: tuple[str, ...] = ("upgraded GitHub.cli 2.101.0 -> 2.106.0",),
+        request: str = "upgrade-machine-apps requested: the worker takes it within five minutes",
+        codes: dict[str, int] | None = None,
+        online: bool = True,
+        processes: str | None = '"python.exe","1","Console","1","1 K"\r\n',
+        pwsh: bool = True,
+    ):
+        self.processes = processes
+        self.on_path = {"winget": WINGET, "docker": DOCKER}
+        if pwsh:
+            self.on_path["pwsh"] = r"C:\Program Files\PowerShell\7\pwsh.exe"
+        self.listing, self.listing_code = listing, listing_code
+        self.engine, self.containers, self.idle_for = engine, containers, idle
+        self.worker_says, self.request, self.codes = worker_says, request, codes or {}
+        self.is_online = online
+        self.calls: list[list[str]] = []
+        self.asks: list[str] = []
+        self.clock = NOW
+        self.log = "2020-01-01T00:00:00Z upgrade-machine-apps: upgraded Git.Git 1.0 -> 1.1\n"
+
+    def run(self, argv, _timeout):
+        argv = list(argv)
+        self.calls.append(argv)
+        if tuple(argv) == worker.DOCKER_RUNNING:
+            out = '"com.docker.backend.exe","1","Console","1","1 K"' if self.engine else "INFO:"
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        if tuple(argv) == worker.PROCESSES:
+            code = 1 if self.processes is None else 0
+            return subprocess.CompletedProcess(argv, code, self.processes or "", "")
+        if argv[1:] == ["ps", "--quiet"]:
+            if self.containers is None:
+                return subprocess.CompletedProcess(argv, 1, "", "error during connect")
+            return subprocess.CompletedProcess(argv, 0, "abc\n" * self.containers, "")
+        if argv[1:3] == ["desktop", "stop"]:
+            self.engine = False
+            return subprocess.CompletedProcess(argv, self.codes.get("stop", 0), "", "")
+        if argv[1:3] == ["desktop", "start"]:
+            return subprocess.CompletedProcess(argv, self.codes.get("start", 0), "", "nope")
+        if "--id" in argv:
+            app = argv[argv.index("--id") + 1]
+            return subprocess.CompletedProcess(argv, self.codes.get(app, 0), "", "installer failed")
+        return subprocess.CompletedProcess(argv, self.listing_code, self.listing, "")
+
+    def ask(self, verb):
+        self.asks.append(verb)
+        stamp = apps.stamp(self.clock + 300)
+        self.log += "".join(f"{stamp}Z {verb}: {line}\n" for line in self.worker_says)
+        return self.request
+
+    def sleep(self, seconds):
+        self.clock += seconds
+
+    @property
+    def host(self):
+        return apps.Host(
+            run=self.run,
+            which=self.on_path.get,
+            idle=lambda: self.idle_for,
+            ask=self.ask,
+            read_log=lambda: self.log,
+            clock=lambda: self.clock,
+            sleep=self.sleep,
+            online=lambda: self.is_online,
+        )
+
+    def ran(self, *words) -> bool:
+        return any(call[1 : 1 + len(words)] == list(words) for call in self.calls)
+
+    @property
+    def upgraded(self) -> list[str]:
+        return [call[call.index("--id") + 1] for call in self.calls if "--id" in call]
+
+
+def run(machine: Machine, yes: bool = True):
+    return apps.run_pass(yes, machine.host, windows=True)
+
+
+def test_a_dry_run_upgrades_nothing_and_asks_nobody():
+    machine = Machine()
+    report = run(machine, yes=False)
+    assert machine.upgraded == [] and machine.asks == []
+    assert not machine.ran("desktop", "stop")
+    assert "  would upgrade astral-sh.uv 0.12.18 -> 0.13.10" in report.lines
+    assert "  would upgrade Docker.DockerDesktop 4.98.0 -> 4.100.1" in report.lines
+    assert "  held OpenJS.NodeJS.18 18.15.0 -> 19.0.1: a new major version" in report.lines
+    assert not report.failed
+
+
+def test_the_user_apps_are_upgraded_here_and_the_rest_asked_of_the_worker():
+    machine = Machine()
+    report = run(machine)
+    assert machine.upgraded == ["astral-sh.uv"]
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert "  upgraded astral-sh.uv 0.12.18 -> 0.13.10" in report.lines
+    assert (
+        "    roll back with: winget install --id astral-sh.uv --exact --version 0.12.18 --force"
+        in report.lines
+    )
+    assert not report.failed
+
+
+def test_an_app_outside_the_lists_is_never_touched_or_reported():
+    report = run(Machine())
+    assert not any("7zip" in line for line in report.lines)
+
+
+def test_an_idle_docker_is_stopped_for_the_worker_and_started_again():
+    machine = Machine()
+    report = run(machine)
+    stop = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "stop"])
+    start = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "start"])
+    assert stop < start
+    assert "  started Docker Desktop again" in report.lines
+    assert "  upgraded GitHub.cli 2.101.0 -> 2.106.0" in report.lines
+    assert (
+        "    roll back with: winget install --id GitHub.cli --exact --version 2.101.0 --force"
+        in report.lines
+    )
+
+
+def test_only_the_worker_lines_of_this_request_are_reported():
+    report = run(Machine())
+    assert not any("Git.Git" in line for line in report.lines)
+
+
+@pytest.mark.parametrize(
+    ("idle", "containers", "why"),
+    [
+        (60.0, 0, "someone is using this PC"),
+        (None, 0, "someone is using this PC"),
+        (3600.0, 2, "2 containers running"),
+        (3600.0, 1, "1 container running"),
+        (3600.0, None, "Docker does not answer"),
+    ],
+)
+def test_a_busy_docker_is_never_stopped_but_the_rest_still_upgrades(idle, containers, why):
+    machine = Machine(idle=idle, containers=containers)
+    report = run(machine)
+    assert not machine.ran("desktop", "stop") and not machine.ran("desktop", "start")
+    assert f"  held Docker and WSL for another night: {why}" in report.lines
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert not report.failed
+
+
+def test_a_docker_that_is_not_running_is_neither_stopped_nor_started():
+    machine = Machine(engine=False)
+    run(machine)
+    assert not machine.ran("desktop", "stop") and not machine.ran("desktop", "start")
+    assert not machine.ran("ps", "--quiet")
+    assert machine.asks == ["upgrade-machine-apps"]
+
+
+def test_docker_is_not_stopped_when_neither_docker_nor_wsl_is_behind():
+    machine = Machine(listing=LISTING.replace("4.98.0", "4.100.1"))
+    run(machine)
+    assert not machine.ran("desktop", "stop")
+
+
+def test_a_worker_that_never_answers_leaves_docker_stopped_and_says_so():
+    """It may be mid-install: starting Docker under its own installer is the worse failure."""
+    machine = Machine(worker_says=())
+    report = run(machine)
+    assert not machine.ran("desktop", "start")
+    assert report.failed
+    assert f"  the worker did not answer within {apps.WAIT_FOR // 60} minutes" in report.lines
+    assert machine.clock >= NOW + apps.WAIT_FOR
+
+
+def test_a_worker_that_is_not_installed_is_reported_not_failed():
+    """`elevated_request` notes it for `fix_elevated.py`, which makes it a person's step."""
+    machine = Machine(request="the elevated worker is not installed on this PC: ...")
+    report = run(machine)
+    assert not report.failed
+    assert machine.clock == NOW, "nothing is waited for"
+    assert machine.ran("desktop", "start"), "a Docker it stopped is started again"
+
+
+def test_a_docker_that_will_not_stop_holds_and_is_not_started():
+    machine = Machine(codes={"stop": 1})
+    machine.engine = True
+    report = run(machine)
+    assert not machine.ran("desktop", "start")
+    assert any("would not stop" in line for line in report.lines)
+
+
+def test_a_docker_that_will_not_start_again_is_a_failure():
+    report = run(Machine(codes={"start": 1}))
+    assert report.failed
+    assert "  Docker Desktop did not start again: nope" in report.lines
+
+
+def test_a_failed_user_upgrade_is_a_failure_and_the_rest_still_runs():
+    machine = Machine(codes={"astral-sh.uv": 1})
+    report = run(machine)
+    assert report.failed
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert "  FAILED astral-sh.uv 0.12.18 -> 0.13.10: installer failed" in report.lines
+
+
+@pytest.mark.parametrize(
+    ("processes", "why"),
+    [
+        ('"uv.exe","1","Console","1","1 K"\r\n', "uv.exe is running"),
+        ('"UVX.EXE","2","Console","1","1 K"\r\n', "uvx.exe is running"),
+        (None, "the running processes could not be listed"),
+    ],
+)
+def test_a_running_uv_holds_its_upgrade_rather_than_failing_it(processes, why):
+    # 2026-12-01: winget's portable install deleted uv.exe under a running `uv run` and
+    # got `Access is denied`, which failed the whole night.
+    machine = Machine(processes=processes)
+    report = run(machine)
+    assert "astral-sh.uv" not in machine.upgraded
+    assert f"  held astral-sh.uv 0.12.18 -> 0.13.10: {why}" in report.lines
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert not report.failed
+
+
+def test_processes_are_listed_only_when_an_upgrade_could_be_blocked():
+    machine = Machine(listing=LISTING.replace("0.13.10", "0.12.18"))
+    run(machine)
+    assert worker.PROCESSES not in [tuple(call) for call in machine.calls]
+
+
+def test_the_busy_questions_answer_directly():
+    assert apps.app_busy("GitHub.cli", None) == ""
+    assert apps.app_busy("astral-sh.uv", frozenset({"python.exe"})) == ""
+    assert apps.app_busy("astral-sh.uv", frozenset({"uv.exe", "uvw.exe"})) == (
+        "uv.exe, uvw.exe is running"
+    )
+    assert apps.running_images(Machine(processes="").run) is None
+    assert apps.running_images(Machine().run) == frozenset({"python.exe"})
+
+
+def test_winget_saying_no_update_after_all_is_not_a_failure():
+    assert not run(Machine(codes={"astral-sh.uv": worker.WINGET_NO_UPDATE})).failed
+
+
+@pytest.mark.parametrize(("online", "failed"), [(False, False), (True, True)])
+def test_a_listing_that_fails_offline_is_an_ordinary_night(online, failed):
+    machine = Machine(listing="", listing_code=1, online=online)
+    report = run(machine)
+    assert report.failed is failed
+    assert machine.asks == []
+
+
+def test_no_winget_is_a_failure_that_says_how_to_fix_it():
+    machine = Machine()
+    host = machine.host
+    host.which = lambda _name: None
+    report = apps.run_pass(True, host, windows=True)
+    assert report.failed and "App Installer" in report.lines[0]
+
+
+def test_off_windows_it_does_nothing():
+    machine = Machine()
+    report = apps.run_pass(True, machine.host, windows=False)
+    assert machine.calls == [] and not report.failed
+
+
+def test_nothing_behind_asks_nobody_and_says_so():
+    machine = Machine(listing="Name  Id  Version  Available  Source\r\n")
+    report = run(machine)
+    assert machine.asks == []
+    assert report.lines == ["  every listed app is current"]
+
+
+def test_a_missing_pwsh_is_installed_per_user_from_the_store():
+    """7745458d: a PC without PowerShell 7 ran none of agent-terminal's tab tests, and
+    nothing installed it."""
+    machine = Machine(pwsh=False)
+    report = run(machine)
+    store = [call for call in machine.calls if "install" in call]
+    assert store == [list(apps.install_argv(WINGET, "9MZ1SNWT0N5D", "msstore"))]
+    assert "  installed 9MZ1SNWT0N5D: pwsh was not on PATH" in report.lines
+    assert not report.failed
+
+
+def test_a_pwsh_already_on_path_is_left_alone():
+    machine = Machine()
+    run(machine)
+    assert not any("install" in call for call in machine.calls)
+
+
+def test_a_dry_run_says_it_would_install_pwsh_and_installs_nothing():
+    machine = Machine(pwsh=False)
+    report = run(machine, yes=False)
+    assert not any("install" in call for call in machine.calls)
+    assert "  would install 9MZ1SNWT0N5D: pwsh is not on PATH" in report.lines
+
+
+def test_a_failed_pwsh_install_is_a_failure_that_names_it():
+    machine = Machine(pwsh=False, codes={"9MZ1SNWT0N5D": 1})
+    report = run(machine)
+    assert report.failed
+    assert "  FAILED to install 9MZ1SNWT0N5D for pwsh: installer failed" in report.lines
+
+
+def test_install_missing_installs_only_what_is_absent_and_says_each():
+    machine = Machine(pwsh=False)
+    report = apps.Report()
+    apps.install_missing(WINGET, True, report, machine.host)
+    assert report.lines == ["  installed 9MZ1SNWT0N5D: pwsh was not on PATH"]
+    report = apps.Report()
+    apps.install_missing(WINGET, True, report, Machine().host)
+    assert report.lines == []
+
+
+def test_the_install_is_unattended_and_names_its_source():
+    argv = apps.install_argv("winget.exe", "9MZ1SNWT0N5D", "msstore")
+    assert argv[:7] == (
+        "winget.exe",
+        "install",
+        "--id",
+        "9MZ1SNWT0N5D",
+        "--exact",
+        "--source",
+        "msstore",
+    )
+    assert "--silent" in argv and "--accept-package-agreements" in argv
+    assert "--disable-interactivity" in argv
+
+
+def test_worker_lines_are_this_verbs_since_the_request():
+    log = (
+        "2026-11-30T04:59:59Z upgrade-machine-apps: before\n"
+        "2026-11-30T05:01:00Z restart-wsl-service: other verb\n"
+        "2026-11-30T05:01:00Z upgrade-machine-apps: after\n"
+    )
+    assert apps.worker_lines(log, "2026-11-30T05:00:00") == ["after"]
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ("upgraded GitHub.cli 2.101.0 -> 2.106.0", ("GitHub.cli", "2.101.0")),
+        ("held GitHub.cli 2.101.0 -> 2.106.0: Docker is running", None),
+        ("FAILED (exit 0x1) GitHub.cli 2.101.0 -> 2.106.0", None),
+    ],
+)
+def test_only_an_upgraded_line_gets_a_rollback(line, found):
+    assert apps.moved(line) == found
+
+
+def test_the_artifact_keeps_earlier_runs_newest_first(tmp_path):
+    def clock(hour):
+        return lambda: _dt.datetime(2026, 11, 30, hour, 0)
+
+    for hour in (5, 6):
+        machine = Machine()
+        assert apps.main(["--yes"], machine.host, tmp_path, clock(hour), windows=True) == 0
+    text = (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8")
+    assert text.index("2026-11-30 06:00") < text.index("2026-11-30 05:00")
+
+
+def test_a_failed_run_exits_one(tmp_path):
+    machine = Machine(codes={"astral-sh.uv": 1})
+    assert apps.main(["--yes"], machine.host, tmp_path, windows=True) == 1
+
+
+def test_the_small_pieces_answer_directly(tmp_path):
+    assert apps.read_worker_log(str(tmp_path / "missing.log")) == ""
+    (tmp_path / "w.log").write_text("x\n", encoding="utf-8")
+    assert apps.read_worker_log(str(tmp_path / "w.log")) == "x\n"
+    assert apps.run_command(["definitely-not-a-program-here"]).returncode == 1
+    assert apps.stamp(0) == "1970-01-01T00:00:00"
+    assert apps.asked("upgrade-machine-apps requested: soon")
+    assert not apps.asked("the elevated worker is not installed")
+    assert apps.rollback("GitHub.cli", "2.1") == (
+        "winget install --id GitHub.cli --exact --version 2.1 --force"
+    )
+    done = subprocess.CompletedProcess([], 3, "", "")
+    assert apps.last_line(done) == "exit 3"
+    plan = worker.plan_apps(LISTING, worker.USER_APPS)
+    assert apps.describe_plan(plan, "upgrade") == ["  upgrade astral-sh.uv 0.12.18 -> 0.13.10"]
+
+
+def test_docker_questions_answer_directly():
+    machine = Machine(containers=3)
+    assert apps.engine_running(machine.run)
+    assert apps.containers(DOCKER, machine.run) == 3
+    assert apps.docker_busy(None, machine.host) == "Docker's CLI is not on PATH"
+    assert apps.docker_busy(DOCKER, machine.host) == "3 containers running"
+
+
+def test_the_elevated_stage_and_wait_answer_directly():
+    machine = Machine()
+    report = apps.Report()
+    plan = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    apps.elevated_stage(plan, report, machine.host)
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert apps.wait_for_worker("2099-01-01T00:00:00", machine.host, wait=60) == []
+    report = apps.Report()
+    apps.upgrade_user_apps(
+        WINGET, worker.plan_apps(LISTING, worker.USER_APPS), report, machine.host
+    )
+    assert machine.upgraded[-1] == "astral-sh.uv"
+
+
+def test_docker_is_stopped_only_when_the_plan_needs_it_and_nobody_uses_it():
+    machines = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    report = apps.Report()
+    assert apps.stop_docker(machines, DOCKER, report, Machine().host)
+    assert report.lines == ["  stopped Docker Desktop for its upgrade"]
+    users = worker.plan_apps(LISTING, worker.USER_APPS)
+    assert not apps.stop_docker(users, DOCKER, apps.Report(), Machine().host)
+    report = apps.Report()
+    assert not apps.stop_docker(machines, None, report, Machine().host)
+    assert report.lines == ["  held Docker and WSL for another night: Docker's CLI is not on PATH"]
+
+
+def test_a_listing_is_read_or_the_report_says_why_not():
+    report = apps.Report()
+    assert apps.read_listing(WINGET, report, Machine().host) == LISTING
+    assert report.lines == []
+    machine = Machine(listing="", listing_code=1, online=False)
+    assert apps.read_listing(WINGET, report, machine.host) == ""
+    assert report.lines[0].startswith("  offline: winget's listing:") and not report.failed
+
+
+def test_the_artifact_is_written_under_logs(tmp_path):
+    path = apps.write_artifact("=== x\n", tmp_path)
+    assert path == tmp_path / apps.ARTIFACT
+
+
+def test_the_wait_outlasts_a_whole_worker_run():
+    """The worker fires every five minutes and may run for its whole time limit."""
+    installer = load_script("scripts/install-elevated-worker.py")
+    limit = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("M")) * 60
+    assert apps.WAIT_FOR > installer.INTERVAL_MINUTES * 60 + limit

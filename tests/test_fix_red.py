@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,73 @@ def _regate_world(monkeypatch, code: int, err: str = "", answers: list | None = 
     monkeypatch.setattr(fix_red.sweep, "git_for", lambda _p: lambda *a: None)
     monkeypatch.setattr(fix_red.tb, "detect_default_branch", lambda _git, fallback="main": "master")
     return asked
+
+
+def _e2e_devkit(tmp_path: Path, hosts=None) -> Path:
+    """The devkit checkout under `tmp_path`, assigning `hosts` in its `projects.toml`."""
+    root = tmp_path / "devkit"
+    root.mkdir(exist_ok=True)
+    if hosts is not None:
+        if isinstance(hosts, str):
+            value = json.dumps(hosts)
+        else:
+            value = (
+                "{"
+                + ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in hosts.items())
+                + "}"
+            )
+        (root / "projects.toml").write_text(
+            f'[settings."devkit.localE2e"]\nhosts = {value}\n', encoding="utf-8"
+        )
+    return root
+
+
+def test_a_project_another_machine_tests_has_no_local_result_here(tmp_path):
+    """This machine's results from before the run moved are never replaced, and held six
+    projects for two weeks behind a re-test due nowhere (DESKTOP-ML5F3PJ, 2026-11-21)."""
+    root = _e2e_devkit(tmp_path, {"*": "desktop-a", "carameli": "desktop-b"})
+    assert fix_red.e2e_here(["carameli", "devkit"], "desktop-b", root) == ["carameli"]
+    assert fix_red.e2e_here(["carameli", "devkit"], "desktop-c", root) == []
+
+
+def test_with_no_assignment_or_no_registry_every_project_is_read_here(tmp_path):
+    projects = ["carameli", "devkit"]
+    assert fix_red.e2e_here(projects, "desktop-a", _e2e_devkit(tmp_path)) == projects
+    assert fix_red.e2e_here(projects, "desktop-a", tmp_path / "x") == projects
+
+
+def test_the_assignment_is_read_from_projects_toml(tmp_path):
+    root = _e2e_devkit(tmp_path)
+    assert fix_red.e2e_here(["carameli"], "desktop-b", root) == ["carameli"]
+    (root / "projects.toml").write_text(
+        '[settings."devkit.localE2e"]\nhosts = "desktop-b"\n', encoding="utf-8"
+    )
+    assert fix_red.e2e_here(["carameli"], "desktop-c", root) == []
+
+
+def test_collect_red_reads_only_this_machines_heavy_tier_and_every_medium_one(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(fix_red, "REPO_ROOT", tmp_path / "devkit")
+    _e2e_devkit(tmp_path, "desktop-a")
+    monkeypatch.setattr(fix_red.rc_config.harness_events, "host_name", lambda: "desktop-b")
+    monkeypatch.setattr(fix_red.menu, "scan", lambda *_a: [])
+    monkeypatch.setattr(fix_red.gate_evidence, "collect_default_branches", lambda *_a: {})
+    monkeypatch.setattr(fix_red.gate_evidence, "collect", lambda *_a: [])
+    asked: dict = {}
+
+    def collect(_root, projects, _git_for, tier=fix_red.e2e_results.E2E):
+        asked[tier.workflow] = list(projects)
+        return []
+
+    monkeypatch.setattr(fix_red.e2e_results, "collect", collect)
+    fix_red.collect_red(tmp_path, ["carameli"], [])
+    assert asked == {
+        fix_red.e2e_results.E2E.workflow: [],
+        fix_red.e2e_results.MEDIUM.workflow: ["carameli"],
+        # Read where the heavy tier is, since it runs in that tier's job.
+        fix_red.e2e_results.HEALTH.workflow: [],
+    }
 
 
 def test_regate_dispatches_the_gate_on_the_default_branch(monkeypatch, tmp_path):
