@@ -211,7 +211,7 @@ def test_a_task_condition_defaults_to_this_project_and_can_name_another():
     assert asked == [("carameli", "first"), ("devkit", "first")]
 
 
-# --- the clock condition -----------------------------------------------------------------------
+# --- the clock conditions ----------------------------------------------------------------------
 #
 # 39940185 / 7cc17daf: a task that had to wait for a market's close could only re-queue
 # itself with `when = "merged"`, a session and a PR each time a merge fired it early.

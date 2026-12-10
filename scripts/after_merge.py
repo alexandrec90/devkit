@@ -44,13 +44,13 @@ never came or no PC has docker becomes an agent task on whichever PC is awake (`
 most that often, but uses nothing up: the task still runs when its condition does
 (`noted`). A handed task whose PC has gone quiet that long is offered to another.
 
-**`after:` is the one clock condition, and it is a moment, not a window.** A task that
-must wait for a time -- a market's close, a quiet hour -- names the first moment it may
-run, `after:2026-11-12T16:05-05:00`, and waits once. Without it the only way to wait was
-to re-queue with `when = "merged"`, a session and a PR each time a merge fired it early
-(ibkr_trader, 39940185 and 7cc17daf). The offset is required: a bare clock time means a
-different moment on each PC that reads it. A time not yet come is a wait and never
-"late", since nothing is overdue before its own time (`_unmet`).
+**The clock conditions are a moment and a window.** Without them the only way to wait
+for a time was to re-queue with `when = "merged"`, a session and a PR each time a merge
+fired it early (ibkr_trader, 39940185 and 7cc17daf). `after:2026-11-12T16:05-05:00`
+names the first moment a task may run, once: the offset is required, since a bare clock
+time means a different moment on each PC that reads it, and a time not yet come is a
+wait and never "late", since nothing is overdue before its own time (`_unmet`). A window
+that recurs, `outside:09:30-16:00 UTC-05:00 mon-fri`, is `queue_window`'s.
 
 **`adopted:` waits for this project's vendored copy to hold a devkit commit.** Work that
 needs a vendored change is blocked until a release carries it and the project pulls that
