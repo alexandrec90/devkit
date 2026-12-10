@@ -52,7 +52,7 @@ projects = [
 # runs on the pool's primary (its CLAUDE.md lists the nodes): the background PC is no
 # node, and every run there failed "this PC is not in the pool" (fda89b28).
 # Every other project's runs on the always-on background PC.
-hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj", data-lake = "desktop-b9fc8vp" }
+hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj", data-lake = "desktop-ml5f3pj" }
 
 # Ingestion that runs with nobody connected, kept going by `devkit-collectors` -- see
 # README, "Ingestion collectors". Declared here for every machine; RUN on none until
