@@ -364,6 +364,46 @@ def test_by_hand_no_wait_runs_whoever_is_at_the_keyboard(tmp_path):
     assert (code, ran) == (0, ["devkit"])
 
 
+def _health_recording():
+    checked: list[list[str]] = []
+
+    def health(_checkouts, names, _seams):
+        checked.append(list(names))
+
+    return checked, health
+
+
+def test_health_runs_the_named_project_alone_with_no_test_tier(tmp_path):
+    # fac9ab44: tvshell's mark had to start the whole `run --due` fire for its health check.
+    checkouts = _checkouts(tmp_path, ["carameli", "tvshell"], opted=["carameli", "tvshell"])
+    checked, health = _health_recording()
+    seams = e2e_pass.Seams(root=tmp_path / "devkit", idle=lambda: 0.0)
+    assert e2e_pass.run_health(checkouts, ["tvshell"], seams, health) == 0
+    assert checked == [["tvshell"]]
+
+
+def test_health_with_no_project_named_checks_every_one_tested_here(tmp_path):
+    checkouts = _checkouts(tmp_path, ["carameli", "tvshell"], opted=[])
+    checked, health = _health_recording()
+    seams = e2e_pass.Seams(root=tmp_path / "devkit", idle=lambda: 0.0)
+    assert e2e_pass.run_health(checkouts, [], seams, health) == 0
+    assert checked == [["carameli", "tvshell"]]
+
+
+def test_health_refuses_a_project_not_in_the_registry(tmp_path, capsys):
+    checkouts = _checkouts(tmp_path, ["carameli"], opted=[])
+    checked, health = _health_recording()
+    seams = e2e_pass.Seams(root=tmp_path / "devkit")
+    assert e2e_pass.run_health(checkouts, ["nope"], seams, health) == 2
+    assert checked == []
+    assert "not in the project registry: nope" in capsys.readouterr().err
+
+
+def test_the_health_verb_parses_its_projects():
+    args = e2e_pass.build_parser().parse_args(["health", "tvshell"])
+    assert (args.verb, args.projects) == ("health", ["tvshell"])
+
+
 # --- the scheduled run ----------------------------------------------------------------------
 
 NOON = _dt.datetime(2026, 11, 25, 12, 0)

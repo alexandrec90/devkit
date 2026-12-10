@@ -798,8 +798,17 @@ def is_stale_local(failure: Failure) -> bool:
     red would be re-sent every `fix_ledger.RESEND_AFTER` until the next night. An unknown
     tip is not a moved one, so a run whose base git cannot read is still dispatched. The
     medium tier's red inherits this, and re-tests within minutes, not at night.
+
+    A runtime health red (`RUNTIME_HEALTH`) is never stale: it is not a test of the commit
+    it names but what the installed programs did in use, and only a deploy ends its
+    window. Held for a re-test of a tip an unrelated merge moved, tvshell's red waited
+    until the next deploy cut the window and nothing was sent (271fa7fc).
     """
-    return failure.kind == LOCAL and failure.tip not in ("", failure.sha)
+    return (
+        failure.kind == LOCAL
+        and failure.workflow != RUNTIME_HEALTH
+        and failure.tip not in ("", failure.sha)
+    )
 
 
 def runner_rerun(failure: Failure) -> Decision | None:

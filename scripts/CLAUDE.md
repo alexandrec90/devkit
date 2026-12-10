@@ -364,7 +364,9 @@ unset is the memory order. Keep four things when touching it:
 - **Heavy is said by the caller, and is short.** The medium tier, the local e2e with no
   `hosts`, a fix-pass send that opens a session, a queue `run` or `agent`. A cheap job --
   the trigger, ship, an elevated request, an update or rerun send -- asks neither the
-  role nor `job_claims.DISK_FLOOR_MB`, which every heavy job does ask.
+  role nor `job_claims.DISK_FLOOR_MB`, which every heavy job does ask. A runtime health
+  send asks the floor and not the role (`fix_claims.on_this_machine`): its evidence is
+  on the PC that ran the check, so no worker could take it.
 - **A job judged at a commit marks its claim finished** (`job_claims.finish`). The medium
   tier and the local e2e record a result only where they ran, so the other PC reads the
   commit as unjudged, and without the mark it broke the claim at the TTL and ran it again.

@@ -26,6 +26,7 @@ it waits (`job_claims.disk_refusal`), and on a `workstation` it waits out
 running `devkit.fixPass: dispatch` sends it first -- but only while a worker's heartbeat
 is fresh (`job_claims.live_workers`): with none, the send goes now and its record line
 says why (`Turn.note`). Both waits come before the claim, so neither pushes anything.
+A runtime health red waits for no worker (`on_this_machine`): its evidence is here.
 
 **A claim that could not be made fails open.** The send goes and its record line says so
 (`Turn.note`): every fixer on every project stopping for a push problem is far worse than
@@ -71,6 +72,19 @@ SIGHTINGS = "fix"
 LOGIN_UNCLAIMED = "this machine's Claude Code login is refused, so another PC may take it"
 
 host_name = fix_findings.harness_events.host_name
+
+
+def on_this_machine(decision: fix_plan.Decision) -> bool:
+    """Whether `decision` is a runtime health red, which no worker is waited for on.
+
+    Its evidence -- the logs its programs wrote, the result this machine recorded -- is
+    on the machine that ran the check, so a fixer on another PC cannot read it, and a
+    worker never sees it to claim. tvshell's red sat "held for a worker" half an hour
+    while a person's mark waited on it (32cf95b6)."""
+    return bool(decision.failures) and all(
+        f.kind == fix_plan.LOCAL and f.workflow == fix_plan.RUNTIME_HEALTH
+        for f in decision.failures
+    )
 
 
 def claim_of(decision: fix_plan.Decision, host: str = "") -> tuple[str, str]:
@@ -179,6 +193,8 @@ class Turn:
             return ""
         if why := job_claims.disk_refusal(self.free_disk_mb):
             return why
+        if on_this_machine(decision):
+            return ""
         # The heartbeat read is a fetch, held to the pass's deadline like every other call.
         with self._within(job_claims.PUSH_SECONDS):
             return self.sightings.hold(self.role, claim_id)
