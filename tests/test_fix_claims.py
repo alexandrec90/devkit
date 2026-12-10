@@ -278,6 +278,32 @@ def test_a_workstation_leaves_a_fixer_to_a_live_worker_and_pushes_nothing_meanwh
     assert laptop.held(session()) == ""
 
 
+def test_a_workstation_sends_a_runtime_health_red_at_once_with_a_worker_beating(pcs, monkeypatch):
+    """32cf95b6: its evidence is on the PC that ran the check, so a worker cannot read
+    it, and a person's mark waited half an hour "held for a worker"."""
+    a, b, remotes = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    assert jc.worker_beat(jc.sweep.git_for(b / fix_cycle.DEVKIT), [], "pc-b", time.time())
+    os.environ[HOST_ENV] = "pc-a"
+    health = fix_plan.Failure(
+        fix_plan.LOCAL,
+        "carameli",
+        0,
+        "",
+        "",
+        base="main",
+        sha="abc",
+        workflow=fix_plan.RUNTIME_HEALTH,
+        signature=("carameli::helper-down",),
+    )
+    decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (health,))
+    assert fix_claims.on_this_machine(decision)
+    assert not fix_claims.on_this_machine(session())
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
+    assert desk.held(decision) == ""
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout, "claimed"
+
+
 def test_a_workstation_with_no_worker_beating_sends_at_once_and_says_why(pcs, monkeypatch):
     """The regression: the only worker offline for two weeks, and the devkit session at
     a red main held half an hour on the workstation all the same."""

@@ -515,6 +515,31 @@ def run_pass(
     return 0
 
 
+def run_health(
+    checkouts: Path,
+    only: list[str],
+    seams: Seams | None = None,
+    health: Callable[[Path, list[str], Seams], object] = runtime_health.check_all,
+) -> int:
+    """The runtime health check alone, for `only` or every project tested here: what
+    `run_due` runs after its deploy, with no deploy, no idle wait and no test tier. A
+    person's mark wants its answer now, and `run --no-wait` runs only the test tier, so
+    without this verb it took the whole `run --due` fire (tvshell #86, fac9ab44). A red
+    is a result, recorded as the scheduled run records it, so the exit is 0."""
+    seams = seams or Seams()
+    known = registered()
+    unknown = [name for name in only if name not in known]
+    if unknown:
+        print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    names = tested_here(only or known, seams.host, seams.root, seams.alive(seams.root, seams.host))
+    if not names:
+        print("e2e-pass: no project named is tested on this machine", file=sys.stderr)
+        return 2
+    health(checkouts, names, seams)
+    return 0
+
+
 # --- the scheduled run ---------------------------------------------------------------------
 
 # Projects whose tier opens windows on this desktop (tkinter, for one). A person back at
@@ -681,6 +706,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--idle-minutes", type=float, default=DEFAULT_IDLE_MINUTES)
     run.add_argument("--until", default=DEFAULT_UNTIL, help="give up waiting at HH:MM")
     run.add_argument("--timeout-minutes", type=float, default=DEFAULT_TIMEOUT_MINUTES)
+    health = verbs.add_parser(
+        "health", help="run each project's scripts/health.py alone, now, idle or not"
+    )
+    health.add_argument("projects", nargs="*", help="registered checkouts; none means all")
     verbs.add_parser("status", help="each project's last result")
     return parser
 
@@ -691,6 +720,8 @@ def main(argv: list[str] | None = None) -> int:
         return status()
     checkouts = sweep.projects_root.projects_root(REPO_ROOT)
     low_priority.lower()
+    if args.verb == "health":
+        return run_health(checkouts, list(args.projects))
     if args.due:
         return run_due(checkouts, args)
     return run_pass(checkouts, list(args.projects), args)

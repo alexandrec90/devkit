@@ -915,6 +915,15 @@ def test_a_local_e2e_red_the_tip_has_moved_past_is_held_for_the_next_local_run()
     )
 
 
+def test_a_runtime_health_red_is_sent_however_far_the_tip_has_moved():
+    """271fa7fc: a health red is what installed programs did in use, not a test of the
+    commit, so a re-test at a moved tip proves nothing and waiting lost the red."""
+    moved = _local(workflow=fix_plan.RUNTIME_HEALTH, tip="b31b60cbbbbb")
+    assert not fix_plan.is_stale_local(moved)
+    [decision] = fix_plan.plan([moved], "v0-11-23", PREFIXES)
+    assert decision.action == fix_plan.DISPATCH
+
+
 def test_a_local_e2e_red_whose_tip_git_cannot_read_is_still_dispatched():
     """An unknown tip is not a moved one: holding it would hold it forever."""
     assert not fix_plan.is_stale_local(_local(tip=""))
