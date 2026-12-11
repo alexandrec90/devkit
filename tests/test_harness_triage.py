@@ -1512,3 +1512,30 @@ def test_a_group_naming_a_branch_with_an_open_pr_names_the_pr():
     ) in text
     assert "OPEN PR" not in triage.render(items), "no lookup, no line"
     assert triage.open_pr_lines(items, {"agent/other": "#1"}) == []
+
+
+def test_cited_path_drops_only_a_transcript_line_number():
+    assert triage.cited_path(r"C:\x\s.jsonl#L577") == r"C:\x\s.jsonl"
+    assert triage.cited_path("logs/failed/a#Lb.log") == "logs/failed/a#Lb.log"
+    assert triage.cited_path("  logs/x.log ") == "logs/x.log"
+
+
+def test_cited_key_never_climbs_out_of_its_folder():
+    """65830821: the key is where a peer's file lands on this PC."""
+    assert triage.cited_key(r"C:\c\devkit\logs\findings\f.txt") == "findings/f.txt"
+    assert triage.cited_key(r"C:\h\.claude\projects\p\s.jsonl#L3") == "transcripts/p/s.jsonl"
+    assert triage.cited_key("logs/../../etc/passwd") is None
+    assert triage.cited_key(r"C:\Windows\win.ini") is None
+
+
+def test_mirrored_names_only_the_copies_that_exist(tmp_path):
+    folder = tmp_path / triage.PEER_FILES / "harness-events-pc-b"
+    (folder / "failed").mkdir(parents=True)
+    (folder / "failed" / "job.log").write_text("x", encoding="utf-8")
+    item = triage.Item(
+        "2026-12-11T10:00:00+00:00",
+        "scheduled-job-failed",
+        {"artifact": "logs/failed/job.log", "evidence": "logs/findings/gone.txt"},
+    )
+    found = triage.mirrored(tmp_path, "harness-events-pc-b.log", item)
+    assert found == [folder / "failed" / "job.log"]

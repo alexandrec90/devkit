@@ -41,7 +41,7 @@ import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
@@ -663,8 +663,9 @@ def head_lines(title: str, bucket: list[Item]) -> list[str]:
     # `cwd` anchors any relative path an agent-report's message or command cites, and
     # `said` is the cause as the run printed it, before `cause` folded it (718f71c4).
     # `artifact` is a failed job's kept output: left out, 8751095b's sweep found the
-    # 240 s timeout only by searching the checkout's `logs/` for it.
-    for name in ("cause", "said", "cwd", "command", "artifact", "evidence", "version"):
+    # 240 s timeout only by searching the checkout's `logs/` for it. `mirror` is this PC's
+    # copy of what a peer's row cites (`ledger_mirror.py`).
+    for name in ("cause", "said", "cwd", "command", "artifact", "evidence", "mirror", "version"):
         if head.fields.get(name, "").strip(" -"):
             lines.append(f"  {name:<6} {head.fields[name]}")
     if len(bucket) > 1:
@@ -749,6 +750,58 @@ def peers_dir(root: Path | None = None) -> Path | None:
     return base / PEERS_DIR if base is not None else None
 
 
+# The files a peer's rows cite, which live only on that peer: a sweep on this PC once
+# fetched b5cea047's transcript and every `logs/failed/` artifact over `ssh` by hand
+# (65830821). `ledger_mirror.py` copies them beside the shard, under
+# `PEER_FILES/<shard stem>/<cited_key>`, and `peer_items` names the copy in `MIRROR_FIELD`.
+# `evidence` stays as the peer wrote it: `session_friction.outdated` re-judges a row from
+# its whole transcript, and a mirrored window of one must never pass for it.
+CITED_FIELDS = ("evidence", "artifact")
+PEER_FILES = "files"
+MIRROR_FIELD = "mirror"
+TRANSCRIPTS = "transcripts"
+
+
+def cited_path(value: str) -> str:
+    """The path a cited field names, without a transcript's `#L<line>`."""
+    path, sep, line = value.strip().rpartition("#L")
+    return path if sep and line.isdigit() else value.strip()
+
+
+def cited_key(value: str) -> str | None:
+    """Where a cited file is kept in a peer's mirror, as a relative posix path, or None.
+
+    A file under a checkout's `logs/` keeps its path below `logs/`; a Claude Code
+    transcript keeps its path below `.claude/projects/`, under `TRANSCRIPTS`. Nothing else
+    is mirrored, and no key can climb out of the folder it is kept in.
+    """
+    parts = PureWindowsPath(cited_path(value)).parts
+    lowered = [part.lower() for part in parts]
+    rest: tuple[str, ...] = ()
+    prefix: tuple[str, ...] = ()
+    for at in range(len(lowered) - 1, -1, -1):
+        if lowered[at] == "logs":
+            rest = parts[at + 1 :]
+            break
+        if lowered[at] == "projects" and at > 0 and lowered[at - 1] == ".claude":
+            rest, prefix = parts[at + 1 :], (TRANSCRIPTS,)
+            break
+    if not rest or any(p in (".", "..") or ":" in p or "*" in p for p in rest):
+        return None
+    return "/".join(prefix + rest)
+
+
+def mirrored(where: Path, shard: str, item: Item) -> list[Path]:
+    """The local copies of the files `item`, a row of the peer shard `shard`, cites."""
+    folder = where / PEER_FILES / Path(shard).stem
+    found = []
+    for name in CITED_FIELDS:
+        key = cited_key(item.fields.get(name, ""))
+        if key and (folder / key).is_file():
+            found.append(folder / key)
+    return found
+
+
 def undrained(where: Path) -> set[str]:
     """The mirrored shard names whose peer does not work its own ledger."""
     try:
@@ -779,7 +832,13 @@ def peer_items(root: Path | None = None, peers: bool = False) -> list[Item]:
         except (OSError, UnicodeDecodeError):
             continue
         whole = path.name in owed
-        found.extend(item for item in items if whole or item.event in VERDICT_EVENTS)
+        for item in items:
+            if not (whole or item.event in VERDICT_EVENTS):
+                continue
+            copies = mirrored(where, path.name, item) if whole else []
+            if copies:
+                item.fields[MIRROR_FIELD] = " ".join(str(p) for p in copies)
+            found.append(item)
     return found
 
 
