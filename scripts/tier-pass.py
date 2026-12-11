@@ -155,6 +155,11 @@ class NoRoom(Exception):
     """A run that would not fit in this machine's free memory."""
 
 
+class NoDisk(NoRoom):
+    """A run the disk floor holds (`job_claims.disk_refusal`): counted apart from memory,
+    since no memory floor helps it and the fix pass reclaims the drive for it."""
+
+
 # --- what runs ----------------------------------------------------------------------------
 
 
@@ -407,7 +412,7 @@ def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | 
         if not enough_memory(room, starved):
             raise NoRoom(f"{room} MB free, a run needs {memory_needed(starved)}")
         if why := job_claims.disk_refusal(seams.disk()):
-            raise NoRoom(why)
+            raise NoDisk(why)
         if why := seams.hold(job, seams.root):
             print(f"{target.name}: {why}", flush=True)
             return None
@@ -481,18 +486,24 @@ class Tally:
     not_applicable: int = 0
     could_not_judge: int = 0
     for_memory: int = 0
+    for_disk: int = 0
 
     def line(self) -> str:
         return (
             f"tier-pass: judged {self.judged}, claimed elsewhere {self.claimed_elsewhere}, "
             f"not applicable {self.not_applicable}, could not judge {self.could_not_judge}, "
-            f"skipped for memory {self.for_memory}"
+            f"skipped for memory {self.for_memory}, held for disk {self.for_disk}"
         )
 
 
-def _short_of_memory(target: Target, why: str, seams: Seams) -> None:
+def _short_of_room(target: Target, error: NoRoom, seams: Seams) -> None:
+    """Record a skip for memory or a hold for disk, each in its own count."""
     now = seams.now()
-    state = tier_state.skipped_for_memory(tier_state.read(target.name, seams.root), now)
+    why = str(error)
+    skipped = (
+        tier_state.skipped_for_disk if isinstance(error, NoDisk) else tier_state.skipped_for_memory
+    )
+    state = skipped(tier_state.read(target.name, seams.root), now)
     tier_state.write(target.name, state, seams.root)
     print(f"{target.name}: skipped -- {why}", flush=True)
     for line in tier_state.notes(target.name, replace(state, failures=0), now):
@@ -522,8 +533,11 @@ def judge_all(targets: list[Target], timeout: float, stop_at: _dt.datetime, seam
         try:
             result = judge(target, timeout, seams)
         except NoRoom as exc:
-            tally.for_memory += 1
-            _short_of_memory(target, str(exc), seams)
+            if isinstance(exc, NoDisk):
+                tally.for_disk += 1
+            else:
+                tally.for_memory += 1
+            _short_of_room(target, exc, seams)
             continue
         except NoVerdict as exc:
             tally.could_not_judge += 1

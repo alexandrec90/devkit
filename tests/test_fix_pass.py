@@ -757,6 +757,33 @@ def test_a_send_held_for_disk_runs_the_machine_reclaim(tmp_path):
     assert journal.findings == []
 
 
+def test_a_medium_tier_held_for_disk_runs_the_machine_reclaim(tmp_path):
+    """52d87dcd: no send was held while devkit's medium-tier red waited three days on a
+    drive 33 MB under the floor, so the reclaim and its person's step never ran."""
+    calls = []
+    said = "\n".join(["  free disk   8.5 -> 8.6 GB", f"  {fix_pass.STAGING_SAID} --"])
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, said, "")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk([], journal, run, lambda root: ["devkit"]) == 0
+    assert len(calls) == 1
+    assert [f.kind for f in journal.findings] == ["disk-held"]
+
+
+def test_the_medium_tier_hold_is_read_off_the_devkit_checkout(tmp_path):
+    seen = []
+
+    def run(*args, **kwargs):
+        pytest.fail("nothing was held for disk")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk([], journal, run, lambda root: seen.append(root) or []) is None
+    assert seen == [journal.devkit_dir]
+
+
 def test_no_disk_hold_runs_no_reclaim(tmp_path):
     def run(*args, **kwargs):
         pytest.fail("nothing was held for disk")

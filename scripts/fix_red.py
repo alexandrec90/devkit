@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +37,7 @@ import rc_config
 import runtime_health
 import sweep
 import task_branch as tb
+import tier_state
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,7 +76,10 @@ def collect_red(
     # and what its installed programs crashed on here (`runtime_health.py`), which runs
     # beside the local end-to-end tier and on the same machines.
     failures += e2e_results.collect(root, e2e_here(projects), sweep.git_for)
-    failures += e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM)
+    failures += retest_held(
+        e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM),
+        tier_state.disk_held(root / fix_cycle.DEVKIT),
+    )
     # A health red read before a newer deploy is marked, and the plan holds it.
     failures += runtime_health.redeployed(
         e2e_results.collect(root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH),
@@ -83,6 +88,18 @@ def collect_red(
     green, _ = branches.get(fix_cycle.DEVKIT, (None, None))
     unread = [name for name, (verdict, _) in branches.items() if verdict is None]
     return failures, green, unread
+
+
+def retest_held(failures: list[fix_plan.Failure], held: list[str]) -> list[fix_plan.Failure]:
+    """`failures`, each medium-tier red of a project in `held` -- the ones the disk floor
+    keeps the tier from re-testing here (`tier_state.disk_held`) -- marked with why, which
+    the plan's hold says in place of a re-test that is not coming (52d87dcd)."""
+    return [
+        replace(failure, retest_held=fix_plan.RETEST_HELD_FOR_DISK)
+        if failure.workflow == fix_plan.MEDIUM_TIER and failure.project in held
+        else failure
+        for failure in failures
+    ]
 
 
 def e2e_here(projects: list[str], host: str = "", root: Path | None = None) -> list[str]:

@@ -1182,3 +1182,16 @@ def test_a_medium_tier_red_the_tip_has_moved_past_is_held_like_a_local_one():
     [decision] = fix_plan.plan([stale], "v0-11-23", PREFIXES)
     assert decision.action == fix_plan.HOLD
     assert "the next scheduled local run re-tests the tip" in decision.note
+
+
+def test_a_stale_medium_tier_red_the_disk_floor_holds_says_so_not_a_re_test():
+    """52d87dcd: the hold said "the next scheduled local run re-tests the tip" for three
+    days while the disk floor held every run, and the stall filed off it said the same."""
+    held = _local(
+        workflow=fix_plan.MEDIUM_TIER, tip="ffffffffffff", retest_held=fix_plan.RETEST_HELD_FOR_DISK
+    )
+    [decision] = fix_plan.plan([held], "v0-11-23", PREFIXES)
+    assert decision.action == fix_plan.HOLD
+    assert decision.note.endswith(fix_plan.RETEST_HELD_FOR_DISK)
+    assert fix_plan.STALE_LOCAL_WHY not in decision.note
+    assert not any(ch.isdigit() for ch in fix_plan.RETEST_HELD_FOR_DISK), "a stable ledger key"

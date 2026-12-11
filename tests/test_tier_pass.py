@@ -536,7 +536,7 @@ def test_a_machine_short_of_disk_claims_no_run(tmp_path):
     claims = []
     low = tier_pass.job_claims.DISK_FLOOR_MB - 1
     seams = _seams(tmp_path, disk=lambda: low, claim=lambda *a: claims.append(a) or True)
-    with pytest.raises(tier_pass.NoRoom, match="held for disk"):
+    with pytest.raises(tier_pass.NoDisk, match="held for disk"):
         tier_pass.judge(_target(tmp_path), 60.0, seams)
     assert claims == []
 
@@ -884,11 +884,42 @@ def test_a_verdict_clears_the_backoff(tmp_path):
 
 
 def test_the_tally_is_one_line_a_person_can_read():
-    tally = tier_pass.Tally(judged=2, for_memory=1)
+    tally = tier_pass.Tally(judged=2, for_memory=1, for_disk=3)
     assert tally.line() == (
         "tier-pass: judged 2, claimed elsewhere 0, not applicable 0, could not judge 0, "
-        "skipped for memory 1"
+        "skipped for memory 1, held for disk 3"
     )
+
+
+def test_a_disk_hold_is_counted_as_disk_never_as_memory(tmp_path, capsys):
+    """52d87dcd: every skip after devkit's memory fix was the disk floor's, 33 MB short,
+    and each was said and counted as "short of memory", so the next fixers chased memory."""
+    checkouts = _checkouts(tmp_path, ["a", "b"])
+    runs = FakeRuns()
+    low = tier_pass.job_claims.DISK_FLOOR_MB - 33
+    seams = _seams(tmp_path, runs, disk=lambda: low, now=lambda: NOW)
+    day_ago = NOW - state.STARVED_AFTER
+    state.write("a", state.skipped_for_disk(state.State(), day_ago), seams.root)
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
+    assert runs.suites == []
+    out = capsys.readouterr().out
+    assert "a: skipped -- held for disk" in out
+    assert "skipped for memory 0, held for disk 2" in out
+    assert "a: unjudged for 24 hours: held for disk, 2 skip(s)" in out
+    assert "short of memory" not in out
+    record = state.read("a", seams.root)
+    assert (record.memory_skips, record.memory_since, record.disk_skips) == (0, "", 2)
+    assert not state.starved(record, NOW), "a disk hold lowers no memory floor"
+    assert state.disk_held(seams.root) == ["a", "b"]
+
+
+def test_a_skip_for_memory_ends_the_disk_hold_it_never_reached(tmp_path):
+    checkouts = _checkouts(tmp_path, ["a"])
+    seams = _seams(tmp_path, room=lambda: 1000, now=lambda: NOW)
+    state.write("a", state.skipped_for_disk(state.State(), NOW), seams.root)
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
+    assert state.disk_held(seams.root) == []
+    assert state.read("a", seams.root).memory_skips == 1
 
 
 def test_a_project_in_its_backoff_says_so_and_waits(tmp_path, capsys):
@@ -904,7 +935,7 @@ def test_the_pass_s_record_counts_what_became_of_each_project(tmp_path, capsys):
     assert tier_pass.run_pass(checkouts, [], _args(), _seams(tmp_path, OneRefused())) == 0
     assert (
         "tier-pass: judged 1, claimed elsewhere 0, not applicable 0, could not judge 1, "
-        "skipped for memory 0"
+        "skipped for memory 0, held for disk 0"
     ) in capsys.readouterr().out
 
 
@@ -1041,6 +1072,9 @@ def test_a_real_run_at_origin_s_tip_leaves_the_static_checkout_as_it_was(tmp_pat
     seams = tier_pass.Seams(
         root=tmp_path / "devkit",
         room=lambda: None,
+        # The machine's own drive is not under test: it went red on a PC 300 MB under
+        # the floor, held for disk like a real pass (52d87dcd).
+        disk=lambda: None,
         claim=lambda _c, _j: True,
         provision=lambda _tree: "",
     )

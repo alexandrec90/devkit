@@ -382,3 +382,22 @@ def test_a_stall_filed_over_a_billing_skip_is_retired_while_the_refusal_lasts(tm
     assert [f.kind for f in fresh.findings] == [fix_red.BILLING_KIND]
     [left] = fix_findings.triage.open_items(fix_findings.triage.load(ctx.devkit_dir))
     assert "carameli #8" in left.fields["detail"], "a stall about anything else is kept"
+
+
+def _red(project: str, workflow: str) -> fix_plan.Failure:
+    return fix_plan.Failure(
+        kind=fix_plan.LOCAL, project=project, number=0, title="T", url="u", workflow=workflow
+    )
+
+
+def test_retest_held_marks_only_the_medium_tier_reds_the_disk_floor_holds():
+    """52d87dcd: devkit's medium-tier red was held for a re-test the disk floor kept from
+    coming, and its hold said nothing of the disk."""
+    reds = [
+        _red("devkit", fix_plan.MEDIUM_TIER),
+        _red("tvshell", fix_plan.MEDIUM_TIER),
+        _red("devkit", fix_plan.RUNTIME_HEALTH),
+    ]
+    marked = fix_red.retest_held(reds, ["devkit"])
+    assert [f.retest_held for f in marked] == [fix_plan.RETEST_HELD_FOR_DISK, "", ""]
+    assert fix_red.retest_held(reds, []) == reds

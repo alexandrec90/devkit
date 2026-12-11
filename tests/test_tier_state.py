@@ -85,6 +85,33 @@ def test_a_project_is_starved_after_a_day_short_of_memory_and_not_before():
     assert not tier_state.starved(tier_state.State(), NOW), "never skipped is never starved"
 
 
+def test_disk_holds_are_counted_apart_from_memory_and_said_at_once():
+    first = tier_state.skipped_for_disk(tier_state.State(), NOW)
+    second = tier_state.skipped_for_disk(first, NOW + HOUR)
+    assert (second.disk_skips, second.disk_since) == (2, first.disk_since)
+    assert (second.memory_skips, second.memory_since) == (0, "")
+    assert tier_state.notes("a", second, NOW + 2 * HOUR) == [
+        "a: unjudged for 2 hours: held for disk, 2 skip(s)"
+    ]
+
+
+def test_a_memory_skip_ends_the_run_of_disk_holds():
+    held = tier_state.skipped_for_disk(tier_state.State(), NOW)
+    after = tier_state.skipped_for_memory(held, NOW + HOUR)
+    assert (after.disk_since, after.disk_skips, after.memory_skips) == ("", 0, 1)
+
+
+def test_disk_held_names_each_project_the_floor_holds(tmp_path):
+    tier_state.write("b", tier_state.skipped_for_disk(tier_state.State(), NOW), tmp_path)
+    tier_state.write("a", tier_state.skipped_for_disk(tier_state.State(), NOW), tmp_path)
+    tier_state.write("c", tier_state.skipped_for_memory(tier_state.State(), NOW), tmp_path)
+    assert tier_state.disk_held(tmp_path) == ["a", "b"]
+
+
+def test_disk_held_with_no_tier_folder_is_nothing(tmp_path):
+    assert tier_state.disk_held(tmp_path) == []
+
+
 def test_could_not_judge_is_said_and_says_whose_it_is():
     assert tier_state.notes("a", _failed(1), NOW) == [
         f"a: could not judge since {NOW.isoformat(timespec='seconds')}, next try "

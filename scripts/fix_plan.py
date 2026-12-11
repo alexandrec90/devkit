@@ -314,6 +314,9 @@ class Failure:
     # run started (`runtime_health.redeployed`), whose install cut the window the red was
     # read in; "" when nothing was installed since.
     redeployed: str = ""
+    # LOCAL, medium tier only: why this machine's tier cannot re-test the tip, in fixed
+    # text (`tier_state.disk_held` -> `RETEST_HELD_FOR_DISK`); "" when nothing holds it.
+    retest_held: str = ""
     # BRANCH only: when the gate last passed on the branch (`gate_evidence.last_green`),
     # ISO, among the runs read; "" when none of them did. Sessions sent at this problem
     # before then were at another failure that was fixed (`fix_budget.since`).
@@ -800,9 +803,21 @@ def local_hold(failure: Failure) -> Decision | None:
     if failure.workflow == RUNTIME_HEALTH and failure.redeployed:
         return Decision(HOLD, redeployed_note(failure), (failure,))
     if is_stale_local(failure):
-        why = "the next scheduled local run re-tests the tip"
+        why = failure.retest_held or STALE_LOCAL_WHY
         return Decision(HOLD, tip_note(failure, why), (failure,))
     return None
+
+
+STALE_LOCAL_WHY = "the next scheduled local run re-tests the tip"
+# Why a stale medium-tier red is not re-tested, when the disk floor holds the tier on this
+# machine. Fixed text: a stall's detail is its ledger key. A stall that said only
+# `STALE_LOCAL_WHY` sent three fixers at the tier's memory floor while every skip was the
+# disk's (52d87dcd).
+RETEST_HELD_FOR_DISK = (
+    "the medium tier here is held for disk and cannot re-test the tip: the fix pass runs "
+    "reclaim.py each pass it holds, and files a disk-held finding for what only a person "
+    "may free"
+)
 
 
 def is_stale_local(failure: Failure) -> bool:
