@@ -517,7 +517,7 @@ def test_containers_that_will_not_start_again_are_a_failure_and_a_left_docker_ke
     report = apps.Report()
     apps.start_containers(DOCKER, [], report, machine.host)
     assert report.lines == [] and not machine.ran("start")
-    machine.listing_code = 1
+    machine.listing_code, machine.containers = 1, 0
     apps.start_containers(DOCKER, ["abc"], report, machine.host)
     assert report.failed and report.lines[0].startswith("  containers did not start again")
     silent = Machine(containers=1, worker_says=())
@@ -525,6 +525,21 @@ def test_containers_that_will_not_start_again_are_a_failure_and_a_left_docker_ke
     report = apps.Report()
     apps.elevated_stage(plan, report, silent.host, apps.CONTAINER_NIGHTS)
     assert not silent.ran("start") and report.failed
+
+
+def test_a_container_its_restart_policy_started_first_is_started_not_a_failure():
+    """2026-12-11: `unless-stopped` had the engine start a container as Docker Desktop came
+    up, `docker start` failed on it, and the night was filed though all three ran."""
+    machine = Machine(containers=2)
+    machine.listing_code = 1
+    report = apps.Report()
+    apps.start_containers(DOCKER, ["abc", "abc"], report, machine.host)
+    assert report.lines == ["  started 2 container(s) again"] and not report.failed
+    gone = Machine(containers=None)
+    gone.listing_code = 1
+    apps.start_containers(DOCKER, ["abc"], report, gone.host)
+    assert report.failed
+    assert apps.still_down(DOCKER, ["abc", "def"], Machine(containers=1).host) == ["def"]
 
 
 def test_a_listing_is_read_or_the_report_says_why_not():

@@ -302,12 +302,22 @@ def start_containers(docker: str, ids: list[str], report: Report, host: Host) ->
     if not ids:
         return
     done = host.run([docker, "start", *ids], DOCKER_TIMEOUT)
+    down = [] if done.returncode == 0 else still_down(docker, ids, host)
     report.say(
         f"  started {len(ids)} container(s) again"
-        if done.returncode == 0
+        if not down
         else f"  containers did not start again: {last_line(done)}",
-        failed=done.returncode != 0,
+        failed=bool(down),
     )
+
+
+def still_down(docker: str, ids: list[str], host: Host) -> list[str]:
+    """Which of `ids` are not running after a `docker start` of them failed. A restart
+    policy (`unless-stopped`) has the engine start a container itself as Docker Desktop
+    comes up, racing that start: 2026-12-11 it failed on one already running again, and
+    the night was filed as a failure. A container that runs is started, however it got so."""
+    running = set(container_ids(docker, host.run) or [])
+    return [one for one in ids if one not in running]
 
 
 def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host, nights: int = 0) -> None:
