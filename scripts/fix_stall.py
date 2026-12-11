@@ -255,14 +255,19 @@ def ended(history: list[dict], items: list) -> list:
     Nothing else retires one, and the wait it names is gone once its cause is fixed: six
     local-e2e stalls a pass running the code before #787 filed sat open after the next
     pass stopped making them, each one more group sent to a devkit session. An empty
-    history proves nothing, so it retires nothing."""
+    history proves nothing, so it retires nothing.
+
+    A wait the newest pass still made, for a reason now `tracked`, has ended as a stall
+    too: its owner -- a person's step, an escalation -- has it, and `stalled` would not
+    file it again. Left open, devkit's medium-tier disk hold went on to the ledger sweep
+    after the hold had come to name the person's step (9905d1cc)."""
     if not history:
         return []
     carried: set[str] = set()
     for field in FIELDS:
         names = history[-1].get(field)
         if isinstance(names, dict):
-            carried.update(names)
+            carried.update(name for name, why in names.items() if not tracked(why))
     carried.update(blockers(history[-1]))
     gone = []
     for item in items:

@@ -79,6 +79,7 @@ def collect_red(
     failures += retest_held(
         e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM),
         tier_state.disk_held(root / fix_cycle.DEVKIT),
+        staging_left(root / fix_cycle.DEVKIT),
     )
     # A health red read before a newer deploy is marked, and the plan holds it.
     failures += runtime_health.redeployed(
@@ -90,12 +91,53 @@ def collect_red(
     return failures, green, unread
 
 
-def retest_held(failures: list[fix_plan.Failure], held: list[str]) -> list[fix_plan.Failure]:
+# What the fix pass's machine reclaim (`fix-pass.reclaim_disk`) writes, under devkit's
+# checkout, overwritten each pass the disk floor holds anything.
+RECLAIM_ARTIFACT = Path("logs") / "reclaim-disk.log"
+# What `reclaim.staging_verdict` opens with when Windows update staging holds GB the
+# reclaim may not delete (a test holds the two together).
+STAGING_SAID = "windows update staging"
+# The one remedy for it. No job takes it: an elevated delete under C:\ was tried and backed
+# out, since any user may create folders there and a path-based walk as SYSTEM follows a
+# swap (3c6b8b90), so the floor ends at a person, and says which step.
+STAGING_STEP = (
+    "from an elevated terminal, run `cleanmgr /d C:`, choose Clean up system files and "
+    "tick Windows Update Cleanup and Temporary Windows installation files"
+)
+# `fix_plan.RETEST_HELD_FOR_DISK` once the reclaim has said only a person can free the
+# drive. It names the person's step, so `fix_stall.tracked` leaves the hold to the
+# disk-held finding that awaits them: filed as a stall as well, the same hold went to the
+# ledger 14 times in four days, each one a fixer sent at a drive no fixer may free
+# (9905d1cc). Fixed text: a stall's detail is its ledger key.
+RETEST_HELD_FOR_PERSON = (
+    f"{fix_plan.RETEST_HELD_FOR_DISK}: the reclaim found Windows update staging it may not "
+    f"delete -- {fix_findings.triage.PERSON_STEP} {STAGING_STEP}"
+)
+
+
+def staging_left(devkit_dir: Path) -> bool:
+    """Whether the last machine reclaim under `devkit_dir` found Windows update staging
+    only a person may free (`STAGING_SAID`); False when no reclaim has run or it cannot
+    be read."""
+    try:
+        said = (devkit_dir / RECLAIM_ARTIFACT).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return STAGING_SAID in said
+
+
+def retest_held(
+    failures: list[fix_plan.Failure], held: list[str], staged: bool = False
+) -> list[fix_plan.Failure]:
     """`failures`, each medium-tier red of a project in `held` -- the ones the disk floor
     keeps the tier from re-testing here (`tier_state.disk_held`) -- marked with why, which
-    the plan's hold says in place of a re-test that is not coming (52d87dcd)."""
+    the plan's hold says in place of a re-test that is not coming (52d87dcd).
+
+    `staged` (`staging_left`) is the reclaim having found what only a person may free, so
+    the hold names that step (`RETEST_HELD_FOR_PERSON`) and is no stall of its own."""
+    why = RETEST_HELD_FOR_PERSON if staged else fix_plan.RETEST_HELD_FOR_DISK
     return [
-        replace(failure, retest_held=fix_plan.RETEST_HELD_FOR_DISK)
+        replace(failure, retest_held=why)
         if failure.workflow == fix_plan.MEDIUM_TIER and failure.project in held
         else failure
         for failure in failures

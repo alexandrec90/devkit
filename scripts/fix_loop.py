@@ -1260,7 +1260,7 @@ def retire_unstalled(ctx: Context) -> list[str]:
     ledger sweep after the waits had gone."""
     open_items = triage.open_items(triage.load(ctx.devkit_dir), (fix_findings.FINDING,))
     gone = fix_stall.ended(fix_stall.read_history(ctx.history_path), open_items)
-    note = "the wait it names is gone: the fix pass no longer makes it"
+    note = "the wait it names is gone, or now owned elsewhere: the fix pass files no stall for it"
     if gone:
         triage.resolve([item.id for item in gone], note, root=ctx.devkit_dir)
     return [f"retired [{item.id}] -- {note}" for item in gone]
