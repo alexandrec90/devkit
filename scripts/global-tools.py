@@ -380,8 +380,12 @@ def main(
             root,
             options.kept,
         )
-        print(f"global-tools: npm not found; see {path}", file=sys.stderr)
-        return 1
+        # Nothing installed through npm here means nothing of it to keep current: a
+        # project's Node is its own per-user copy (`node_toolchain.py`), so a PC without
+        # one on PATH is not broken. alex-pc failed this job every night for it, and its
+        # fix pass, off, drained none of the rows (fleet audit 2026-12-11).
+        print(f"global-tools: npm not on PATH, nothing to update; see {path}", flush=True)
+        return 1 if agent_failures else 0
 
     behind, problem = outdated_entries(npm, runner)
     if problem:

@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import devkit_jsonc
 import project_registry
 import projects_root
 
@@ -82,6 +83,62 @@ def role_beside(devkit_root: Path) -> str:
     """The role the machine beside the devkit checkout at `devkit_root` has, so a pass
     handed a root in a test reads that root's files and never the live ones."""
     return role_here(projects_root.projects_root(devkit_root))
+
+
+def dispatches_beside(devkit_root: Path) -> bool:
+    """Whether the machine beside the devkit checkout at `devkit_root` runs its fix pass
+    on `dispatch`: a worker that does not can never send a fixer, so its beat says so
+    and a workstation's fix-pass sends do not wait for it (`job_claims.DISPATCHES`)."""
+    try:
+        mode = project_registry.setting(
+            "devkit.fixPass", root=projects_root.projects_root(devkit_root)
+        )
+    except (project_registry.RegistryError, OSError):
+        return False
+    return mode == "dispatch"
+
+
+# The VS Code workspace file the machine settings lived in before `.devkit-machine.json`.
+RETIRED_WORKSPACE = "alex-projects.code-workspace"
+
+
+def adopt_retired(root: Path) -> dict[str, object]:
+    """Copy each `project_registry.MACHINE_KEYS` setting the retired workspace file at the
+    projects root `root` holds into a new machine file, when there is no machine file;
+    what was adopted, {} for nothing.
+
+    #901 dropped the one-shot migration once "both PCs" had run it, but the fleet had
+    three: desktop-b9fc8vp was offline from 2026-11-12, came back on 2026-12-10 with
+    `"devkit.fixPass": "dispatch"` and its holds in that file alone, and from then read
+    as `off`, so its ledger piled up seventy rows nothing drained (fleet audit
+    2026-12-11). A machine file that exists is never touched: it is the PC's answer."""
+    machine = root / project_registry.MACHINE_FILE_NAME
+    if machine.exists():
+        return {}
+    try:
+        text = (root / RETIRED_WORKSPACE).read_text(encoding="utf-8")
+        settings = devkit_jsonc.loads(text).get("settings") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(settings, dict):
+        return {}
+    adopted = {k: v for k, v in settings.items() if k in project_registry.MACHINE_KEYS}
+    if adopted:
+        try:
+            project_registry.write_machine(machine, adopted)
+        except OSError:
+            return {}  # the next cycle tries again
+    return adopted
+
+
+def adopt_retired_beside(devkit_root: Path) -> str:
+    """`adopt_retired` for the machine beside `devkit_root`; a line saying what, or ""."""
+    root = projects_root.projects_root(devkit_root)
+    adopted = adopt_retired(root)
+    if not adopted:
+        return ""
+    keys = ", ".join(sorted(adopted))
+    return f"adopted {keys} from the retired {RETIRED_WORKSPACE} into {root}"
 
 
 def describe(role: str, where: Path) -> str:

@@ -23,9 +23,10 @@ pass, so its restamped claim would hold every other PC off for good (`Turn.held`
 **A send that opens a session is a heavy job** (`machine_role.py`): below the disk floor
 it waits (`job_claims.disk_refusal`), and on a `workstation` it waits out
 `job_claims.WORKER_FIRST` from its first sight before it is claimed at all, so a worker
-running `devkit.fixPass: dispatch` sends it first -- but only while a worker's heartbeat
-is fresh (`job_claims.live_workers`): with none, the send goes now and its record line
-says why (`Turn.note`). Both waits come before the claim, so neither pushes anything.
+running `devkit.fixPass: dispatch` sends it first -- but only while such a worker's
+heartbeat is fresh and says it dispatches (`job_claims.live_workers`, `dispatching`): a
+worker with its pass off never sends, and once held every fixer half an hour. With none,
+the send goes now and its record line says why (`Turn.note`). Both waits come before the claim, so neither pushes anything.
 A runtime health red waits for no worker (`on_this_machine`): its evidence is here.
 
 **A claim that could not be made fails open.** The send goes and its record line says so
@@ -137,7 +138,9 @@ class Turn:
 
     def __post_init__(self) -> None:
         self.host = host_name()
-        self.sightings = job_claims.Sightings(self.root / fix_cycle.DEVKIT, SIGHTINGS, self.host)
+        self.sightings = job_claims.Sightings(
+            self.root / fix_cycle.DEVKIT, SIGHTINGS, self.host, dispatching=True
+        )
 
     def _left(self) -> float:
         return self.left() if self.left else float("inf")

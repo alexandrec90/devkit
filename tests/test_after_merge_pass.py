@@ -491,6 +491,28 @@ def test_a_worker_says_it_is_alive_on_devkit_and_a_workstation_does_not(world):
     assert world.on_remote(jc.worker_ref("pc-b"), "devkit")
 
 
+def test_a_worker_beat_says_whether_its_own_fix_pass_dispatches(world):
+    """alex-pc beat with `devkit.fixPass` off and the workstation held every fixer half
+    an hour for it (fleet audit 2026-12-11): the beat now says which it is."""
+    world.add_project("devkit")
+    ref = jc.worker_ref("pc-b")
+    world.host = "pc-b"
+    world.run(role=lambda _root: "worker", dispatches=lambda _root: False)
+    subject = out(world.remote("devkit"), "log", "-1", "--format=%s", ref)
+    assert jc.DISPATCHES not in subject
+    world.run(role=lambda _root: "worker", dispatches=lambda _root: True)
+    subject = out(world.remote("devkit"), "log", "-1", "--format=%s", ref)
+    assert jc.DISPATCHES in subject, "a switched pass restamps the beat on the next fire"
+
+
+def test_each_cycle_adopts_settings_left_in_the_retired_workspace_file_first(world, capsys):
+    """desktop-b9fc8vp came back after #901 with its settings only there (2026-12-11)."""
+    asked = []
+    world.run(adopt=lambda root: asked.append(root) or "adopted devkit.fixPass from x")
+    assert asked == [world.devkit]
+    assert "after-merge: adopted devkit.fixPass" in capsys.readouterr().out
+
+
 def test_a_workstation_leaves_a_command_to_a_live_worker_until_its_beat_goes_quiet(world, capsys):
     """A worker that went quiet -- off, asleep, offline -- stops costing the workstation
     anything once its beat is older than `WORKER_ALIVE`, window or no window."""

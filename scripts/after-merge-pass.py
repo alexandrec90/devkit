@@ -247,6 +247,11 @@ class Seams:
     disk: Callable[[], int | None] = job_claims.disk_here
     # Read off the machine file beside `root`, so a test's root is never the live one.
     role: Callable[[Path], str] = machine_role.role_beside
+    # Whether this PC's fix pass dispatches, which a worker's beat says (`_heartbeat`).
+    dispatches: Callable[[Path], bool] = machine_role.dispatches_beside
+    # Settings a PC kept only in the retired workspace file, into its machine file
+    # (`machine_role.adopt_retired`): read before the role is, which they may set.
+    adopt: Callable[[Path], str] = machine_role.adopt_retired_beside
     # This PC published for SSH and its peers configured here (`fleet_ssh.scheduled`). A
     # seam because the real one writes `~/.ssh` and may make a key.
     fleet: Callable[[Path, sweep.Git], fleet_ssh.Joined] = fleet_ssh.scheduled
@@ -976,7 +981,8 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
     """This machine on devkit's list of hosts, and that list for the tidy; a machine back
     from long enough away that the tidy stopped counting it is told what it missed, which
     happens once, since this refresh is what ends the absence. A `worker` says here too
-    that it is alive (`job_claims.worker_beat`), which is what a workstation waits on."""
+    that it is alive (`job_claims.worker_beat`), which is what a workstation waits on, and
+    whether its own fix pass dispatches, without which a fix-pass send does not wait."""
     devkit = boards.get(DEVKIT)
     if devkit is None:
         return  # no list to read: `removable` keeps what every machine owes
@@ -984,7 +990,9 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
     now, host = seams.now(), seams.host
     cycle.devkit_refs = tuple(devkit.refs)
     if cycle.role == machine_role.WORKER:
-        job_claims.worker_beat(cycle.git(devkit), devkit.refs, host, now)
+        job_claims.worker_beat(
+            cycle.git(devkit), devkit.refs, host, now, dispatches=seams.dispatches(seams.root)
+        )
     last_seen = job_claims.heartbeat(cycle.git(devkit), devkit.refs, host, now)
     cycle.hosts = job_claims.live_hosts(devkit.refs, now) | {host}
     unseen = job_claims.HOST_UNSEEN_AFTER.total_seconds()
@@ -1037,6 +1045,8 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     names = here(root, only)
     errors: dict[str, str] = {}
     boards = _read_boards(root, names, seams, errors)
+    if adopted := seams.adopt(seams.root):
+        print(f"after-merge: {adopted}", flush=True)
     cycle = _begin(boards, seams)
     state = read_state(seams)
     seen = dict(state.get("seen", {}))

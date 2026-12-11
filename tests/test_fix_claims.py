@@ -265,7 +265,7 @@ def test_a_workstation_leaves_a_fixer_to_a_live_worker_and_pushes_nothing_meanwh
     a, b, remotes = pcs
     monkeypatch.setattr(jc, "_WORKER_READS", {})
     beat = jc.sweep.git_for(b / fix_cycle.DEVKIT)
-    assert jc.worker_beat(beat, [], "pc-b", time.time())
+    assert jc.worker_beat(beat, [], "pc-b", time.time(), dispatches=True)
     os.environ[HOST_ENV] = "pc-a"
     desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
     held = desk.held(session())
@@ -283,7 +283,8 @@ def test_a_workstation_sends_a_runtime_health_red_at_once_with_a_worker_beating(
     it, and a person's mark waited half an hour "held for a worker"."""
     a, b, remotes = pcs
     monkeypatch.setattr(jc, "_WORKER_READS", {})
-    assert jc.worker_beat(jc.sweep.git_for(b / fix_cycle.DEVKIT), [], "pc-b", time.time())
+    beat = jc.sweep.git_for(b / fix_cycle.DEVKIT)
+    assert jc.worker_beat(beat, [], "pc-b", time.time(), dispatches=True)
     os.environ[HOST_ENV] = "pc-a"
     health = fix_plan.Failure(
         fix_plan.LOCAL,
@@ -301,6 +302,21 @@ def test_a_workstation_sends_a_runtime_health_red_at_once_with_a_worker_beating(
     assert not fix_claims.on_this_machine(session())
     desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
     assert desk.held(decision) == ""
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout, "claimed"
+
+
+def test_a_workstation_does_not_hold_a_fixer_for_a_worker_whose_fix_pass_is_off(pcs, monkeypatch):
+    """The regression (fleet audit 2026-12-11): alex-pc beat as a worker with
+    `devkit.fixPass` off, so it could never send a fixer, and every fixer on the
+    workstation sat out the whole window "held for a worker (alex-pc, ...)"."""
+    a, b, remotes = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    assert jc.worker_beat(jc.sweep.git_for(b / fix_cycle.DEVKIT), [], "pc-b", time.time())
+    os.environ[HOST_ENV] = "pc-a"
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
+    decision = session()
+    assert desk.held(decision) == ""
+    assert "no worker to wait for" in desk.note(decision)
     assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout, "claimed"
 
 

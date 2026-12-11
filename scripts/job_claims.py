@@ -50,7 +50,10 @@ workstation defers only while some other host's is younger than `WORKER_ALIVE`
 (`live_workers`). No heartbeat, or none readable, is a job run here now, said in the log
 (`no_worker_note`): a worker offline for a fortnight once cost every heavy job half an
 hour. A worker that beats and still never claims -- under its own floors, say -- is the
-job the workstation takes when the window closes, late rather than lost.
+job the workstation takes when the window closes, late rather than lost. **A fix-pass
+send waits only for a worker whose own pass dispatches** (`DISPATCHES`, said in the beat's
+subject): alex-pc beat as a worker with `devkit.fixPass` off, so it could never send a
+fixer, and every fixer on the workstation sat out the whole window for it (2026-12-11).
 
 **A disk floor stands beside the memory one** (`DISK_FLOOR_MB`, `disk_refusal`): every
 heavy job cuts or fills a tree, so a machine short of disk on the drive holding its
@@ -602,24 +605,50 @@ WORKERS_CACHED_SECONDS = 60.0
 Workers = dict[str, float] | None
 
 
-def worker_beat(git: Git, refs: Iterable[Ref], host: str, now: float) -> bool:
+# What a worker's beat subject adds when its own fix pass is on `dispatch`: only such a
+# worker can send a fixer, so only it is waited for by a fix-pass send (`live_workers`).
+DISPATCHES = "dispatches fixers"
+
+
+def beat_subject(host: str, dispatches: bool = False) -> str:
+    """The subject of `host`'s worker beat."""
+    return f"worker {host} alive" + (f", {DISPATCHES}" if dispatches else "")
+
+
+def worker_beat(
+    git: Git, refs: Iterable[Ref], host: str, now: float, dispatches: bool = False
+) -> bool:
     """Say `host` is a worker and alive, at most `WORKER_BEAT_EVERY`; whether it pushed.
-    `refs` is the last fetch of devkit's refs, whose copy of the beat is the lease."""
+    `refs` is the last fetch of devkit's refs, whose copy of the beat is the lease. A beat
+    whose subject no longer says what `dispatches` does is restamped at once, so a fix
+    pass switched off stops holding the workstation's fixers on the next fire."""
     held = keys_under(refs, WORKER_REFS).get(host)
-    if held is not None and now - held.at < WORKER_BEAT_EVERY.total_seconds():
+    subject = beat_subject(host, dispatches)
+    if (
+        held is not None
+        and now - held.at < WORKER_BEAT_EVERY.total_seconds()
+        and (DISPATCHES in held.subject) == dispatches
+    ):
         return False
-    return stamp(git, worker_ref(host), f"worker {host} alive", held.sha if held else "", now)
+    return stamp(git, worker_ref(host), subject, held.sha if held else "", now)
 
 
 def live_workers(
-    refs: Iterable[Ref], now: float, myself: str = "", alive: _dt.timedelta = WORKER_ALIVE
+    refs: Iterable[Ref],
+    now: float,
+    myself: str = "",
+    alive: _dt.timedelta = WORKER_ALIVE,
+    dispatching: bool = False,
 ) -> dict[str, float]:
-    """Each worker host but `myself` whose beat is younger than `alive`, with its moment."""
+    """Each worker host but `myself` whose beat is younger than `alive`, with its moment;
+    with `dispatching`, only those whose beat says their fix pass dispatches."""
     seconds = alive.total_seconds()
     return {
         host: ref.at
         for host, ref in keys_under(refs, WORKER_REFS).items()
-        if host != myself and now - ref.at < seconds
+        if host != myself
+        and now - ref.at < seconds
+        and (not dispatching or DISPATCHES in ref.subject)
     }
 
 
@@ -634,7 +663,7 @@ def read_worker_refs(git: Git) -> list[Ref] | None:
 _WORKER_READS: dict[str, tuple[float, list[Ref] | None]] = {}
 
 
-def workers_alive(root: Path, now: float, myself: str) -> Workers:
+def workers_alive(root: Path, now: float, myself: str, dispatching: bool = False) -> Workers:
     """`live_workers` off the devkit checkout at `root`, read at most once a
     `WORKERS_CACHED_SECONDS`; None when its origin could not be read."""
     key = str(root)
@@ -643,7 +672,7 @@ def workers_alive(root: Path, now: float, myself: str) -> Workers:
         cached = (time.monotonic(), read_worker_refs(sweep.git_for(root)))
         _WORKER_READS[key] = cached
     refs = cached[1]
-    return None if refs is None else live_workers(refs, now, myself)
+    return None if refs is None else live_workers(refs, now, myself, dispatching=dispatching)
 
 
 def no_worker_note(workers: Workers) -> str:
@@ -719,16 +748,21 @@ class Sightings:
         job: str,
         host: str = "",
         workers: Callable[[float], Workers] | None = None,
+        dispatching: bool = False,
     ) -> None:
         self.root = root
         self.path = root / SIGHTINGS_DIR / f"{job}.json"
         self.host = host or harness_events.host_name()
         self.workers = workers
+        # Wait only for a worker whose fix pass dispatches (`live_workers`).
+        self.dispatching = dispatching
         self.notes: dict[str, str] = {}
 
     def _workers(self, now: float) -> Workers:
         if self.workers is not None:
             return self.workers(now)
+        if self.dispatching:
+            return workers_alive(self.root, now, self.host, dispatching=True)
         return workers_alive(self.root, now, self.host)
 
     def _read(self) -> dict:

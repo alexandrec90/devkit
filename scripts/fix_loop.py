@@ -42,6 +42,7 @@ import re
 import sys
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -64,6 +65,7 @@ import project_tasks
 import schedule_health
 import session_friction
 import sweep
+import tailnet_peers
 
 Finding = fix_findings.Finding
 
@@ -165,6 +167,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
             "signed-in", retire_login, ctx, closed.signed_in, default=[]
         )
         closed.verified += journal.step("trusted", retire_trusted, ctx, default=[])
+        closed.verified += journal.step("rejoined", retire_rejoined, ctx, default=[])
         closed.verified += journal.step("job-passed", retire_passed_jobs, ctx, default=[])
         closed.verified += journal.step("unstalled", retire_unstalled, ctx, default=[])
         runner = ship_intent.run_quiet
@@ -1177,6 +1180,29 @@ def retire_trusted(ctx: Context) -> list[str]:
         note = f"{item.project} is trusted now: Claude Code holds the prompt's answer"
         triage.resolve([item.id], note, root=ctx.devkit_dir)
         lines.append(f"retired [{item.id}] -- {note}")
+    return lines
+
+
+def retire_rejoined(ctx: Context, status: Callable[[], str] = tailnet_peers.status) -> list[str]:
+    """Retire each open row awaiting a person to power a PC on, once every PC it names is
+    on the tailnet again (`tailnet_peers.back_online`); lines for the record.
+
+    Nothing else retired one: on 2026-12-11 desktop-b9fc8vp answered the fleet audit over
+    the tailnet while 114ca82d and ee5e338e still told the person to power it on. A job
+    still failing once the PC is back is filed afresh without the step, so a fixer gets
+    it. Tailscale is asked only when such a row is open."""
+    waiting = [
+        (item, step)
+        for item in triage.open_items(triage.load(ctx.devkit_dir))
+        if tailnet_peers.named_down(step := triage.person_step(item))
+    ]
+    said = status() if waiting else ""
+    lines = []
+    for item, step in waiting:
+        if back := tailnet_peers.back_online(step, said):
+            note = f"{', '.join(back)} is on the tailnet again: the step is taken"
+            triage.resolve([item.id], note, root=ctx.devkit_dir)
+            lines.append(f"retired [{item.id}] -- {note}")
     return lines
 
 

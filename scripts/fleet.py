@@ -260,14 +260,32 @@ def machine_from(payload: Mapping[str, Any]) -> Machine:
     )
 
 
-def remote_script(host: str, root: Path, script: str, *args: str, devkit: str = "") -> list[str]:
+def remote_script(
+    host: str, root: Path, script: str, *args: str, devkit: str = "", user: str = ""
+) -> list[str]:
     """Run a devkit script on `host`, from its checkout under its home: where its record
-    says (`devkit`), else the same place as here -- the logins differ, so the homes do."""
+    says (`devkit`), else the same place as here -- the logins differ, so the homes do.
+
+    `user` is the login the peer published, passed as `-l` because ssh reads a
+    hand-written `Host` entry above devkit's block first: the fleet audit of 2026-12-11
+    logged into desktop-900mt6f as `administrator`, whose old checkout had no
+    fleet-audit.py, and called the laptop behind while `alexa`'s was current."""
     if devkit:
         relative = f"{devkit}/scripts/{script}"
     else:
         relative = (config.home(root) / "scripts" / script).relative_to(Path.home()).as_posix()
-    return [*SSH, host, "python", relative, *args]
+    login = ["-l", user] if user else []
+    return [*SSH, *login, host, "python", relative, *args]
+
+
+def remote_for(
+    host: str, root: Path, script: str, *args: str, facts: fleet_ssh.Known | None = None
+) -> list[str]:
+    """`remote_script` at the checkout and login `host`'s published record names."""
+    record = facts.records.get(host) if facts else None
+    if record is None:
+        return remote_script(host, root, script, *args)
+    return remote_script(host, root, script, *args, devkit=record.devkit, user=record.user)
 
 
 def ask(
@@ -278,8 +296,7 @@ def ask(
     if host == here:
         return machine_from(probe(root, run))
     facts = facts or fleet_ssh.Known()
-    record = facts.records.get(host)
-    argv = remote_script(host, root, "fleet.py", "probe", devkit=record.devkit if record else "")
+    argv = remote_for(host, root, "fleet.py", "probe", facts=facts)
     code, out = run(argv, PROBE_TIMEOUT)
     if code != 0:
         if "can't open file" in out and "fleet.py" in out:

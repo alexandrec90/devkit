@@ -97,3 +97,55 @@ def offline_step(text: str, run: Runner = _spawn) -> str:
         f"power on {', '.join(down)} and let it rejoin the tailnet, or retire it and point "
         "the job elsewhere"
     )
+
+
+# How `offline_step`'s remedy names the PCs it waits for, and a fixer's blocker that
+# borrowed the wording ("power on desktop-b9fc8vp and let it rejoin the tailnet (or ...").
+POWER_ON = re.compile(r"power on (?P<hosts>.+?) and let (?:it|them) rejoin the tailnet")
+NAMED = re.compile(r"\s*(?P<name>[^\s,()]+)(?:\s*\([^)]*\))?\s*")
+
+
+def named_down(step: str) -> list[str]:
+    """The PCs a "power on ... and let it rejoin the tailnet" step waits for, else []."""
+    found = POWER_ON.search(step)
+    if not found:
+        return []
+    names = [NAMED.fullmatch(part) for part in found["hosts"].split(",")]
+    return [m["name"] for m in names if m] if all(names) else []
+
+
+def online_hosts(status_json: str) -> set[str]:
+    """Each host `tailscale status --json` says is online, this one included, lower-cased,
+    with each online address beside it."""
+    try:
+        status = json.loads(status_json)
+    except ValueError:
+        return set()
+    if not isinstance(status, dict):
+        return set()
+    nodes = [status.get("Self"), *(status.get("Peer") or {}).values()]
+    up: set[str] = set()
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict) or not (index == 0 or node.get("Online")):
+            continue
+        if name := node.get("HostName"):
+            up.add(str(name).lower())
+        up.update(str(ip) for ip in node.get("TailscaleIPs") or [])
+    return up
+
+
+def back_online(step: str, status_json: str) -> list[str]:
+    """The PCs `step` waits for, when every one is online now (`online_hosts`); else [].
+
+    An offline peer's step awaits a person, and nothing else ever retired it: on
+    2026-12-11 desktop-b9fc8vp had answered the fleet audit over the tailnet while two
+    of desktop-ml5f3pj's findings still told the person to power it on."""
+    names = named_down(step)
+    up = online_hosts(status_json) if names else set()
+    return names if names and all(name.lower() in up for name in names) else []
+
+
+def status(run: Runner = _spawn) -> str:
+    """`tailscale status --json`, or "" when it cannot be read."""
+    code, out = run(["tailscale", "status", "--json"], TIMEOUT)
+    return out if code == 0 else ""
