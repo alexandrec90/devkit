@@ -968,3 +968,5 @@ def test_the_marks_spelled_here_are_the_ones_the_pass_reads():
     sweep = load_script("scripts/sweep.py")
     assert watchdog.ORIGIN_FILE == fix_reports.ORIGIN_FILE
     assert watchdog.AUTOMERGE_LABEL == sweep.AUTOMERGE_LABEL
+    # 9347fab3: a rescue is a background session like any other, told the same rule.
+    assert watchdog.FILE_WRITES == load_script("scripts/agent_tabs.py").FILE_WRITES

@@ -234,6 +234,20 @@ def test_a_background_session_is_told_at_system_level_to_write_files_with_the_to
     assert at < argv.index("--disallowedTools")
 
 
+def test_every_background_launcher_in_scripts_appends_the_file_writes_rule():
+    """9347fab3: `fleet-audit.py` built its own `claude --bg` argv without the rule, and
+    its session patched a script through a heredoc. Any script that spells `"--bg"`
+    spells `"--append-system-prompt"` too, so a new launcher cannot drop it again."""
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    missing = [
+        path.name
+        for path in sorted(scripts.glob("*.py"))
+        if '"--bg"' in (text := path.read_text(encoding="utf-8"))
+        and '"--append-system-prompt"' not in text
+    ]
+    assert missing == []
+
+
 def _launched_rules(monkeypatch, tree: Path) -> str:
     """The `--append-system-prompt` value a background launch into `tree` carries."""
     seen = {}
