@@ -900,8 +900,8 @@ def events_line(source: Path = SOURCE_ROOT) -> str:
     toast it rides in -- is what reaches the one person who can take it.
     """
     try:
-        items = _triage.open_items(_triage.load(source))
-        awaiting = _triage.awaiting_person(items)
+        items = _triage.open_items(_triage.load(source, peers=True))
+        awaiting = _triage.awaiting_person(items, _triage.harness_events.host_name())
     except Exception:
         return ""
     count = sum(1 for item in items if item.signature not in awaiting)

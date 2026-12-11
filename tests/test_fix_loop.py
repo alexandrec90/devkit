@@ -938,6 +938,23 @@ def test_person_steps_name_each_awaited_step_and_owed_counts_the_rest(ctx):
     assert fix_loop.owed(ctx) == 1
 
 
+def test_a_peer_that_drains_nothing_has_its_step_shown_here_with_its_pc(ctx, monkeypatch):
+    """desktop-b9fc8vp's `claude auth login` sat on b9fc8vp alone, which nobody sits at
+    (fleet audit 2026-12-11): mirrored here (`ledger_mirror.py`), it names its PC."""
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    row = login_row(NOW - _dt.timedelta(hours=3)) + "\thost=pc-b"
+    where = ctx.devkit_dir / triage.PEERS_DIR
+    where.mkdir(parents=True)
+    (where / "harness-events-pc-b.log").write_text(row + "\n", encoding="utf-8")
+    (where / triage.DRAINS).write_text('{"harness-events-pc-b.log": false}', encoding="utf-8")
+    assert fix_loop.person_steps(ctx) == [
+        "on pc-b: run `claude auth login` on this machine -- then: python "
+        f"scripts/harness_triage.py --resolve-like {triage.item_id(row)} --note "
+        "'<the step taken>'"
+    ]
+    assert fix_loop.backlog(ctx) == 1 and fix_loop.owed(ctx) == 0
+
+
 def test_an_empty_ledger_owes_nothing_and_awaits_no_one(ctx):
     assert fix_loop.person_steps(ctx) == [] and fix_loop.owed(ctx) == 0
 

@@ -83,6 +83,7 @@ import fleet_ssh
 import git_trust
 import host_memory
 import job_claims
+import ledger_mirror
 import machine_role
 import project_registry
 import ship_intent
@@ -255,6 +256,9 @@ class Seams:
     # This PC published for SSH and its peers configured here (`fleet_ssh.scheduled`). A
     # seam because the real one writes `~/.ssh` and may make a key.
     fleet: Callable[[Path, sweep.Git], fleet_ssh.Joined] = fleet_ssh.scheduled
+    # Each online peer's own ledger shard copied into `logs/peers/` (`ledger_mirror.pull`).
+    # A seam because the real one asks Tailscale and SSHes to every peer.
+    mirror: Callable[[Path], list[str]] = ledger_mirror.pull
     # Read off the devkit checkout's ledger, so a test's is never the live one.
     login_refused: Callable[[Path], bool] = login_refused_here
 
@@ -1020,6 +1024,17 @@ def _fleet(boards: dict[str, Board], cycle: Cycle) -> None:
         print(f"fleet: {line}", flush=True)
 
 
+def _mirror(boards: dict[str, Board], cycle: Cycle) -> None:
+    """Each online peer's own ledger shard copied here (`ledger_mirror.pull`), so a
+    peer that drains nothing has its rows sent at and its person's steps shown from this
+    PC, and every PC reads every PC's verdicts. After `_fleet`, whose SSH it uses."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None:
+        return
+    for line in cycle.seams.mirror(devkit.path):
+        print(line, flush=True)
+
+
 def _unread_clock(names: list[str], errors: dict[str, str], since: dict, cycle: Cycle) -> None:
     """A project's fetch failing is a state with a clock like any other."""
     now = cycle.seams.now()
@@ -1056,6 +1071,7 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     _unread_clock(names, errors, unread, cycle)
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
     cycle.journal.step("fleet", _fleet, boards, cycle)
+    cycle.journal.step("mirror", _mirror, boards, cycle)
     for board in boards.values():
         cycle.journal.step("queue", _run_board, board, cycle, boards, seen)
         cycle.journal.step("tidy", after_merge_tidy.daily, board, cycle, tidied)

@@ -376,15 +376,32 @@ def person_step(item: Item) -> str:
     return ""
 
 
-def awaiting_person(items: list[Item]) -> dict[tuple[str, str, str, str], str]:
+def awaiting_person(items: list[Item], here: str = "") -> dict[tuple[str, str, str, str], str]:
     """`signature -> step` of each group whose newest row names a person's step.
 
     The newest row, because it is what the job says now: a group that went on failing
     for a reason a fixer can reach is a fixer's again. No resolution is implied -- the
-    group stays open until it is retired with the step taken and the job passing."""
+    group stays open until it is retired with the step taken and the job passing.
+
+    With `here`, this machine's name, a step no row of which was filed here says where
+    it is owed (`where_owed`): a peer's "run `claude auth login` on this machine" read
+    on desktop-ml5f3pj names the wrong PC unless it does."""
     return {
-        bucket[0].signature: step for _, bucket in groups(items) if (step := person_step(bucket[0]))
+        bucket[0].signature: where_owed(step, bucket, here)
+        for _, bucket in groups(items)
+        if (step := person_step(bucket[0]))
     }
+
+
+def where_owed(step: str, bucket: list[Item], here: str = "") -> str:
+    """`step`, led by the PCs that filed it when `here` is given and is none of them and
+    the step does not already name them all. A row with no host predates the stamp, and
+    was this PC's: no peer's is mirrored without one."""
+    hosts = sorted({item.host for item in bucket})
+    unnamed = harness_events.UNKNOWN_HOST in hosts
+    if not here or unnamed or here in hosts or all(host in step for host in hosts):
+        return step
+    return f"on {', '.join(hosts)}: {step}"
 
 
 # --- fixes in flight ------------------------------------------------------------------
@@ -715,8 +732,64 @@ def ledger_files(root: Path | None = None) -> list[Path]:
     return harness_events.ledger_paths(root) or [REPO_ROOT / harness_events.LEDGER]
 
 
-def load(root: Path | None = None) -> list[Item]:
+# Each peer's own shard as `ledger_mirror.py` last copied it over SSH, beside the
+# checkout's `logs/` rather than in it, so `harness_events.ledger_paths` never reads one
+# as this machine's or a pool's. `DRAINS` says, per shard name, whether that peer's own
+# fix pass works its ledger: one with `devkit.fixPass` off, or whose Claude Code login
+# is refused, drains nothing, and its rows waited for a fixer no PC sent (fleet audit
+# 2026-12-11: alex-pc's 7a4bf8a5, desktop-b9fc8vp's 76 rows).
+PEERS_DIR = harness_events.LEDGER_DIR / "peers"
+DRAINS = "drains.json"
+VERDICT_EVENTS = (RESOLVED_EVENT, REOPENED_EVENT)
+
+
+def peers_dir(root: Path | None = None) -> Path | None:
+    """Where the peers' shards are mirrored, beside the ledger root; None without one."""
+    base = harness_events.ledger_root(root)
+    return base / PEERS_DIR if base is not None else None
+
+
+def undrained(where: Path) -> set[str]:
+    """The mirrored shard names whose peer does not work its own ledger."""
+    try:
+        said = json.loads((where / DRAINS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(said, dict):
+        return set()
+    return {str(name) for name, drains in said.items() if drains is False}
+
+
+def peer_items(root: Path | None = None, peers: bool = False) -> list[Item]:
+    """What the mirrored peer shards add: every resolution and reopening on them, so a
+    group a peer retired is retired here too; and, with `peers`, every row of a peer
+    that drains nothing (`undrained`), so this machine's pass sends at it."""
+    where = peers_dir(root)
+    if where is None:
+        return []
+    owed = undrained(where) if peers else set()
+    found: list[Item] = []
+    try:
+        shards = sorted(p for p in where.glob(harness_events.LEDGER_GLOB) if p.is_file())
+    except OSError:
+        return []
+    for path in shards:
+        try:
+            items = read_items(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        whole = path.name in owed
+        found.extend(item for item in items if whole or item.event in VERDICT_EVENTS)
+    return found
+
+
+def load(root: Path | None = None, peers: bool = False) -> list[Item]:
     """Every event on every shard in reach, oldest first; empty when there is none.
+
+    The mirrored peers' shards add what `peer_items` says: their verdicts always, and
+    with `peers` the rows of a peer that drains nothing. Only the readers that send or
+    show work ask for those -- the backlog the pass sends at, the triage CLI, a person's
+    steps -- never a close step judging a row by this machine's own evidence.
 
     Reading the union is what makes a pooled ledger work as one backlog rather than as
     two that happen to share a directory. Two consequences are load-bearing:
@@ -740,6 +813,9 @@ def load(root: Path | None = None) -> list[Item]:
             items.extend(read_items(path.read_text(encoding="utf-8")))
         except OSError:
             continue
+    # A pooled shard and its mirror are one line twice: the id is the line's.
+    seen = {item.id for item in items}
+    items.extend(item for item in peer_items(root, peers) if item.id not in seen)
     items.sort(key=lambda item: item.stamp)
     return items
 
@@ -892,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr", default="", help="the PR that fixed it, when there is one")
     args = parser.parse_args(argv)
 
-    items = load()
+    items = load(peers=True)
     if args.resolve or args.resolve_like:
         ids = list(args.resolve or [])
         if args.resolve_like:
@@ -905,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"harness-triage: resolved {len(written)} item(s): {' '.join(written)}")
         for line in unmatched(list(args.resolve_like or []), items):
             print(f"harness-triage: {line}")
-        items = load()
+        items = load(peers=True)
 
     shown = for_agent(items if args.all else open_items(items), args.agent)
     now = _dt.datetime.now(_dt.UTC)

@@ -56,8 +56,9 @@ def ledger_failure(
     awaiting a person (`triage.awaiting_person`) sends nothing either: its step is one no
     fixer can take, and the one sent at a hung `WslService` could only re-check it
     (aa6a9022). A group naming a branch with an open PR names the PR too (`open_prs`).
+    A peer's rows are in it when that peer drains nothing itself (`triage.peer_items`).
     """
-    history = triage.load(devkit_dir)
+    history = triage.load(devkit_dir, peers=True)
     items = triage.open_items(history)
     pending = triage.pending_groups(history, in_flight or {})
     person = triage.awaiting_person(items)
