@@ -19,6 +19,13 @@ them also lowers the floor the next run must leave free (`starved`): at the full
 devkit and tvshell went 72 hours unjudged on a 16 GB PC in 2026-12, devkit's red
 untested all that time.
 
+**Held for disk is counted apart from memory** (`skipped_for_disk`), because the remedies
+differ: no floor is lowered for it, and the fix pass reclaims the disk, filing the
+person's step when Windows update staging is what fills it (`disk_held`). Counted as
+memory, devkit's 5322c48 red sat three more days after its memory fix merged, every skip
+read as "short of memory" while the drive sat 33 MB under `job_claims.DISK_FLOOR_MB`, and
+nothing reclaimed it (52d87dcd).
+
 Tested in `tests/test_tier_state.py`.
 """
 
@@ -55,6 +62,11 @@ class State:
     filed: bool = False
     memory_since: str = ""
     memory_skips: int = 0
+    # The current run of disk holds: since when, and how many. A memory skip, which never
+    # reaches the disk check, ends the run, so a drive since freed asks no reclaim; a
+    # verdict deletes the whole record.
+    disk_since: str = ""
+    disk_skips: int = 0
 
 
 def path_for(project: str, root: Path) -> Path:
@@ -68,7 +80,7 @@ def read(project: str, root: Path) -> State:
         record = json.loads(path_for(project, root).read_text(encoding="utf-8"))
         known = {f.name for f in fields(State)}
         state = State(**{key: value for key, value in record.items() if key in known})
-        int(state.failures), int(state.memory_skips)
+        int(state.failures), int(state.memory_skips), int(state.disk_skips)
     except (OSError, ValueError, TypeError, AttributeError):
         return State()
     return state
@@ -131,7 +143,28 @@ def skipped_for_memory(state: State, now: _dt.datetime) -> State:
         state,
         memory_since=state.memory_since or _stamp(now),
         memory_skips=int(state.memory_skips) + 1,
+        disk_since="",
+        disk_skips=0,
     )
+
+
+def skipped_for_disk(state: State, now: _dt.datetime) -> State:
+    return replace(
+        state,
+        disk_since=state.disk_since or _stamp(now),
+        disk_skips=int(state.disk_skips) + 1,
+    )
+
+
+def disk_held(root: Path) -> list[str]:
+    """Each project whose medium-tier record under `root` says the disk floor is holding
+    it, sorted: the fix pass's cue to reclaim the drive, as a send held for disk is."""
+    folder = root / e2e_results.MEDIUM.results_dir
+    try:
+        names = sorted(entry.name for entry in folder.iterdir() if entry.is_dir())
+    except OSError:
+        return []
+    return [name for name in names if read(name, root).disk_since]
 
 
 def starved(state: State, now: _dt.datetime) -> bool:
@@ -155,5 +188,11 @@ def notes(project: str, state: State, now: _dt.datetime) -> list[str]:
         hours = int((now - since).total_seconds() // 3600)
         lines.append(
             f"{project}: unjudged for {hours} hours: short of memory, {state.memory_skips} skip(s)"
+        )
+    disk = _when(state.disk_since)
+    if disk is not None:
+        hours = int((now - disk).total_seconds() // 3600)
+        lines.append(
+            f"{project}: unjudged for {hours} hours: held for disk, {state.disk_skips} skip(s)"
         )
     return lines

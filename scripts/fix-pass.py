@@ -98,6 +98,7 @@ import projects_root
 import ship_intent
 import ship_step
 import sweep
+import tier_state
 import worktree
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -367,9 +368,15 @@ def reclaim_disk(
     capped: list[tuple[fix_plan.Decision, str]],
     journal: Journal,
     run: Callable[..., subprocess.CompletedProcess[str]] = sweep.run_windowless,
+    tier_held: Callable[[Path], list[str]] = tier_state.disk_held,
 ) -> int | None:
-    """`reclaim.py --yes --keep-stacks` when the disk floor held a send; its exit code,
-    or None when nothing was held for disk.
+    """`reclaim.py --yes --keep-stacks` when the disk floor held a send or the medium
+    tier (`tier_state.disk_held`); its exit code, or None when nothing was held for disk.
+
+    The medium tier is a heavy job behind the same floor, and no send is held while its
+    red waits for a re-test: devkit's 5322c48 red waited three days with the drive 33 MB
+    under the floor, its stall naming only "the next scheduled local run", and nothing
+    reclaimed (52d87dcd).
 
     The floor only ever held: productivity-tracker #43 waited 14 hours on 7.9 GB free
     against 8 GB, and so did the devkit session the stall was filed for, since it is a
@@ -380,7 +387,7 @@ def reclaim_disk(
     Windows update staging it found is a person's step (`STAGING_DETAIL`): 3c6b8b90 held
     the floor a day on 5.7 GB in C:\\$GetCurrent that no job may delete.
     """
-    if not held_for_disk(capped):
+    if not held_for_disk(capped) and not tier_held(journal.devkit_dir):
         return None
     try:
         done = run(
