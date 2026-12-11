@@ -167,6 +167,35 @@ def unowned_on_machine(claimed: Iterable[str]) -> list[str]:
     return [] if stdout is None else unowned(stdout, claimed)
 
 
+def actions(stdout: str) -> dict[str, str]:
+    """`{task: what it runs}` for the root-folder tasks in `schtasks /Query /FO CSV /V`
+    output: its `Task To Run`, the command and arguments the scheduler starts.
+
+    An unowned task's row said only its name, and finding the script it ran -- under
+    `C:\\ProgramData\\monitor-idle\\`, outside every repo -- took a sweep a
+    `Get-ScheduledTask` and a grep of every transcript (d8acaabd). A task with several
+    actions has a row each; they are joined with ` ; `."""
+    runs: dict[str, list[str]] = {}
+    for row in csv.DictReader(io.StringIO(stdout)):
+        raw = row.get("TaskName") or ""
+        name = raw.lstrip("\\")
+        action = (row.get("Task To Run") or "").strip()
+        if raw == "TaskName" or not name or "\\" in name or not action:
+            continue
+        if action == schedule_health.NEVER:
+            continue
+        seen = runs.setdefault(name, [])
+        if action not in seen:
+            seen.append(action)
+    return {name: " ; ".join(each) for name, each in runs.items()}
+
+
+def actions_on_machine() -> dict[str, str]:
+    """`actions` asked of this machine's scheduler; {} when it cannot be asked."""
+    stdout = schedule_health.scheduler_csv()
+    return {} if stdout is None else actions(stdout)
+
+
 def main(argv: list[str] | None = None) -> int:
     del argv
     import devkit_project  # the registry reader; heavy, and only the CLI needs it
@@ -183,8 +212,10 @@ def main(argv: list[str] | None = None) -> int:
     mine = personal(root)
     for task in sorted(mine):
         print(f"personal: {task}")
-    for task in unowned_on_machine([*owners, *mine]):
-        print(f"UNOWNED: {task}")
+    lost = unowned_on_machine([*owners, *mine])
+    runs = actions_on_machine() if lost else {}
+    for task in lost:
+        print(f"UNOWNED: {task}" + (f" -- runs: {runs[task]}" if task in runs else ""))
     return 0
 
 

@@ -664,10 +664,21 @@ def job_findings(
         )
         if not _filed_elsewhere(ctx, line, job, finding, items, git):
             found.append(finding.at(_job_evidence(ctx, name, artifacts, job)))
-    if unowned is None:
-        mine = project_tasks.personal(ctx.root) if live else ()
-        unowned = project_tasks.unowned_on_machine([*owners, *mine]) if live else []
-    return found + unscheduled(ctx, tasks, frozenset(by_name)) + unowned_findings(unowned)
+    runs: dict[str, str] = {}
+    if unowned is None and live:
+        unowned, runs = unowned_here(ctx, owners)
+    return (
+        found + unscheduled(ctx, tasks, frozenset(by_name)) + unowned_findings(unowned or [], runs)
+    )
+
+
+def unowned_here(ctx: Context, owners: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """This machine's hand-made tasks that neither `owners` nor its person claims, and
+    what each runs (`project_tasks.actions`), the scheduler asked for that only when
+    there is a task to name."""
+    mine = project_tasks.personal(ctx.root)
+    unowned = project_tasks.unowned_on_machine([*owners, *mine])
+    return unowned, (project_tasks.actions_on_machine() if unowned else {})
 
 
 # A hand-made scheduled task no registered project claims (`project_tasks.unowned`).
@@ -678,11 +689,23 @@ UNOWNED = (
 )
 
 
-def unowned_findings(names: list[str]) -> list[Finding]:
+def unowned_findings(names: list[str], runs: dict[str, str] | None = None) -> list[Finding]:
     """One devkit finding per unowned task: giving it an owner is a change to a project's
-    manifest, which is the harness's to make, not any one project's."""
+    manifest, which is the harness's to make, not any one project's.
+
+    What the task runs (`project_tasks.actions`) goes in `command=`, which is not part of
+    the group's signature, so the sweep starts from the script rather than finding it
+    (d8acaabd)."""
+    runs = runs or {}
     return [
-        Finding(UNOWNED_KIND, fix_cycle.DEVKIT, f"{name}: {UNOWNED}", command="project_tasks.py")
+        Finding(
+            UNOWNED_KIND,
+            fix_cycle.DEVKIT,
+            f"{name}: {UNOWNED}",
+            command=f"project_tasks.py -- runs: {runs[name]}"[:300]
+            if name in runs
+            else "project_tasks.py",
+        )
         for name in names
     ]
 

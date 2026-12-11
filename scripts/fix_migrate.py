@@ -33,6 +33,7 @@ Tested in `tests/test_fix_migrate.py`.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -104,6 +105,24 @@ def call(
         return subprocess.CompletedProcess(args, -1, "", f"could not start: {exc}")
 
 
+# How a check that stalled says so: `call`'s own bound (`ran past 120s`), or the
+# script's bound on one Alembic step (ibkr_trader's `alembic current ran past 50s`).
+_STALLED = re.compile(r"\bran past \d+s\b")
+
+
+def stalled_check(done: subprocess.CompletedProcess) -> bool:
+    """Whether a `--check` failed by running out of time rather than by answering.
+
+    Such a stall is the machine's moment, not the database's state: ibkr_trader's check
+    stalled before its first query reached Postgres, whose log shows nothing at that
+    minute, and answered `at head` in 3 s when run again -- twice, a ledger group each
+    (657beb1f, ee85a24b). So it is asked once more, and only a stall that repeats is
+    filed: one the next attempt answers is a record line, not a defect."""
+    if done.returncode in (CURRENT, BEHIND, UNKNOWN):
+        return False
+    return bool(_STALLED.search(last_said(done)))
+
+
 def tend_one(project: str, checkout: Path, mode: str, runner: Runner = sweep.run_windowless) -> str:
     """The record line for one database checkout, "" when there is nothing to say."""
     if not (checkout / SCRIPT).is_file():
@@ -111,7 +130,13 @@ def tend_one(project: str, checkout: Path, mode: str, runner: Runner = sweep.run
     if ready(checkout):
         return ""
     checked = call(checkout, ["--check"], CHECK_TIMEOUT, runner)
+    stalled = ""
+    if stalled_check(checked):
+        # Asked once more before anything is filed: see `stalled_check`.
+        stalled, checked = last_said(checked), call(checkout, ["--check"], CHECK_TIMEOUT, runner)
     if checked.returncode in (CURRENT, UNKNOWN):
+        if stalled:
+            return f"{project} -- its database check stalled once ({stalled}); answered when asked again"
         return ""
     if checked.returncode != BEHIND:
         return f"{project} -- FAILED to check its database: {last_said(checked)}"
