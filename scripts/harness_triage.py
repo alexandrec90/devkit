@@ -648,7 +648,9 @@ def render(
         if step := awaiting.get(head.signature):
             lines.append(awaiting_line(head.id, step))
         else:
-            lines.extend(verdict_lines(pending.get(head.signature), fixes.get(head.signature)))
+            lines.extend(
+                verdict_lines(pending.get(head.signature), fixes.get(head.signature), bucket)
+            )
         lines.extend(open_pr_lines(bucket, prs or {}))
         holder = next((held[i.id] for i in bucket if i.id in held), None)
         if holder:
@@ -697,10 +699,41 @@ def awaiting_line(ref: str, step: str) -> str:
     )
 
 
-def verdict_lines(waiting: str | None, before: list[Item] | None) -> list[str]:
+def _moment(stamp: str) -> _dt.datetime | None:
+    try:
+        return _dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+
+
+def predates(bucket: list[Item], resolution: Item) -> bool:
+    """Whether every row of `bucket` reports a run that began before `resolution` was
+    written -- and so before the fix it names could have merged, on older code.
+
+    a628005c: a release run began at 20:08, the fix was resolved at 20:29 and merged at
+    20:31, and the run failed at 20:48 on the code it started with; the group read
+    `RECURRED ... that fix did not hold`, which no run that old can show. A row's start is
+    its `started=` (`log-wrap.record_failure`), else when it was filed; an unreadable
+    time is never old enough. `fix_verify.covered` retires such rows once it sees the
+    merge; this is what the backlog says before it has.
+    """
+    written = _moment(resolved_at(resolution))
+    if not bucket or written is None or written.tzinfo is None:
+        return False
+    for item in bucket:
+        began = _moment(item.fields.get("started", "")) or _moment(item.stamp)
+        if began is None or began.tzinfo is None or began >= written:
+            return False
+    return True
+
+
+def verdict_lines(
+    waiting: str | None, before: list[Item] | None, bucket: list[Item] | None = None
+) -> list[str]:
     """What earlier resolutions of a group's signature say about it now: its fix is in
     flight on `waiting`, or it came back after the resolutions in `before` -- each fix
-    tried listed under it -- or nothing."""
+    tried listed under it -- or its open rows in `bucket` all ran code older than the
+    last of them (`predates`), or nothing."""
     if waiting:
         return [
             f"  PENDING on {waiting} -- its fix has not merged yet, so these rows are the "
@@ -709,10 +742,19 @@ def verdict_lines(waiting: str | None, before: list[Item] | None) -> list[str]:
     if not before:
         return []
     times = f"{len(before)} resolution" + ("s" if len(before) > 1 else "")
-    lines = [
-        f"  RECURRED after {times} -- last: {before[-1].fields.get('note', '')} -- that fix "
-        "did not hold; fix the cause so it cannot come back"
-    ]
+    last = before[-1]
+    if predates(bucket or [], last):
+        lines = [
+            f"  PREDATES the last of {times} -- every open row's run began before "
+            f"{resolved_at(last)}, when it was resolved ({last.fields.get('note', '')}), so "
+            "it ran the code before that fix and says nothing about whether it held: check "
+            "the fix is on the default branch, then retire these rows"
+        ]
+    else:
+        lines = [
+            f"  RECURRED after {times} -- last: {last.fields.get('note', '')} -- that fix "
+            "did not hold; fix the cause so it cannot come back"
+        ]
     tried = fixes_tried(before)
     if len(tried) > TRIED_SHOWN:
         older = tried[:-TRIED_SHOWN]
