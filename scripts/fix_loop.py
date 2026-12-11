@@ -1299,9 +1299,12 @@ PERSON_RESOLVE_TAIL = " -- then: "
 
 def person_steps(ctx: Context) -> list[str]:
     """Each step the open ledger awaits a person for (`triage.awaiting_person`), with
-    the command that retires its group once taken."""
-    items = triage.open_items(triage.load(ctx.devkit_dir))
-    awaiting = triage.awaiting_person(items)
+    the command that retires its group once taken. A peer's that drains nothing is read
+    too (`triage.peer_items`), led by the PC it is owed on: desktop-b9fc8vp's
+    `claude auth login` sat only on b9fc8vp, which nobody sits at (fleet audit
+    2026-12-11)."""
+    items = triage.open_items(triage.load(ctx.devkit_dir, peers=True))
+    awaiting = triage.awaiting_person(items, triage.harness_events.host_name())
     return [
         f"{step}{PERSON_RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
         f"{bucket[0].id} --note '<the step taken>'"
@@ -1312,7 +1315,7 @@ def person_steps(ctx: Context) -> list[str]:
 
 def owed(ctx: Context) -> int:
     """How many open ledger groups a fixer is owed: every group not awaiting a person."""
-    items = triage.open_items(triage.load(ctx.devkit_dir))
+    items = triage.open_items(triage.load(ctx.devkit_dir, peers=True))
     awaiting = triage.awaiting_person(items)
     return sum(1 for signature, _ in triage.groups(items) if signature not in awaiting)
 
@@ -1358,4 +1361,4 @@ def record(ctx: Context, journal: fix_findings.Journal) -> list[str]:
 
 def backlog(ctx: Context) -> int:
     """How much is open on the harness-defect ledger, for the record's last line."""
-    return len(triage.open_items(triage.load(ctx.devkit_dir)))
+    return len(triage.open_items(triage.load(ctx.devkit_dir, peers=True)))

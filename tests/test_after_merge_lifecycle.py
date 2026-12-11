@@ -692,6 +692,16 @@ def test_a_pass_joins_the_fleet_from_devkits_checkout_and_files_no_person_s_step
 def test_a_pass_with_no_devkit_checkout_joins_nothing(world):
     world.run()
     assert world.joins == []
+    assert world.mirrored == []
+
+
+def test_a_pass_mirrors_its_peers_ledgers_from_devkits_checkout(world, capsys):
+    """alex-pc's and desktop-b9fc8vp's rows waited for a fixer no PC sent (fleet audit
+    2026-12-11): every pass now copies each peer's shard here (`ledger_mirror.pull`)."""
+    devkit_world(world)
+    world.run()
+    assert world.mirrored == [world.ws / "devkit"]
+    assert "ledger-mirror: devkit read" in capsys.readouterr().out
 
 
 def test_an_every_machine_task_stays_until_each_counted_host_ran_it(world):

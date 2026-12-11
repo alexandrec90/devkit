@@ -348,6 +348,39 @@ def outdated_entries(npm: str, run: Runner) -> tuple[list[Behind], str]:
     return parse_outdated(stdout), ""
 
 
+def without_npm(
+    stamp: str, agents: Sequence[str], agents_failed: bool, root: Path | None, kept: int
+) -> int:
+    """The pass on a PC with no npm on PATH: the artifact says so, and only an agent CLI
+    failure is one. Nothing installed through npm here means nothing of it to keep
+    current: a project's Node is its own per-user copy (`node_toolchain.py`), so a PC
+    without one on PATH is not broken. alex-pc failed this job every night for it, and
+    its fix pass, off, drained none of the rows (fleet audit 2026-12-11)."""
+    note = "npm is not on PATH -- nothing to do"
+    path = write_artifact(render(stamp, [], note=note, agents=agents), root, kept)
+    print(f"global-tools: npm not on PATH, nothing to update; see {path}", flush=True)
+    return 1 if agents_failed else 0
+
+
+def unread(
+    problem: str,
+    stamp: str,
+    agents: Sequence[str],
+    agents_failed: bool,
+    root: Path | None,
+    kept: int,
+) -> int:
+    """The pass when `npm outdated` failed: an unreachable registry is no failure of
+    this PC's, anything else is."""
+    offline = looks_offline(problem)
+    note = (
+        "registry unreachable" if offline else "npm outdated failed"
+    ) + f": {problem.splitlines()[-1]}"
+    path = write_artifact(render(stamp, [], note=note, agents=agents), root, kept)
+    print(f"global-tools: {note} (see {path})", file=sys.stderr)
+    return 1 if agents_failed or not offline else 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     run: Runner | None = None,
@@ -375,27 +408,11 @@ def main(
 
     npm = npm_executable(which)
     if not npm:
-        path = write_artifact(
-            render(stamp, [], note="npm is not on PATH -- nothing to do", agents=agents),
-            root,
-            options.kept,
-        )
-        # Nothing installed through npm here means nothing of it to keep current: a
-        # project's Node is its own per-user copy (`node_toolchain.py`), so a PC without
-        # one on PATH is not broken. alex-pc failed this job every night for it, and its
-        # fix pass, off, drained none of the rows (fleet audit 2026-12-11).
-        print(f"global-tools: npm not on PATH, nothing to update; see {path}", flush=True)
-        return 1 if agent_failures else 0
+        return without_npm(stamp, agents, bool(agent_failures), root, options.kept)
 
     behind, problem = outdated_entries(npm, runner)
     if problem:
-        offline = looks_offline(problem)
-        note = (
-            "registry unreachable" if offline else "npm outdated failed"
-        ) + f": {problem.splitlines()[-1]}"
-        path = write_artifact(render(stamp, [], note=note, agents=agents), root, options.kept)
-        print(f"global-tools: {note} (see {path})", file=sys.stderr)
-        return 1 if agent_failures or not offline else 0
+        return unread(problem, stamp, agents, bool(agent_failures), root, options.kept)
 
     updating, skipped = partition(behind)
     if not options.yes:

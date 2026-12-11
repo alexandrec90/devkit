@@ -336,9 +336,9 @@ it solves.** What stays per machine, and is not papered over:
   are per machine, so `update-branch` from either PC is a new key the other may send at
   while the first fixer still works.
 - **The harness ledger.** Each machine files to its own shard, and one PC reads another's
-  only through `ledger-pool.py`'s shared folder, so a finding can be filed, and worked,
-  twice. A PC with `devkit.fixPass` off drains nothing, so a finding the queue files there
-  waits for pooling or for that switch.
+  through `ledger-pool.py`'s shared folder or `ledger_mirror.py`'s SSH copy, so a finding
+  can be filed, and worked, twice. A peer that drains nothing (fixPass off, login refused)
+  has its rows sent at from the PC that mirrors it.
 - **The pass's other writes.** `merge_green_adoptions`, `cut_release` and `tend` take no
   claim, bar `tend`'s revert, which claims each commit (`fix_revert.revert_claim`): two
   PCs once reverted one commit within a second, and the twin's push failed every pass.

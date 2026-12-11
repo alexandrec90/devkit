@@ -797,6 +797,114 @@ def test_an_agent_reports_person_step_is_read_off_its_message():
     assert triage.awaiting_person(items) == {items[0].signature: "upgrade Git for Windows"}
 
 
+def test_a_peers_step_read_here_says_which_pc_it_is_owed_on():
+    """desktop-b9fc8vp's "run `claude auth login` on this machine", read on
+    desktop-ml5f3pj, named the wrong PC (fleet audit 2026-12-11)."""
+    step = f"{triage.PERSON_STEP} run `claude auth login` on this machine"
+    items = triage.read_items(_line("fix-pass-finding", host="desktop-b9fc8vp", detail=step))
+    owed = "on desktop-b9fc8vp: run `claude auth login` on this machine"
+    assert list(triage.awaiting_person(items, "desktop-ml5f3pj").values()) == [owed]
+    mine = "run `claude auth login` on this machine"
+    assert list(triage.awaiting_person(items, "desktop-b9fc8vp").values()) == [mine]
+    assert list(triage.awaiting_person(items).values()) == [mine]
+    named = triage.read_items(
+        _line("fix-pass-finding", host="pc-b", detail=f"{triage.PERSON_STEP} on pc-b, reboot")
+    )
+    assert list(triage.awaiting_person(named, "pc-a").values()) == ["on pc-b, reboot"]
+
+
+# --- a peer's shard, mirrored over SSH (`ledger_mirror.py`) ------------------------------
+
+
+def _peer(root, host: str, drains: bool | None, *lines: str):
+    """One peer's shard as `ledger_mirror.keep` leaves it under `logs/peers/`."""
+    where = root / triage.PEERS_DIR
+    where.mkdir(parents=True, exist_ok=True)
+    name = f"harness-events-{host}.log"
+    (where / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if drains is not None:
+        (where / triage.DRAINS).write_text(f'{{"{name}": {str(drains).lower()}}}', "utf-8")
+    return root
+
+
+def test_a_peer_that_drains_nothing_has_its_rows_read_only_by_a_reader_that_asks(
+    tmp_path, monkeypatch
+):
+    """alex-pc (fixPass off) held 7a4bf8a5 and no PC sent a fixer at it. Its rows are the
+    backlog's now -- and never a close step's, which judges a row by this PC's evidence."""
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    _shard(tmp_path, "pc-a", _line("agent-report", host="pc-a", message="mine"))
+    _peer(tmp_path, "pc-b", False, _line("agent-report", host="pc-b", message="theirs"))
+    assert {i.detail for i in triage.load(peers=True)} == {"mine", "theirs"}
+    assert {i.detail for i in triage.load()} == {"mine"}
+
+
+def test_a_peer_that_drains_its_own_ledger_adds_only_its_verdicts(tmp_path, monkeypatch):
+    """Two PCs sending at one group is two branches at one defect."""
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    _peer(tmp_path, "pc-b", True, _line("agent-report", host="pc-b", message="theirs"))
+    assert triage.load(peers=True) == []
+    _peer(tmp_path, "pc-c", None, _line("agent-report", host="pc-c", message="unsaid"))
+    assert triage.load(peers=True) == [], "a peer that never said is read as draining"
+
+
+def test_a_group_a_peer_retired_is_retired_here(tmp_path, monkeypatch):
+    """A resolution is written to the resolver's own shard, so without its verdicts a
+    peer's retirement left this PC's copy open for its own pass to send at again."""
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    mine = _line("agent-report", stamp=_STAMPS[0], host="pc-a", message="x")
+    _shard(tmp_path, "pc-a", mine)
+    verdict = _line(
+        triage.RESOLVED_EVENT, "-", stamp=_STAMPS[1], ref=triage.item_id(mine), note="fixed"
+    )
+    _peer(tmp_path, "pc-b", True, verdict)
+    assert triage.open_items(triage.load()) == []
+
+
+def test_peer_items_reads_the_peers_dir_beside_the_ledger_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    assert triage.peers_dir(tmp_path) == tmp_path / triage.PEERS_DIR
+    assert triage.peer_items(tmp_path, peers=True) == [], "no mirror yet"
+    _peer(tmp_path, "pc-b", False, _line("agent-report", host="pc-b", message="x"))
+    assert [i.host for i in triage.peer_items(tmp_path, peers=True)] == ["pc-b"]
+    assert triage.peer_items(tmp_path) == []
+
+
+def test_undrained_names_only_the_peers_that_said_they_drain_nothing(tmp_path):
+    (tmp_path / triage.DRAINS).write_text('{"a.log": false, "b.log": true}', encoding="utf-8")
+    assert triage.undrained(tmp_path) == {"a.log"}
+    assert triage.undrained(tmp_path / "missing") == set()
+
+
+def test_where_owed_leaves_a_step_filed_here_or_unstamped_alone():
+    here = triage.read_items(_line("agent-report", host="pc-a", message="x"))
+    unstamped = triage.read_items(_line("agent-report", message="x"))
+    assert triage.where_owed("reboot", here, "pc-a") == "reboot"
+    assert triage.where_owed("reboot", unstamped, "pc-a") == "reboot"
+    assert triage.where_owed("reboot", here, "pc-b") == "on pc-a: reboot"
+
+
+def test_a_pooled_line_and_its_mirror_are_one_item(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    row = _line("agent-report", host="pc-b", message="x")
+    _shard(tmp_path, "pc-b", row)
+    _peer(tmp_path, "pc-b", False, row)
+    assert len(triage.load(peers=True)) == 1
+
+
+def test_an_unreadable_mirror_reads_as_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    _peer(tmp_path, "pc-b", False, _line("agent-report", host="pc-b", message="x"))
+    (tmp_path / triage.PEERS_DIR / triage.DRAINS).write_text("[1]", encoding="utf-8")
+    (tmp_path / triage.PEERS_DIR / "harness-events-pc-c.log").mkdir()
+    assert triage.load(peers=True) == []
+
+
 def test_a_friction_report_quoting_the_marker_asks_for_no_step():
     """d7296545: baca6a76 reported that nothing names the convention's writer, and read as
     awaiting a person for quoting it."""

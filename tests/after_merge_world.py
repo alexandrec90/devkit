@@ -67,6 +67,8 @@ class World:
         # What the SSH join was handed and answers: the real one writes `~/.ssh`.
         self.joins: list[Path] = []
         self.joined = after_merge_pass.fleet_ssh.Joined()
+        # The devkit checkouts the ledger mirror was handed: the real one SSHes to peers.
+        self.mirrored: list[Path] = []
         self.add_project("carameli")
 
     @property
@@ -161,6 +163,10 @@ class World:
         self.joins.append(devkit)
         return self.joined
 
+    def mirror(self, devkit: Path) -> list[str]:
+        self.mirrored.append(devkit)
+        return [f"ledger-mirror: {devkit.name} read"]
+
     def now(self) -> float:
         return time.time() if self.clock is None else self.clock
 
@@ -183,6 +189,7 @@ class World:
             provision=lambda tree: [],
             spool=self.spool,
             fleet=self.join,
+            mirror=self.mirror,
         )
         return replace(base, **changes)
 

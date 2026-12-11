@@ -123,9 +123,9 @@ backlog is the union of every `harness-events-<host>.log` in the devkit checkout
 triaging both. Two consequences: a group seen on
 one host only is a lead worth following — a path, a shell, a scheduler that differs — and a
 `--resolve-like` retires **every** machine's copy in one note, which is the point. A
-machine that is not pooled still shows only its own, and a defect filed on the other one
-is invisible here; that is `ledger-pool.py --set` never run on both machines, not an
-empty backlog, and it is a person's step: the folder has to be one both machines sync.
+machine that is not pooled also reads each online peer's shard as the after-merge pass
+last copied it into `logs/peers/` (`scripts/ledger_mirror.py`): every peer's verdicts,
+and every row of a peer that drains nothing itself, so those are yours here.
 
 ## 2. Verify each group before believing it
 
