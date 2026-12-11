@@ -324,6 +324,11 @@ def test_launch_runs_claude_bg_window_less_in_the_tree(monkeypatch, tmp_path):
     assert seen["argv"][:2] == ["claude", "--bg"] and seen["argv"][-1] == "go"
     assert seen["cwd"] == tmp_path and seen["creationflags"] == audit.NO_WINDOW
     assert "AskUserQuestion" in seen["argv"]
+    # 9347fab3: launched without it, the 2026-12-11 auditor patched a script through a
+    # `python -` heredoc, as bypass mode's own system text advises.
+    at = seen["argv"].index("--append-system-prompt")
+    assert seen["argv"][at + 1] == audit.agent_tabs.system_rules(tmp_path)
+    assert at < seen["argv"].index("--disallowedTools"), "the variadic flag would swallow it"
     assert (
         audit.launch(tmp_path, "go", lambda argv, **k: done(3)) == "no audit: claude --bg exited 3"
     )

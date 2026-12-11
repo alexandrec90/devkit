@@ -375,7 +375,12 @@ def write_bundle(tree: Path, machines: list[dict], github: dict, previous: dict)
 
 
 def launch(tree: Path, text: str, run: Callable[..., Any] = sweep.run_windowless) -> str:
-    """One `claude --bg` session in `tree`, as the watchdog's rescue launches one."""
+    """One `claude --bg` session in `tree`, as the watchdog's rescue launches one.
+
+    With `agent_tabs.system_rules` appended to its system prompt, as every background
+    session gets: without it, bypass mode's own advice to edit through heredocs won, and
+    the 2026-12-11 auditor patched a script through a `python -` heredoc (9347fab3).
+    """
     claude = shutil.which("claude")
     if not claude:
         return "no audit: claude is not on PATH"
@@ -385,6 +390,8 @@ def launch(tree: Path, text: str, run: Callable[..., Any] = sweep.run_windowless
             "--bg",
             "--name",
             f"devkit/{tree.name}",
+            "--append-system-prompt",
+            agent_tabs.system_rules(tree),
             "--strict-mcp-config",
             "--disallowedTools",
             "AskUserQuestion",
