@@ -665,7 +665,8 @@ def job_findings(
         if not _filed_elsewhere(ctx, line, job, finding, items, git):
             found.append(finding.at(_job_evidence(ctx, name, artifacts, job)))
     if unowned is None:
-        unowned = project_tasks.unowned_on_machine(owners) if live else []
+        mine = project_tasks.personal(ctx.root) if live else ()
+        unowned = project_tasks.unowned_on_machine([*owners, *mine]) if live else []
     return found + unscheduled(ctx, tasks, frozenset(by_name)) + unowned_findings(unowned)
 
 

@@ -130,6 +130,16 @@ def test_a_resolution_retires_exactly_the_item_it_names():
     assert [i.detail for i in triage.open_items(items)] == ["two"]
 
 
+def test_a_pr_target_cannot_read_is_refused_before_anything_is_resolved(capsys):
+    """c64300e8: a branch's `/tree/` URL printed "resolved" and named nothing to verify."""
+    url = "https://github.com/o/social-scraper/tree/agent/x-1211"
+    assert "names no PR or branch" in triage.unreadable_pr(url)
+    for fine in ("", "-", "402", "agent/x-1211", "https://github.com/o/r/pull/3"):
+        assert triage.unreadable_pr(fine) == "", fine
+    assert triage.main(["--resolve", "abc", "--note", "n", "--pr", url]) == 2
+    assert "names no PR or branch" in capsys.readouterr().out
+
+
 def test_target_reads_the_project_and_the_pr_a_resolution_names():
     assert triage.target("#402") == ("devkit", "402")
     assert triage.target("https://github.com/o/carameli/pull/12.") == ("carameli", "12")

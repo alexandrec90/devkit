@@ -23,7 +23,9 @@ Task Scheduler UI leaves on a task a person made -- that no project claims and t
 devkit's. Vendors' tasks carry their author (`NVIDIA Corporation`, `Microsoft
 Corporation`), devkit's carry `devkit`, and Windows' own live in subfolders, so none of
 them is asked about. Its fixer gives the task an owner: claims it in the project whose
-code it runs, or moves its script into one first.
+code it runs, or moves its script into one first. Two kinds are not asked about either: a
+vendor's task registered with no author (`VENDOR_TASKS`), and one the PC's machine file
+lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo.
 
     project_tasks.py            # every claimed task and its project, then the unowned
 
@@ -121,9 +123,37 @@ def hand_made(stdout: str) -> list[str]:
     return sorted(names)
 
 
+# A vendor's task registered with no `Author`, so `hand_made` cannot tell it from a
+# person's: Git for Windows' installer leaves this one (a7f49a45, desktop-b9fc8vp), and
+# `machine-apps.py` keeps Git current besides.
+VENDOR_TASKS = frozenset({"Git for Windows Updater"})
+
+# The machine file's list of a PC's own tasks: ones its person made for that PC alone,
+# whose scripts have no place in any repository -- every repository here is public. On
+# desktop-b9fc8vp, `RDP Jiggler` keeps a work VM's session open and names it, and
+# `Virtual display only` sets up that PC's virtual display (23b96228, 3f3c28a1).
+# `project_registry.MACHINE_KEYS` spells it too.
+PERSONAL_SETTING = "devkit.personalTasks"
+
+
+def personal(root: Path | None = None) -> frozenset[str]:
+    """The task names this PC's machine file lists under `PERSONAL_SETTING`; none when it
+    lists none or cannot be read, so a broken file asks about every task, as before."""
+    import project_registry
+
+    try:
+        value = project_registry.setting(PERSONAL_SETTING, [], root=root)
+    except project_registry.RegistryError:
+        return frozenset()
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(name for name in value if isinstance(name, str))
+
+
 def unowned(stdout: str, claimed: Iterable[str]) -> list[str]:
-    """The hand-made tasks in `stdout` that are not devkit's and that no project claims."""
-    taken = frozenset(claimed)
+    """The hand-made tasks in `stdout` that are not devkit's or a vendor's
+    (`VENDOR_TASKS`) and that no project claims."""
+    taken = frozenset(claimed) | VENDOR_TASKS
     return [
         name
         for name in hand_made(stdout)
@@ -150,7 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     owners = declared(root, projects)
     for task, project in sorted(owners.items()):
         print(f"{project}: {task}")
-    for task in unowned_on_machine(owners):
+    mine = personal(root)
+    for task in sorted(mine):
+        print(f"personal: {task}")
+    for task in unowned_on_machine([*owners, *mine]):
         print(f"UNOWNED: {task}")
     return 0
 

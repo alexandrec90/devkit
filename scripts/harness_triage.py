@@ -447,6 +447,20 @@ def target(pr: str) -> tuple[str, str]:
     return "", ""
 
 
+def unreadable_pr(pr: str) -> str:
+    """Why `--pr` cannot be checked, or "" when `target` reads it or none was given.
+
+    A branch's GitHub page (`.../tree/<branch>`) was taken, printed "resolved", and named
+    nothing `fix_verify` could follow, so that fix could never reopen its group."""
+    text = pr.strip()
+    if not text or text == "-" or target(text) != ("", ""):
+        return ""
+    return (
+        f"--pr {text!r} names no PR or branch: give a number, a github.com/<owner>/<repo>/"
+        "pull/<n> URL, or the branch name itself"
+    )
+
+
 def recent(
     items: list[Item], now: _dt.datetime, window: _dt.timedelta = VERIFY_WINDOW
 ) -> list[Resolution]:
@@ -969,6 +983,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     items = load(peers=True)
+    if (args.resolve or args.resolve_like) and (refused := unreadable_pr(args.pr)):
+        print(f"harness-triage: {refused}")
+        return 2
     if args.resolve or args.resolve_like:
         ids = list(args.resolve or [])
         if args.resolve_like:
