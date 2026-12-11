@@ -256,15 +256,19 @@ def run_bounded(
         said = "not started: past the caller's deadline"
         return subprocess.CompletedProcess(argv, TIMED_OUT, "", said)
     kwargs = {"encoding": "utf-8", "errors": "replace", **kwargs}
+    # ORed like `run_windowless`'s: a caller's own flags (a priority class) are kept.
+    flags = kwargs.pop("creationflags", 0)
     try:
         if timeout is None:
-            return run_windowless(argv, capture_output=True, check=False, **kwargs)
+            return run_windowless(
+                argv, capture_output=True, check=False, creationflags=flags, **kwargs
+            )
         process = subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            creationflags=NO_WINDOW,
+            creationflags=flags | NO_WINDOW,
             start_new_session=sys.platform != "win32",
             **kwargs,
         )

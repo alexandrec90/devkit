@@ -2627,6 +2627,25 @@ def test_a_bounded_run_returns_what_a_finished_command_said():
 
 
 @pytest.mark.parametrize("timeout", [None, 30])
+def test_a_bounded_run_keeps_a_callers_flags_beside_no_window(monkeypatch, timeout):
+    """`deploy_merged` names a priority class (22615544); passing `creationflags` used
+    to raise a duplicate keyword, and it must never drop `NO_WINDOW` either."""
+    seen: list[int] = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        seen.append(kwargs["creationflags"])
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    # Zero off Windows, where any non-zero `creationflags` is a ValueError.
+    normal = getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
+    done = sweep.run_bounded([sys.executable, "-c", "pass"], timeout, creationflags=normal)
+    assert done.returncode == 0
+    assert seen == [normal | sweep.NO_WINDOW]
+
+
+@pytest.mark.parametrize("timeout", [None, 30])
 def test_a_bounded_run_reads_git_s_utf8_whatever_the_locale(monkeypatch, timeout):
     """caff6e06: git and gh write UTF-8, and `text=True` decoded it with the locale's
     codec -- cp1252 on Windows outside UTF-8 mode, which a scheduled job and an
