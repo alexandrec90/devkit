@@ -546,7 +546,10 @@ TODO_EXCUSED = re.compile(
     r"\bif you (?:want|would like|'d like|prefer|need)\b|/ship\b|\byou (?:can|could)\b|\boptional|"
     # The conditional: what a plan not yet built would cost the person, laid out for them to
     # choose (c1292059). It becomes a job only once the plan is built, and is filed then.
-    r"\bwould (?:\w+ )?(?:need|have|require|mean)\b|\byou'd (?:\w+ )?(?:need|have) to\b",
+    r"\bwould (?:\w+ )?(?:need|have|require|mean)\b|\byou'd (?:\w+ )?(?:need|have) to\b|"
+    # What a later visit will cost, said as a heads-up: "next time you'll need to sign in
+    # again" (1968e8d6). Nothing is owed until the person comes back, and then they are there.
+    r"\bnext time\b",
     re.I,
 )
 # Someone else's words being reported: a session sent at a `left-to-do` row says what the

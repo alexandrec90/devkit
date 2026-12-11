@@ -2224,6 +2224,10 @@ NOT_TO_DOS = (
     "**Logins:** `social-scraper` would need you to sign in once on each PC.",
     "Moving it would mean you'd need to sign in to X again.",
     "That route would also have you run the migration on the laptop by hand.",
+    # 1968e8d6: a heads-up about what a later visit costs is not a job owed now; no
+    # session could sign the person in on their next visit.
+    "I closed the router tab, so next time you'll need to sign in again.",
+    "You'll need to log in again the next time you open the dashboard.",
 )
 
 
