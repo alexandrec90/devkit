@@ -401,3 +401,24 @@ def test_retest_held_marks_only_the_medium_tier_reds_the_disk_floor_holds():
     marked = fix_red.retest_held(reds, ["devkit"])
     assert [f.retest_held for f in marked] == [fix_plan.RETEST_HELD_FOR_DISK, "", ""]
     assert fix_red.retest_held(reds, []) == reds
+
+
+def test_a_disk_hold_only_a_person_can_free_names_their_step(tmp_path):
+    """9905d1cc: with the reclaim saying Windows update staging filled the drive, the hold
+    still read as a stall and was filed 14 times, a fixer sent at each."""
+    reds = [_red("devkit", fix_plan.MEDIUM_TIER), _red("tvshell", fix_plan.MEDIUM_TIER)]
+    marked = fix_red.retest_held(reds, ["devkit"], staged=True)
+    assert [f.retest_held for f in marked] == [fix_red.RETEST_HELD_FOR_PERSON, ""]
+    assert fix_findings.triage.PERSON_STEP in fix_red.RETEST_HELD_FOR_PERSON
+    assert fix_red.STAGING_STEP in fix_red.RETEST_HELD_FOR_PERSON
+    assert not any(ch.isdigit() for ch in fix_red.RETEST_HELD_FOR_PERSON), "a stable ledger key"
+
+
+def test_staging_left_reads_the_last_reclaim(tmp_path):
+    assert not fix_red.staging_left(tmp_path), "no reclaim has run"
+    artifact = tmp_path / fix_red.RECLAIM_ARTIFACT
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("  free disk   7.8 -> 7.8 GB\n", encoding="utf-8")
+    assert not fix_red.staging_left(tmp_path)
+    artifact.write_text(f"  {fix_red.STAGING_SAID} -- real GB\n", encoding="utf-8")
+    assert fix_red.staging_left(tmp_path)

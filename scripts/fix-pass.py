@@ -340,19 +340,12 @@ def refresh_installers(journal: Journal | None = None) -> int:
 
 
 RECLAIM_SCRIPT = REPO_ROOT / "scripts" / "reclaim.py"
-RECLAIM_ARTIFACT = Path("logs") / "reclaim-disk.log"
+# Owned by `fix_red`, which reads the artifact back to say a medium-tier hold is a person's.
+RECLAIM_ARTIFACT = fix_red.RECLAIM_ARTIFACT
 # The reclaim walks temp trees, caches and superseded installs: minutes, not hours.
 RECLAIM_SECONDS = 15 * 60
-# What `reclaim.staging_verdict` opens with when Windows update staging holds GB the
-# reclaim may not delete (a test holds the two together).
-STAGING_SAID = "windows update staging"
-# The one remedy for it. No job takes it: an elevated delete under C:\ was tried and backed
-# out, since any user may create folders there and a path-based walk as SYSTEM follows a
-# swap (3c6b8b90), so the floor ends at a person, and says which step.
-STAGING_STEP = (
-    "from an elevated terminal, run `cleanmgr /d C:`, choose Clean up system files and "
-    "tick Windows Update Cleanup and Temporary Windows installation files"
-)
+STAGING_SAID = fix_red.STAGING_SAID
+STAGING_STEP = fix_red.STAGING_STEP
 STAGING_DETAIL = (
     "disk-held: a send was held for disk and reclaim.py may not free the Windows update "
     f"staging it found -- {fix_loop.fix_findings.triage.PERSON_STEP} {STAGING_STEP}"

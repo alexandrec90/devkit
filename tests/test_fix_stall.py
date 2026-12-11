@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_cycle
 import fix_plan
+import fix_red
 import fix_stall
 
 NOW = _dt.datetime(2026, 9, 26, 12, 0, tzinfo=_dt.UTC)
@@ -152,6 +153,20 @@ def test_a_stall_ends_when_the_newest_pass_stops_making_its_wait():
     history = [line(30, HELD, {"devkit #410": "red"}), line(0, HELD)]
     assert fix_stall.ended(history, [kept, gone, other]) == [gone]
     assert fix_stall.ended([], [kept, gone]) == [], "no history proves nothing"
+
+
+def test_a_disk_hold_naming_a_persons_step_is_no_stall_and_ends_one():
+    """9905d1cc: devkit's medium-tier hold for a drive only a person could free was filed
+    as a stall 14 times, and the open one was never retired."""
+    name = "devkit origin/main (medium tier)"
+    plain = {name: f"held -- {fix_plan.RETEST_HELD_FOR_DISK}"}
+    person = {name: f"held -- {fix_red.RETEST_HELD_FOR_PERSON}"}
+    old = [line(60, plain), line(30, plain)]
+    assert fix_stall.stalled([*old, line(0, plain)], NOW), "the bare disk hold still stalls"
+    assert fix_stall.stalled([*old, line(0, person)], NOW) == []
+    row = Row(f"stalled: waiting since 2026-12-07T22:14: {name} -- x")
+    assert fix_stall.ended([*old, line(0, plain)], [row]) == []
+    assert fix_stall.ended([*old, line(0, person)], [row]) == [row]
 
 
 def test_history_reads_skip_junk_and_a_missing_file_is_empty(tmp_path):
