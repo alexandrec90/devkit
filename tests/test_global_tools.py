@@ -385,13 +385,13 @@ def test_a_machine_with_no_npm_says_so_in_the_artifact_rather_than_crashing(tmp_
     assert "npm is not on PATH" in (tmp_path / global_tools.ARTIFACT).read_text(encoding="utf-8")
 
 
-def test_without_npm_and_unread_each_write_the_artifact_and_say_what_failed(tmp_path):
+def test_no_npm_and_query_failed_each_write_the_artifact_and_say_what_failed(tmp_path):
     """The two early returns of `main`, each its own function."""
-    assert global_tools.without_npm("s", [], False, tmp_path, 3) == 0
-    assert global_tools.without_npm("s", [], True, tmp_path, 3) == 1
+    assert global_tools._no_npm("s", [], False, tmp_path, 3) == 0
+    assert global_tools._no_npm("s", [], True, tmp_path, 3) == 1
     offline = "npm error code ENOTFOUND\nnpm error network request failed"
-    assert global_tools.unread(offline, "s", [], False, tmp_path, 3) == 0
-    assert global_tools.unread("npm error code EINVAL", "s", [], False, tmp_path, 3) == 1
+    assert global_tools._query_failed(offline, "s", [], False, tmp_path, 3) == 0
+    assert global_tools._query_failed("npm error code EINVAL", "s", [], False, tmp_path, 3) == 1
     assert "npm outdated failed" in (tmp_path / global_tools.ARTIFACT).read_text(encoding="utf-8")
 
 
