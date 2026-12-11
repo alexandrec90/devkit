@@ -800,6 +800,36 @@ def is_retired(state: State) -> bool:
     return is_task_branch(state.branch) and retired and bool(state.dirty or state.ahead)
 
 
+def is_merged_side_branch(state: State) -> bool:
+    """True for a primary checkout left on a hand-named branch whose PR has merged.
+
+    `is_task_branch` splits branches into managed task branches and *home* branches,
+    and a home branch is where a checkout parks. A branch a person or a session cut
+    by hand -- `remove-dell-idle-blank` -- is neither: it is not an `agent/` branch, so
+    it read as home, and once its PR squash-merged it carried one commit `main` lacks
+    by sha. That classified as `needs-branch`, which `--sync` never acts on, and
+    `home_ref` named the dead branch itself as home: host-scripts' static checkout sat
+    there for two weeks, 22 commits behind, with its scheduled tasks running the stale
+    scripts.
+
+    Only the primary checkout: a linked worktree's non-task branch is its anchor, which
+    is home by design and has no default branch to fall back to. Only a clean tree with
+    nothing unpushed, and only on GitHub's word that the PR merged -- the branch itself
+    is never deleted here (`_reap_steps` reaps task branches alone), so moving the
+    checkout home loses nothing even if the branch carried more than merged.
+    """
+    return (
+        not state.linked
+        and not state.anchor
+        and bool(state.branch and state.default_branch)
+        and state.branch != state.default_branch
+        and not is_task_branch(state.branch)
+        and state.pr_merged
+        and not state.dirty
+        and state.unpushed <= 0
+    )
+
+
 def home_ref(state: State) -> str:
     """The branch this worktree parks on between tasks; "" when it cannot be resolved.
 
@@ -816,11 +846,38 @@ def home_ref(state: State) -> str:
     """
     if state.anchor:
         return state.anchor
-    if state.branch and not is_task_branch(state.branch):
+    if state.branch and not is_task_branch(state.branch) and not is_merged_side_branch(state):
         return state.branch
     if not state.linked:
         return state.default_branch
     return state.name if state.name in state.local_branches else ""
+
+
+def classify_home(state: State) -> tuple[str, str]:
+    """`classify`'s verdict for a checkout on any branch that is not a task branch."""
+    if is_merged_side_branch(state):
+        # Before the home-branch arm, which would read the merged commit as work
+        # committed straight to a home branch and hold the checkout there.
+        return SPENT, (
+            f"on {state.branch}, whose PR merged -- the checkout returns to "
+            f"{state.default_branch}; the branch is kept"
+        )
+    # An anchor is not the default branch, so say which branch is affected --
+    # "on carameli-b" and "on main" need different fixes from the reader.
+    where = state.branch
+    if state.branch != state.default_branch:
+        where += f" (not a {tb.BRANCH_PREFIX} task branch)"
+    if state.dirty and state.ahead:
+        return NEEDS_BRANCH, (
+            f"{state.dirty} uncommitted file(s) and {state.ahead} unpushed commit(s) on {where}"
+        )
+    if state.dirty:
+        return NEEDS_BRANCH, f"{state.dirty} uncommitted file(s) on {where}"
+    if state.ahead:
+        return NEEDS_BRANCH, f"{state.ahead} commit(s) committed straight to {where}, unpushed"
+    if state.behind:
+        return NEEDS_PULL, f"{state.behind} commit(s) behind origin/{state.default_branch}"
+    return CLEAN, "up to date"
 
 
 def classify(state: State) -> tuple[str, str]:
@@ -849,22 +906,7 @@ def classify(state: State) -> tuple[str, str]:
         return BLOCKED, "no origin remote -- nowhere to push"
 
     if not is_task_branch(state.branch):
-        # An anchor is not the default branch, so say which branch is affected --
-        # "on carameli-b" and "on main" need different fixes from the reader.
-        where = state.branch
-        if state.branch != state.default_branch:
-            where += f" (not a {tb.BRANCH_PREFIX} task branch)"
-        if state.dirty and state.ahead:
-            return NEEDS_BRANCH, (
-                f"{state.dirty} uncommitted file(s) and {state.ahead} unpushed commit(s) on {where}"
-            )
-        if state.dirty:
-            return NEEDS_BRANCH, f"{state.dirty} uncommitted file(s) on {where}"
-        if state.ahead:
-            return NEEDS_BRANCH, f"{state.ahead} commit(s) committed straight to {where}, unpushed"
-        if state.behind:
-            return NEEDS_PULL, f"{state.behind} commit(s) behind origin/{state.default_branch}"
-        return CLEAN, "up to date"
+        return classify_home(state)
 
     # Task branch.
     # Checked before `dirty`, and that order is the whole fix: a retired branch with
@@ -948,7 +990,9 @@ def plan_for(state: State, verdict: str) -> list[str]:
             f"git -C {state.name} checkout {home} && git merge --ff-only "
             f"origin/{state.default_branch}",
         ]
-        if verdict == SPENT:
+        if verdict == SPENT and not is_task_branch(state.branch):
+            home_steps.append(f"({state.branch} stays -- the sweep deletes task branches only)")
+        elif verdict == SPENT:
             home_steps.append(f"git -C {state.name} branch -d {state.branch} (spent)")
         else:
             # Deliberately not deleted: the PR is open, so the branch is still the one
@@ -1433,6 +1477,34 @@ def write_anchor(git: Git, path: Path, branch: str) -> None:
         pass
 
 
+def merged_task_branches(git: Git, default_branch: str) -> tuple[str, ...]:
+    """The local task branches already merged into `origin/<default_branch>`: what
+    `--sync` reaps. Empty when there is no default branch to measure against."""
+    if not default_branch:
+        return ()
+    listed = _out(
+        git("branch", "--merged", f"origin/{default_branch}", "--format=%(refname:short)")
+    )
+    return tuple(line for line in listed.splitlines() if is_task_branch(line))
+
+
+def wants_merged_probe(state: State) -> bool:
+    """True when GitHub's "did this branch's PR merge" would change `state`'s verdict.
+
+    Gated hard, because the probe is a network round trip per checkout and a ten-repo
+    sweep runs it serially. Two states, each the only one its reader decides on:
+
+    - a task branch with no upstream and no surviving config entry, carrying work --
+      `is_retired`, since the config entry is a convention, not a guarantee;
+    - a primary checkout on a hand-named branch, clean, nothing unpushed --
+      `is_merged_side_branch`. A primary normally stands on its default branch, so
+      this costs an ordinary sweep nothing.
+    """
+    if is_task_branch(state.branch):
+        return not state.upstream and not state.upstream_gone and bool(state.dirty or state.ahead)
+    return is_merged_side_branch(replace(state, pr_merged=True))
+
+
 def has_merged_pr(gh: Git, branch: str) -> bool:
     """True when GitHub reports a merged PR for `branch`. Same query `git_policy` runs.
 
@@ -1571,19 +1643,22 @@ def inspect(
     upstream_gone = bool(
         branch and not upstream and _out(git("config", "--get", f"branch.{branch}.remote"))
     )
-    # The config entry is a convention, not a guarantee (see `is_retired`), so when it
-    # is absent ask GitHub directly. Gated hard, because this is a network round trip
-    # per checkout and a ten-repo sweep runs it serially: only for a task branch with no
-    # upstream that is actually carrying work -- the one state where the answer changes
-    # a verdict. Everything else is already decided, or is `spent` either way.
-    pr_merged = False
-    if (
-        fetch
-        and not upstream
-        and not upstream_gone
-        and is_task_branch(branch)
-        and (dirty_files or ahead)
-    ):
+    anchor = read_anchor(git, path)
+    pr_merged = fetch and wants_merged_probe(
+        State(
+            name=name,
+            branch=branch,
+            default_branch=default_branch,
+            dirty=len(dirty_files),
+            ahead=ahead,
+            upstream=upstream,
+            unpushed=unpushed,
+            upstream_gone=upstream_gone,
+            linked=dot_git.is_file(),
+            anchor=anchor,
+        )
+    )
+    if pr_merged:
         pr_merged = has_merged_pr(gh or gh_for(path), branch)
     # The mirror of the gate above, and just as tight: only for a task branch that is
     # fully pushed and clean -- the single state that would otherwise classify as
@@ -1613,20 +1688,7 @@ def inspect(
             )
         )
     )
-    merged: tuple[str, ...] = ()
-    if default_branch:
-        merged = tuple(
-            line
-            for line in _out(
-                git(
-                    "branch",
-                    "--merged",
-                    f"origin/{default_branch}",
-                    "--format=%(refname:short)",
-                )
-            ).splitlines()
-            if is_task_branch(line)
-        )
+    merged = merged_task_branches(git, default_branch)
 
     return State(
         name=name,
@@ -1649,7 +1711,7 @@ def inspect(
         remote_url=remote_url,
         # A linked worktree's `.git` is a file pointing at the primary's git dir.
         linked=dot_git.is_file(),
-        anchor=read_anchor(git, path),
+        anchor=anchor,
         local_branches=local_branches,
         merged_task_branches=merged,
         ahead_of_upstream=ahead_of_upstream,
