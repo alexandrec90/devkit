@@ -17,7 +17,7 @@ machine at that moment.** `-I -S` keeps `PYTHON*` and user `site-packages` out o
 started with them, and the re-exec below catches one started without, but by then the first
 interpreter has already run `site`. That is why nothing in the harness prompts for this:
 `fix_elevated.py` files a person's step only for a real request waiting on a PC with no
-worker, and never for an upgrade. An unreviewed merge plus a prompted admin paste is the
+worker or a run failed on an outdated one, and never for an upgrade alone. An unreviewed merge plus a prompted admin paste is the
 dispatcher this design refused. A worker that is installed keeps working.
 
 What the install does own is everything after that moment. The task runs a copy of the
@@ -137,9 +137,11 @@ SENTINEL = "spool.keep"
 ARTIFACT = "C:/ProgramData/devkit/elevated/worker.log"
 
 INTERVAL_MINUTES = 5
-# Above the worker's worst run, whose `wsl --update` alone may take ten minutes, and not by
-# much: `IgnoreNew` means one wedged run suppresses every fire until this expires.
-TIME_LIMIT = "PT25M"
+# Above the worker's worst run, and not by much: `IgnoreNew` means one wedged run
+# suppresses every fire until this expires. The worst is a Docker upgrade started at the
+# end of `APPS_BUDGET`, with its own 30-minute timeout (`elevated_worker.SLOW_UPGRADES`);
+# 25 minutes held only a 10-minute step, too short for Docker's 600 MB download.
+TIME_LIMIT = "PT45M"
 
 # Programs named bare by the modules this drives, and what `absolute` makes of them.
 TOOLS = frozenset({"icacls", "schtasks", "whoami"})

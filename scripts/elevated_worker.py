@@ -111,7 +111,8 @@ Docker two releases behind and WSL a major behind. That job asks for this verb b
   up to `GIT_SAMPLES` times (`git_stays_busy`), since the scheduled jobs' fetches are
   seconds long and a single read nearly always met one.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
-  left waits for the next request.
+  left waits for the next request. Each step has its own timeout (`upgrade_timeout`):
+  Docker's installer is a 600 MB download, longer than any other step.
 
 **The trade-off, which this cannot close: winget reads its settings from its package's
 per-user folder, which the user can write.** Adding a source needs an administrator, and
@@ -302,8 +303,14 @@ WINGET_FINE = frozenset({0, WINGET_NO_UPDATE, WINGET_REBOOT_TO_FINISH})
 APPS_EVERY = 12 * 60 * 60
 LISTING_TIMEOUT = 120
 UPGRADE_TIMEOUT = 600
+# Apps whose upgrade outlasts `UPGRADE_TIMEOUT`. Docker Desktop's installer is 605 MB, and
+# 2026-12-11 winget's Delivery Optimization download of it took 15.5 minutes on this
+# workstation: the 600 s timeout killed winget mid-download on the first night in ten that Docker
+# was idle (`FAILED (exit 0x7c)`, the `TIMED_OUT` sentinel), so Docker could never move. Thirty
+# minutes covers that download and the install after it.
+SLOW_UPGRADES = {DOCKER_APP: 30 * 60}
 # No step starts past this. Two listings, one late step and its timeout stay inside the
-# task's 25 minutes (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
+# task's time limit (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
 # mid-install.
 APPS_BUDGET = 8 * 60
 
@@ -877,9 +884,17 @@ def out_of_time(machine: Machine, started: float) -> str:
     return ""
 
 
+def upgrade_timeout(app: str) -> int:
+    """How long `app`'s upgrade may run: `SLOW_UPGRADES`, else `UPGRADE_TIMEOUT`."""
+    return SLOW_UPGRADES.get(app, UPGRADE_TIMEOUT)
+
+
 def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
     """Run one pinned upgrade: `(it went fine, the line saying so)`."""
-    code = machine.run(upgrade_argv(winget, app, new), UPGRADE_TIMEOUT)
+    timeout = upgrade_timeout(app)
+    code = machine.run(upgrade_argv(winget, app, new), timeout)
+    if code == TIMED_OUT:
+        return False, f"FAILED (timed out after {timeout // 60} minutes) {app} {old} -> {new}"
     # Masked: Windows hands back a DWORD, which some Pythons read as signed.
     exit_code = code & 0xFFFFFFFF
     fine = exit_code in WINGET_FINE

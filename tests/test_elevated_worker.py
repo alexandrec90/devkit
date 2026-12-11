@@ -1432,10 +1432,12 @@ class AppsRig(Rig):
         self.processes = '"explorer.exe","1","Console","1","1 K"\r\n'
         self.codes: dict[str, int] = {}
         self.step = 0.0
+        self.run_timeouts: list[int] = []
 
     def run(self, argv, timeout):
         self.ran.append(tuple(argv))
         self.timeouts.append(timeout)
+        self.run_timeouts.append(timeout)
         self.clock += self.step
         app = argv[argv.index("--id") + 1] if "--id" in argv else ""
         return self.codes.get(app, 0)
@@ -1571,8 +1573,36 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     installer = load_script("scripts/install-elevated-worker.py")
     minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
     assert minutes is not None
-    longest = max(worker.UPGRADE_TIMEOUT, worker.WSL_UPDATE_TIMEOUT)
+    longest = max(
+        worker.WSL_UPDATE_TIMEOUT, *(worker.upgrade_timeout(app) for app in worker.MACHINE_APPS)
+    )
+    assert longest == worker.SLOW_UPGRADES[worker.DOCKER_APP]
     assert 2 * worker.LISTING_TIMEOUT + worker.APPS_BUDGET + longest < int(minutes[1]) * 60
+
+
+def test_docker_gets_the_time_its_download_takes_and_the_rest_the_default(tmp_path):
+    """2026-12-11: Docker's 605 MB installer took 15.5 minutes to download, and the
+    10-minute timeout killed winget mid-download (`FAILED (exit 0x7c)`)."""
+    rig = AppsRig(tmp_path)
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    upgrades = [
+        (argv[3], t) for argv, t in zip(rig.ran, rig.run_timeouts, strict=False) if "--id" in argv
+    ]
+    assert dict(upgrades) == {
+        "GitHub.cli": worker.UPGRADE_TIMEOUT,
+        "OpenJS.NodeJS.18": worker.UPGRADE_TIMEOUT,
+        worker.DOCKER_APP: 30 * 60,
+    }
+    assert worker.upgrade_timeout(worker.DOCKER_APP) > 15.5 * 60
+
+
+def test_a_timed_out_upgrade_says_it_timed_out_not_an_exit_code(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.codes[worker.DOCKER_APP] = worker.TIMED_OUT
+    fine, line = worker.upgrade_app(rig.machine, WINGET, worker.DOCKER_APP, "4.98.0", "4.102.0")
+    assert not fine
+    assert line == "FAILED (timed out after 30 minutes) Docker.DockerDesktop 4.98.0 -> 4.102.0"
 
 
 @pytest.mark.parametrize(

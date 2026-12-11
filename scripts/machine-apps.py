@@ -90,8 +90,8 @@ IDLE_FOR = 30 * 60
 CONTAINER_NIGHTS = 3
 # The line a night held for containers leaves, which `nights_held` counts.
 HELD_FOR = "held Docker and WSL for another night: "
-# The worker fires every five minutes and a run is bounded by its 25-minute task limit.
-WAIT_FOR = 40 * 60
+# The worker fires every five minutes and a run is bounded by its 45-minute task limit.
+WAIT_FOR = 60 * 60
 POLL = 30
 DOCKER_TIMEOUT = 300
 QUICK_TIMEOUT = 60

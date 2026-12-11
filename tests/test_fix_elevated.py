@@ -240,6 +240,28 @@ def test_a_failed_or_refused_run_reaches_the_ledger_as_a_fixers(tmp_path, outcom
     assert fix_loop.owed(ctx) == 1
 
 
+@pytest.mark.parametrize("outcomes", [FAILED, REFUSED], ids=["failed", "refused"])
+def test_a_failed_run_on_an_outdated_worker_is_the_reinstall_step(tmp_path, outcomes):
+    """A fixer's change reaches the installed copy only through a reinstall, so sending one
+    at a failure there only fixes the checkout again: the reinstall is what is owed."""
+    ctx = _ctx(tmp_path)
+    run_pass(ctx, OUTDATED, outcomes)
+    [row] = open_rows(ctx)
+    result, detail = outcomes[VERB]
+    assert f"{VERB} on pc-one {result}: {detail}, on a worker that predates" in row.fields["detail"]
+    assert "install-elevated-worker.py" in triage.person_step(row)
+    assert fix_loop.owed(ctx) == 0, "a fixer holds no administrator token"
+
+
+def test_a_reinstall_hands_a_failure_that_persists_back_to_a_fixer(tmp_path):
+    ctx = _ctx(tmp_path)
+    run_pass(ctx, OUTDATED, FAILED)
+    run_pass(ctx, CURRENT, FAILED)
+    [row] = open_rows(ctx)
+    assert triage.person_step(row) == ""
+    assert fix_loop.owed(ctx) == 1
+
+
 @pytest.mark.parametrize("result", ["recovered", "healthy"])
 def test_a_later_good_run_retires_it(tmp_path, result):
     ctx = _ctx(tmp_path)

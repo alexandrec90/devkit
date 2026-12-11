@@ -9,14 +9,15 @@ where that is read: a worker that is installed keeps working.
 
 **One person's step, and only while it is true:** a real request waiting on a machine with
 no worker, or with one whose installed copy predates the verb asked for
-(`elevated_request.read_waiting`, `elevated_request.knows`), which is a need rather than a
-state. It names the machine and the exact command, and goes when the request ages out or
-a current worker appears.
+(`elevated_request.read_waiting`, `elevated_request.knows`), or a run that failed on such
+a copy, each a need rather than a state. It names the machine and the exact command, and
+goes when the request ages out, the run passes or a current worker appears.
 
 Two more are filed for a fixer rather than a person, since neither wants an admin paste:
-- a run the worker reports `failed` or `refused`: it cannot write the ledger, and its
-  exit code does not outlast the next fire, so `elevated_request.results` is how those
-  reach anyone;
+- a run a current worker reports `failed` or `refused`: it cannot write the ledger, and
+  its exit code does not outlast the next fire, so `elevated_request.results` is how those
+  reach anyone. On an outdated copy it is the reinstall step instead: a fixer's change
+  reaches that copy only through a reinstall;
 - a task or folder the user can reach (`EXPOSED`), which is a defect however it happened.
 
 **One row per machine, and a machine retires only its own.** `host=` is deliberately not
@@ -73,8 +74,18 @@ def owed(
     details += [waiting_detail(host, checkout, verb, outdated=True) for verb in predating or []]
     if state == elevated_request.EXPOSED:
         details.append(f"the elevated worker on {host} is exposed: {why}")
+    # A run that failed on a copy older than the checkout is the person's step: whatever a
+    # fixer changes reaches that PC only through a reinstall, so a fixer sent at it can
+    # only fix the checkout again (2026-12-11: Docker's upgrade timing out at 600 s, fixed
+    # here, still failed every idle night on the copy installed 2026-11-30).
+    stale = (
+        f", on a worker that predates scripts/{elevated_request.WORKER_NAME}"
+        f" -- {fix_findings.triage.PERSON_STEP} {step(host, checkout)}"
+        if state == elevated_request.OUTDATED
+        else ""
+    )
     details += [
-        f"{subject} on {host} {result}: {detail}"
+        f"{subject} on {host} {result}: {detail}{stale}"
         for subject, (result, detail) in sorted(outcomes.items())
         if result in (elevated_request.FAILED, elevated_request.REFUSED)
     ]
