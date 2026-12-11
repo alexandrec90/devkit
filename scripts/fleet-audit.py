@@ -56,6 +56,7 @@ import harness_triage as triage
 import host_memory
 import job_claims
 import projects_root
+import schedule_health
 import ship_intent
 import sweep
 import worktree
@@ -70,6 +71,8 @@ HISTORY_HOURS = 24
 TAIL_BYTES = 6000  # of each text log carried in a snapshot
 FAILED_HOURS = 48
 SNAPSHOT_TIMEOUT = 120
+# The bundle row standing for every other PC when the tailnet could not be read.
+TAILNET_UNREAD = "tailnet"
 NO_WINDOW = sweep.NO_WINDOW
 Runner = fleet.Runner
 
@@ -117,7 +120,9 @@ def failed_artifacts(logs: Path, now: _dt.datetime, hours: int = FAILED_HOURS) -
 
 
 def job_logs(logs: Path) -> dict[str, str]:
-    """Each top-level log's last write, ISO: a job whose log stopped moving stopped running."""
+    """Each top-level log's last write, ISO. Raw, so not a verdict: a tool run by hand
+    (`plug-projects.log`) or a step another PC took (`fix-pass-devkit-release.log`) writes
+    one too, and its age says nothing stopped (d0cf564c). `scheduled_jobs` is the verdict."""
     out: dict[str, str] = {}
     try:
         entries = sorted(logs.glob("*.log"))
@@ -190,6 +195,7 @@ def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict[st
         "ledger_open": ledger_open(base),
         "failed_jobs": failed_artifacts(logs, now),
         "job_logs": job_logs(logs),
+        "scheduled_jobs": schedule_health.report(),
         "friction": tail(logs / "friction.md", 3000),
         "sessions": session_rows(),
     }
@@ -200,7 +206,9 @@ def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict[st
 
 def gather(root: Path, run: Runner = fleet.spawn) -> list[dict[str, Any]]:
     """Every PC's snapshot: this one directly, each other online one over SSH, and an
-    offline or unanswering one as its reason in words."""
+    offline or unanswering one as its reason in words. A tailnet that cannot be read is a
+    row of its own (`TAILNET_UNREAD`), since this PC alone would otherwise read as the
+    whole fleet (bdee9299: tailscaled in server mode refused this user)."""
     here = handoff.this_host()
     code, out = run(["tailscale", "status", "--json"], fleet.TAILSCALE_TIMEOUT)
     online, offline = fleet.tailnet_hosts(out) if code == 0 else ([here], [])
@@ -209,6 +217,14 @@ def gather(root: Path, run: Runner = fleet.spawn) -> list[dict[str, Any]]:
     for host in sorted(set(online) | {here}):
         found.append(snapshot(root) if host == here else ask(host, root, run, facts))
     found += [{"host": host, "error": fleet.OFFLINE} for host in sorted(offline)]
+    if code != 0:
+        said = out.strip()[-300:] or f"exit {code}"
+        found.append(
+            {
+                "host": TAILNET_UNREAD,
+                "error": f"`tailscale status` failed here, so no other PC was asked: {said}",
+            }
+        )
     return found
 
 
@@ -305,7 +321,10 @@ def prompt(today: str, branch: str) -> str:
         f"You are devkit's daily fleet auditor for {today}, a fix-pass session on the fresh "
         f"branch {branch}. {BUNDLE.as_posix()}/ holds a snapshot of every PC in the fleet "
         "(one JSON file each: its fix pass's last day, its open harness ledger, its failed "
-        "jobs and job logs' last writes, its Claude sessions, its devkit checkout) and "
+        "jobs, its scheduler's verdict on every job (scheduled_jobs: empty is healthy; "
+        "job_logs' raw last writes include tools run by hand and steps another PC took), "
+        "its Claude sessions, its devkit checkout; a row named tailnet means the other PCs "
+        "could not be asked, and why) and "
         "github.json (every project's open PRs and the tripwires tripping now), and "
         "previous.json (yesterday's audit). The harness promises that nothing waits on a "
         "person: every red, stuck, held or piling thing is fixed by a fixer without anyone "
@@ -418,7 +437,14 @@ def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
     write_bundle(tree, machines, github, previous)
     said = launch(tree, prompt(today, branch))
     job_claims.finish(git, claim_id, job_claims.AUDIT, handoff.this_host(), now.timestamp())
-    return f"fleet audit: {said} ({len(machines)} PC(s))"
+    return f"fleet audit: {said} ({fleet_size(machines)})"
+
+
+def fleet_size(machines: list[dict]) -> str:
+    """How many PCs the bundle holds, and whether the tailnet hid the rest."""
+    pcs = [m for m in machines if m.get("host") != TAILNET_UNREAD]
+    unread = "; the tailnet could not be read" if len(pcs) < len(machines) else ""
+    return f"{len(pcs)} PC(s){unread}"
 
 
 def main(argv: list[str] | None = None) -> int:

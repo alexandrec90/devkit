@@ -14,7 +14,10 @@ not resolve fail its own gate too.
 
 **Short of memory is not a finding either,** because no session can fix it, and it is why
 `schedule_health` reads this job healthy while it judges nothing. So the skips are counted,
-and a day of them is said where a person reads: the pass's record and `status`.
+and a day of them is said where a person reads: the pass's record and `status`. A day of
+them also lowers the floor the next run must leave free (`starved`): at the full floor
+devkit and tvshell went 72 hours unjudged on a 16 GB PC in 2026-12, devkit's red
+untested all that time.
 
 Tested in `tests/test_tier_state.py`.
 """
@@ -131,6 +134,13 @@ def skipped_for_memory(state: State, now: _dt.datetime) -> State:
     )
 
 
+def starved(state: State, now: _dt.datetime) -> bool:
+    """Whether memory has kept the project unjudged for `STARVED_AFTER` or longer, which
+    `tier-pass.enough_memory` answers with a lower floor rather than another skip."""
+    since = _when(state.memory_since)
+    return since is not None and now - since >= STARVED_AFTER
+
+
 def notes(project: str, state: State, now: _dt.datetime) -> list[str]:
     """What a person should read about the wait: the record's lines, and `status`'s."""
     lines: list[str] = []
@@ -141,7 +151,7 @@ def notes(project: str, state: State, now: _dt.datetime) -> list[str]:
             f"{whose} -- {state.reason}"
         )
     since = _when(state.memory_since)
-    if since is not None and now - since >= STARVED_AFTER:
+    if since is not None and starved(state, now):
         hours = int((now - since).total_seconds() // 3600)
         lines.append(
             f"{project}: unjudged for {hours} hours: short of memory, {state.memory_skips} skip(s)"

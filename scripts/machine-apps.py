@@ -27,6 +27,13 @@ it stops Docker Desktop, asks, waits for the worker's answer, and starts Docker 
 `devkit-docker-stop-idle` stops idle stacks at 03:30, so most nights at 05:00 there is
 nothing running to wait for. A night that is busy holds Docker and WSL for the next one.
 
+**A stack that never stops cannot hold Docker forever.** A project that keeps its
+database up (no `[docker] auto_stop`) had four containers running every night, and Docker
+was held from 2026-12-01 on, two releases behind. So after `CONTAINER_NIGHTS` nights in a
+row held for containers alone, read from this job's own artifact (`nights_held`), an idle
+PC's containers are stopped with Docker and each is started again by id once Docker is
+back (`elevated_stage`). Someone at the PC still holds it, every night.
+
 **Being offline is not a failure**, for `global-tools.py`'s reason. Neither is a held app,
 nor a worker that is not installed: `elevated_request` notes that request, and
 `fix_elevated.py` makes it the one person's step. A worker's failed upgrade reaches the
@@ -78,6 +85,11 @@ WINDOWS = os.name == "nt"
 VERB = elevated_request.UPGRADE_MACHINE_APPS
 # How long nobody may have touched the PC before Docker is stopped under them.
 IDLE_FOR = 30 * 60
+# How many nights in a row running containers may hold Docker before they are stopped for
+# its upgrade and started again after.
+CONTAINER_NIGHTS = 3
+# The line a night held for containers leaves, which `nights_held` counts.
+HELD_FOR = "held Docker and WSL for another night: "
 # The worker fires every five minutes and a run is bounded by its 25-minute task limit.
 WAIT_FOR = 40 * 60
 POLL = 30
@@ -183,16 +195,35 @@ def engine_running(run: Runner) -> bool:
     return worker.DOCKER_BACKEND.lower() in (done.stdout or "").lower()
 
 
-def containers(docker: str, run: Runner) -> int | None:
-    """How many containers are running, or None when Docker does not answer."""
+def container_ids(docker: str, run: Runner) -> list[str] | None:
+    """The ids of the running containers, or None when Docker does not answer."""
     done = run([docker, "ps", "--quiet"], QUICK_TIMEOUT)
     if done.returncode != 0:
         return None
-    return sum(1 for line in (done.stdout or "").splitlines() if line.strip())
+    return [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
 
 
-def docker_busy(docker: str | None, host: Host) -> str:
-    """Why Docker may not be stopped now, or "" when it may. Only asked of a running engine."""
+def containers(docker: str, run: Runner) -> int | None:
+    """How many containers are running, or None when Docker does not answer."""
+    ids = container_ids(docker, run)
+    return None if ids is None else len(ids)
+
+
+def nights_held(previous: str) -> int:
+    """How many of the newest runs in the artifact `previous`, in a row, held Docker for
+    running containers. Newest first, as `write_artifact` keeps them."""
+    count = 0
+    for run in previous.split(f"\n{RUN_MARKER}") if previous.strip() else []:
+        held = [line for line in run.splitlines() if HELD_FOR in line]
+        if not any("container" in line.split(HELD_FOR, 1)[1] for line in held):
+            break
+        count += 1
+    return count
+
+
+def docker_busy(docker: str | None, host: Host, nights: int = 0) -> str:
+    """Why Docker may not be stopped now, or "" when it may. Only asked of a running engine.
+    Running containers hold it for fewer than `CONTAINER_NIGHTS` nights in a row."""
     if not docker:
         return "Docker's CLI is not on PATH"
     idle = host.idle()
@@ -201,7 +232,7 @@ def docker_busy(docker: str | None, host: Host) -> str:
     count = containers(docker, host.run)
     if count is None:
         return "Docker does not answer"
-    if count:
+    if count and nights < CONTAINER_NIGHTS:
         return f"{count} container{'s' if count != 1 else ''} running"
     return ""
 
@@ -239,31 +270,51 @@ def asked(said: str) -> bool:
     return said.startswith(f"{VERB} requested") or said.startswith(f"{VERB} is already waiting")
 
 
-def stop_docker(plan: worker.AppsPlan, docker: str | None, report: Report, host: Host) -> bool:
-    """Stop an idle running Docker when Docker or WSL is in `plan`; whether it stopped."""
+def stop_docker(
+    plan: worker.AppsPlan, docker: str | None, report: Report, host: Host, nights: int = 0
+) -> list[str] | None:
+    """Stop an idle running Docker when Docker or WSL is in `plan`: the ids of the
+    containers it stopped with it, to start again, or None when it did not stop."""
     wants_docker = plan.wsl_behind or any(app == worker.DOCKER_APP for app, *_ in plan.upgrades)
     if not wants_docker or not engine_running(host.run):
-        return False
-    busy = docker_busy(docker, host)
+        return None
+    busy = docker_busy(docker, host, nights)
     if busy:
-        report.say(f"  held Docker and WSL for another night: {busy}")
+        report.say(f"  {HELD_FOR}{busy}")
     if busy or not docker:
-        return False
+        return None
+    ids = container_ids(docker, host.run) or []
     done = host.run([docker, "desktop", "stop"], DOCKER_TIMEOUT)
-    stopped = done.returncode == 0
+    if done.returncode != 0:
+        report.say("  Docker Desktop would not stop, so it and WSL wait for another night")
+        return None
+    report.say("  stopped Docker Desktop for its upgrade")
+    if ids:
+        report.say(
+            f"  stopped {len(ids)} running container(s) with it, after {nights} nights held:"
+            " each is started again after"
+        )
+    return ids
+
+
+def start_containers(docker: str, ids: list[str], report: Report, host: Host) -> None:
+    """Start again the containers `stop_docker` stopped with Docker."""
+    if not ids:
+        return
+    done = host.run([docker, "start", *ids], DOCKER_TIMEOUT)
     report.say(
-        "  stopped Docker Desktop for its upgrade"
-        if stopped
-        else "  Docker Desktop would not stop, so it and WSL wait for another night"
+        f"  started {len(ids)} container(s) again"
+        if done.returncode == 0
+        else f"  containers did not start again: {last_line(done)}",
+        failed=done.returncode != 0,
     )
-    return stopped
 
 
-def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
+def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host, nights: int = 0) -> None:
     """Ask the worker for the per-machine upgrades, stopping and restarting an idle Docker
-    around it when Docker or WSL is among them."""
+    around it when Docker or WSL is among them, and the containers stopped with it."""
     docker = host.which("docker")
-    stopped = stop_docker(plan, docker, report, host)
+    stopped = stop_docker(plan, docker, report, host, nights)
     since = stamp(host.clock())
     said = host.ask(VERB)
     report.say(f"  elevated: {said}")
@@ -275,7 +326,7 @@ def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
         previous = moved(line)
         if previous:
             report.say(f"    roll back with: {rollback(*previous)}")
-    if stopped and docker:
+    if stopped is not None and docker:
         if asked(said) and not answer:
             report.say("  Docker Desktop left stopped: the worker may still be upgrading it", True)
             return
@@ -286,6 +337,8 @@ def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
             else f"  Docker Desktop did not start again: {last_line(done)}",
             failed=done.returncode != 0,
         )
+        if done.returncode == 0:
+            start_containers(docker, stopped, report, host)
 
 
 # --- the pass ---------------------------------------------------------------------
@@ -382,7 +435,8 @@ def read_listing(winget: str, report: Report, host: Host) -> str:
     return ""
 
 
-def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
+def run_pass(yes: bool, host: Host, windows: bool = WINDOWS, previous: str = "") -> Report:
+    """One night's pass; `previous` is the artifact as earlier runs left it."""
     report = Report()
     if not windows:
         report.say("  Windows-only; nothing to do here")
@@ -408,16 +462,22 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
     upgrade_user_apps(winget, users, report, host)
     install_missing(winget, True, report, host)
     if machines.upgrades or machines.wsl_behind:
-        elevated_stage(machines, report, host)
+        elevated_stage(machines, report, host, nights_held(previous))
     if not report.lines:
         report.say("  every listed app is current")
     return report
 
 
+def read_artifact(root: Path | None = None) -> str:
+    """The artifact earlier runs left, "" when there is none."""
+    path = (root or REPO_ROOT) / ARTIFACT
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
 def write_artifact(block: str, root: Path | None = None) -> Path:
     path = (root or REPO_ROOT) / ARTIFACT
     path.parent.mkdir(parents=True, exist_ok=True)
-    previous = path.read_text(encoding="utf-8") if path.exists() else ""
+    previous = read_artifact(root)
     path.write_text(block + _global_tools.trim(previous, RUNS_KEPT), encoding="utf-8")
     return path
 
@@ -432,7 +492,7 @@ def main(
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--yes", action="store_true", help="upgrade (default: report only)")
     options = parser.parse_args(list(argv) if argv is not None else None)
-    report = run_pass(options.yes, host or Host(), windows)
+    report = run_pass(options.yes, host or Host(), windows, read_artifact(root))
     block = "\n".join([f"{RUN_MARKER}{now().strftime('%Y-%m-%d %H:%M')}", *report.lines]) + "\n"
     path = write_artifact(block, root)
     print(f"machine-apps: {'FAILED' if report.failed else 'done'}; see {path}")

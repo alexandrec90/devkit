@@ -201,6 +201,23 @@ def read_board(project: str, path: Path, git: sweep.Git) -> Board:
     )
 
 
+def reland_back(git: sweep.Git, base: str, task: Task) -> bool:
+    """Whether a `reland-<sha>` task's work is already on `origin/<base>` by its files
+    (`after_merge.work_back`): what the commit added, all present at the tip. Any git
+    call that fails reads as not back, so the session is still sent."""
+    sha = after_merge.reland_sha(task)
+    if not sha or not base:
+        return False
+    shown = git("show", "--no-renames", "--diff-filter=A", "--name-only", "--format=", sha)
+    added = [line for line in (shown.stdout or "").splitlines() if line.strip()]
+    if shown.returncode != 0 or not added:
+        return False
+    listed = git("ls-tree", "-r", "--name-only", f"origin/{base}", "--", *added)
+    if listed.returncode != 0:
+        return False
+    return after_merge.work_back(added, (listed.stdout or "").splitlines())
+
+
 def facts_for(
     board: Board, boards: dict[str, Board], host: str, docker: bool, git: sweep.Git, gh: sweep.Git
 ) -> after_merge.Facts:

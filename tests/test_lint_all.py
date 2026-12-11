@@ -199,8 +199,9 @@ def test_python_sections_lints_the_targets_or_else_the_whole_repo(monkeypatch):
 
     monkeypatch.setattr(lint_all.subprocess, "run", run)
     monkeypatch.setattr(lint_all, "run_tool", lambda name, cmd, hint: f"{name} {cmd[3:]};")
+    linux = ["--platform", "linux"]
     assert lint_all.python_sections(["a.py"]) == (
-        "ruff ['check', 'a.py', '--output-format=full'];mypy ['a.py', '--show-error-codes'];"
+        f"ruff ['check', 'a.py', '--output-format=full'];mypy {['a.py', '--show-error-codes', *linux]};"
     )
     assert fixed == [
         ["check", "a.py", "--fix", "--unsafe-fixes", "--show-fixes"],
@@ -208,8 +209,20 @@ def test_python_sections_lints_the_targets_or_else_the_whole_repo(monkeypatch):
     ]
     assert lint_all.python_sections([]) == (
         "ruff ['check', '.', '--output-format=full'];"
-        f"mypy {[*lint_all.MYPY_SCOPE, '--show-error-codes']};"
+        f"mypy {[*lint_all.MYPY_SCOPE, '--show-error-codes', *linux]};"
     )
+
+
+def test_mypy_checks_the_gates_platform_not_the_hosts():
+    """771dd5bf: on Windows mypy took the `sys.platform == "win32"` branch, so tvshell's
+    lint said "mypy: ok" for a `winreg` name the Linux PR gate rejected. Both the
+    devkit runner and the template a project is generated from pin the gate's platform."""
+    assert lint_all.MYPY_PLATFORM == "linux"
+    template = (REPO_ROOT / "templates" / "core" / "scripts" / "lint-all.py.tmpl").read_text(
+        encoding="utf-8"
+    )
+    assert 'MYPY_PLATFORM = "linux"' in template
+    assert '"--platform",\n                MYPY_PLATFORM,' in template
 
 
 # ruff's own spelling of "times" in its `--show-fixes` block.

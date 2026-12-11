@@ -266,6 +266,32 @@ def test_a_reland_task_whose_work_is_already_relanded_finishes_with_no_session(w
     assert world.done(task)
 
 
+def test_a_reland_whose_added_files_are_back_on_main_gets_no_session(world):
+    """c23321ee: sports_betting's #144 re-added every file of the reverted c614d87 with its
+    fixes and no `Reland-of:`, and `reland-c614d87-retry-1208` still sent a session, whose
+    cherry-pick conflicted add/add."""
+    world.write("carameli", "models/evaluate.py", "work\n")
+    seed = world.base / "carameli-seed"
+    sha = git(seed, "rev-parse", "HEAD").stdout.strip()
+    task = world.queue(
+        'agent = "Land it again."\nwhen = "merged"\n', name=f"reland-{sha[:7]}-retry-1208"
+    )
+    world.run()
+    assert world.launches == []
+    assert world.done(task)
+
+
+def test_a_reland_whose_added_files_are_still_gone_gets_its_session(world):
+    world.write("carameli", "models/evaluate.py", "work\n")
+    seed = world.base / "carameli-seed"
+    sha = git(seed, "rev-parse", "HEAD").stdout.strip()
+    world.remove("carameli", "models/evaluate.py")
+    world.queue('agent = "Land it again."\nwhen = "merged"\n', name=f"reland-{sha[:7]}")
+    world.run()
+    [(name, _)] = world.launches
+    assert name == f"reland-{sha[:7]}"
+
+
 def test_a_reland_task_nobody_relanded_still_gets_its_session(world):
     world.queue('agent = "Land it again."\nwhen = "merged"\n', name="reland-894ba8c")
     _seed_push(

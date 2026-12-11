@@ -147,7 +147,8 @@ AFTER = "after:"
 HOSTNAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 TASK_NAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 # A fix-pass revert's task (`fix_revert.Commit.task`) and the trailer its re-land carries.
-RELAND_TASK = re.compile(r"reland-([0-9a-fA-F]{7,40})$")
+# A suffix after the sha is a re-queued copy (`reland-c614d87-retry-1208`): the same work.
+RELAND_TASK = re.compile(r"reland-([0-9a-fA-F]{7,40})(?:-[\w.-]+)?$")
 RELAND_OF = "Reland-of:"
 RELAND_TRAILER = re.compile(r"^Reland-of:\s*([0-9a-fA-F]{7,40})\s*$", re.M)
 HANDED_SUBJECT = re.compile(r"(?P<word>handed|offered) \S+ by (?P<host>\S+): attempt (?P<n>\d+)$")
@@ -176,9 +177,24 @@ def relanded(task: Task, landed: Iterable[str]) -> bool:
     """Whether `task` is a revert's `reland-<sha>` and the default branch already holds a
     commit re-landing that sha. Its work is in, however the task's own session went: a
     second session at it lands it twice (agent-terminal's `reland-894ba8c`, after #85)."""
-    found = RELAND_TASK.match(task.name)
-    short = found.group(1).lower() if found else ""
+    short = reland_sha(task)
     return bool(short) and any(sha.startswith(short) for sha in landed)
+
+
+def reland_sha(task: Task) -> str:
+    """The reverted commit a `reland-<sha>[-<suffix>]` task names, lowercased; "" else."""
+    found = RELAND_TASK.match(task.name)
+    return found.group(1).lower() if found else ""
+
+
+def work_back(added: Iterable[str], present: Iterable[str]) -> bool:
+    """Whether every file the reverted commit added is on the default branch again: its
+    revert deleted them, so something re-landed that work, trailer or not. sports_betting's
+    #144 re-added all of c614d87's files with no `Reland-of:`, and the queue still sent a
+    session to cherry-pick it, which conflicted add/add (ledger c23321ee). A commit that
+    added nothing cannot be judged this way: False."""
+    wanted = set(added)
+    return bool(wanted) and wanted <= set(present)
 
 
 @dataclass(frozen=True)

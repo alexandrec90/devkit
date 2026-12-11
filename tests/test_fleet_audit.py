@@ -100,8 +100,11 @@ def test_snapshot_gathers_each_part(monkeypatch, tmp_path):
     monkeypatch.setattr(audit, "session_rows", lambda: [{"name": "s"}])
     monkeypatch.setattr(audit.host_memory, "available_mb", lambda: 4096)
     monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
+    monkeypatch.setattr(audit.schedule_health, "report", lambda: ["devkit-x: stale"])
     found = audit.snapshot(tmp_path, NOW)
     assert found["host"] == "desktop-a" and found["fix_pass_mode"] == "dispatch"
+    # d0cf564c: raw log ages read as stopped jobs; the scheduler's own verdict rides along.
+    assert found["scheduled_jobs"] == ["devkit-x: stale"]
     assert found["fix_pass_log"] == "harness RED" and found["sessions"] == [{"name": "s"}]
     assert json.loads(json.dumps(found)) == found, "the snapshot crosses SSH as JSON"
 
@@ -177,10 +180,20 @@ def test_gather_reads_here_directly_each_peer_over_ssh_and_names_the_offline(mon
     assert any("fleet-audit.py" in " ".join(argv) for argv in run.calls)
 
 
-def test_gather_without_tailscale_is_this_pc_alone(monkeypatch):
+def test_gather_without_tailscale_is_this_pc_and_says_why_no_other_was_asked(monkeypatch):
+    """bdee9299: tailscaled in server mode refused this user (`401 Unauthorized`), and the
+    bundle held this PC alone with nothing saying the others were never asked."""
     monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
     monkeypatch.setattr(audit, "snapshot", lambda root: {"host": "desktop-a"})
-    assert audit.gather(Path("."), runner(lambda argv: (1, "not found"))) == [{"host": "desktop-a"}]
+    refused = "failed to connect to local tailscaled ... 401 Unauthorized: Tailscale running in server mode"
+    found = audit.gather(Path("."), runner(lambda argv: (1, refused)))
+    assert found[0] == {"host": "desktop-a"}
+    assert found[1]["host"] == audit.TAILNET_UNREAD
+    assert "no other PC was asked" in found[1]["error"]
+    assert "401 Unauthorized" in found[1]["error"]
+    assert len(found) == 2
+    assert audit.fleet_size(found) == "1 PC(s); the tailnet could not be read"
+    assert audit.fleet_size([{"host": "desktop-a"}, {"host": "desktop-b"}]) == "2 PC(s)"
 
 
 @pytest.mark.parametrize(

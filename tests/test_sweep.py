@@ -1772,22 +1772,29 @@ def test_a_race_lost_twice_still_fails():
 
 
 class FakeGh:
-    """A `gh(*args)` stand-in. `existing` is the URL `pr view` reports, "" for none."""
+    """A `gh(*args)` stand-in. `existing` is the URL of the head's open PR, "" for none;
+    `merged` the URL a merged one would answer `pr view` with."""
 
-    def __init__(self, existing: str = "", create_fails: str = ""):
+    def __init__(self, existing: str = "", create_fails: str = "", merged: str = ""):
         self.existing = existing
         self.create_fails = create_fails
+        self.merged = merged
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, *args: str):
         self.calls.append(args)
         if args[:2] == ("pr", "view"):
+            url = self.existing or self.merged
             return subprocess.CompletedProcess(
                 args=["gh", *args],
-                returncode=0 if self.existing else 1,
-                stdout=self.existing,
-                stderr="" if self.existing else "no pull requests found",
+                returncode=0 if url else 1,
+                stdout=url,
+                stderr="" if url else "no pull requests found",
             )
+        if args[:2] == ("pr", "list"):
+            assert ("--state", "open") == args[args.index("--state") : args.index("--state") + 2]
+            rows = [{"url": self.existing}] if self.existing else []
+            return subprocess.CompletedProcess(["gh", *args], 0, json.dumps(rows), "")
         if self.create_fails:
             return subprocess.CompletedProcess(
                 args=["gh", *args], returncode=1, stdout="", stderr=self.create_fails
@@ -1828,6 +1835,28 @@ def test_an_existing_pr_is_reused_rather_than_recreated():
     assert not any(call[:2] == ("pr", "create") for call in gh.calls)
 
 
+def test_a_merged_pr_on_the_branch_is_not_reused_for_new_commits():
+    """Ledger 23b7e686: 73f9d6a was pushed to `agent/fix-harness-ledger-1201-10` after
+    its PR #945 merged, and `gh pr view <branch>` answered with #945, so the ship read as
+    done and the commit never reached main. A merged PR is not the branch's PR any more."""
+    gh = FakeGh(merged="https://github.com/o/r/pull/945")
+    url, created, error = sweep.ensure_pr(gh, SHIP_PLAN)
+    assert (url, created, error) == ("https://github.com/o/r/pull/7", True, "")
+    assert any(call[:2] == ("pr", "create") for call in gh.calls)
+
+
+def test_open_pr_url_reads_nothing_from_a_failed_or_garbled_listing():
+    def answering(code: int, out: str):
+        return lambda *args: subprocess.CompletedProcess(["gh", *args], code, out, "")
+
+    assert sweep.open_pr_url(answering(1, ""), "b") == ""
+    assert sweep.open_pr_url(answering(0, "not json"), "b") == ""
+    assert sweep.open_pr_url(answering(0, '{"url": "x"}'), "b") == ""
+    assert sweep.open_pr_url(answering(0, '[{"url": "https://u/pull/3"}]'), "b") == (
+        "https://u/pull/3"
+    )
+
+
 def test_a_pr_the_view_missed_is_reused_from_the_refusal_that_names_it():
     """12b705c9: the view said no PR, and `gh pr create` then refused with this, so the
     ship was filed as failed while agent-terminal's #7 stood open on the branch."""
@@ -1839,7 +1868,7 @@ def test_a_pr_the_view_missed_is_reused_from_the_refusal_that_names_it():
 
     def gh(*args):
         calls.append(args)
-        refused = args[:2] in (("pr", "view"), ("pr", "create"))
+        refused = args[:2] in (("pr", "list"), ("pr", "create"))
         said = refusal if args[:2] == ("pr", "create") else ""
         return subprocess.CompletedProcess(["gh", *args], int(refused), "", said)
 

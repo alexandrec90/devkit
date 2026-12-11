@@ -342,6 +342,20 @@ RECLAIM_SCRIPT = REPO_ROOT / "scripts" / "reclaim.py"
 RECLAIM_ARTIFACT = Path("logs") / "reclaim-disk.log"
 # The reclaim walks temp trees, caches and superseded installs: minutes, not hours.
 RECLAIM_SECONDS = 15 * 60
+# What `reclaim.staging_verdict` opens with when Windows update staging holds GB the
+# reclaim may not delete (a test holds the two together).
+STAGING_SAID = "windows update staging"
+# The one remedy for it. No job takes it: an elevated delete under C:\ was tried and backed
+# out, since any user may create folders there and a path-based walk as SYSTEM follows a
+# swap (3c6b8b90), so the floor ends at a person, and says which step.
+STAGING_STEP = (
+    "from an elevated terminal, run `cleanmgr /d C:`, choose Clean up system files and "
+    "tick Windows Update Cleanup and Temporary Windows installation files"
+)
+STAGING_DETAIL = (
+    "disk-held: a send was held for disk and reclaim.py may not free the Windows update "
+    f"staging it found -- {fix_loop.fix_findings.triage.PERSON_STEP} {STAGING_STEP}"
+)
 
 
 def held_for_disk(capped: list[tuple[fix_plan.Decision, str]]) -> bool:
@@ -363,6 +377,8 @@ def reclaim_disk(
     and superseded tool versions nothing else clears; the containers are left running,
     since a stack stopped under a person costs more than the CPU it gives back. A failed
     reclaim is filed with its output, so the devkit session sees what it could not free.
+    Windows update staging it found is a person's step (`STAGING_DETAIL`): 3c6b8b90 held
+    the floor a day on 5.7 GB in C:\\$GetCurrent that no job may delete.
     """
     if not held_for_disk(capped):
         return None
@@ -389,6 +405,14 @@ def reclaim_disk(
             "reclaim-failed",
             fix_cycle.DEVKIT,
             "reclaim-failed: a send was held for disk and reclaim.py could not free it",
+            fix_loop.fix_findings.kept(artifact, journal.devkit_dir, "reclaim-disk"),
+        )
+    if STAGING_SAID in output:
+        fix_loop.fix_findings.file(
+            journal,
+            "disk-held",
+            fix_cycle.DEVKIT,
+            STAGING_DETAIL,
             fix_loop.fix_findings.kept(artifact, journal.devkit_dir, "reclaim-disk"),
         )
     return code

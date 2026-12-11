@@ -306,6 +306,9 @@ def test_memory_guards_only_a_probe_that_answered():
     assert not tier_pass.enough_memory(floor - 1)
     assert tier_pass.enough_memory(None), "a failed probe is no guard, as host_memory asks"
     assert tier_pass.RUN_MB == 2048
+    starved = tier_pass.RUN_MB + tier_pass.host_memory.FIX_FLOOR_MB
+    assert tier_pass.enough_memory(starved, starved=True)
+    assert not tier_pass.enough_memory(starved - 1, starved=True)
 
 
 # --- one project --------------------------------------------------------------------------
@@ -762,6 +765,30 @@ def test_a_day_unjudged_for_memory_is_said_and_files_nothing(tmp_path, capsys):
     assert "a: unjudged for 24 hours: short of memory" in out
     assert tier_pass.status(seams.root, lambda: NOW) == 0
     assert "a: unjudged for 24 hours: short of memory" in capsys.readouterr().out
+
+
+def test_a_project_starved_for_a_day_runs_at_the_fixer_floor(tmp_path):
+    """devkit and tvshell went 72 hours unjudged at the full floor on a busy 16 GB PC,
+    devkit's timed-out red never re-tested: a day of skips lowers the floor."""
+    checkouts = _checkouts(tmp_path, ["a"])
+    runs = FakeRuns()
+    room = tier_pass.memory_needed(starved=True)
+    assert room < tier_pass.memory_needed()
+    seams = _seams(tmp_path, runs, room=lambda: room, now=lambda: NOW)
+    day_ago = NOW - state.STARVED_AFTER
+    state.write("a", state.skipped_for_memory(state.State(), day_ago), seams.root)
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
+    assert len(runs.suites) == 1
+
+
+def test_a_project_short_of_memory_for_less_than_a_day_keeps_the_full_floor(tmp_path):
+    checkouts = _checkouts(tmp_path, ["a"])
+    runs = FakeRuns()
+    room = tier_pass.memory_needed(starved=True)
+    seams = _seams(tmp_path, runs, room=lambda: room, now=lambda: NOW)
+    state.write("a", state.skipped_for_memory(state.State(), NOW), seams.root)
+    assert tier_pass.run_pass(checkouts, [], _args(), seams) == 0
+    assert runs.suites == []
 
 
 def test_a_verdict_ends_the_wait_for_memory(tmp_path):

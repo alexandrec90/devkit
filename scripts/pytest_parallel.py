@@ -88,6 +88,22 @@ def workers_for(free_mb: int | None, cpus: int | None) -> str:
     return str(fit) if fit >= 2 else ""
 
 
+# What xdist reads to size `-n auto`, and what a caller bounding the run sets: the
+# medium tier sets 2. A count `workers_for` computed is not `auto`, so xdist never reads
+# it there, and a bounded run once went out at `-n 5` on a PC short of memory and timed
+# out at 45 minutes (medium tier, devkit 5322c48, 2026-12-07). So it caps any count.
+CAP_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+
+
+def capped(workers: str, environ: Mapping[str, str]) -> str:
+    """`workers` held to `CAP_ENV` when that is set to a number: `auto` stays `auto`,
+    which xdist bounds itself, and a cap below two runs serially, as `workers_for` does."""
+    cap = environ.get(CAP_ENV, "").strip()
+    if not cap.isdigit() or not workers.isdigit() or int(workers) <= int(cap):
+        return workers
+    return cap if int(cap) >= 2 else ""
+
+
 _PROBE = object()
 
 
@@ -111,4 +127,5 @@ def args(
     if workers is None:
         free = host_memory.available_mb() if free_mb is _PROBE else free_mb
         workers = workers_for(free if isinstance(free, int) else None, os.cpu_count())
+        workers = capped(workers, os.environ if environ is None else environ)
     return ["-n", workers] if workers else []

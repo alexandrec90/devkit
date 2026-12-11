@@ -94,6 +94,27 @@ def test_an_ordinary_re_add_is_a_new_task_and_no_add_is_none():
     assert board_module.adding_commit("c1 notatime x\n") is None
 
 
+def test_reland_back_reads_the_commits_added_files_at_the_tip():
+    task = am.parse("p", f"{am.QUEUE_DIR}/reland-abc1234-retry-1208.toml", "id", 'agent = "x"')
+    asked = []
+
+    def git_with(tip: str, show_code: int = 0):
+        def git(*args, env=None):
+            asked.append(args)
+            if args[0] == "show":
+                return done(args, "a.py\nb.py\n", show_code)
+            return done(args, tip)
+
+        return git
+
+    assert board_module.reland_back(git_with("a.py\nb.py\n"), "main", task)
+    assert ("ls-tree", "-r", "--name-only", "origin/main", "--", "a.py", "b.py") in asked
+    assert not board_module.reland_back(git_with("a.py\n"), "main", task)
+    assert not board_module.reland_back(git_with("a.py\nb.py\n", show_code=128), "main", task)
+    other = am.parse("p", f"{am.QUEUE_DIR}/job.toml", "id", 'agent = "x"')
+    assert not board_module.reland_back(git_with("a.py\nb.py\n"), "main", other)
+
+
 def test_the_board_reads_every_sha_a_reland_trailer_names():
     def git(*args, env=None):
         if args[0] == "log" and any(str(a).startswith("--grep=") for a in args):

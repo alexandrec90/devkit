@@ -78,6 +78,13 @@ def test_a_day_short_of_memory_is_said_and_less_is_not():
     ]
 
 
+def test_a_project_is_starved_after_a_day_short_of_memory_and_not_before():
+    state = tier_state.skipped_for_memory(tier_state.State(), NOW)
+    assert not tier_state.starved(state, NOW + 23 * HOUR)
+    assert tier_state.starved(state, NOW + tier_state.STARVED_AFTER)
+    assert not tier_state.starved(tier_state.State(), NOW), "never skipped is never starved"
+
+
 def test_could_not_judge_is_said_and_says_whose_it_is():
     assert tier_state.notes("a", _failed(1), NOW) == [
         f"a: could not judge since {NOW.isoformat(timespec='seconds')}, next try "

@@ -67,7 +67,6 @@ scripts/preview-task.py::describe
 scripts/preview-task.py::read_choice
 scripts/preview-task.py::stack_projects
 scripts/reclaim.py::banner
-scripts/reclaim.py::devkit_dir
 scripts/reclaim.py::running_container_names
 scripts/reclaim.py::tempdir
 scripts/reclaim.py::top_memory_holders
