@@ -22,7 +22,9 @@ So `e2e-pass.py run --due` calls `deploy_all` **before** its idle check, on ever
 - **Optional.** A project with no `scripts/deploy.py` on origin is not asked for one.
 
 The contract runs under the machine's console Python with `DEVKIT_DEPLOY=1`, cwd the
-tree, and must be safe while someone is using the PC: this is its whole point.
+tree, and must be safe while someone is using the PC: this is its whole point. It runs
+at normal priority (`NORMAL_PRIORITY`), not the scheduled task's below-normal one, so a
+program it leaves running is not starved.
 
 Tested in `tests/test_deploy_merged.py`.
 """
@@ -32,6 +34,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
@@ -49,6 +52,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = "scripts/deploy.py"
 ENV_FLAG = "DEVKIT_DEPLOY"
 RUN_ENV = {ENV_FLAG: "1", "PYTHONUTF8": "1"}
+# Every devkit task is registered at Task Scheduler priority 7, below normal, and a
+# Windows child inherits a below-normal class unless its creator names one. A deploy
+# that starts a long-running program -- tvshell's tray helper -- left it below normal
+# after every merge, frozen 5-49 s under load. Naming the class here resets the whole
+# tree the contract starts; zero off Windows, where there is nothing to reset.
+NORMAL_PRIORITY: int = getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
 PREFIX = "deploy-"
 RESULTS_DIR = Path("logs") / "deploy"
 TIMEOUT = 30 * 60.0
@@ -129,7 +138,7 @@ def run_contract(checkout: Path, tip: str, runner: Runner) -> tuple[int, str]:
     try:
         env = {**os.environ, **RUN_ENV}
         argv = [sweep.console_python(), str(tree / CONTRACT)]
-        done = runner(argv, TIMEOUT, cwd=str(tree), env=env)
+        done = runner(argv, TIMEOUT, cwd=str(tree), env=env, creationflags=NORMAL_PRIORITY)
     finally:
         left = disposable_tree.destroy(checkout, tree, runner)
     output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"

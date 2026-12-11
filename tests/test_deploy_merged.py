@@ -117,6 +117,19 @@ def test_a_deployed_tip_is_not_deployed_again(tmp_path):
     assert again.calls == []
 
 
+def test_the_contract_runs_at_normal_priority_not_the_tasks_below_normal(tmp_path):
+    """22615544: every devkit task runs at scheduler priority 7, below normal, and a
+    child inherits that unless its creator names a class. tvshell's tray helper, started
+    by its deploy, ran below normal after every merge and froze under load."""
+    runner = Runner()
+    _deploy(tmp_path, runner)
+    (_argv, kwargs) = runner.contract_runs()[0]
+    assert kwargs["creationflags"] == dm.NORMAL_PRIORITY
+    assert dm.NORMAL_PRIORITY == getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
+    git_calls = [k for a, k in runner.calls if a[:1] == ["git"]]
+    assert all("creationflags" not in k for k in git_calls), "only the contract is raised"
+
+
 def test_a_red_deploy_is_recorded_with_its_output_and_the_tree_still_goes(tmp_path):
     runner = Runner(code=1)
     result = _deploy(tmp_path, runner)
