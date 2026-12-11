@@ -170,6 +170,8 @@ with its refs and PR, and none of them is the one to repeat. One
 marked `PENDING on <pr>` is the reverse: its fix is written and not merged yet, so the
 pass sends no session at it, and the pass retires the rows filed while it waited against
 that PR once it merges; only a row filed after the merge reads `RECURRED`. One marked
+`PREDATES` has only rows whose runs began before its last fix was even resolved: they
+ran the old code, so confirm that fix is on the default branch and retire them. One marked
 `IN HAND at <tree>` has a session the pass sent at it still at work there: leave it. One
 marked `AWAITS A PERSON` failed on a step its job says no fixer can take
 (`harness_triage.PERSON_STEP`: an elevated command, a reboot), and the pass sends it

@@ -3883,7 +3883,7 @@ def plan_new(
         raise WorktreeError(f"origin/{base} does not exist in {project} — nothing to cut from")
     existing = set(
         sweep._out(git("for-each-ref", "--format=%(refname:short)", "refs/heads/")).splitlines()
-    )
+    ) | origin_heads(git, network=fetch)
     boxes = live_boxes(root)
     registry = load_registry(root) if has_stack(source) else None
     return spawn_plan(
@@ -3925,6 +3925,36 @@ def origin_has_branch(git: sweep.Git, branch: str, network: bool = True) -> bool
         result = git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
         return result.returncode == 0
     return False
+
+
+def origin_heads(git: sweep.Git, network: bool = True) -> set[str]:
+    """The branch names `origin` carries, so a new box never takes one. Never raises.
+
+    A name another PC pushed is not among this checkout's local heads: on 2026-12-11
+    desktop-ml5f3pj pushed d2-trader's `agent/auto/devkit-upgrade-v0-11-125-1211` and
+    desktop-b9fc8vp then cut a box on the same name, committed, and had its push
+    refused as non-fast-forward (36a44f69). `ls-remote` when the network is allowed,
+    since `refs/remotes/origin/` lags exactly the push that collides; those refs are the
+    fallback offline and on any failure, and nothing at all only when both fail.
+    """
+    if network:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            result = git("ls-remote", "--heads", "origin")
+            if result.returncode == 0:
+                return {
+                    ref.removeprefix("refs/heads/")
+                    for line in (result.stdout or "").splitlines()
+                    if (ref := line.partition("\t")[2].strip()).startswith("refs/heads/")
+                }
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        result = git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
+        if result.returncode == 0:
+            return {
+                ref.removeprefix("refs/remotes/origin/")
+                for ref in (result.stdout or "").split()
+                if ref != "refs/remotes/origin/HEAD"
+            }
+    return set()
 
 
 def plan_resume(

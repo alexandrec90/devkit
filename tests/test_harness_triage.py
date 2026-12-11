@@ -485,6 +485,54 @@ def test_a_defect_back_after_a_resolution_is_marked_as_a_fix_that_did_not_hold()
     assert "RECURRED" not in triage.render(triage.open_items(fresh), fresh)
 
 
+def test_a_row_from_a_run_begun_before_the_fix_was_resolved_is_not_a_recurrence():
+    """a628005c: a release run began at 20:08, its fix was resolved at 20:29 and merged at
+    20:31, and the run failed at 20:48 on the code it started with. The group read
+    `RECURRED ... that fix did not hold`, sending a session after a fix nothing refuted."""
+    first = _line("scheduled-job-failed", stamp=_STAMPS[0], message="release failed")
+    fixed = _line(
+        "triage-resolved",
+        stamp="2026-08-24T20:29:00+00:00",
+        ref=triage.item_id(first),
+        note="rate limits are transient",
+    )
+    late = _line(
+        "scheduled-job-failed",
+        stamp="2026-08-24T20:48:00+00:00",
+        message="release failed",
+        started="2026-08-24T20:08:00+00:00",
+    )
+    history = triage.read_items("\n".join((first, fixed, late)))
+    text = triage.render(triage.open_items(history), history)
+    assert "  PREDATES the last of 1 resolution -- every open row's run began before" in text
+    assert "RECURRED" not in text
+    # Begun after the resolution, or with no start to read past the filing time: a
+    # recurrence, as before.
+    for started in ("2026-08-24T20:40:00+00:00", ""):
+        again = _line(
+            "scheduled-job-failed",
+            stamp="2026-08-24T20:48:00+00:00",
+            message="release failed",
+            **({"started": started} if started else {}),
+        )
+        history = triage.read_items("\n".join((first, fixed, again)))
+        assert "  RECURRED after 1 resolution" in triage.render(triage.open_items(history), history)
+
+
+def test_predates_needs_every_row_old_and_every_time_readable():
+    fixed = triage.read_items(
+        _line("triage-resolved", stamp="2026-08-24T20:29:00+00:00", ref="r", note="n")
+    )[0]
+    old, new, unreadable = (
+        triage.read_items(_line("scheduled-job-failed", stamp=s, message="m"))[0]
+        for s in ("2026-08-24T20:00:00+00:00", "2026-08-24T21:00:00+00:00", "garbage")
+    )
+    assert triage.predates([old], fixed) is True
+    assert triage.predates([old, new], fixed) is False
+    assert triage.predates([unreadable], fixed) is False
+    assert triage.predates([], fixed) is False
+
+
 def test_a_reopened_row_says_why_and_which_resolution_it_undid():
     """3355a63a read `RECURRED ... last: <an older, unrelated note>`, while what had
     happened was that its own resolution named `agent/fix-harness-ledger-0927`, the fix

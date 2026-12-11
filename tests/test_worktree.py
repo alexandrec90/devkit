@@ -6916,6 +6916,31 @@ def test_origin_has_branch_falls_back_to_disk_when_the_network_is_gone():
     assert worktree.origin_has_branch(git, "agent/x-0806", network=False) is True
 
 
+def test_origin_heads_lists_what_the_remote_carries():
+    listing = "aa\trefs/heads/main\nbb\trefs/heads/agent/auto/x-1211\ncc\trefs/tags/v1\n"
+    git = _git_stub(**{"ls-remote": _completed(stdout=listing)})
+    assert worktree.origin_heads(git) == {"main", "agent/auto/x-1211"}
+
+
+def test_origin_heads_falls_back_to_the_tracking_refs_and_then_to_nothing():
+    """Offline, or with `ls-remote` refused, the tracking refs are the best answer left;
+    with both gone the name is judged by the local heads alone, as before."""
+    tracking = "refs/remotes/origin/HEAD\nrefs/remotes/origin/agent/x-1211\n"
+    git = _git_stub(**{"for-each-ref": _completed(stdout=tracking)})
+    assert worktree.origin_heads(git) == {"agent/x-1211"}
+    assert worktree.origin_heads(git, network=False) == {"agent/x-1211"}
+    assert worktree.origin_heads(_git_stub()) == set()
+
+
+def test_new_never_names_a_box_after_a_branch_another_pc_pushed(new_without_git, monkeypatch):
+    """36a44f69: one PC pushed d2-trader's adoption branch, the other cut a box on the
+    same name from its local heads alone, and its push was refused as non-fast-forward."""
+    monkeypatch.setattr(worktree, "origin_has_branch", lambda *a, **k: True)
+    monkeypatch.setattr(worktree, "origin_heads", lambda *a, **k: {"agent/auto/x-1211"})
+    worktree.plan_new("devkit", Path("/ws"), slug="topic")
+    assert "agent/auto/x-1211" in new_without_git["existing_branches"]
+
+
 def _tree_git(head: str = "t0", history: tuple[str, ...] = ("t0",), seen: list | None = None):
     """A `sweep.Git` answering `rev-parse` with one tree and `log` with a column of them."""
 
