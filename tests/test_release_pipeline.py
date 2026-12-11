@@ -399,6 +399,22 @@ def test_adoption_prs_github_would_not_open_are_the_daily_upgrades(capsys):
     assert "next daily upgrade run" in capsys.readouterr().out
 
 
+def test_adoption_prs_a_spent_api_quota_kept_shut_are_the_daily_upgrades(capsys):
+    """3cec6d3e: v0.11.125 adopted in four consumers, each PR refused with GraphQL's
+    rate limit, and the release run was filed as failed. The quota lifts on its own."""
+    said = [
+        "error fetching labels: GraphQL: API rate limit already exceeded for user ID 1.",
+        "error checking for existing pull request: GraphQL: API rate limit already "
+        "exceeded for user ID 1.",
+        "GraphQL: API rate limit already exceeded for user ID 1.",
+    ]
+    artifact = _owed_artifact(
+        *(up.Outcome(f"p{n}", 2, f"upgrade: p{n} -- {up.PR_FAILED}{s}") for n, s in enumerate(said))
+    )
+    assert rp.adoption_outcome("v0.11.125", "--all", 2, artifact) == 0
+    assert "next daily upgrade run" in capsys.readouterr().out
+
+
 def test_an_adoption_that_left_no_artifact_stops(capsys):
     """A pass that crashed writes nothing; `run_pipeline` empties the file first so a
     previous run's owed-release verdict cannot stand in for this one."""
