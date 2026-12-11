@@ -125,6 +125,15 @@ def test_a_step_is_taken_once_every_pc_it_names_is_online_again():
     assert tailnet_peers.back_online(both, STATUS) == [], "one still off"
 
 
+def test_online_hosts_lists_self_and_online_peers_with_their_addresses():
+    up = tailnet_peers.online_hosts(STATUS)
+    assert up == {"desktop-ml5f3pj", "100.70.1.2", "desktop-900mt6f", "100.99.0.7"}
+    assert "desktop-b9fc8vp" not in up, "an offline peer is not up"
+    assert tailnet_peers.online_hosts("not json") == set()
+    assert tailnet_peers.online_hosts("[]") == set()
+    assert tailnet_peers.online_hosts('{"Self": null, "Peer": null}') == set()
+
+
 def test_an_unreadable_status_takes_no_step():
     assert tailnet_peers.back_online(STEP, "") == []
     assert tailnet_peers.back_online(STEP, "[]") == []
