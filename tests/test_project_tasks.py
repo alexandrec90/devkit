@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -145,6 +146,46 @@ def test_the_cli_prints_each_claim_then_what_is_unowned(tmp_path, monkeypatch, c
     ]
     monkeypatch.setattr(project_registry, "projects_root", lambda root: tmp_path / "absent")
     assert project_tasks.main([]) == 2
+
+
+def test_gits_own_updater_is_a_vendors_task_not_a_persons():
+    """a7f49a45: Git for Windows' installer registers its updater with no Author."""
+    machine = _csv(("\\Git for Windows Updater", "N/A"), ("\\RDP Jiggler", "N/A"))
+    assert project_tasks.unowned(machine, []) == ["RDP Jiggler"]
+
+
+def _machine_file(root: Path, values: object) -> None:
+    import project_registry
+
+    (root / project_registry.MACHINE_FILE_NAME).write_text(
+        values if isinstance(values, str) else json.dumps(values), encoding="utf-8"
+    )
+
+
+def test_a_pcs_own_tasks_are_read_off_its_machine_file(tmp_path):
+    """23b96228: a work VM's keep-alive script has no place in a public repository."""
+    assert project_tasks.personal(tmp_path) == frozenset(), "no machine file, none"
+    _machine_file(tmp_path, {project_tasks.PERSONAL_SETTING: ["RDP Jiggler", 3]})
+    assert project_tasks.personal(tmp_path) == {"RDP Jiggler"}
+    _machine_file(tmp_path, {project_tasks.PERSONAL_SETTING: "RDP Jiggler"})
+    assert project_tasks.personal(tmp_path) == frozenset(), "not a list: none"
+    _machine_file(tmp_path, "{")
+    assert project_tasks.personal(tmp_path) == frozenset(), "unreadable: every task is asked"
+
+
+def test_the_cli_names_a_pcs_own_tasks_and_leaves_them_out(tmp_path, monkeypatch, capsys):
+    import project_registry
+
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: [])
+    monkeypatch.setattr(project_registry, "projects_root", lambda root: tmp_path)
+    monkeypatch.setattr(project_tasks.schedule_health, "scheduler_csv", lambda: MACHINE)
+    _machine_file(tmp_path, {project_tasks.PERSONAL_SETTING: ["D2R Net Logger"]})
+    assert project_tasks.main([]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "personal: D2R Net Logger",
+        "UNOWNED: Hardware Health Check",
+        "UNOWNED: SeaweedFS data-lake pool",
+    ]
 
 
 def test_a_scheduler_that_cannot_be_asked_reports_nothing_unowned(monkeypatch):

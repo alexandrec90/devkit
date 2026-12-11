@@ -13,6 +13,7 @@ import fix_cycle
 import fix_switch
 import machine_role
 import project_registry as pr
+import project_tasks
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -242,7 +243,12 @@ def test_a_malformed_machine_file_raises_rather_than_falls_back(tmp_path):
 
 
 def test_the_machine_keys_are_spelled_as_their_owners_spell_them():
-    assert pr.MACHINE_KEYS == {fix_cycle.SETTING, sweep.ON_HOLD_SETTING, machine_role.SETTING}
+    assert pr.MACHINE_KEYS == {
+        fix_cycle.SETTING,
+        sweep.ON_HOLD_SETTING,
+        machine_role.SETTING,
+        project_tasks.PERSONAL_SETTING,
+    }
 
 
 def test_the_watchdogs_pattern_reads_the_machine_file_unchanged():

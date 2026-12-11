@@ -57,7 +57,9 @@ MACHINE_FILE_NAME = ".devkit-machine.json"
 # committed one. Spelled here rather than imported off their owners (`fix_cycle`,
 # `sweep`, `machine_role`) so this module stays cheap to import; the test pins the
 # spellings to the owners'.
-MACHINE_KEYS: frozenset[str] = frozenset({"devkit.fixPass", "devkit.onHold", "devkit.machineRole"})
+MACHINE_KEYS: frozenset[str] = frozenset(
+    {"devkit.fixPass", "devkit.onHold", "devkit.machineRole", "devkit.personalTasks"}
+)
 
 
 class RegistryError(ValueError):

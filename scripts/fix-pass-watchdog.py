@@ -262,10 +262,17 @@ def stale_green(
     between the two commits would call a quiet weekend followed by one merge days stale
     while that merge's gate was still running. Filed apart from `self_update`, whose False
     would also stop the rerun: the checkout is up to date with everything judged good.
+
+    Only refs this fire refreshed are read. desktop-b9fc8vp came back on 2026-12-10 after
+    a month off, its fetches failing as its network came and went, and read the
+    `origin/green` and `origin/main` it last fetched on 2026-11-12, when `green` trailed:
+    it filed a gate a day stale while `main`'s had passed all week (72e07b86).
     """
     ref = f"refs/remotes/origin/{GREEN}"
-    if git(root, "rev-parse", "--verify", "--quiet", ref).returncode != 0:
-        return ""
+    for branch in (base, GREEN):
+        spec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
+        if git(root, "fetch", "--quiet", "origin", spec).returncode != 0:
+            return ""
     waiting = git(root, "log", "--reverse", "--format=%ct", f"{ref}..origin/{base}").stdout.split()
     try:
         oldest = int(waiting[0]) if waiting else 0
@@ -442,6 +449,70 @@ def judge(code: int | None, output: str) -> tuple[str, str]:
     last = lines[-1] if lines else f"exit {code}"
     kind = "pass-refused" if code == 2 and not TRACEBACK.search(output) else "pass-crashed"
     return kind, re.sub(r"\s+", " ", last)[:240]
+
+
+# argparse's words for a flag the code no longer takes: the scheduled task was registered
+# by older code. On 2026-12-10 desktop-b9fc8vp came back after a month, pulled devkit, and
+# its fix pass, ship and reconcile tasks all still passed `--workspace`, retired by #901.
+# The pass's own `installers` step is what re-registers them, and it is the pass refused,
+# so they failed until the next logon or daily `installers` fire (eb071f34, 7061ed5a,
+# 04755dca). The watchdog runs the same step itself instead.
+STALE_ARGS = "error: unrecognized arguments:"
+INSTALLERS = REPO_ROOT / "scripts" / "installers.py"
+# `install-installers-schedule`'s task gives the same run thirty minutes; this leaves the
+# pass's window to the next fire, which the re-registered task then runs.
+INSTALLERS_TIMEOUT = 600
+
+
+def stale_task(kind: str, detail: str) -> bool:
+    """Whether the pass was refused for arguments its task carries and its code does not
+    take (`STALE_ARGS`)."""
+    return kind == "pass-refused" and STALE_ARGS in detail
+
+
+def reregister(run: Callable[..., subprocess.CompletedProcess[str]] = bounded) -> str:
+    """`installers.py maintain` from this checkout, which re-registers every job to what
+    this code would register; what to note of it."""
+    done = run([console_python(), str(INSTALLERS), "maintain"], REPO_ROOT, INSTALLERS_TIMEOUT)
+    if done.returncode == 0:
+        return "re-registered every job with installers.py maintain"
+    said = (done.stdout + done.stderr).strip().splitlines()
+    return f"installers.py maintain exited {done.returncode}: {said[-1] if said else ''}".strip()
+
+
+RENEWED = "renewed_for"
+
+
+def renew_task(
+    state: dict,
+    kind: str,
+    detail: str,
+    notes: list[str],
+    run: Callable[[], str] | None = None,
+) -> str:
+    """Re-register the jobs once for a `stale_task` refusal; the kind still to file.
+
+    Once per refusal (`state[RENEWED]`): a task that is refused again after its renewal
+    was not stale, and is filed as the refusal it is, not renewed every half hour."""
+    if state.get(RENEWED) == detail:
+        return kind
+    what = (run or reregister)()
+    notes.append(f"watchdog: the task's arguments predate this code -- {what}")
+    if not what.startswith("re-registered"):
+        return kind
+    state[RENEWED] = detail
+    return ""
+
+
+def judge_renewing(state: dict, code: int | None, output: str, notes: list[str]) -> tuple[str, str]:
+    """`judge`, with a `stale_task` refusal renewed (`renew_task`) rather than filed; a
+    pass that reported forgets the last renewal, so a later stale task is renewed too."""
+    kind, detail = judge(code, output)
+    if stale_task(kind, detail):
+        return renew_task(state, kind, detail, notes), detail
+    if code in REPORTED:
+        state.pop(RENEWED, None)
+    return kind, detail
 
 
 def signature(kind: str, detail: str, head: str) -> str:
@@ -703,7 +774,7 @@ def watch(argv: list[str], now: _dt.datetime | None = None) -> int:
             file_once(state, sig, "green-stale", stale, str(REPO_ROOT), now)
     code, output = run_current(argv, mode, notes, began)
     print(output, end="")  # pythonw.exe runs this job with sys.stdout None
-    kind, detail = judge(code, output)
+    kind, detail = judge_renewing(state, code, output, notes)
     if kind:
         evidence = str(_write(FAILURE_LOG, output))
         head = git(REPO_ROOT, "rev-parse", "HEAD").stdout.strip()

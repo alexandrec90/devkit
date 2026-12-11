@@ -301,6 +301,71 @@ def test_a_refusal_is_filed_and_never_sent_a_session(watched):
     assert [f.detail.split(":")[0] for f in findings(watched["devkit"])] == ["pass-refused"]
 
 
+STALE_REFUSAL = (
+    "usage: fix-pass.py [-h]\n"
+    "fix-pass.py: error: unrecognized arguments: --workspace C:\\x\\alex-projects.code-workspace"
+)
+
+
+def test_a_task_registered_by_older_code_is_re_registered_not_filed(watched, monkeypatch):
+    """eb071f34: desktop-b9fc8vp's tasks still passed `--workspace` a month after #901,
+    and the pass's own installers step, which would re-register them, was the pass
+    refused. Renewed once; refused again after that, it is the refusal it says."""
+    runs: list[str] = []
+    monkeypatch.setattr(
+        watchdog, "reregister", lambda: runs.append("maintain") or "re-registered every job"
+    )
+    watched["outcome"] = (2, STALE_REFUSAL)
+    assert watchdog.watch(watched["argv"], NOW) == 2
+    assert runs == ["maintain"]
+    assert findings(watched["devkit"]) == [] and watched["rescues"] == []
+    assert watchdog.watch(watched["argv"], NOW) == 2
+    assert runs == ["maintain"], "renewed once"
+    assert [f.detail.split(":")[0] for f in findings(watched["devkit"])] == ["pass-refused"]
+
+
+def test_a_renewal_that_failed_is_filed_and_a_pass_that_ran_forgets_the_last(monkeypatch):
+    state: dict = {}
+    notes: list[str] = []
+    failed = watchdog.renew_task(state, "pass-refused", "d", notes, run=lambda: "exited 1: no")
+    assert failed == "pass-refused" and watchdog.RENEWED not in state
+    assert "exited 1" in notes[0]
+    assert watchdog.renew_task(state, "pass-refused", "d", notes, run=lambda: "re-registered") == ""
+    assert state[watchdog.RENEWED] == "d"
+
+
+def test_judge_renewing_forgets_a_renewal_once_the_pass_reports(monkeypatch):
+    monkeypatch.setattr(watchdog, "reregister", lambda: "re-registered")
+    state: dict = {}
+    notes: list[str] = []
+    assert watchdog.judge_renewing(state, 2, STALE_REFUSAL, notes)[0] == ""
+    assert watchdog.RENEWED in state
+    assert watchdog.judge_renewing(state, 0, "fix-pass: mode=dispatch\n", notes) == ("", "")
+    assert watchdog.RENEWED not in state, "the next stale task is renewed again"
+
+
+def test_only_an_argparse_refusal_reads_as_a_stale_task():
+    assert watchdog.stale_task("pass-refused", watchdog.judge(2, STALE_REFUSAL)[1])
+    assert not watchdog.stale_task("pass-refused", "fix-pass: not usable from this PATH: gh")
+    assert not watchdog.stale_task("pass-crashed", "error: unrecognized arguments: x")
+
+
+def test_reregister_runs_maintain_from_this_checkout_and_says_how_it_went():
+    seen: list = []
+
+    def run(argv, cwd, timeout):
+        seen.append((argv[1:], cwd, timeout))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert watchdog.reregister(run).startswith("re-registered")
+    assert seen == [([str(watchdog.INSTALLERS), "maintain"], watchdog.REPO_ROOT, 600)]
+
+    def failing(argv, cwd, timeout):
+        return subprocess.CompletedProcess(argv, 2, "checking\n", "boom\n")
+
+    assert watchdog.reregister(failing) == "installers.py maintain exited 2: boom"
+
+
 def test_plan_mode_files_a_crash_but_sends_no_one(watched, tmp_path):
     _switch(tmp_path, "plan")
     watched["outcome"] = (1, TRACE)
@@ -682,6 +747,24 @@ def test_a_green_a_day_behind_is_filed_while_the_checkout_stays_on_it(checkout):
     said = watchdog.stale_green(checkout, "main", clock=lambda: a_day_on)
     assert "has not reached" in said
     assert watchdog.self_update(checkout)[0] is True, "filed apart, or the rerun would stop"
+
+
+def test_refs_this_fire_could_not_refresh_say_nothing_about_the_gate(checkout, monkeypatch):
+    """72e07b86: a PC back after a month read the `green` and `main` it fetched then."""
+    start = _git(checkout, "rev-parse", "HEAD")
+    _publish_green(checkout, start)
+    watchdog.update_target(checkout, "main")
+    _git(checkout, "fetch", "--quiet", "origin", "main")
+    a_day_on = time.time() + watchdog.GREEN_STALE_SECONDS + 60
+    real = watchdog.git
+
+    def down(root, *args):
+        if args[0] == "fetch":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access\n")
+        return real(root, *args)
+
+    monkeypatch.setattr(watchdog, "git", down)
+    assert watchdog.stale_green(checkout, "main", clock=lambda: a_day_on) == ""
 
 
 def test_a_quiet_weekend_before_one_merge_is_not_stale(checkout):
