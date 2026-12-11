@@ -99,6 +99,60 @@ def test_a_check_that_answers_outside_its_contract_is_a_failure(checkout):
     assert script.calls == ["--check"]
 
 
+STALL = (
+    "error: alembic current ran past 50s -- Postgres answered the probe and then did not"
+    " -- details in artifacts\\tasks\\db-upgrade.log"
+)
+
+
+class Stalls(Script):
+    """A `--check` that stalls for the first `times` asks, then answers `then`."""
+
+    def __init__(self, times: int, then: int = fm.CURRENT) -> None:
+        super().__init__(check=then)
+        self.times = times
+
+    def __call__(self, argv, **kwargs):
+        if argv[2:] == ["--check"] and self.times:
+            self.times -= 1
+            self.calls.append("--check")
+            return subprocess.CompletedProcess(argv, 3, "", STALL)
+        return super().__call__(argv, **kwargs)
+
+
+def test_a_check_that_stalls_once_is_asked_again_and_not_filed(checkout):
+    """ee85a24b, 657beb1f: a one-off stall answered `at head` in 3 s when run again."""
+    script = Stalls(times=1)
+    line = fm.tend_one("carameli", checkout, fix_cycle.DISPATCH, script)
+    assert "FAILED" not in line, "the pass files only lines that say FAILED"
+    assert line.startswith("carameli -- its database check stalled once (")
+    assert script.calls == ["--check", "--check"]
+
+
+def test_a_check_that_stalls_then_says_behind_is_upgraded(checkout):
+    script = Stalls(times=1, then=fm.BEHIND)
+    line = fm.tend_one("carameli", checkout, fix_cycle.DISPATCH, script)
+    assert line == "carameli -- database upgraded to head"
+    assert script.calls == ["--check", "--check", ""]
+
+
+def test_a_check_that_stalls_twice_is_filed(checkout):
+    script = Stalls(times=2)
+    line = fm.tend_one("carameli", checkout, fix_cycle.DISPATCH, script)
+    assert line == f"carameli -- FAILED to check its database: {STALL}"
+    assert script.calls == ["--check", "--check"], "asked once more, never a third time"
+
+
+def test_stalled_check_tells_a_timeout_from_an_answer():
+    def done(code, err):
+        return subprocess.CompletedProcess([], code, "", err)
+
+    assert fm.stalled_check(done(-1, f"ran past {fm.CHECK_TIMEOUT}s"))
+    assert fm.stalled_check(done(3, STALL))
+    assert not fm.stalled_check(done(3, "ImportError: docker_common"))
+    assert not fm.stalled_check(done(fm.UNKNOWN, "ran past 5s")), "an answer is an answer"
+
+
 def test_a_checkout_without_the_script_says_so_every_pass(checkout):
     """The point is that nobody has to remember: a project that never wrote its half is
     in the record, not quietly never migrated."""

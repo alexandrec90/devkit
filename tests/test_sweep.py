@@ -1916,6 +1916,14 @@ def test_a_failed_pr_creation_is_reported_not_swallowed():
             "fatal: expected flush after ref listing",
             True,
         ),
+        # 8ce4c80f, 15f252b9: a ship's PR step while the API quota was spent.
+        ("pr: GraphQL: API rate limit already exceeded for user ID 5193653.", True),
+        (
+            "error checking for existing pull request: GraphQL: API rate limit exceeded "
+            "for user ID 1.",
+            True,
+        ),
+        ("HTTP 403: You have exceeded a secondary rate limit.", True),
     ],
 )
 def test_transient_tells_githubs_failure_from_a_refusal(said, transient):

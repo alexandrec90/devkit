@@ -188,6 +188,62 @@ def test_the_cli_names_a_pcs_own_tasks_and_leaves_them_out(tmp_path, monkeypatch
     ]
 
 
+def _with_actions(*rows: tuple[str, str]) -> str:
+    """`schtasks /Query /FO CSV /V` cut to a task's name and its `Task To Run`."""
+    out = io.StringIO()
+    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+    writer.writerow(["TaskName", "Task To Run"])
+    for name, action in rows:
+        writer.writerow([name, action])
+    writer.writerow(["TaskName", "Task To Run"])
+    return out.getvalue()
+
+
+IDLE_OFF = r"powershell.exe -File C:\ProgramData\monitor-idle\off.ps1"
+
+
+def test_actions_names_what_each_root_task_runs():
+    """d8acaabd: the unowned row named only the task, so its script was found by hand."""
+    stdout = _with_actions(
+        ("\\Monitor Idle Off", IDLE_OFF),
+        ("\\Two Step", "a.exe"),
+        ("\\Two Step", "b.exe"),
+        ("\\Two Step", "a.exe"),
+        ("\\Microsoft\\Windows\\Maps\\MapsUpdateTask", "maps.exe"),
+        ("\\COM Handler", "N/A"),
+        ("\\Blank", ""),
+    )
+    assert project_tasks.actions(stdout) == {
+        "Monitor Idle Off": IDLE_OFF,
+        "Two Step": "a.exe ; b.exe",
+    }
+    assert project_tasks.actions("") == {}
+
+
+def test_actions_on_machine_is_empty_when_the_scheduler_cannot_be_asked(monkeypatch):
+    monkeypatch.setattr(project_tasks.schedule_health, "scheduler_csv", lambda: None)
+    assert project_tasks.actions_on_machine() == {}
+    stdout = _with_actions(("\\Monitor Idle Off", IDLE_OFF))
+    monkeypatch.setattr(project_tasks.schedule_health, "scheduler_csv", lambda: stdout)
+    assert project_tasks.actions_on_machine() == {"Monitor Idle Off": IDLE_OFF}
+
+
+def test_the_cli_says_what_an_unowned_task_runs(tmp_path, monkeypatch, capsys):
+    import project_registry
+
+    monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: [])
+    monkeypatch.setattr(project_registry, "projects_root", lambda root: tmp_path)
+    monkeypatch.setattr(project_tasks.schedule_health, "scheduler_csv", lambda: MACHINE)
+    monkeypatch.setattr(project_tasks, "actions_on_machine", lambda: {"D2R Net Logger": "x.exe"})
+    _machine_file(tmp_path, {project_tasks.PERSONAL_SETTING: []})
+    assert project_tasks.main([]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "UNOWNED: D2R Net Logger -- runs: x.exe",
+        "UNOWNED: Hardware Health Check",
+        "UNOWNED: SeaweedFS data-lake pool",
+    ]
+
+
 def test_a_scheduler_that_cannot_be_asked_reports_nothing_unowned(monkeypatch):
     monkeypatch.setattr(project_tasks.schedule_health, "scheduler_csv", lambda: None)
     assert project_tasks.unowned_on_machine([]) == []

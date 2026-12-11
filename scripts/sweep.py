@@ -1686,12 +1686,16 @@ def gh_for(path: Path) -> Git:
 # no status at all: GraphQL's catch-all, and the ref store's own fatal on a push --
 # 9c48bdc9 and 9cde3743, two carameli ships filed as defects, each through on the next pass.
 # A 408 is the one 4xx that is GitHub timing out, not refusing: 78016688, data-lake's fetch.
+# A rate limit is a refusal that lifts on its own within the hour, so the next pass is
+# the retry that answers it: 8ce4c80f and 15f252b9, one ship's PR filed twice while the
+# API quota was spent, which no fixer could change.
 _TRANSIENT = re.compile(
     r"\bHTTP 5\d\d\b|\bHTTP 408\b|internal server error|bad gateway|service unavailable"
     r"|timeout|timed out|error connecting|connection (?:was )?reset|could not resolve host"
     r"|failed to receive handshake|SSL/TLS connection failed"
     r"|empty reply from server|recv failure"
-    r"|something went wrong while executing your query|fatal error in commit_refs",
+    r"|something went wrong while executing your query|fatal error in commit_refs"
+    r"|rate limit (?:already )?exceeded|secondary rate limit",
     re.I,
 )
 

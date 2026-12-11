@@ -1332,12 +1332,38 @@ def test_a_hand_made_task_no_project_claims_is_a_devkit_finding(ctx, monkeypatch
 
 
 def test_unowned_findings_files_one_devkit_finding_per_task():
-    found = fix_loop.unowned_findings(["A", "B"])
+    found = fix_loop.unowned_findings(["A", "B"], {})
     assert [(f.kind, f.project, f.detail) for f in found] == [
         (fix_loop.UNOWNED_KIND, "devkit", f"A: {fix_loop.UNOWNED}"),
         (fix_loop.UNOWNED_KIND, "devkit", f"B: {fix_loop.UNOWNED}"),
     ]
     assert fix_loop.unowned_findings([]) == []
+
+
+def test_an_unowned_finding_names_what_the_task_runs(monkeypatch):
+    """d8acaabd: the row named only the task, and finding its script took a sweep a
+    `Get-ScheduledTask` and a grep of every transcript."""
+    runs = {"Monitor Idle Off": r"powershell.exe -File C:\ProgramData\monitor-idle\off.ps1"}
+    [named, bare] = fix_loop.unowned_findings(["Monitor Idle Off", "B"], runs)
+    assert named.command == f"project_tasks.py -- runs: {runs['Monitor Idle Off']}"
+    assert named.detail == f"Monitor Idle Off: {fix_loop.UNOWNED}", "the signature is unchanged"
+    assert bare.command == "project_tasks.py", "a task the scheduler no longer lists"
+
+
+def test_unowned_here_asks_what_a_task_runs_only_when_one_is_unowned(ctx, monkeypatch):
+    monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset({"Mine"}))
+    asked: list[set[str]] = []
+    monkeypatch.setattr(
+        fix_loop.project_tasks,
+        "unowned_on_machine",
+        lambda claimed: asked.append(set(claimed)) or ["Monitor Idle Off"],
+    )
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: {"x": "y"})
+    assert fix_loop.unowned_here(ctx, {"Pool": "p"}) == (["Monitor Idle Off"], {"x": "y"})
+    assert asked == [{"Pool", "Mine"}]
+    monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda claimed: [])
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: 1 / 0)
+    assert fix_loop.unowned_here(ctx, {}) == ([], {}), "no task, no scheduler query"
 
 
 def test_a_job_failure_names_the_failing_runs_kept_copy_as_its_evidence(ctx):
