@@ -92,6 +92,54 @@ def test_the_same_failure_after_two_fixers_is_escalated_at_any_commit():
     assert "carameli #412" in verdict.finding.detail and "needs a human" not in verdict.why
 
 
+def _health(sha: str, tip: str) -> fix_plan.Decision:
+    return decision(
+        fix_plan.DISPATCH,
+        failure(
+            kind=fix_plan.LOCAL,
+            project="tvshell",
+            number=0,
+            head="",
+            sha=sha,
+            tip=tip,
+            workflow=fix_plan.RUNTIME_HEALTH,
+            signature=("tvshell::health::error::helper/106d0b8bf4",),
+        ),
+    )
+
+
+def test_a_spent_health_red_read_before_the_tip_waits_for_its_judgment_unescalated():
+    """tvshell #94 merged at 02:14 on 2026-12-11 and deployed at 02:34; a pass planned
+    between the two filed fixers-exhausted at 02:35 against the red read before the merge
+    (a3f804f7). The second fixer's fix had not been through a health run."""
+    sent = ledger_after(_health("a1", "a1"), _health("b2", "b2"))
+    verdict = fix_budget.budget(_health("b2", "c3"), sent, NOW)
+    assert not verdict.go and verdict.finding is None
+    assert "c3" in verdict.why and "judges the last fixer's fix" in verdict.why
+
+
+def test_a_spent_health_red_read_at_the_tip_is_escalated():
+    """Judged at the tip after the fix's deploy, and still red: the fixers are spent."""
+    sent = ledger_after(_health("a1", "a1"), _health("b2", "b2"))
+    for sha, tip in (("c3", "c3"), ("d4", "")):
+        verdict = fix_budget.budget(_health(sha, tip), sent, NOW)
+        assert verdict.finding is not None and verdict.finding.kind == "fixers-exhausted"
+
+
+def test_spent_escalates_a_spent_problem_unless_its_health_red_is_unjudged():
+    spent = fix_budget.spent(_health("b2", "c3"), {}, NOW, 2, 2)
+    assert not spent.go and spent.finding is None
+    escalated = fix_budget.spent(_health("c3", "c3"), {}, NOW, 2, 2)
+    assert escalated.finding is not None and "2 fixer session(s)" in escalated.why
+
+
+def test_only_a_runtime_health_red_waits_on_its_tip_when_spent():
+    """A test tier's stale red is the plan's hold (`is_stale_local`), not the budget's."""
+    stale = decision(fix_plan.DISPATCH, failure(sha="b2", tip="c3"))
+    assert fix_budget.unjudged_health(stale) == ""
+    assert fix_budget.unjudged_health(decision(fix_plan.DISPATCH)) == ""
+
+
 def test_an_escalated_problem_waits_while_open_and_starts_over_once_resolved():
     first = decision(fix_plan.DISPATCH, failure(sha="a1"))
     second = decision(fix_plan.DISPATCH, failure(sha="b2"))

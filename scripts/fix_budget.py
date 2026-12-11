@@ -120,9 +120,7 @@ def budget(
     limit = fix_ledger.BLIND_ATTEMPTS if is_blind(decision) else fix_ledger.ATTEMPTS
     rebased = decision.action == fix_plan.RESOLVE and fix_ledger.moved_on(decision, ledger)
     if made >= limit and not rebased:
-        if decision.action == fix_plan.UPSTREAM:
-            return _back_off(decision, ledger, now, made - limit)
-        return _exhausted(decision, made)
+        return spent(decision, ledger, now, made, limit)
     if over := over_daily_cap(decision, ledger, now):
         return Budget(False, over)
     return Budget(True)
@@ -192,6 +190,44 @@ def source(decision: fix_plan.Decision) -> str:
     if decision.action == fix_plan.UPSTREAM or decision.action in fix_plan.NO_SESSION:
         return ""
     return fix_plan.DEPENDABOT if any(fix_plan.is_dependabot(f) for f in decision.failures) else ""
+
+
+def spent(
+    decision: fix_plan.Decision, ledger: dict[str, dict], now: _dt.datetime, made: int, limit: int
+) -> Budget:
+    """What a problem that has had `made` of its `limit` sessions gets: the devkit session
+    backs off, an unjudged health red waits, anything else is escalated."""
+    if decision.action == fix_plan.UPSTREAM:
+        return _back_off(decision, ledger, now, made - limit)
+    if why := unjudged_health(decision):
+        return Budget(False, why)
+    return _exhausted(decision, made)
+
+
+def unjudged_health(decision: fix_plan.Decision) -> str:
+    """Why a spent runtime health red is not escalated yet, or "" when it may be.
+
+    Its red read is at a commit its base has moved past, so the last fixer's merged fix
+    has not been through a health run: only a deploy and the run after it judge that
+    (`fix_plan.local_hold` holds once the deploy is recorded). tvshell's #94 merged at
+    02:14 on 2026-12-11, its deploy finished at 02:34, and a pass planned between the two
+    filed fixers-exhausted at 02:35 against the read from before the merge (a3f804f7).
+    Not a send: it only keeps the count from reading an unjudged fix as one that failed,
+    and a wait past a day is `fix_stall`'s.
+    """
+    failures = decision.failures
+    if not failures or any(
+        f.kind != fix_plan.LOCAL or f.workflow != fix_plan.RUNTIME_HEALTH for f in failures
+    ):
+        return ""
+    first = failures[0]
+    if first.tip in ("", first.sha):
+        return ""
+    return (
+        f"{fix_plan.describe(first)}; its red read is at {first.sha[:9]} and origin/"
+        f"{first.base} has moved to {first.tip[:9]}: the health run after its deploy "
+        "judges the last fixer's fix before the fixers count as spent"
+    )
 
 
 def _exhausted(decision: fix_plan.Decision, made: int) -> Budget:
