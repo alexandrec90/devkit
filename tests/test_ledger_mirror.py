@@ -150,6 +150,7 @@ def test_this_pcs_shard_says_whether_it_drains(here, monkeypatch):
         "name": "harness-events-pc-a.log",
         "text": "mine\n",
         "drains": True,
+        "files": {},
     }
     monkeypatch.setattr(mirror.machine_role, "dispatches_beside", lambda root: False)
     assert mirror.shard(here)["drains"] is False
@@ -178,7 +179,8 @@ def test_accepted_takes_only_a_peers_own_named_shard():
         "harness-events-pc-b.log",
         "x",
         True,
-    )
+        {},
+    ), "a peer that predates cited files cites none"
     assert mirror.accepted(good, "harness-events-pc-b.log") == "named this PC's own shard"
     assert "without" in mirror.accepted({**good, "drains": "yes"}, "harness-events-pc-a.log")
 
@@ -213,6 +215,146 @@ def test_answer_of_reads_the_last_line_and_nothing_is_none():
     assert mirror.answer_of('noise\n{"a": 1}\n') == {"a": 1}
     assert mirror.answer_of("") is None
     assert mirror.answer_of("{broken") is None
+
+
+FINDING = r"C:\Users\x\vs-code\devkit\logs\findings\friction-1.txt"
+TRANSCRIPT = r"C:\Users\x\.claude\projects\C--devkit\abc.jsonl"
+
+
+def row(stamp: str, **fields: str) -> str:
+    rest = "".join(f"\t{k}={v}" for k, v in fields.items())
+    return f"{stamp}\tevent=session-friction\tproject=devkit\thost=pc-b\tdetail=d{rest}\n"
+
+
+def test_a_peer_sends_what_its_open_rows_cite_and_nothing_else(tmp_path, monkeypatch):
+    """65830821: a sweep fetched a peer's transcript and `logs/failed/` over ssh by hand."""
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    (tmp_path / "logs" / "findings").mkdir(parents=True)
+    (tmp_path / "logs" / "failed").mkdir()
+    finding = tmp_path / "logs" / "findings" / "friction-1.txt"
+    finding.write_text("why\n", encoding="utf-8", newline="")
+    (tmp_path / "logs" / "failed" / "job.log").write_text("boom\n", encoding="utf-8")
+    home = tmp_path / "home"
+    session = home / ".claude" / "projects" / "C--devkit"
+    session.mkdir(parents=True)
+    (session / "abc.jsonl").write_text(
+        "".join(f"line{n}\n" for n in range(1, 101)), encoding="utf-8"
+    )
+    text = (
+        row("2026-12-11T10:00:00+00:00", evidence=FINDING)
+        + row("2026-12-11T11:00:00+00:00", artifact="logs/failed/job.log")
+        + row("2026-12-11T12:00:00+00:00", evidence=TRANSCRIPT + "#L50")
+        + row("2026-12-11T13:00:00+00:00", evidence=r"C:\Windows\win.ini")
+        + row("2026-12-11T14:00:00+00:00", artifact="logs/failed/gone.log")
+    )
+    files = mirror.cited_files(tmp_path, triage.read_items(text), home=home)
+    assert set(files) == {
+        "findings/friction-1.txt",
+        "failed/job.log",
+        "transcripts/C--devkit/abc.jsonl",
+    }
+    assert files["findings/friction-1.txt"] == "why\n"
+    lines = files["transcripts/C--devkit/abc.jsonl"].splitlines()
+    assert lines[49] == "line50", "#L50 still names the cited line"
+    assert lines[0] == "" and lines[19] == "line20" and len(lines) == 80
+
+
+def test_a_resolved_row_cites_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    (tmp_path / "logs" / "failed").mkdir(parents=True)
+    (tmp_path / "logs" / "failed" / "job.log").write_text("boom\n", encoding="utf-8")
+    first = row("2026-12-11T11:00:00+00:00", artifact="logs/failed/job.log")
+    done = triage.read_items(first)[0].id
+    text = first + f"2026-12-11T12:00:00+00:00\tevent={triage.RESOLVED_EVENT}\tref={done}\tnote=n\n"
+    assert mirror.cited_files(tmp_path, triage.read_items(text), home=tmp_path) == {}
+
+
+def test_the_window_keeps_the_cited_line_when_the_lines_are_too_long(monkeypatch):
+    monkeypatch.setattr(mirror, "FILE_BYTES", 40)
+    lines = ["x" * 15 for _ in range(10)]
+    lines[4] = "cited"
+    kept = mirror.window(lines, "t.jsonl#L5").splitlines()
+    assert kept[4] == "cited" and sum(1 for k in kept if k) < 10
+
+
+def test_the_window_of_a_line_past_the_end_is_the_files_end():
+    assert mirror.window(["a", "b"], "t.jsonl#L9").splitlines() == ["a", "b"]
+    assert mirror.window([], "t.jsonl") == ""
+
+
+def test_a_peers_cited_files_land_beside_its_shard_and_the_report_names_them(here):
+    files = {"findings/friction-1.txt": "why\n", "../escape.txt": "no", "a/../../b": "no"}
+    answer = (
+        0,
+        json.dumps(
+            {
+                "name": "harness-events-pc-b.log",
+                "text": row("2026-12-11T10:00:00+00:00", evidence=FINDING),
+                "drains": False,
+                "files": files,
+            }
+        ),
+    )
+    lines = mirror.pull(here, answering({"pc-b": answer}), ["pc-b"], KNOWN)
+    assert lines == [
+        "ledger-mirror: pc-b copied, 1 cited file(s), drains nothing: its rows are this PC's"
+    ]
+    kept = here / triage.PEERS_DIR / triage.PEER_FILES / "harness-events-pc-b"
+    assert (kept / "findings" / "friction-1.txt").read_text(encoding="utf-8") == "why\n"
+    assert not (here / triage.PEERS_DIR / "escape.txt").exists()
+    [item] = triage.open_items(triage.load(peers=True))
+    assert item.fields["mirror"] == str(kept / "findings" / "friction-1.txt")
+    assert item.fields["evidence"] == FINDING, "outdated() still reads the peer's own path"
+    assert f"mirror {kept}" in triage.render(triage.open_items([item]), [item])
+
+
+def test_a_later_copy_drops_files_no_row_cites_any_more(tmp_path):
+    where = tmp_path / "peers"
+    mirror.keep(where, "harness-events-pc-b.log", "", False, {"failed/old.log": "x"})
+    mirror.keep(where, "harness-events-pc-b.log", "", False, {"failed/new.log": "y"})
+    kept = where / triage.PEER_FILES / "harness-events-pc-b" / "failed"
+    assert sorted(p.name for p in kept.iterdir()) == ["new.log"]
+    mirror.keep(where, "harness-events-pc-b.log", "", False, {})
+    assert not (where / triage.PEER_FILES / "harness-events-pc-b").exists()
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        (FINDING, "findings/friction-1.txt"),
+        ("logs/failed/job.log", "failed/job.log"),
+        (TRANSCRIPT + "#L577", "transcripts/C--devkit/abc.jsonl"),
+        ("/home/x/.claude/projects/p/s.jsonl", "transcripts/p/s.jsonl"),
+        (r"C:\Windows\win.ini", None),
+        ("logs/failed/scheduled-*.log", None),
+        ("logs", None),
+        ("", None),
+    ],
+)
+def test_cited_key_keeps_only_logs_and_transcripts(value, key):
+    assert triage.cited_key(value) == key
+
+
+def test_safe_files_drops_what_could_leave_the_folder_and_keeps_the_rest():
+    files = {"failed/a.log": "x", "../a": "x", "a/./b": "x", "c:/x": "x", "ok.txt": 3}
+    assert mirror.safe_files(files) == {"failed/a.log": "x"}
+    assert mirror.safe_files(["failed/a.log"]) == {}
+    assert mirror.safe_files(None) == {}
+
+
+def test_keep_files_writes_each_key_below_the_peers_folder(tmp_path):
+    mirror.keep_files(tmp_path, "harness-events-pc-b.log", {"failed/a.log": "x\n"})
+    kept = tmp_path / triage.PEER_FILES / "harness-events-pc-b" / "failed" / "a.log"
+    assert kept.read_text(encoding="utf-8") == "x\n"
+    assert not list((tmp_path / triage.PEER_FILES).glob(".*.part"))
+
+
+def test_cited_text_reads_a_logs_tail_and_nothing_that_is_not_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(mirror, "FILE_BYTES", 4)
+    (tmp_path / "failed").mkdir()
+    (tmp_path / "failed" / "a.log").write_bytes(b"0123456789")
+    assert mirror.cited_text(tmp_path, tmp_path, "failed/a.log", "logs/failed/a.log") == "6789"
+    assert mirror.cited_text(tmp_path, tmp_path, "failed/b.log", "logs/failed/b.log") is None
 
 
 def test_main_prints_the_shard_as_one_json_line(here, monkeypatch, capsys):
