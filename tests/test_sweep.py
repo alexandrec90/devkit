@@ -1518,6 +1518,125 @@ def test_inspect_skips_the_probe_when_the_network_is_off(tmp_path):
     assert not gh.calls
 
 
+# --- a primary checkout left on a hand-named branch whose PR merged ----------------
+# host-scripts' static checkout sat on `remove-dell-idle-blank` for two weeks after its
+# PR squash-merged: not an `agent/` branch, so it read as home, and the one squashed
+# commit read as work committed straight to it -- `needs-branch`, which `--sync` never
+# acts on -- while its scheduled tasks ran 22 commits of stale scripts.
+
+
+def on_side(**overrides) -> State:
+    """A primary checkout on a hand-named branch, one squashed commit ahead, its remote
+    branch deleted on merge."""
+    base = {
+        "name": "proj",
+        "default_branch": "main",
+        "branch": "remove-dell-idle-blank",
+        "host": "github",
+        "ahead": 1,
+        "behind": 22,
+        "upstream_gone": True,
+        "pr_merged": True,
+    }
+    return State(**{**base, **overrides})
+
+
+def test_a_merged_side_branch_on_the_primary_is_spent():
+    verdict, reason = classify(on_side())
+    assert verdict == sweep.SPENT
+    assert "remove-dell-idle-blank" in reason
+
+
+def test_a_merged_side_branch_sends_the_primary_home_to_the_default_branch():
+    assert sweep.home_ref(on_side()) == "main"
+
+
+def test_syncing_a_merged_side_branch_checks_out_main_and_keeps_the_branch():
+    state = on_side(local_branches=("main", "remove-dell-idle-blank"))
+    steps = sweep.sync_plan(state, sweep.SPENT, fetch=False).steps
+    assert steps[0] == ("checkout", "main")
+    assert ("merge", "--ff-only", "origin/main") in steps
+    assert not any(step[0] == "branch" for step in steps), "a hand-named branch is never reaped"
+    plan = plan_for(state, sweep.SPENT)
+    assert not any("branch -d" in line for line in plan)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"pr_merged": False},  # nothing says it landed: work committed to a home branch
+        {"dirty": 2},  # edits on top of the merged work
+        {"unpushed": 1},  # commits its own remote never got
+        {"linked": True},  # a linked worktree's non-task branch is its anchor
+        {"anchor": "remove-dell-idle-blank"},  # recorded as this tree's home
+    ],
+)
+def test_a_side_branch_with_anything_unsettled_is_not_moved(overrides):
+    state = on_side(**overrides)
+    assert not sweep.is_merged_side_branch(state)
+    assert classify(state)[0] != sweep.SPENT
+
+
+def test_classify_home_reads_a_merged_side_branch_before_its_squashed_commit():
+    assert sweep.classify_home(on_side())[0] == sweep.SPENT
+    assert sweep.classify_home(on_side(pr_merged=False))[0] == sweep.NEEDS_BRANCH
+
+
+def test_wants_merged_probe_only_where_the_answer_decides_a_verdict():
+    """`pr_merged` is what it is asking, so it must not be an input."""
+    assert sweep.wants_merged_probe(on_side(pr_merged=False))
+    assert not sweep.wants_merged_probe(on_side(pr_merged=False, dirty=1))
+    assert not sweep.wants_merged_probe(on_default())
+    assert sweep.wants_merged_probe(on_feature(upstream="", unpushed=-1))
+    assert not sweep.wants_merged_probe(on_feature())
+
+
+def test_merged_task_branches_keeps_task_branches_only():
+    git = ScriptedGit({("branch", "--merged"): "main\nagent/x-1211\nremove-dell-idle-blank\n"})
+    assert sweep.merged_task_branches(git, "main") == ("agent/x-1211",)
+    assert sweep.merged_task_branches(git, "") == ()
+
+
+SIDE_REPLIES = {
+    **INSPECT_REPLIES,
+    ("branch", "--show-current"): "remove-dell-idle-blank",
+    ("status", "--porcelain"): "",
+    ("symbolic-ref",): "refs/remotes/origin/main",
+    ("rev-list", "--left-right", "--count"): "22\t1",
+}
+
+
+def test_inspect_asks_github_about_a_clean_side_branch_on_the_primary(tmp_path):
+    gh = ScriptedGh(MERGED_PAYLOAD)
+    state = inspect_probing(tmp_path, SIDE_REPLIES, gh)
+    assert state.pr_merged
+    assert gh.calls
+    assert classify(state)[0] == sweep.SPENT
+
+
+def test_inspect_does_not_ask_about_a_dirty_side_branch(tmp_path):
+    gh = ScriptedGh(MERGED_PAYLOAD)
+    dirty = {**SIDE_REPLIES, ("status", "--porcelain"): " M app.py"}
+    assert not inspect_probing(tmp_path, dirty, gh).pr_merged
+    assert not gh.calls
+
+
+def test_inspect_does_not_ask_about_a_linked_worktrees_anchor(tmp_path):
+    gh = ScriptedGh(MERGED_PAYLOAD)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    state = sweep.inspect("proj", tmp_path, git=ScriptedGit(SIDE_REPLIES), gh=gh, fetch=True)
+    assert not state.pr_merged
+    assert not gh.calls
+
+
+def test_inspect_does_not_ask_about_the_default_branch(tmp_path):
+    gh = ScriptedGh(MERGED_PAYLOAD)
+    home = {**SIDE_REPLIES, ("branch", "--show-current"): "main"}
+    assert not inspect_probing(tmp_path, home, gh).pr_merged
+    assert not gh.calls
+
+
 def test_a_failing_gh_leaves_the_branch_unretired(tmp_path):
     """Fail open, deliberately. An unauthenticated or offline `gh` must not be able to
     invent a retirement -- the cost of missing one is the status quo (git refuses the
