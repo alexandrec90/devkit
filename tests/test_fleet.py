@@ -148,6 +148,33 @@ def test_remote_script_follows_the_checkout_a_peer_published(here: Path):
     assert argv[len(fleet.SSH) :] == [FAR, "python", "src/devkit/scripts/fleet.py", "probe"]
 
 
+def test_remote_for_passes_the_login_a_peer_published(here: Path):
+    """The fleet audit of 2026-12-11: a hand-written `Host desktop-900mt6f` with `User
+    administrator` above devkit's block won ssh's first match, so the audit read
+    Administrator's stale checkout and called the laptop behind. `-l` beats the config."""
+    record = fleet.fleet_ssh.Record(FAR, "alexa", "ssh-ed25519 AAAA", devkit="vs-code/devkit")
+    facts = fleet.fleet_ssh.Known(records={FAR: record})
+    argv = fleet.remote_for(FAR, here, "fleet.py", "probe", facts=facts)
+    assert argv[len(fleet.SSH) :] == [
+        "-l",
+        "alexa",
+        FAR,
+        "python",
+        "vs-code/devkit/scripts/fleet.py",
+        "probe",
+    ]
+    bare = fleet.remote_for(FAR, here, "fleet.py", "probe", facts=fleet.fleet_ssh.Known())
+    assert "-l" not in bare, "no record, no login to pass: the config decides"
+    asked: list[list[str]] = []
+
+    def run(argv, timeout):
+        asked.append(list(argv))
+        return 1, ""
+
+    fleet.ask(FAR, HERE, here, run, facts)
+    assert asked[0][len(fleet.SSH) : len(fleet.SSH) + 2] == ["-l", "alexa"]
+
+
 def test_ask_gives_the_last_line_of_a_refusal_it_has_no_words_for(here: Path):
     answer = "banner\nkex_exchange_identification: read: Connection reset\n"
     assert fleet.ask(FAR, HERE, here, lambda argv, timeout: (255, answer)) == fleet.Machine(

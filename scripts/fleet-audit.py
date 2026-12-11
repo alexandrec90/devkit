@@ -169,10 +169,17 @@ def checkout_state(root: Path) -> dict[str, str]:
 
 
 def session_rows() -> list[dict]:
-    """`claude agents --json`, cut to the fields that say whether a session is alive."""
+    """`claude agents --json`, cut to the fields that say whether a session is alive.
+
+    `alive` is whether a process stands behind the row (`bg_sessions.alive`): Claude
+    Code keeps listing a background session whose process is gone, and the 2026-12-11
+    audit read four such rows, weeks old and two of them in deleted trees, as hung."""
     keep = ("name", "state", "cwd", "startedAt", "updatedAt", "kind")
     rows = bg_sessions.listed(sweep.run_windowless)
-    return [{k: row.get(k) for k in keep if k in row} for row in rows]
+    return [
+        {**{k: row.get(k) for k in keep if k in row}, "alive": bg_sessions.alive(row)}
+        for row in rows
+    ]
 
 
 def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict[str, Any]:
@@ -230,10 +237,7 @@ def gather(root: Path, run: Runner = fleet.spawn) -> list[dict[str, Any]]:
 
 def ask(host: str, root: Path, run: Runner, facts: Any) -> dict[str, Any]:
     """One other PC's `snapshot`, or why it did not give one."""
-    record = facts.records.get(host) if facts else None
-    argv = fleet.remote_script(
-        host, root, "fleet-audit.py", "snapshot", devkit=record.devkit if record else ""
-    )
+    argv = fleet.remote_for(host, root, "fleet-audit.py", "snapshot", facts=facts)
     code, out = run(argv, SNAPSHOT_TIMEOUT)
     if code != 0:
         if "can't open file" in out and "fleet-audit.py" in out:

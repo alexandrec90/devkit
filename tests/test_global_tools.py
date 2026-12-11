@@ -381,7 +381,7 @@ def test_a_machine_with_no_npm_says_so_in_the_artifact_rather_than_crashing(tmp_
     code = global_tools.main(
         ["--yes"], run=FakeRunner(), root=tmp_path, now=at(), which=lambda _name: None
     )
-    assert code == 1
+    assert code == 0, "nothing installed through npm is nothing to update (alex-pc)"
     assert "npm is not on PATH" in (tmp_path / global_tools.ARTIFACT).read_text(encoding="utf-8")
 
 
@@ -414,9 +414,22 @@ def test_the_agent_pass_runs_even_when_npm_is_missing(tmp_path):
         which=lambda _name: None,
         agent_pass=stub,
     )
-    assert code == 1  # npm is still missing; that verdict is unchanged
+    assert code == 0, "no npm is nothing to update, and the agents moved"
     assert stub.calls == [{"agents": (), "yes": True}]
     assert "updated codex" in (tmp_path / global_tools.ARTIFACT).read_text(encoding="utf-8")
+
+
+def test_no_npm_still_fails_when_an_agent_cli_failed(tmp_path):
+    stub = StubPass(lines=("  FAILED claude",), failures=1)
+    code = global_tools.main(
+        ["--yes"],
+        run=FakeRunner(),
+        root=tmp_path,
+        now=at(),
+        which=lambda _name: None,
+        agent_pass=stub,
+    )
+    assert code == 1
 
 
 def test_an_offline_registry_still_gets_the_agent_pass_recorded(tmp_path):

@@ -16,7 +16,8 @@ is, and each PC configures itself from what the others said:
 - **The config.** A block in `~/.ssh/config` between `BEGIN` and `END`, `Host` /
   `HostName` / `User` per peer, rewritten whole; nothing outside the markers is touched.
   A hand-written entry above it wins in ssh's first-match order, so one naming a
-  different `User` is reported rather than overridden.
+  different `User` is reported rather than overridden, and devkit's own calls pass the
+  published login as `-l` (`fleet.remote_script`) so the entry cannot redirect them.
 - **The keys.** Each peer's key in the file this PC's sshd reads for its login:
   `administrators_authorized_keys` under `ProgramData\\ssh` for an administrator (Windows
   OpenSSH's default `Match Group administrators`), else `~/.ssh/authorized_keys`. Keys are
@@ -46,6 +47,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -251,15 +253,43 @@ def ensure_key(ssh_dir: Path, comment: str, run: Runner = spawn) -> tuple[str, s
     return f"{fields[0]} {fields[1]}", note
 
 
-def tailnet_address(run: Runner = spawn) -> str:
-    """This PC's tailnet IPv4, or "" without Tailscale."""
+# Tailscale hands every node an IPv4 in RFC 6598's shared space.
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def interface_addresses() -> list[str]:
+    """This PC's own IPv4 addresses, as its resolver lists them for its host name."""
+    try:
+        found = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return []
+    return sorted({str(entry[4][0]) for entry in found})
+
+
+def tailnet_address(
+    run: Runner = spawn, local: Callable[[], list[str]] = interface_addresses
+) -> str:
+    """This PC's tailnet IPv4, or "" without Tailscale.
+
+    Asked of `tailscale ip -4` first. A tailscaled in server mode answers only the
+    account that owns it (`401 Unauthorized: Tailscale running in server mode`), so a
+    PC whose devkit runs as another login falls back to its one own interface address in
+    the tailnet's range. desktop-900mt6f published no address for ten days that way, and
+    every peer's elevated worker refused its key for claiming none (2026-12-11)."""
     code, out = run(["tailscale", "ip", "-4"], TIMEOUT)
     for line in out.splitlines() if code == 0 else []:
         try:
             return str(ipaddress.ip_address(line.strip()))
         except ValueError:
             continue
-    return ""
+    ours = []
+    for raw in local():
+        try:
+            if ipaddress.ip_address(raw) in TAILNET:
+                ours.append(raw)
+        except ValueError:
+            continue
+    return ours[0] if len(ours) == 1 else ""
 
 
 def devkit_under_home(devkit_dir: Path, home: Path) -> str:
@@ -397,12 +427,13 @@ def hand_users(text: str) -> dict[str, str]:
 
 
 def shadowed(text: str, records: Iterable[Record]) -> list[str]:
-    """A line per peer whose hand-written entry, read first by ssh, names another login."""
+    """A line per peer whose hand-written entry, read first by ssh, names another login.
+    Said, never acted on and never a person's step: devkit's own calls pass the published
+    login (`fleet.remote_script`'s `-l`), so the entry only decides a bare `ssh` by hand."""
     hand = hand_users(text)
     return [
-        f"~/.ssh/config names {r.host} above the devkit block with User {hand[r.host]}, and "
-        f"ssh takes the first value it reads: {r.host} publishes {r.user}, so fix or delete "
-        "that entry"
+        f"~/.ssh/config names {r.host} above the devkit block with User {hand[r.host]}: a "
+        f"bare `ssh {r.host}` logs in as {hand[r.host]}, and devkit's calls pass -l {r.user}"
         for r in sorted(records, key=lambda r: r.host)
         if r.host in hand and hand[r.host] != r.user
     ]

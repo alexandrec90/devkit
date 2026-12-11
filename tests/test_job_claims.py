@@ -525,6 +525,35 @@ def test_a_live_worker_is_one_whose_beat_is_fresh_and_is_not_this_machine():
     assert jc.live_workers([], NOW, "desk") == {}
 
 
+def test_a_fix_pass_send_counts_only_a_worker_whose_beat_says_it_dispatches():
+    """alex-pc beat with its fix pass off, and the workstation held every fixer for it."""
+    refs = [
+        jc.Ref(jc.worker_ref("laptop"), "1", NOW - 60, jc.beat_subject("laptop", True)),
+        jc.Ref(jc.worker_ref("idle"), "2", NOW - 60, jc.beat_subject("idle")),
+    ]
+    assert jc.live_workers(refs, NOW, "desk", dispatching=True) == {"laptop": NOW - 60}
+    assert set(jc.live_workers(refs, NOW, "desk")) == {"laptop", "idle"}, "queue jobs wait"
+    assert jc.DISPATCHES not in jc.beat_subject("idle")
+
+
+def test_a_worker_whose_fix_pass_switched_restamps_its_beat_at_once(pcs):
+    a, _, remote = pcs
+    ref = jc.worker_ref("pc-a")
+    assert jc.worker_beat(a, [], "pc-a", NOW, dispatches=True)
+    first = on_remote(remote, ref)
+    fresh = [jc.Ref(ref, first, NOW, jc.beat_subject("pc-a", True))]
+    assert not jc.worker_beat(a, fresh, "pc-a", NOW + 1, dispatches=True)
+    assert jc.worker_beat(a, fresh, "pc-a", NOW + 1, dispatches=False), "switched off"
+    assert on_remote(remote, ref) != first
+
+
+def test_sightings_for_a_fix_pass_ask_only_for_dispatching_workers(tmp_path, monkeypatch):
+    asked: list[tuple] = []
+    monkeypatch.setattr(jc, "workers_alive", lambda *a, **k: asked.append((a, k)) or {})
+    jc.Sightings(tmp_path, "fix", "desk", dispatching=True).hold("workstation", "job", NOW)
+    assert asked and asked[0][1] == {"dispatching": True}
+
+
 def test_a_fleet_record_lives_under_its_own_prefix_beside_the_claims():
     assert jc.fleet_ref("pc-a") == f"{jc.FLEET}pc-a"
     assert jc.FLEET.startswith("refs/devkit/") and jc.fleet_ref("pc-a") != jc.worker_ref("pc-a")

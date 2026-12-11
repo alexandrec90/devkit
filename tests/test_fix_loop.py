@@ -807,6 +807,43 @@ def test_last_pass_reads_only_a_passing_header(tmp_path):
     assert fix_loop.last_pass(tmp_path, "Scheduled: Collectors") is None
 
 
+def power_on_row(project: str, step: str) -> str:
+    """A finding awaiting a person to bring a PC back onto the tailnet."""
+    detail = f"collector: {project}: health check failing: social -- {triage.PERSON_STEP} {step}"
+    found = fix_findings.Finding(fix_loop.COLLECTOR_KIND, project, detail)
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
+
+
+def tailnet(online: bool) -> str:
+    peer = {"HostName": "desktop-b9fc8vp", "TailscaleIPs": ["100.76.121.58"], "Online": online}
+    return json.dumps({"Self": {"HostName": "desk"}, "Peer": {"k": peer}})
+
+
+def test_retire_rejoined_retires_a_power_on_step_once_the_pc_is_back(ctx):
+    """The regression (fleet audit 2026-12-11): desktop-b9fc8vp answered over the tailnet
+    while 114ca82d and ee5e338e still told the person to power it on."""
+    row = power_on_row(
+        "ibkr_trader",
+        "power on desktop-b9fc8vp (100.76.121.58) and let it rejoin the tailnet, or retire it",
+    )
+    other = login_row(NOW)
+    seed(ctx, row, other)
+    assert fix_loop.retire_rejoined(ctx, lambda: tailnet(False)) == []
+    [line] = fix_loop.retire_rejoined(ctx, lambda: tailnet(True))
+    assert line.startswith(f"retired [{triage.item_id(row)}] -- desktop-b9fc8vp is on the tailnet")
+    left = triage.open_items(triage.load(ctx.devkit_dir))
+    assert [item.id for item in left] == [triage.item_id(other)]
+
+
+def test_retire_rejoined_with_no_power_on_step_open_asks_nothing(ctx):
+    seed(ctx, login_row(NOW))
+
+    def asked() -> str:
+        raise AssertionError("no such row, no `tailscale status`")
+
+    assert fix_loop.retire_rejoined(ctx, asked) == []
+
+
 def test_retire_trusted_with_nothing_open_reads_nothing(ctx, monkeypatch):
     def asked(_checkout):
         raise AssertionError("no row, no read of the login's own file")

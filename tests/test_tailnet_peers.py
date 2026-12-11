@@ -94,3 +94,39 @@ def test_the_default_runner_answers_a_missing_program_with_a_code(monkeypatch):
     monkeypatch.setattr(tailnet_peers.subprocess, "run", missing)
     assert tailnet_peers._spawn(["tailscale"], 1) == (127, "")
     assert tailnet_peers.offline_step(SAID) == ""
+
+
+BACK = STATUS.replace('"Online": false', '"Online": true')
+STEP = tailnet_peers.offline_step(SAID, runner())
+BLOCKER = (
+    "power on desktop-b9fc8vp and let it rejoin the tailnet (or decide to retire it, after "
+    "copying its volumes to DESKTOP-ML5F3PJ)"
+)
+
+
+def test_a_power_on_step_names_the_pcs_it_waits_for():
+    assert STEP.startswith("power on desktop-b9fc8vp (100.76.121.58)")
+    assert tailnet_peers.named_down(STEP) == ["desktop-b9fc8vp"]
+    assert tailnet_peers.named_down(BLOCKER) == ["desktop-b9fc8vp"], "a fixer's own wording"
+    two = "power on a (100.64.0.1), b (100.64.0.2) and let it rejoin the tailnet"
+    assert tailnet_peers.named_down(two) == ["a", "b"]
+    assert tailnet_peers.named_down("start Docker Desktop") == []
+
+
+def test_a_step_is_taken_once_every_pc_it_names_is_online_again():
+    """2026-12-11: desktop-b9fc8vp answered the fleet audit over the tailnet while two
+    findings still told the person to power it on."""
+    assert tailnet_peers.back_online(STEP, STATUS) == [], "still off"
+    assert tailnet_peers.back_online(STEP, BACK) == ["desktop-b9fc8vp"]
+    assert tailnet_peers.back_online(BLOCKER, BACK) == ["desktop-b9fc8vp"]
+    named_self = "power on DESKTOP-ML5F3PJ and let it rejoin the tailnet"
+    assert tailnet_peers.back_online(named_self, STATUS) == ["DESKTOP-ML5F3PJ"]
+    both = "power on desktop-b9fc8vp, desktop-900mt6f and let it rejoin the tailnet"
+    assert tailnet_peers.back_online(both, STATUS) == [], "one still off"
+
+
+def test_an_unreadable_status_takes_no_step():
+    assert tailnet_peers.back_online(STEP, "") == []
+    assert tailnet_peers.back_online(STEP, "[]") == []
+    assert tailnet_peers.status(runner(code=1)) == ""
+    assert tailnet_peers.status(runner()) == STATUS

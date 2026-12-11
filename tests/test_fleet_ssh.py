@@ -170,7 +170,20 @@ def test_ensure_key_says_why_it_has_none(tmp_path: Path):
 def test_tailnet_address_takes_the_first_ip_or_nothing():
     assert fs.tailnet_address(lambda a, t: (0, "100.64.0.7\n")) == "100.64.0.7"
     assert fs.tailnet_address(lambda a, t: (0, "garbage\n100.64.0.8\n")) == "100.64.0.8"
-    assert fs.tailnet_address(lambda a, t: (1, "not installed")) == ""
+    assert fs.tailnet_address(lambda a, t: (1, "not installed"), lambda: []) == ""
+
+
+def test_a_tailscaled_refusing_this_login_falls_back_to_the_pcs_own_tailnet_address():
+    """desktop-900mt6f: tailscaled in server mode answered only Administrator, so the
+    `alexa` record carried no address and every elevated worker refused its key."""
+    refused = (1, '401 Unauthorized: Tailscale running in server mode ("PC\\Administrator")')
+    local = ["172.23.64.1", "192.168.0.139", "100.85.216.78"]
+    assert fs.tailnet_address(lambda a, t: refused, lambda: local) == "100.85.216.78"
+    assert fs.tailnet_address(lambda a, t: (0, "100.64.0.7\n"), lambda: local) == "100.64.0.7"
+    two = ["100.64.0.1", "100.64.0.2"]
+    assert fs.tailnet_address(lambda a, t: refused, lambda: two) == "", "which one is ambiguous"
+    assert fs.tailnet_address(lambda a, t: refused, lambda: ["junk", "10.0.0.1"]) == ""
+    assert all(isinstance(ip, str) for ip in fs.interface_addresses())
 
 
 def test_is_admin_reads_the_administrators_sid_even_deny_only(monkeypatch):
@@ -264,6 +277,7 @@ def test_a_hand_entry_naming_another_login_is_reported():
     )
     said = fs.shadowed(text, [record(FAR), record(THIRD)])
     assert len(said) == 1 and FAR in said[0] and "User alexa" in said[0]
+    assert "-l administrator" in said[0] and "fix" not in said[0], "nobody is sent to fix it"
 
 
 def test_write_config_creates_the_file_and_leaves_none_with_no_peers(tmp_path: Path):

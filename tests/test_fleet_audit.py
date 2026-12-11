@@ -110,9 +110,17 @@ def test_snapshot_gathers_each_part(monkeypatch, tmp_path):
 
 
 def test_session_rows_keep_the_liveness_fields(monkeypatch):
-    rows = [{"name": "devkit/x", "state": "working", "cwd": "c", "secret": "no"}]
+    rows = [
+        {"name": "devkit/x", "state": "working", "cwd": "c", "secret": "no"},
+        {"name": "old", "state": "blocked", "kind": "background"},
+        {"name": "live", "state": "working", "kind": "background", "pid": 7},
+    ]
     monkeypatch.setattr(audit.bg_sessions, "listed", lambda runner: rows)
-    assert audit.session_rows() == [{"name": "devkit/x", "state": "working", "cwd": "c"}]
+    assert audit.session_rows() == [
+        {"name": "devkit/x", "state": "working", "cwd": "c", "alive": True},
+        {"name": "old", "state": "blocked", "kind": "background", "alive": False},
+        {"name": "live", "state": "working", "kind": "background", "alive": True},
+    ], "a listed background row with no process is a ghost, not a hung session"
 
 
 def test_checkout_state_reads_git(monkeypatch, tmp_path):
@@ -218,6 +226,18 @@ def test_a_peer_is_asked_at_its_checkout_relative_to_its_own_home(checkout_under
     run = runner(lambda argv: (0, json.dumps({"host": "desktop-b"})))
     assert audit.ask("desktop-b", Path("."), run, None) == {"host": "desktop-b"}
     assert "vs-code/devkit/scripts/fleet-audit.py" in run.calls[0]
+
+
+@pytest.mark.usefixtures("checkout_under_home")
+def test_a_peer_is_asked_as_the_login_it_published():
+    """2026-12-11: ssh's first match took a hand-written `User administrator`, whose
+    checkout had no fleet-audit.py, and the audit called a current laptop behind."""
+    record = audit.fleet.fleet_ssh.Record("desktop-b", "alexa", "ssh-ed25519 AAAA")
+    facts = audit.fleet.fleet_ssh.Known(records={"desktop-b": record})
+    run = runner(lambda argv: (0, json.dumps({"host": "desktop-b"})))
+    assert audit.ask("desktop-b", Path("."), run, facts) == {"host": "desktop-b"}
+    argv = run.calls[0]
+    assert argv[argv.index("-l") + 1] == "alexa"
 
 
 def test_github_state_lists_trips_and_each_projects_open_prs_oldest_first(monkeypatch, tmp_path):
