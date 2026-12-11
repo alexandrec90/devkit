@@ -67,6 +67,12 @@ ARTIFACT = REPO_ROOT / "logs" / "lint-errors.log"
 # `scripts/hooks/` — devkit owns that code, so a type error there is devkit's to fix.
 MYPY_SCOPE = ["scripts", "tests"]
 
+# The platform mypy checks for: the PR gate's, which runs on Linux. mypy narrows on
+# `sys.platform`, so a Windows run type-checked the Windows branch and passed code the
+# gate's Linux runner then failed (`Name "winreg" is not defined`, tvshell, 2026-12-08).
+# The same constant is in `templates/core/scripts/lint-all.py.tmpl`.
+MYPY_PLATFORM = "linux"
+
 # Repo-relative prefixes that are content, not devkit source. `ruff.toml` and
 # `pyproject.toml` already exclude these, but a config `exclude` does **not** apply to
 # a path passed explicitly on the command line unless `force-exclude` is set — and
@@ -370,8 +376,16 @@ def python_sections(targets: list[str]) -> str:
         "ruff check . --fix --unsafe-fixes",
     ) + run_tool(
         "mypy",
-        [sys.executable, "-m", "mypy", *(targets or MYPY_SCOPE), "--show-error-codes"],
-        f"mypy {' '.join(MYPY_SCOPE)} --show-error-codes",
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            *(targets or MYPY_SCOPE),
+            "--show-error-codes",
+            "--platform",
+            MYPY_PLATFORM,
+        ],
+        f"mypy {' '.join(MYPY_SCOPE)} --show-error-codes --platform {MYPY_PLATFORM}",
     )
 
 

@@ -1754,6 +1754,47 @@ def test_git_is_held_while_anything_of_gits_runs(tmp_path, processes, held):
     assert worker.git_running(rig.machine) is held
 
 
+GIT_UP = '"git.exe","4","Console","1","1 K"\r\n'
+NOTHING_OF_GITS = '"explorer.exe","1","Console","1","1 K"\r\n'
+
+
+def test_git_is_upgraded_in_the_gap_between_two_fetches(tmp_path):
+    """The scheduled jobs fetch every few minutes, so one read of the process list met a
+    `git fetch` on 9 of 10 nights and Git was held each time. A later read that finds
+    nothing of Git's is the moment the upgrade takes."""
+    rig = AppsRig(tmp_path, listing=GIT_LISTING)
+    reads = iter([GIT_UP, GIT_UP, NOTHING_OF_GITS])
+    query = rig.query
+
+    def busy_then_quiet(argv, timeout):
+        if tuple(argv) == worker.PROCESSES:
+            return next(reads, NOTHING_OF_GITS)
+        return query(argv, timeout)
+
+    rig.query = busy_then_quiet
+    slept: list[float] = []
+    machine = worker.Machine(
+        rig.run, rig.query, lambda: rig.clock, slept.append, winget=lambda: WINGET
+    )
+    ok, lines = worker.apps_recover(machine, rig.layout)
+    assert ok and "upgraded Git.Git 2.56.1 -> 2.57.0" in lines
+    assert slept == [worker.GIT_POLL, worker.GIT_POLL]
+
+
+def test_git_always_running_is_held_after_a_bounded_number_of_reads(tmp_path):
+    rig = AppsRig(tmp_path, listing=GIT_LISTING)
+    rig.processes = GIT_UP
+    slept: list[float] = []
+    machine = worker.Machine(
+        rig.run, rig.query, lambda: rig.clock, slept.append, winget=lambda: WINGET
+    )
+    assert worker.git_stays_busy(machine)
+    assert len(slept) == worker.GIT_SAMPLES - 1
+    assert worker.GIT_SAMPLES * worker.GIT_POLL < worker.APPS_BUDGET
+    rig.processes = NOTHING_OF_GITS
+    assert not worker.git_stays_busy(machine)
+
+
 def test_the_process_list_is_not_asked_when_git_is_current(tmp_path):
     rig = AppsRig(tmp_path)
     asked = []

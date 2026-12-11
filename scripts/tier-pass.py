@@ -271,9 +271,18 @@ def held_for_worker(job: str, root: Path = REPO_ROOT) -> str:
     return job_claims.Sightings(root, SIGHTINGS).hold(machine_role.role_beside(root), job)
 
 
-def enough_memory(room: int | None) -> bool:
+def memory_needed(starved: bool = False) -> int:
+    """The MB a run must find free. A project memory has starved for a day
+    (`tier_state.starved`) leaves the floor a fixer session keeps, `FIX_FLOOR_MB`, not
+    the person's full `FLOOR_MB`: otherwise a PC that is busy at every fire never judges
+    it at all, and a red it carries is never re-tested."""
+    floor = host_memory.FIX_FLOOR_MB if starved else host_memory.FLOOR_MB
+    return RUN_MB + floor
+
+
+def enough_memory(room: int | None, starved: bool = False) -> bool:
     """`None` is a probe that failed, which `host_memory` asks to be read as no guard."""
-    return room is None or room >= RUN_MB + host_memory.FLOOR_MB
+    return room is None or room >= memory_needed(starved)
 
 
 # --- one project --------------------------------------------------------------------------
@@ -394,8 +403,9 @@ def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | 
     job = job_id(target.name, fresh.tip)
     if not fresh.forced:
         room = seams.room()
-        if not enough_memory(room):
-            raise NoRoom(f"{room} MB free, a run needs {RUN_MB + host_memory.FLOOR_MB}")
+        starved = tier_state.starved(tier_state.read(target.name, seams.root), seams.now())
+        if not enough_memory(room, starved):
+            raise NoRoom(f"{room} MB free, a run needs {memory_needed(starved)}")
         if why := job_claims.disk_refusal(seams.disk()):
             raise NoRoom(why)
         if why := seams.hold(job, seams.root):

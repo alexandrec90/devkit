@@ -2,7 +2,8 @@
 
 The properties that carry the weight, each a way this job could be worse than none:
 
-1. **Docker is never stopped under someone**: only an idle PC with no container running.
+1. **Docker is never stopped under someone**: only an idle PC with no container running,
+   or one whose containers have held it `CONTAINER_NIGHTS` nights, started again after.
 2. **A Docker it stopped is started again**, and one the worker may still be upgrading is not.
 3. **Only the listed apps, only on their major**, which the worker's own lists decide.
 4. **Every move leaves a rollback line**, kept across runs.
@@ -450,13 +451,80 @@ def test_the_elevated_stage_and_wait_answer_directly():
 def test_docker_is_stopped_only_when_the_plan_needs_it_and_nobody_uses_it():
     machines = worker.plan_apps(LISTING, worker.MACHINE_APPS)
     report = apps.Report()
-    assert apps.stop_docker(machines, DOCKER, report, Machine().host)
+    assert apps.stop_docker(machines, DOCKER, report, Machine().host) == []
     assert report.lines == ["  stopped Docker Desktop for its upgrade"]
     users = worker.plan_apps(LISTING, worker.USER_APPS)
-    assert not apps.stop_docker(users, DOCKER, apps.Report(), Machine().host)
+    assert apps.stop_docker(users, DOCKER, apps.Report(), Machine().host) is None
     report = apps.Report()
-    assert not apps.stop_docker(machines, None, report, Machine().host)
+    assert apps.stop_docker(machines, None, report, Machine().host) is None
     assert report.lines == ["  held Docker and WSL for another night: Docker's CLI is not on PATH"]
+
+
+def held_nights(count: int, why: str = "4 containers running") -> str:
+    """An artifact whose newest `count` runs each held Docker for `why`."""
+    night = "=== 2026-12-0{day} 05:05\n  held Docker and WSL for another night: {why}\n"
+    return "".join(night.format(day=9 - n, why=why) for n in range(count))
+
+
+@pytest.mark.parametrize(
+    ("previous", "nights"),
+    [
+        ("", 0),
+        (held_nights(1), 1),
+        (held_nights(5), 5),
+        (held_nights(2, "someone is using this PC") + held_nights(3), 0),
+        (
+            held_nights(2)
+            + "=== 2026-12-01 05:05\n  every listed app is current\n"
+            + held_nights(4),
+            2,
+        ),
+    ],
+)
+def test_nights_held_counts_the_newest_runs_held_for_containers_in_a_row(previous, nights):
+    assert apps.nights_held(previous) == nights
+
+
+def test_containers_that_held_docker_for_nights_are_stopped_and_started_again(tmp_path):
+    """A project that keeps its database up held Docker two releases behind from
+    2026-12-01 on: `CONTAINER_NIGHTS` nights in a row, they are stopped with it."""
+    machine = Machine(containers=2)
+    (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
+    (tmp_path / apps.ARTIFACT).write_text(held_nights(apps.CONTAINER_NIGHTS), encoding="utf-8")
+    assert apps.main(["--yes"], machine.host, tmp_path, windows=True) == 0
+    stop = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "stop"])
+    start = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "start"])
+    again = next(i for i, c in enumerate(machine.calls) if c[1:2] == ["start"])
+    assert stop < start < again
+    assert machine.calls[again] == [DOCKER, "start", "abc", "abc"]
+    text = (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8")
+    assert "  started 2 container(s) again" in text
+
+
+def test_containers_hold_docker_until_the_nights_are_up_and_someone_at_the_pc_always():
+    plan = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    report = apps.Report()
+    early = apps.CONTAINER_NIGHTS - 1
+    assert apps.stop_docker(plan, DOCKER, report, Machine(containers=2).host, early) is None
+    assert report.lines == ["  held Docker and WSL for another night: 2 containers running"]
+    busy = Machine(containers=2, idle=60.0)
+    assert apps.stop_docker(plan, DOCKER, apps.Report(), busy.host, 30) is None
+    assert not busy.ran("desktop", "stop")
+
+
+def test_containers_that_will_not_start_again_are_a_failure_and_a_left_docker_keeps_them():
+    machine = Machine(containers=1)
+    report = apps.Report()
+    apps.start_containers(DOCKER, [], report, machine.host)
+    assert report.lines == [] and not machine.ran("start")
+    machine.listing_code = 1
+    apps.start_containers(DOCKER, ["abc"], report, machine.host)
+    assert report.failed and report.lines[0].startswith("  containers did not start again")
+    silent = Machine(containers=1, worker_says=())
+    plan = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    report = apps.Report()
+    apps.elevated_stage(plan, report, silent.host, apps.CONTAINER_NIGHTS)
+    assert not silent.ran("start") and report.failed
 
 
 def test_a_listing_is_read_or_the_report_says_why_not():
@@ -478,3 +546,20 @@ def test_the_wait_outlasts_a_whole_worker_run():
     installer = load_script("scripts/install-elevated-worker.py")
     limit = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("M")) * 60
     assert apps.WAIT_FOR > installer.INTERVAL_MINUTES * 60 + limit
+
+
+def test_container_ids_lists_the_running_ids_and_none_when_docker_does_not_answer():
+    def answering(argv, _timeout):
+        return subprocess.CompletedProcess(argv, 0, "abc\n\ndef \n", "")
+
+    def refusing(argv, _timeout):
+        return subprocess.CompletedProcess(argv, 1, "", "error during connect")
+
+    assert apps.container_ids("docker", answering) == ["abc", "def"]
+    assert apps.container_ids("docker", refusing) is None
+
+
+def test_read_artifact_is_empty_before_any_run_and_the_last_block_after(tmp_path):
+    assert apps.read_artifact(tmp_path) == ""
+    apps.write_artifact("block one\n", tmp_path)
+    assert apps.read_artifact(tmp_path).startswith("block one\n")

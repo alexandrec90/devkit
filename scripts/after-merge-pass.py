@@ -550,6 +550,9 @@ def _perform(task: Task, board: Board, cycle: Cycle) -> tuple[str, str]:
     if after_merge.relanded(task, board.relanded):
         cycle.say(f"{task.project} {task.name}: its work is already re-landed; no session")
         return after_merge.SHIPPED, ""
+    if after_merge_board.reland_back(cycle.git(board), board.base, task):
+        cycle.say(f"{task.project} {task.name}: the files it added are back; no session")
+        return after_merge.SHIPPED, ""
     if task.kind == after_merge.RUN:
         return _perform_run(task, board, cycle)
     if task.kind == after_merge.ELEVATED:

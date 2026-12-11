@@ -784,6 +784,28 @@ def test_a_reclaim_that_fails_is_filed_with_its_output(tmp_path):
     assert "search index" in Path(finding.evidence).read_text(encoding="utf-8")
 
 
+def test_staging_the_reclaim_may_not_delete_is_a_persons_step(tmp_path):
+    """3c6b8b90: the floor held a day on 5.7 GB in C:\\$GetCurrent, which reclaim.py may not
+    delete and no elevated verb safely can: the finding names the step and awaits a person."""
+    reclaim = load_script("scripts/reclaim.py")
+    (tmp_path / "$GetCurrent").mkdir()
+    (tmp_path / "$GetCurrent" / "media.esd").write_bytes(b"x" * 2048)
+    said = "\n".join(["  free disk   7.8 -> 7.0 GB", *reclaim.staging_verdict(tmp_path)])
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, said, "")
+
+    journal = fix_pass.Journal(tmp_path)
+    assert fix_pass.reclaim_disk(_disk_held(), journal, run) == 0
+    (finding,) = journal.findings
+    assert finding.kind == "disk-held" and finding.project == "devkit"
+    assert finding.detail == fix_pass.STAGING_DETAIL
+    assert "cleanmgr /d C:" in finding.detail and "GB" not in finding.detail
+    triage = fix_pass.fix_loop.fix_findings.triage
+    assert triage.PERSON_STEP in finding.detail
+    assert "$GetCurrent" in Path(finding.evidence).read_text(encoding="utf-8")
+
+
 def test_a_reclaim_that_hangs_is_a_failure_not_a_crash(tmp_path):
     def run(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])

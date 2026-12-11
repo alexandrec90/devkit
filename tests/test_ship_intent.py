@@ -649,7 +649,10 @@ def test_a_resolvers_ship_keeps_a_merge_now_prs_label(tmp_path, monkeypatch):
         def gh(*args):
             asked.append(args)
             if args[:2] == ("pr", "list"):
-                return subprocess.CompletedProcess(args, 0, '[{"body": "Because."}]', "")
+                # The branch's open PR: what `intent_labels` reads the hold off, and what
+                # `sweep.open_pr_url` reuses.
+                row = '[{"body": "Because.", "url": "https://x/pull/7"}]'
+                return subprocess.CompletedProcess(args, 0, row, "")
             return subprocess.CompletedProcess(args, 0, "https://x/pull/7", "")
 
         return gh

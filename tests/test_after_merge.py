@@ -57,6 +57,19 @@ def test_a_reland_task_is_relanded_once_a_trailer_names_its_sha():
     assert not am.relanded(task, frozenset())
 
 
+def test_a_requeued_reland_with_a_suffix_still_names_its_sha():
+    """`reland-c614d87-retry-1208` is the same work as `reland-c614d87` (c23321ee)."""
+    task = am.parse("p", f"{am.QUEUE_DIR}/reland-C614D87-retry-1208.toml", "id", 'agent = "x"')
+    assert am.reland_sha(task) == "c614d87"
+    assert am.relanded(task, {"c614d87" + "0" * 33})
+
+
+def test_work_is_back_only_when_every_added_file_is_present():
+    assert am.work_back(["a.py", "b.py"], ["b.py", "a.py", "c.py"])
+    assert not am.work_back(["a.py", "b.py"], ["a.py"])
+    assert not am.work_back([], ["a.py"]), "a commit that added nothing cannot be judged"
+
+
 def test_only_a_reland_named_task_is_ever_relanded():
     task = am.parse("p", f"{am.QUEUE_DIR}/rebuild-894ba8c.toml", "id", 'agent = "x"')
     assert not am.relanded(task, {"894ba8c"})

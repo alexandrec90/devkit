@@ -56,6 +56,12 @@ _SKIPPED: list[str] = []
 # files a narrowed run names, which mypy checks whatever `exclude` says.
 MYPY_SCOPE = ["{{ app_dir }}", "{{ tests_dir }}"]
 
+# The platform mypy checks for: the PR gate's, which runs on Linux. mypy narrows on
+# `sys.platform`, so a Windows run type-checked the Windows branch and passed code the
+# gate's Linux runner then failed (`Name "winreg" is not defined`, tvshell, 2026-12-08).
+# Checking the gate's platform everywhere makes a local "mypy: ok" mean the gate's ok.
+MYPY_PLATFORM = "linux"
+
 # Every Python path in `sync-devkit.py`'s MANIFEST, kept out of the passes that
 # *rewrite* files. Reporting on upstream code is merely unhelpful; reformatting it is
 # a change `sync-devkit.py --check` fails the build for, and the agent cannot fix
@@ -709,8 +715,16 @@ def _python_passes(targets: list[str], scoped: bool) -> str:
     for batch in (b for b in batches if b):
         sections += run_tool(
             "mypy",
-            [sys.executable, "-m", "mypy", *batch, "--show-error-codes"],
-            f"mypy {' '.join(MYPY_SCOPE)} --show-error-codes",
+            [
+                sys.executable,
+                "-m",
+                "mypy",
+                *batch,
+                "--show-error-codes",
+                "--platform",
+                MYPY_PLATFORM,
+            ],
+            f"mypy {' '.join(MYPY_SCOPE)} --show-error-codes --platform {MYPY_PLATFORM}",
         )
     return sections
 

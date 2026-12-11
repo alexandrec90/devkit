@@ -107,7 +107,9 @@ Docker two releases behind and WSL a major behind. That job asks for this verb b
   so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
   asks and starts it again after; a request made while Docker runs updates everything else.
 - **Git is held while anything of Git's runs** (`git_running`): its installer aborts then,
-  so upgrading anyway would fail every night an agent's Git Bash is open.
+  so upgrading anyway would fail every night an agent's Git Bash is open. The list is read
+  up to `GIT_SAMPLES` times (`git_stays_busy`), since the scheduled jobs' fetches are
+  seconds long and a single read nearly always met one.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
   left waits for the next request.
 
@@ -285,6 +287,12 @@ DOCKER_RUNNING = (TASKLIST, "/FI", f"IMAGENAME eq {DOCKER_BACKEND}", "/FO", "CSV
 # line in the log, and the upgrade lands on the first night nothing of Git's runs.
 GIT_APP = "Git.Git"
 GIT_IMAGES = frozenset({"bash.exe", "sh.exe", "mintty.exe", "git.exe", "git-bash.exe"})
+# How often, and how far apart, the process list is read for a moment free of Git. One
+# read held Git on 9 of 10 nights to 2026-12-10: the scheduled jobs fetch every few
+# minutes, so a single read nearly always lands on a `git fetch` seconds long. Twelve
+# reads ten seconds apart fit inside `APPS_BUDGET` and find the gap between two fetches.
+GIT_SAMPLES = 12
+GIT_POLL = 10
 PROCESSES = (TASKLIST, "/FO", "CSV", "/NH")
 # winget's exit codes that are not failures, as the unsigned value Windows returns: no
 # newer version after all, and installed but finishing at the next reboot.
@@ -787,6 +795,17 @@ def git_running(machine: Machine) -> bool:
     return False
 
 
+def git_stays_busy(machine: Machine) -> bool:
+    """Whether Git runs on every one of `GIT_SAMPLES` reads `GIT_POLL` apart: a moment
+    with nothing of Git's up is the one the upgrade takes. Bounded by count, not clock."""
+    for sample in range(GIT_SAMPLES):
+        if not git_running(machine):
+            return False
+        if sample < GIT_SAMPLES - 1:
+            machine.sleep(GIT_POLL)
+    return True
+
+
 def docker_running(machine: Machine) -> bool:
     """Whether Docker's engine is up. A `tasklist` that does not answer reads as running:
     not knowing is the one state where stopping it is a guess."""
@@ -838,7 +857,7 @@ def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
     busy: dict[str, str] = {}
     if (DOCKER_APP in names or plan.wsl_behind) and docker_running(machine):
         busy[DOCKER_APP] = "Docker is running"
-    if GIT_APP in names and git_running(machine):
+    if GIT_APP in names and git_stays_busy(machine):
         busy[GIT_APP] = "a Git Bash or git process is running"
     return busy
 

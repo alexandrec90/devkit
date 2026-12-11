@@ -1722,10 +1722,13 @@ def ensure_pr(gh: Git, plan: Plan) -> tuple[str, bool, str]:
     A label failure is an error, not a shrug, and the URL is still returned beside
     it: the PR is real either way, but a plan that asked for `automerge` and did
     not get it is a PR that silently waits for the review it was labelled to skip.
+
+    Only an **open** PR is reused (`open_pr_url`). `gh pr view <branch>` answers with
+    the branch's newest PR in any state, so commits pushed after its PR merged were
+    "shipped" to that merged PR and never reached the base (73f9d6a on
+    `agent/fix-harness-ledger-1201-10`, after #945; ledger group 23b7e686).
     """
-    existing = gh("pr", "view", plan.pr_head, "--json", "url", "--jq", ".url")
-    if existing.returncode == 0 and existing.stdout.strip():
-        url = existing.stdout.strip()
+    if url := open_pr_url(gh, plan.pr_head):
         return url, False, _apply_labels(gh, plan, url)
 
     for label in plan.pr_labels:
@@ -1752,6 +1755,20 @@ def ensure_pr(gh: Git, plan: Plan) -> tuple[str, bool, str]:
     # `gh pr create` prints the URL as its last line of output.
     lines = [line.strip() for line in created.stdout.splitlines() if line.strip()]
     return (lines[-1] if lines else ""), True, ""
+
+
+def open_pr_url(gh: Git, head: str) -> str:
+    """The URL of `head`'s open PR; "" when it has none or `gh` cannot say. A merged or
+    closed PR is never it: a new commit on that branch needs a PR of its own."""
+    listed = gh("pr", "list", "--head", head, "--state", "open", "--json", "url")
+    if listed.returncode != 0:
+        return ""
+    try:
+        rows = json.loads(listed.stdout or "[]")
+    except ValueError:
+        return ""
+    urls = [str(r["url"]) for r in rows if isinstance(r, dict) and r.get("url")]
+    return urls[0] if isinstance(rows, list) and urls else ""
 
 
 def _reuse_named(gh: Git, plan: Plan, said: str) -> tuple[str, bool, str]:

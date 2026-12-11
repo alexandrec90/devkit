@@ -33,6 +33,26 @@ def test_a_machine_short_of_memory_runs_serially():
     assert fewer in (["-n", "3"], ["-n", "auto"])  # "auto" on a machine of three CPUs or fewer
 
 
+def test_a_bounded_run_never_gets_more_workers_than_its_bound():
+    """The medium tier sets the bound to 2, and a computed count bypassed it: devkit's
+    medium run went out at `-n 5` on a PC short of memory and timed out (2026-12-07)."""
+    bound = {parallel.CAP_ENV: "2"}
+    five = FLOOR + 5 * parallel.WORKER_MB
+    assert parallel.args(environ=bound, have_xdist=True, free_mb=five) in (
+        ["-n", "2"],
+        ["-n", "auto"],  # a machine of five CPUs or fewer, which xdist bounds itself
+    )
+    assert parallel.args(environ={}, have_xdist=True, free_mb=five) != ["-n", "2"]
+
+
+def test_the_cap_leaves_auto_and_smaller_counts_alone_and_reads_one_as_serial():
+    assert parallel.capped("auto", {parallel.CAP_ENV: "2"}) == "auto"
+    assert parallel.capped("2", {parallel.CAP_ENV: "4"}) == "2"
+    assert parallel.capped("5", {}) == "5"
+    assert parallel.capped("5", {parallel.CAP_ENV: "x"}) == "5"
+    assert parallel.capped("5", {parallel.CAP_ENV: "1"}) == ""
+
+
 def test_a_project_without_xdist_keeps_the_serial_run():
     """The flag is a speedup, never a requirement. Handing `-n` to a pytest with no
     xdist is a usage error, which would fail the gate over an optimisation."""
