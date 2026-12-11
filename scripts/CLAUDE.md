@@ -212,7 +212,8 @@ looks like the house pattern and is a privilege escalation here:
 - **The harness never prompts for it.** An unreviewed merge plus a prompted admin paste
   is the dispatcher this design refused. `--check` reports a missing or outdated worker;
   `fix_elevated.py` files a person's step only for a real request waiting on a PC with no
-  worker, never for an upgrade, and a working installed worker keeps working. It stays
+  worker or a run failed on an outdated one, never for an upgrade alone: a working
+  installed worker keeps working. It stays
   out of `installers.py` (`HELD_OUT`), which runs unelevated.
 - **Not `register`, `secured` or `logged`.** `register` hands an elevated `schtasks` a file
   in the user's temp folder; `secured` grants the user full access to the task, which lets
