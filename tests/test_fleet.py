@@ -312,8 +312,21 @@ def test_survey_without_tailscale_is_this_machine(here: Path, monkeypatch: pytes
             "ready": [],
         },
     )
-    machines = fleet.survey(here, lambda argv, timeout: (127, "no tailscale"))
+    none = fleet.fleet_ssh.Known()
+    machines = fleet.survey(here, lambda argv, timeout: (127, "no tailscale"), none)
     assert [m.host for m in machines] == [HERE]
+
+
+def test_workstations_off_a_refusing_tailscale_are_the_fleet_records(here: Path):
+    """576c241f: a tailscaled in server mode answers only its owner, so a PC whose jobs run
+    as another login reads its peers from the fleet records and asks each over SSH."""
+    record = fleet.fleet_ssh.Record(FAR, "u", "ssh-ed25519 AAAA")
+    known = fleet.fleet_ssh.Known(records={FAR.upper(): record})
+    refused = "401 Unauthorized: Tailscale running in server mode"
+    online, offline, said = fleet.workstations(here, lambda a, t: (1, refused), known)
+    assert (online, offline, said) == (sorted([FAR, HERE]), [], refused)
+    garbled = fleet.workstations(here, lambda a, t: (0, "not json"), fleet.fleet_ssh.Known())
+    assert garbled == ([HERE], [], "its output was not JSON")
 
 
 # --- what is wrong with the placement ----------------------------------------------

@@ -214,22 +214,29 @@ def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict[st
 def gather(root: Path, run: Runner = fleet.spawn) -> list[dict[str, Any]]:
     """Every PC's snapshot: this one directly, each other online one over SSH, and an
     offline or unanswering one as its reason in words. A tailnet that cannot be read is a
-    row of its own (`TAILNET_UNREAD`), since this PC alone would otherwise read as the
-    whole fleet (bdee9299: tailscaled in server mode refused this user)."""
+    row of its own (`TAILNET_UNREAD`): a `note` when the fleet records named the PCs to
+    ask instead (`fleet.workstations`), an `error` when nothing did, since this PC alone
+    would otherwise read as the whole fleet (bdee9299, 576c241f)."""
     here = handoff.this_host()
-    code, out = run(["tailscale", "status", "--json"], fleet.TAILSCALE_TIMEOUT)
-    online, offline = fleet.tailnet_hosts(out) if code == 0 else ([here], [])
-    facts = fleet.known_here(root) if set(online) - {here} else None
+    facts = fleet.known_here(root)
+    online, offline, unread = fleet.workstations(root, run, facts)
     found: list[dict[str, Any]] = []
     for host in sorted(set(online) | {here}):
         found.append(snapshot(root) if host == here else ask(host, root, run, facts))
     found += [{"host": host, "error": fleet.OFFLINE} for host in sorted(offline)]
-    if code != 0:
-        said = out.strip()[-300:] or f"exit {code}"
+    if unread and set(online) - {here}:
         found.append(
             {
                 "host": TAILNET_UNREAD,
-                "error": f"`tailscale status` failed here, so no other PC was asked: {said}",
+                "note": "`tailscale status` failed here, so the PCs asked are those with a "
+                f"fleet record, and one that is off failed its SSH: {unread}",
+            }
+        )
+    elif unread:
+        found.append(
+            {
+                "host": TAILNET_UNREAD,
+                "error": f"`tailscale status` failed here, so no other PC was asked: {unread}",
             }
         )
     return found
@@ -454,7 +461,8 @@ def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
 def fleet_size(machines: list[dict]) -> str:
     """How many PCs the bundle holds, and whether the tailnet hid the rest."""
     pcs = [m for m in machines if m.get("host") != TAILNET_UNREAD]
-    unread = "; the tailnet could not be read" if len(pcs) < len(machines) else ""
+    hidden = any(m.get("host") == TAILNET_UNREAD and m.get("error") for m in machines)
+    unread = "; the tailnet could not be read" if hidden else ""
     return f"{len(pcs)} PC(s){unread}"
 
 

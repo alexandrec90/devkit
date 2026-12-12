@@ -206,9 +206,21 @@ def test_copy_one_says_when_the_shard_could_not_be_kept(here, monkeypatch):
     assert line == "ledger-mirror: pc-b not kept: disk full"
 
 
-def test_online_is_empty_when_tailscale_answers_nothing_readable():
-    assert mirror.online(lambda argv, timeout: (0, "not json")) == []
-    assert mirror.online(lambda argv, timeout: (1, "")) == []
+def test_a_tailnet_refusing_this_user_mirrors_the_peers_with_a_fleet_record(here):
+    """576c241f: desktop-900mt6f's tailscaled is in server mode for its Administrator, so
+    `tailscale status` refuses the user its jobs run as; the SSH records still name peers."""
+    record = mirror.fleet.fleet_ssh.Record("pc-b", "u", "ssh-ed25519 AAAA")
+    known = mirror.fleet.fleet_ssh.Known(records={"pc-b": record})
+
+    def run(argv, timeout):
+        if argv[0] == "tailscale":
+            return 1, "401 Unauthorized: Tailscale running in server mode"
+        return said("harness-events-pc-b.log")
+
+    assert mirror.pull(here, run, facts=known) == [
+        "ledger-mirror: pc-b copied, drains nothing: its rows are this PC's"
+    ]
+    assert mirror.pull(here, lambda argv, timeout: (0, "not json"), facts=KNOWN) == []
 
 
 def test_answer_of_reads_the_last_line_and_nothing_is_none():
