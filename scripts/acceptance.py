@@ -33,7 +33,10 @@ work was also the one judging it. So the judging moves out of that session:
 4. **A passed check keeps running.** Every health run measures it again, with no agent,
    and a later change that breaks it is red as `health::check::<project>::<id>`
    (`finding_id`). That is one end-to-end test per fix, and it also reaches machine
-   settings outside any repo, like an audio config, which no code test can.
+   settings outside any repo, like an audio config, which no code test can. What the
+   owner can switch off on purpose (tvshell's speaker leveller, from a tray icon) names
+   that switch in `owner_switch`: while it prints `on = 0` the check is neither measured
+   nor red (`switched_off`), and a switch that cannot be read never quiets it.
 5. **The owner sees the numbers.** A pass or a reported fail goes to the owner as the
    checker's verdict and the measured values (`owner_message`), never as the fixer's
    summary.
@@ -113,7 +116,10 @@ COMPARISONS = {
 # device GUID) are left alone, which `str.format` would not do.
 PLACES = ("checkout", "work", "python", "home")
 # The keys a check file says outside its `[measure.<name>]` tables.
-TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout")
+TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout", "owner_switch")
+# What an `owner_switch` command prints: `on = 1` while what the check measures is
+# switched on, `on = 0` when the owner turned it off on purpose (tvshell's tray leveller).
+SWITCH_READING = "on"
 
 Runner = Callable[..., object]
 Git = sweep.Git
@@ -159,6 +165,7 @@ class Check:
     bounds: tuple[Bound, ...] = ()
     on: str = ""
     timeout: float = DEFAULT_TIMEOUT
+    owner_switch: tuple[str, ...] = ()
     digest: str = ""
     text: str = ""
     problems: tuple[str, ...] = ()
@@ -185,12 +192,12 @@ def _bound(name: str, raw: object) -> tuple[Bound | None, list[str]]:
     return (Bound(name, tuple(limits)) if limits and not problems else None), problems
 
 
-def _commands(run: object, problems: list[str]) -> tuple[str, ...]:
+def _commands(run: object, problems: list[str], key: str = "run") -> tuple[str, ...]:
     """`run` as its commands: one string is one command, anything else not a list is wrong."""
     if isinstance(run, str):
         run = [run]
     if not isinstance(run, list) or not run or not all(isinstance(c, str) and c for c in run):
-        problems.append("run is not a list of commands")
+        problems.append(f"{key} is not a list of commands")
         return ()
     return tuple(run)
 
@@ -245,6 +252,11 @@ def parse(ident: str, text: str) -> Check:
         bounds=_bounds(data.get("measure", {}), problems),
         on=on,
         timeout=_timeout(data.get("timeout", DEFAULT_TIMEOUT), problems),
+        owner_switch=(
+            _commands(data["owner_switch"], problems, "owner_switch")
+            if "owner_switch" in data
+            else ()
+        ),
         digest=digest,
         text=text,
         problems=tuple(problems),
@@ -344,6 +356,16 @@ def measure(
     Through the shell, since a check is written as the owner would type it. The first
     command that fails stops the run and fails the check.
     """
+    text, error = _steps(check.run, check.timeout, checkout, work, runner)
+    result = judge(check, readings(text), error, now_stamp(now()))
+    return replace(result, output=text[-OUTPUT_KEPT:])
+
+
+def _steps(
+    commands: Iterable[str], timeout: float, checkout: Path, work: Path, runner: Runner
+) -> tuple[str, str]:
+    """Run `commands` in order in a fresh `work` folder: `(what they printed, why they
+    stopped)`, the second empty when every one exited 0."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     places = {
@@ -354,9 +376,9 @@ def measure(
     }
     env = {**os.environ, "PYTHONUTF8": "1", "DEVKIT_ACCEPTANCE": "1"}
     output, error = [], ""
-    for step, command in enumerate(check.run, 1):
+    for step, command in enumerate(commands, 1):
         line = expand(command, places)
-        done = runner(line, check.timeout, cwd=str(work), env=env, shell=True)  # noqa: S604 - a check is the project's own committed command line, reviewed like its code
+        done = runner(line, timeout, cwd=str(work), env=env, shell=True)  # noqa: S604 - a check is the project's own committed command line, reviewed like its code
         out = f"{getattr(done, 'stdout', '') or ''}{getattr(done, 'stderr', '') or ''}"
         output.append(f"$ {line}\n{out}")
         code = getattr(done, "returncode", 1)
@@ -364,9 +386,20 @@ def measure(
             last = [s for s in out.splitlines() if s.strip()]
             error = f"step {step} exited {code}: {last[-1].strip() if last else 'no output'}"
             break
-    text = "\n".join(output)
-    result = judge(check, readings(text), error, now_stamp(now()))
-    return replace(result, output=text[-OUTPUT_KEPT:])
+    return "\n".join(output), error
+
+
+def switched_off(check: Check, checkout: Path, work: Path, runner: Runner) -> bool:
+    """Whether the owner switched off what `check` measures, by its `owner_switch`.
+
+    Only a switch that ran and printed `on = 0` says so. No switch, a switch that failed,
+    or one that printed no `on` reads as switched on, so the check is measured as ever:
+    a broken switch must never quiet a check.
+    """
+    if not check.owner_switch:
+        return False
+    text, error = _steps(check.owner_switch, check.timeout, checkout, work, runner)
+    return not error and readings(text).get(SWITCH_READING) == 0
 
 
 # --- state ---------------------------------------------------------------------------------
@@ -471,6 +504,9 @@ The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
    the setting does what it was set to do, not that the problem went away. The check
    must measure the symptom on what the owner actually watches, hears or uses, in the
    owner's own terms (for loudness, LU between the stretches the owner compared).
+   An owner_switch, where the check has one, must read a switch the owner works
+   themselves (a tray icon, a setting they change) and print on = 0 only while it is
+   off: one that could stay off whatever the owner does quiets the check, and is a no.
 3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<one or two sentences>"
 
 "Could not verify" and "should work" are fails, never passes: record what you measured
@@ -566,7 +602,9 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
         detail.append(f"  checker: {state.verdict['why']}")
     detail.append(
         "  Fix the system so this check passes; never loosen the check. A new checker "
-        "measures it once your fix is on origin's default branch and deployed."
+        "measures it once your fix is on origin's default branch and deployed. Only where "
+        "the owner switched off what it measures, on purpose, give the check an "
+        "owner_switch that reads that switch: a checker judges that edit too."
     )
     return detail
 
@@ -643,6 +681,13 @@ def tend(
         # under the old text does not carry over. The fail count does.
         state = replace(state, status=PENDING, digest=check.digest, tip="", dispatched="")
     lines: list[str] = []
+    work = check_dir(project, check.id, seams.root) / WORK_DIR
+    if state.status != CHECKING and switched_off(check, checkout, work, seams.runner):
+        # The owner turned off what this check measures, on purpose: nothing for a fixer
+        # or a checker to do until they turn it back on. A started checker still finishes.
+        said = f"acceptance {project}/{check.id}: switched off by the owner -- not measured"
+        print(said, flush=True)
+        return state, [said]
     if state.status == FAILED:
         if tip == state.tip:
             return state, failed_lines(project, check, state, state.why)
@@ -652,7 +697,6 @@ def tend(
     if state.status == CHECKING:
         return _conclude(project, check, state, seams)
     # PASSED: measured again, by this module alone, as the end-to-end test it now is.
-    work = check_dir(project, check.id, seams.root) / WORK_DIR
     result = measure(check, checkout, work, seams.runner, seams.now)
     record_measured(project, check.id, result, seams.root)
     state = replace(state, measured=asdict(result))

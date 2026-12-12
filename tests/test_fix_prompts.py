@@ -308,6 +308,10 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         "never edit the check file",
         "scripts/acceptance.py measure",
         "the next checker gives that",
+        # 6977cdae: a red because the owner switched it off had no way out but a no-change
+        # intent while the check stayed red.
+        "owner switched off what the check measures",
+        "give the check an owner_switch",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))

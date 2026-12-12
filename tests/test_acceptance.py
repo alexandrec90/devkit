@@ -62,6 +62,7 @@ class Runner:
 
     def __init__(self, out: str = GOOD, fail_at: int = 0):
         self.out, self.fail_at = out, fail_at
+        self.switch = "on = 1\n"  # what an `owner_switch` command prints
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, command, _timeout, **kwargs):
@@ -69,6 +70,7 @@ class Runner:
         if len(self.calls) == self.fail_at:
             return subprocess.CompletedProcess(command, 3, "", "device not found\n")
         printed = self.out if "report" in command else ""
+        printed = self.switch if "switch" in command else printed
         return subprocess.CompletedProcess(command, 0, printed, "")
 
 
@@ -569,6 +571,83 @@ def test_tend_project_passes_over_a_check_another_machine_measures(tmp_path):
         [],
     )
     assert world.launched == []
+
+
+# --- the owner's switch --------------------------------------------------------------------
+
+# tvshell's leveller, which the owner turns off from a tray icon (6977cdae): the check
+# measured the live chain, and was red while the owner had it off on purpose.
+SWITCHED = "owner_switch = '{python} \"{checkout}/tvshell/speaker.py\" switch'\n" + SPEAKER
+
+
+def test_an_owner_switch_is_read_as_its_commands_and_a_bad_one_says_so():
+    check = speaker(SWITCHED)
+    assert check.owner_switch == ('{python} "{checkout}/tvshell/speaker.py" switch',)
+    assert speaker().owner_switch == ()
+    bad = ac.parse("speaker-levels", "owner_switch = 3\n" + SPEAKER)
+    assert bad.problems == ("owner_switch is not a list of commands",)
+    under = ac.parse("speaker-levels", SPEAKER + "owner_switch = 'x'\n")
+    assert "`owner_switch` is a top-level key" in under.problems[0]
+
+
+def test_only_a_switch_that_ran_and_printed_on_0_reads_as_off(tmp_path):
+    check, work = speaker(SWITCHED), tmp_path / "work"
+    runner = Runner()
+    runner.switch = "on = 0\n"
+    assert ac.switched_off(check, tmp_path, work, runner)
+    for printed in ("on = 1\n", "leveller: unknown\n", ""):
+        runner.switch = printed
+        assert not ac.switched_off(check, tmp_path, work, runner), printed
+    runner = Runner(fail_at=1)
+    runner.switch = "on = 0\n"
+    assert not ac.switched_off(check, tmp_path, work, runner), "a failed switch never quiets"
+    assert not ac.switched_off(speaker(), tmp_path, work, Runner())
+
+
+def test_a_check_the_owner_switched_off_is_neither_red_nor_measured(tmp_path):
+    world = World(tmp_path)
+    check = speaker(SWITCHED)
+    world.tend(check)
+    world.checker_says(check, LOUDMAX, measures=True)
+    state, lines = world.tend(check)
+    assert state.status == ac.FAILED and lines[0].startswith("FAILED ")
+    world.runner.switch = "on = 0\n"
+    world.runner.calls.clear()
+    state, lines = world.tend(check)
+    assert state.status == ac.FAILED, "the fail stands for when it is switched back on"
+    assert lines == ["acceptance tvshell/speaker-levels: switched off by the owner -- not measured"]
+    [(command, _kwargs)] = world.runner.calls
+    assert command.endswith(f'"{world.checkout}/tvshell/speaker.py" switch'), "only the switch"
+    world.runner.switch = "on = 1\n"
+    _state, lines = world.tend(check)
+    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels")
+
+
+def test_no_checker_is_started_for_a_check_switched_off(tmp_path):
+    world = World(tmp_path)
+    world.runner.switch = "on = 0\n"
+    state, lines = world.tend(speaker(SWITCHED))
+    assert (state.status, world.launched) == (ac.PENDING, [])
+    assert lines[0].endswith("switched off by the owner -- not measured")
+
+
+def test_a_running_checker_is_read_back_even_once_switched_off(tmp_path):
+    world = World(tmp_path)
+    check = speaker(SWITCHED)
+    world.tend(check)
+    world.runner.switch = "on = 0\n"
+    world.checker_says(check, GOOD, measures=True)
+    state, _lines = world.tend(check)
+    assert state.status == ac.PASSED
+
+
+def test_the_fixer_and_the_checker_are_told_what_an_owner_switch_is_for(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    [(_cwd, _name, prompt)] = world.launched
+    assert "owner_switch" in prompt and "quiets the check" in prompt
+    said = " ".join(ac.failed_lines("tvshell", speaker(), ac.State(fails=1), "missed"))
+    assert "owner_switch" in said and "never loosen the check" in said
 
 
 def test_state_round_trips_and_an_unknown_status_reads_as_pending(tmp_path):
