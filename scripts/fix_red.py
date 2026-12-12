@@ -229,7 +229,18 @@ def transient(said: str) -> bool:
 
 def _last_line(done: object) -> str:
     why = (getattr(done, "stderr", "") or getattr(done, "stdout", "") or "").strip()
-    return why.splitlines()[-1].strip() if why else "?"
+    if why:
+        return why.splitlines()[-1].strip()
+    return f"{SILENT} (exit {getattr(done, 'returncode', '?')})"
+
+
+# What a command that failed and wrote nothing is said as. Six `regate-failed` rows on
+# 2026-12-12 (285c2b45 and five more, one pass, one second) read `FAILED to re-run the
+# gate: ?`: `gh` exited non-zero with both streams empty, the same dispatch went through
+# when run again, and the row named nothing a fixer could look at. A refusal always says
+# why, so a silent exit is the process failing, not GitHub refusing: retried like a
+# server error, and said with its exit code when it never answers.
+SILENT = "said nothing"
 
 
 # `ship_intent.SKIP_PUSH_GATE`, spelled here because this module imports nothing that
@@ -280,6 +291,7 @@ def regate(project_dir: Path) -> tuple[bool, str]:
     `FAILED` line -- a GitHub outage is nothing a devkit session can fix. A 404 from a
     repo GitHub holds no branch of is a generator that stopped before its push, finished
     here (`seed`); asked only after the 404, so a healthy re-run costs no extra call.
+    A `gh` that fails saying nothing is retried too, and filed with its exit code (`SILENT`).
     """
     git = sweep.git_for(project_dir)
     base = tb.detect_default_branch(git, fallback="main")
@@ -291,11 +303,14 @@ def regate(project_dir: Path) -> tuple[bool, str]:
         said = _last_line(done)
         if said.startswith("HTTP 404") and unseeded(gh):
             return seed(git, base)
-        if not transient(said):
+        silent = said.startswith(SILENT)
+        if not (silent or transient(said)):
             return False, f"{base} -- FAILED to re-run the gate: {said}"
         if pause is not None:
             time.sleep(pause)
     tries = len(REGATE_RETRY_SECONDS) + 1
+    if silent:
+        return False, f"{base} -- FAILED to re-run the gate: gh {said} on all {tries} tries"
     return (
         False,
         f"{base} -- gate re-run deferred: GitHub answered {said} {tries} times; the next pass retries",
