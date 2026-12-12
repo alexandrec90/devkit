@@ -235,6 +235,19 @@ def test_a_new_check_starts_a_checker_told_only_the_request_and_the_check(tmp_pa
         assert told in prompt, told
 
 
+def test_the_checker_is_told_a_stand_in_for_the_owners_content_measures_nothing():
+    """tvshell 2026-12-11: a compressor took test tones from a 57 dB spread to 34 dB and
+    left music 5.4 LU over dialogue on real Pluto audio. The first checker had judged the
+    tone test to measure exactly what was asked."""
+    prompt = " ".join(ac.brief("tvshell", speaker(), TIP).split())
+    for told in (
+        "Nor does a stand-in for the owner's content: test tones, a synthetic signal",
+        "not that the problem went away",
+        "on what the owner actually watches, hears or uses",
+    ):
+        assert told in prompt, told
+
+
 def test_the_checker_may_not_edit_what_it_judges(tmp_path, monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(ac.shutil, "which", lambda _name: "claude")
