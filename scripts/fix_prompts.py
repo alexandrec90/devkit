@@ -792,7 +792,11 @@ ACCEPTANCE_NOTE = (
     "back to the checker, which judges it against the words of the owner. Measure it "
     "yourself with python scripts/acceptance.py measure PROJECT ID in the devkit checkout "
     "once your change is in place, and put the numbers in the intent. Your intent is not "
-    "the verdict; the next checker gives that. "
+    "the verdict; the next checker gives that. One red is no defect of the system: the "
+    "owner switched off what the check measures, on purpose (a tray switch, a setting). "
+    "Then give the check an owner_switch, commands printing on = 0 while that switch is "
+    "off and on = 1 while it is on, read from the switch itself; the checker judges that "
+    "edit, and while the switch is off the check is neither measured nor red. "
 )
 
 
