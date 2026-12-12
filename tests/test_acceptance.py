@@ -32,6 +32,10 @@ max = 16
 below = 0
 """
 
+# Pinned to the machine with the speaker. Top-level keys go above the first table: below
+# one, TOML reads them as that table's keys.
+PINNED = 'on = "TVPC"\n' + SPEAKER
+
 GOOD = "step_gap_db = 14.3 dB\npeak_dbfs = -1.5 dBFS\n"
 LOUDMAX = "step_gap_db = 28.5 dB\npeak_dbfs = -0.2 dBFS\n"
 
@@ -157,10 +161,39 @@ def test_checks_are_read_from_the_ref_not_the_checkout():
 
 
 def test_a_check_pinned_to_one_machine_runs_only_there():
-    pinned = speaker(SPEAKER + '\non = "TVPC"\n')
+    pinned = speaker(PINNED)
+    assert pinned.on == "TVPC"
     assert ac.runs_here(pinned, "tvpc")
     assert not ac.runs_here(pinned, "LAPTOP")
     assert ac.runs_here(speaker(), "LAPTOP")
+
+
+def test_a_top_level_key_written_under_a_measure_table_says_where_it_belongs():
+    """TOML files a key under the last table above it: an `on` at the end of the file is
+    `measure.peak_dbfs.on`, and the check would have run on every machine. Two tests
+    wrote it there before this message named the cause."""
+    problems = ac.parse("speaker-levels", SPEAKER + '\non = "TVPC"\n').problems
+    assert problems == (
+        "measure.peak_dbfs.on: `on` is a top-level key; move it above the first "
+        "[measure.<name>] table",
+    )
+
+
+def test_a_bound_holds_only_when_every_comparison_does():
+    bound = ac.Bound("gap", (("min", 2.0), ("below", 16.0)))
+    assert bound.holds(2) and bound.holds(15.9)
+    assert not bound.holds(1.9) and not bound.holds(16)
+    assert bound.said() == ">= 2 and < 16"
+
+
+def test_a_timeout_is_capped_and_a_bad_one_falls_back_to_the_default():
+    long = ac.parse("speaker-levels", "timeout = 99999\n" + SPEAKER)
+    assert (long.timeout, long.problems) == (ac.MAX_TIMEOUT, ())
+    bad = ac.parse("speaker-levels", "timeout = true\n" + SPEAKER)
+    assert bad.timeout == ac.DEFAULT_TIMEOUT
+    assert bad.problems == ("timeout is not a positive number of seconds",)
+    one = ac.parse("gap", 'request = "r"\nrun = "echo one"\n[measure.gap]\nmax = 1\n')
+    assert (one.run, one.problems) == (("echo one",), ())
 
 
 # --- measuring -----------------------------------------------------------------------------
@@ -258,6 +291,11 @@ def test_the_checker_may_not_edit_what_it_judges(tmp_path, monkeypatch):
 
     assert ac.launch_checker(tmp_path, "n", "p", runner) == ""
     assert "AskUserQuestion,Edit,Write,NotebookEdit" in seen[0]
+    # The rule every background launcher appends (`test_agent_tabs`), before the
+    # variadic `--disallowedTools` so that flag cannot swallow it.
+    at = seen[0].index("--append-system-prompt")
+    assert seen[0][at + 1] == ac.agent_tabs.FILE_WRITES
+    assert at < seen[0].index("--disallowedTools")
     monkeypatch.setattr(ac.shutil, "which", lambda _name: None)
     assert ac.launch_checker(tmp_path, "n", "p", runner) == "claude is not on PATH"
 
@@ -353,6 +391,108 @@ def test_the_owner_reopens_a_reported_check_with_a_fresh_count(monkeypatch):
     assert (saved[0].status, saved[0].fails, saved[0].digest) == (ac.PENDING, 0, "")
 
 
+def test_the_owner_hears_the_checkers_verdict_and_the_numbers_never_a_fixers_account():
+    measured = {"lines": ["step_gap_db=14.3 (needs <= 16) ok"], "error": ""}
+    passed = ac.State(ac.PASSED, measured=measured, verdict={"why": "it measures the gap"})
+    title, message = ac.owner_message("tvshell", speaker(), passed)
+    assert title == "tvshell: fix passed its check (speaker-levels)"
+    assert message.startswith("Passed. Asked: Even out the speaker volume")
+    assert "Measured: step_gap_db=14.3" in message and "Checker: it measures the gap" in message
+    failed = ac.State(ac.REPORTED, fails=2, measured={"error": "step 2 exited 1: no device"})
+    title, message = ac.owner_message("tvshell", speaker(), failed)
+    assert title == "tvshell: fix failed its check 2 times (speaker-levels)"
+    assert "Measured: nothing measured (step 2 exited 1: no device)" in message
+    assert "the checker recorded no verdict" in message
+
+
+def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it():
+    state = ac.State(
+        ac.FAILED,
+        fails=1,
+        measured={"lines": ["step_gap_db=28.5 (needs <= 16) FAIL"], "error": "step 3 exited 2"},
+        verdict={"why": "it measures the gap"},
+    )
+    lines = ac.failed_lines("tvshell", speaker(), state, "the numbers miss")
+    assert lines[0] == "FAILED health::check::tvshell::speaker-levels - the numbers miss"
+    assert "  measured: step_gap_db=28.5 (needs <= 16) FAIL" in lines
+    assert "  stopped: step 3 exited 2" in lines and "  checker: it measures the gap" in lines
+    assert "never loosen the check" in lines[-1]
+    bare = ac.failed_lines("tvshell", speaker(), ac.State(ac.FAILED, fails=1), "why")
+    assert "  measured: nothing measured" in bare
+    assert not any(line.startswith(("  stopped", "  checker")) for line in bare)
+
+
+def test_a_measurement_summary_names_what_stopped_it():
+    assert ac.Measurement(True, lines=("a=1 ok", "b=2 ok")).summary() == "a=1 ok; b=2 ok"
+    assert ac.Measurement(False, error="step 1 exited 1").summary() == (
+        "nothing measured -- step 1 exited 1"
+    )
+
+
+def test_check_on_origin_reads_the_default_branch_and_refuses_an_unknown_id(tmp_path, monkeypatch):
+    files = {"checks": "speaker-levels.toml\n", "checks/speaker-levels.toml": SPEAKER}
+    refs: list[str] = []
+
+    def git(*args):
+        ref, key = args[-1].split(":", 1)
+        refs.append(ref)
+        return subprocess.CompletedProcess(args, 0, files.get(key, ""), "")
+
+    monkeypatch.setattr(ac, "_checkout", lambda project, _root: tmp_path / project)
+    monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
+    monkeypatch.setattr(ac.tb, "detect_default_branch", lambda _git, fallback: "trunk")
+    checkout, check = ac.check_on_origin("tvshell", "speaker-levels", tmp_path)
+    assert (checkout, check.id, set(refs)) == (
+        tmp_path / "tvshell",
+        "speaker-levels",
+        {"origin/trunk"},
+    )
+    try:
+        ac.check_on_origin("tvshell", "missing", tmp_path)
+    except SystemExit as exc:
+        assert "no checks/missing.toml on origin/trunk" in str(exc)
+    else:
+        raise AssertionError("an unknown check id must stop the command")
+
+
+def test_cmd_measure_records_the_numbers_itself_and_exits_on_the_verdict(
+    tmp_path, monkeypatch, capsys
+):
+    recorded: list[ac.Measurement] = []
+    monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, speaker()))
+    monkeypatch.setattr(ac, "record_measured", lambda _p, _i, result: recorded.append(result))
+    args = ac.build_parser().parse_args(["measure", "tvshell", "speaker-levels"])
+    monkeypatch.setattr(ac, "measure", lambda *_a: ac.Measurement(True, lines=("a=1 ok",)))
+    assert ac.cmd_measure(args) == 0
+    monkeypatch.setattr(ac, "measure", lambda *_a: ac.Measurement(False, lines=("a=9 FAIL",)))
+    assert ac.cmd_measure(args) == 1
+    assert [r.passed for r in recorded] == [True, False]
+    assert "FAIL: a=9 FAIL" in capsys.readouterr().out
+    broken = ac.parse("speaker-levels", 'request = "x"\n')
+    monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, broken))
+    assert ac.cmd_measure(args) == 2 and len(recorded) == 2
+
+
+def test_cmd_verdict_records_the_judgement_and_refuses_one_with_no_reason(monkeypatch):
+    said: list[tuple] = []
+    monkeypatch.setattr(ac, "record_verdict", lambda *a: said.append(a))
+    parse = ac.build_parser().parse_args
+    yes = parse(["verdict", "tvshell", "speaker-levels", "--measures", "yes", "--why", "gap"])
+    assert ac.cmd_verdict(yes) == 0
+    assert said[0][:4] == ("tvshell", "speaker-levels", True, "gap")
+    blank = parse(["verdict", "tvshell", "speaker-levels", "--measures", "no", "--why", " "])
+    assert ac.cmd_verdict(blank) == 2 and len(said) == 1
+
+
+def test_cmd_list_prints_every_check_on_this_machine(tmp_path, monkeypatch, capsys):
+    ac.save_state("tvshell", "speaker-levels", ac.State(ac.FAILED, fails=1, why="missed"), tmp_path)
+    real = ac.load_state
+    monkeypatch.setattr(ac, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(ac, "load_state", lambda p, i: real(p, i, tmp_path))
+    assert ac.cmd_list(ac.build_parser().parse_args(["list"])) == 0
+    assert capsys.readouterr().out.strip() == "tvshell/speaker-levels: failed (fails 1)  missed"
+
+
 def test_a_checker_that_cannot_start_is_tried_again_next_run(tmp_path):
     world = World(tmp_path)
     world.refuse = "claude is not on PATH"
@@ -418,7 +558,7 @@ def test_an_unusable_check_is_red_naming_what_is_wrong(tmp_path):
 
 def test_tend_project_passes_over_a_check_another_machine_measures(tmp_path):
     world = World(tmp_path, host="LAPTOP")
-    files = {"checks": "a.toml\n", "checks/a.toml": SPEAKER + '\non = "TVPC"\n'}
+    files = {"checks": "a.toml\n", "checks/a.toml": PINNED}
 
     def git(*args):
         key = args[-1].split(":", 1)[1]
