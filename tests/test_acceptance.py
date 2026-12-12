@@ -1,0 +1,419 @@
+"""`scripts/acceptance.py`: a fix is closed by a check a separate checker ran, not by its fixer."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import acceptance as ac
+
+NOON = _dt.datetime(2026, 12, 11, 12, 0)
+TIP = "4b08806aaaabbbbccccdddd"
+LATER_TIP = "c0ffee00aaaabbbbccccdddd"
+
+# The first check, for the case that started this (tvshell, Bose Revolve II).
+SPEAKER = r"""
+request = "Even out the speaker volume: quiet speech and loud music should come out close"
+symptom = "Speech is too quiet next to music on the Bose Revolve II"
+asked = "2026-12-10"
+run = [
+  '{python} "{checkout}/checks/levels.py" make "{work}/in.wav"',
+  '"C:\Program Files\EqualizerAPO\Benchmark.exe" -i "{work}/in.wav" -o "{work}/out.wav" --guid {077ff41c-d517-4090-8739-d579de5f4189} --nopause',
+  '{python} "{checkout}/checks/levels.py" report "{work}/out.wav"',
+]
+
+[measure.step_gap_db]
+max = 16
+
+[measure.peak_dbfs]
+below = 0
+"""
+
+GOOD = "step_gap_db = 14.3 dB\npeak_dbfs = -1.5 dBFS\n"
+LOUDMAX = "step_gap_db = 28.5 dB\npeak_dbfs = -0.2 dBFS\n"
+
+
+def speaker(text: str = SPEAKER) -> ac.Check:
+    check = ac.parse("speaker-levels", text)
+    assert not check.problems, check.problems
+    return check
+
+
+class Clock:
+    def __init__(self, at: _dt.datetime = NOON):
+        self.at = at
+
+    def __call__(self) -> _dt.datetime:
+        return self.at
+
+    def advance(self, **delta) -> None:
+        self.at += _dt.timedelta(**delta)
+
+
+class Runner:
+    """Each command exits 0; the last one prints `out`. `fail_at` makes that step fail."""
+
+    def __init__(self, out: str = GOOD, fail_at: int = 0):
+        self.out, self.fail_at = out, fail_at
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, command, _timeout, **kwargs):
+        self.calls.append((command, kwargs))
+        if len(self.calls) == self.fail_at:
+            return subprocess.CompletedProcess(command, 3, "", "device not found\n")
+        printed = self.out if "report" in command else ""
+        return subprocess.CompletedProcess(command, 0, printed, "")
+
+
+class World:
+    """One machine's acceptance step, with every reach outside it recorded."""
+
+    def __init__(self, tmp_path: Path, runner: Runner | None = None, host: str = "TVPC"):
+        self.root = tmp_path / "devkit"
+        self.checkout = tmp_path / "tvshell"
+        self.clock = Clock()
+        self.runner = runner or Runner()
+        self.launched: list[tuple[Path, str, str]] = []
+        self.told: list[tuple[str, str]] = []
+        self.refuse = ""
+        self.seams = ac.Seams(
+            root=self.root,
+            runner=self.runner,
+            launch=self._launch,
+            notify=lambda title, message: self.told.append((title, message)),
+            now=self.clock,
+            host=host,
+        )
+
+    def _launch(self, cwd: Path, name: str, prompt: str) -> str:
+        self.launched.append((cwd, name, prompt))
+        return self.refuse
+
+    def tend(self, check: ac.Check, tip: str = TIP) -> tuple[ac.State, list[str]]:
+        state, lines = ac.tend("tvshell", self.checkout, check, tip, self.seams)
+        ac.save_state("tvshell", check.id, state, self.root)
+        return state, lines
+
+    def checker_says(self, check: ac.Check, out: str, measures: bool, why: str = "") -> None:
+        """What a checker leaves: the numbers `measure` recorded, then its verdict."""
+        self.clock.advance(minutes=5)
+        stamp = ac.now_stamp(self.clock())
+        result = ac.judge(check, ac.readings(out), at=stamp)
+        ac.record_measured("tvshell", check.id, result, self.root)
+        ac.record_verdict("tvshell", check.id, measures, why or "it measures the gap", stamp, self.root)
+        self.clock.advance(minutes=30)
+
+
+# --- the check file ----------------------------------------------------------------------
+
+
+def test_the_speaker_check_reads_as_its_request_commands_and_bounds():
+    check = speaker()
+    assert check.request.startswith("Even out the speaker volume")
+    assert len(check.run) == 3
+    assert [(b.name, b.limits) for b in check.bounds] == [
+        ("step_gap_db", (("max", 16.0),)),
+        ("peak_dbfs", (("below", 0.0),)),
+    ]
+    assert check.digest == ac.parse("speaker-levels", SPEAKER).digest
+
+
+def test_a_check_with_no_request_or_numbers_says_so_and_never_raises():
+    check = ac.parse("vague", 'run = ["echo hi"]\n')
+    assert any("no request" in p for p in check.problems)
+    assert any("condition with numbers" in p for p in check.problems)
+    assert ac.parse("broken", "this is [not toml").problems[-1].startswith("not TOML")
+
+
+def test_a_bound_must_be_a_known_comparison_with_a_number():
+    text = 'request = "x"\nrun = ["echo"]\n[measure.gap]\nabout = 3\n[measure.peak]\nmax = "low"\n'
+    problems = ac.parse("bad", text).problems
+    assert any("measure.gap.about is not one of" in p for p in problems)
+    assert any("measure.peak.max is not a number" in p for p in problems)
+
+
+def test_a_check_id_is_a_slug():
+    assert ac.parse("Speaker Levels", SPEAKER).problems
+    assert ac.finding_id("tvshell", "speaker-levels") == "health::check::tvshell::speaker-levels"
+
+
+def test_checks_are_read_from_the_ref_not_the_checkout():
+    files = {"checks": "levels.py\nspeaker-levels.toml\n", "checks/speaker-levels.toml": SPEAKER}
+
+    def git(*args):
+        key = args[-1].split(":", 1)[1]  # `ls-tree <ref>:checks` and `show <ref>:<file>`
+        if key not in files:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: not a tree")
+        return subprocess.CompletedProcess(args, 0, files[key], "")
+
+    [check] = ac.checks_at(git, "origin/main")
+    assert check.id == "speaker-levels" and not check.problems
+    assert ac.checks_at(lambda *a: subprocess.CompletedProcess(a, 128, "", ""), "origin/main") == []
+
+
+def test_a_check_pinned_to_one_machine_runs_only_there():
+    pinned = speaker(SPEAKER + '\non = "TVPC"\n')
+    assert ac.runs_here(pinned, "tvpc")
+    assert not ac.runs_here(pinned, "LAPTOP")
+    assert ac.runs_here(speaker(), "LAPTOP")
+
+
+# --- measuring -----------------------------------------------------------------------------
+
+
+def test_readings_take_name_equals_value_lines_with_a_unit_and_keep_the_last():
+    out = "step 2  -40.0 dBFS\ngap = 3\ngap = 14.3 dB\npeak_dbfs=-1 dBFS\ntime: 4\n"
+    assert ac.readings(out) == {"gap": 14.3, "peak_dbfs": -1.0}
+
+
+def test_the_loudmax_numbers_fail_and_todays_pass():
+    check = speaker()
+    assert ac.judge(check, ac.readings(GOOD)).passed
+    failed = ac.judge(check, ac.readings(LOUDMAX))
+    assert not failed.passed
+    assert "step_gap_db=28.5 (needs <= 16) FAIL" in failed.lines
+
+
+def test_a_missing_number_or_a_stopped_run_is_never_a_pass():
+    check = speaker()
+    missing = ac.judge(check, {"step_gap_db": 3.0})
+    assert not missing.passed and "peak_dbfs not measured (needs < 0)" in missing.lines
+    assert not ac.judge(check, ac.readings(GOOD), error="step 2 exited 3").passed
+
+
+def test_placeholders_are_filled_and_other_braces_left_alone():
+    places = {"checkout": "C:/tvshell", "work": "W", "python": "py", "home": "C:/Users/me"}
+    line = ac.expand('{python} ~/TvShell/x.py "{work}/in.wav" --guid {077ff41c} {checkout}', places)
+    assert line == 'py C:/Users/me/TvShell/x.py "W/in.wav" --guid {077ff41c} C:/tvshell'
+
+
+def test_measure_runs_every_step_through_the_shell_in_a_fresh_work_folder(tmp_path):
+    runner = Runner()
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "out.wav").write_text("an earlier run", encoding="utf-8")
+    result = ac.measure(speaker(), tmp_path / "tvshell", work, runner, Clock())
+    assert result.passed and result.values == {"step_gap_db": 14.3, "peak_dbfs": -1.5}
+    assert len(runner.calls) == 3
+    assert all(k["shell"] and k["cwd"] == str(work) for _, k in runner.calls)
+    assert "--guid {077ff41c-d517-4090-8739-d579de5f4189}" in runner.calls[1][0]
+    assert not (work / "out.wav").exists(), "a file from the last run is not this one's"
+
+
+def test_a_failed_step_stops_the_run_and_fails_the_check(tmp_path):
+    runner = Runner(fail_at=2)
+    result = ac.measure(speaker(), tmp_path, tmp_path / "work", runner, Clock())
+    assert not result.passed
+    assert result.error == "step 2 exited 3: device not found"
+    assert len(runner.calls) == 2
+
+
+# --- the checker ---------------------------------------------------------------------------
+
+
+def test_a_new_check_starts_a_checker_told_only_the_request_and_the_check(tmp_path):
+    world = World(tmp_path)
+    state, lines = world.tend(speaker())
+    assert (state.status, state.tip, lines) == (ac.CHECKING, TIP, [])
+    [(cwd, name, prompt)] = world.launched
+    assert cwd == ac.check_dir("tvshell", "speaker-levels", world.root) / ac.SESSION_DIR
+    assert sorted(p.name for p in cwd.iterdir()) == [ac.BRIEF_FILE], "nothing of the fixer's"
+    assert name == "devkit/check-tvshell-speaker-levels"
+    for told in (speaker().request, "Bose Revolve II", "measure tvshell speaker-levels",
+                 "verdict tvshell speaker-levels", "read no session transcript",
+                 '"Could not verify" and "should work" are fails'):
+        assert told in prompt, told
+
+
+def test_the_checker_may_not_edit_what_it_judges(tmp_path, monkeypatch):
+    seen: list[list[str]] = []
+    monkeypatch.setattr(ac.shutil, "which", lambda _name: "claude")
+
+    def runner(argv, **_kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert ac.launch_checker(tmp_path, "n", "p", runner) == ""
+    assert "AskUserQuestion,Edit,Write,NotebookEdit" in seen[0]
+    monkeypatch.setattr(ac.shutil, "which", lambda _name: None)
+    assert ac.launch_checker(tmp_path, "n", "p", runner) == "claude is not on PATH"
+
+
+def test_a_checker_still_within_time_is_waited_for(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.clock.advance(minutes=30)
+    state, lines = world.tend(speaker())
+    assert (state.status, lines, len(world.launched)) == (ac.CHECKING, [], 1)
+
+
+def test_only_a_measured_pass_the_checker_says_fits_the_request_closes_it(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), GOOD, measures=True, why="It measures the speech-music gap.")
+    state, lines = world.tend(speaker())
+    assert (state.status, lines) == (ac.PASSED, [])
+    [(title, message)] = world.told
+    assert "passed its check" in title
+    assert "step_gap_db=14.3 (needs <= 16) ok" in message
+    assert "It measures the speech-music gap." in message
+
+
+def test_a_pass_on_the_wrong_question_is_a_fail(tmp_path):
+    """The 20261209 mark's audio-sync fix was real, and was not the volume problem."""
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), GOOD, measures=False, why="It measures sync, not volume.")
+    state, lines = world.tend(speaker())
+    assert (state.status, state.fails) == (ac.FAILED, 1)
+    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels - the checker judged")
+    assert "  checker: It measures sync, not volume." in lines
+
+
+def test_a_checker_that_never_says_is_a_fail_once_its_time_is_up(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.clock.advance(hours=3)
+    state, lines = world.tend(speaker())
+    assert (state.status, state.why) == (ac.FAILED, "the checker recorded no verdict")
+    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels")
+
+
+def test_files_from_an_earlier_checker_say_nothing_about_this_one(tmp_path):
+    world = World(tmp_path)
+    check = speaker()
+    old = ac.now_stamp(NOON - _dt.timedelta(days=1))
+    ac.record_measured("tvshell", check.id, ac.judge(check, ac.readings(GOOD), at=old), world.root)
+    ac.record_verdict("tvshell", check.id, True, "old", old, world.root)
+    world.tend(check)
+    assert not (ac.check_dir("tvshell", check.id, world.root) / ac.VERDICT_FILE).exists()
+    world.clock.advance(hours=3)
+    state, _ = world.tend(check)
+    assert state.status == ac.FAILED
+
+
+def test_a_fail_goes_to_the_fixer_with_the_numbers_until_the_tip_moves(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), LOUDMAX, measures=True)
+    _state, first = world.tend(speaker())
+    _state, again = world.tend(speaker())
+    assert first == again
+    assert "  measured: step_gap_db=28.5 (needs <= 16) FAIL; peak_dbfs=-0.2 (needs < 0) ok" in again
+    assert "  owner asked: " + speaker().request in again
+    assert len(world.launched) == 1, "no second checker while the fix has not moved"
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.tip, lines, len(world.launched)) == (ac.CHECKING, LATER_TIP, [], 2)
+
+
+def test_the_second_fail_goes_to_the_owner_and_no_further_fixer(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), LOUDMAX, measures=True)
+    world.tend(speaker())
+    world.tend(speaker(), tip=LATER_TIP)
+    world.checker_says(speaker(), LOUDMAX, measures=True)
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.fails, lines) == (ac.REPORTED, 2, [])
+    [(title, message)] = world.told
+    assert "failed its check 2 times" in title and "step_gap_db=28.5" in message
+    state, lines = world.tend(speaker(), tip="f" * 24)
+    assert (state.status, lines, len(world.launched)) == (ac.REPORTED, [], 2)
+
+
+def test_the_owner_reopens_a_reported_check_with_a_fresh_count(monkeypatch):
+    args = ac.build_parser().parse_args(["reopen", "tvshell", "speaker-levels"])
+    monkeypatch.setattr(ac, "load_state", lambda _p, _i: ac.State(ac.REPORTED, fails=2))
+    saved: list[ac.State] = []
+    monkeypatch.setattr(ac, "save_state", lambda _p, _i, state: saved.append(state))
+    assert ac.cmd_reopen(args) == 0
+    assert (saved[0].status, saved[0].fails, saved[0].digest) == (ac.PENDING, 0, "")
+
+
+def test_a_checker_that_cannot_start_is_tried_again_next_run(tmp_path):
+    world = World(tmp_path)
+    world.refuse = "claude is not on PATH"
+    state, _ = world.tend(speaker())
+    assert (state.status, state.why) == (ac.PENDING, "checker not started: claude is not on PATH")
+    world.refuse = ""
+    state, _ = world.tend(speaker())
+    assert state.status == ac.CHECKING and len(world.launched) == 2
+
+
+# --- after the pass ------------------------------------------------------------------------
+
+
+def _passed(world: World) -> None:
+    world.tend(speaker())
+    world.checker_says(speaker(), GOOD, measures=True)
+    world.tend(speaker())
+
+
+def test_a_passed_check_is_measured_again_on_every_run_with_no_agent(tmp_path):
+    world = World(tmp_path)
+    _passed(world)
+    state, lines = world.tend(speaker())
+    assert (state.status, lines, len(world.launched)) == (ac.PASSED, [], 1)
+    assert len(world.runner.calls) == 3
+    assert state.measured["values"] == {"step_gap_db": 14.3, "peak_dbfs": -1.5}
+
+
+def test_a_passed_check_that_breaks_later_is_red_under_its_id(tmp_path):
+    world = World(tmp_path)
+    _passed(world)
+    world.runner.out = LOUDMAX
+    state, lines = world.tend(speaker())
+    assert state.status == ac.PASSED, "a regression is a health red, not a reopened request"
+    assert lines[0] == (
+        "FAILED health::check::tvshell::speaker-levels - a passed check fails again"
+    )
+
+
+def test_an_edited_check_goes_back_to_the_checker_and_keeps_its_fail_count(tmp_path):
+    """An edit may loosen the check, so a pass under the old text does not carry over;
+    and an edit cannot buy a fixer a fresh count."""
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), LOUDMAX, measures=True)
+    world.tend(speaker())
+    looser = speaker(SPEAKER.replace("max = 16", "max = 30"))
+    state, lines = world.tend(looser)
+    assert (state.status, state.fails, state.digest) == (ac.CHECKING, 1, looser.digest)
+    assert lines == [] and len(world.launched) == 2
+
+
+def test_an_unusable_check_is_red_naming_what_is_wrong(tmp_path):
+    world = World(tmp_path)
+    broken = ac.parse("speaker-levels", 'request = "x"\nrun = ["echo"]\n')
+    _state, lines = world.tend(broken)
+    assert lines == [
+        "FAILED health::check::tvshell::speaker-levels - check file unusable: "
+        "no [measure.<name>] table: a pass needs a condition with numbers"
+    ]
+    assert world.launched == []
+
+
+def test_tend_project_passes_over_a_check_another_machine_measures(tmp_path):
+    world = World(tmp_path, host="LAPTOP")
+    files = {"checks": "a.toml\n", "checks/a.toml": SPEAKER + '\non = "TVPC"\n'}
+
+    def git(*args):
+        key = args[-1].split(":", 1)[1]
+        return subprocess.CompletedProcess(args, 0, files.get(key, ""), "")
+
+    assert ac.tend_project("tvshell", world.checkout, git, "origin/main", TIP, world.seams) == (
+        False,
+        [],
+    )
+    assert world.launched == []
+
+
+def test_state_round_trips_and_an_unknown_status_reads_as_pending(tmp_path):
+    state = ac.State(status=ac.PASSED, fails=1, measured={"passed": True, "lines": ["a=1"]})
+    ac.save_state("p", "c", state, tmp_path)
+    assert ac.load_state("p", "c", tmp_path) == state
+    ac.save_state("p", "c", ac.State(status="lost"), tmp_path)
+    assert ac.load_state("p", "c", tmp_path).status == ac.PENDING

@@ -34,6 +34,9 @@ right after `deploy_merged.py` installs what merged, and before that job's idle 
   `ATTEMPTS`, the same trigger signal as the two test tiers. Each id is prefixed with
   the project (`signed`), since `fix_cycle.shared_signatures` reads one id in two
   projects as one devkit cause, and two programs both called `helper-down` are not.
+- **A project's acceptance checks run here too** (`acceptance.py`): each `checks/<id>.toml`
+  goes to a checker that never saw its fix, and once passed is measured again on every
+  run, red as `health::check::<project>::<id>`, an id that names its project already.
 
 Tested in `tests/test_runtime_health.py`.
 """
@@ -50,6 +53,7 @@ from pathlib import Path
 from typing import Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acceptance
 import deploy_merged
 import disposable_tree
 import e2e_results
@@ -122,9 +126,11 @@ def redeployed(
 
 def signed(signature: Iterable[str], project: str) -> tuple[str, ...]:
     """Each id named for its project, once: `<project>::<id>`. The line a run that named
-    nothing is signed by (`e2e_results.signature_of`) names it already."""
+    nothing is signed by (`e2e_results.signature_of`) names it already, and so does an
+    acceptance check's (`acceptance.finding_id`)."""
+    own = (f"{project}:", acceptance.finding_id(project, ""))
     return tuple(
-        entry if entry.startswith(f"{project}:") else f"{project}::{entry}" for entry in signature
+        entry if entry.startswith(own) else f"{project}::{entry}" for entry in signature
     )
 
 
@@ -194,11 +200,14 @@ def check_project(
     git_for: Callable[[Path], Git] = sweep.git_for,
     runner: Runner = sweep.run_bounded,
     now: Callable[[], _dt.datetime] = _dt.datetime.now,
+    checks: acceptance.Seams | None = None,
 ) -> e2e_results.Result | None:
     """`name`'s health at origin's tip; None when it has no check or origin is unread.
 
     A project that drops its check after a red is recorded as skipped, so the red it
-    left is not read as standing for ever.
+    left is not read as standing for ever. Its acceptance checks (`acceptance.py`) are
+    part of its health: each fix's check, once passed, is measured again here, and a
+    project with checks and no `CONTRACT` is judged on its checks alone.
     """
     git = git_for(checkout)
     if not e2e_results.ok(git("fetch", "--quiet", "origin")):
@@ -207,7 +216,15 @@ def check_project(
     tip = e2e_results.origin_tip(git, base)
     previous = e2e_results.read(name, root, TIER)
     started = now().isoformat(timespec="seconds")
-    if not tip or not e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}")):
+    checks = checks or acceptance.Seams(root=root, runner=runner, now=now)
+    has_checks, checked = (
+        acceptance.tend_project(name, checkout, git, f"origin/{base}", tip, checks)
+        if tip
+        else (False, [])
+    )
+    accepted = "\n".join(checked)
+    has_contract = bool(tip) and e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}"))
+    if not has_contract and not has_checks:
         if tip and previous is not None and previous.status != e2e_results.SKIPPED:
             gone = e2e_results.Result(
                 name,
@@ -222,7 +239,13 @@ def check_project(
             keep_evidence(name, "", root)
             return gone
         return None
-    code, output, evidence = run_contract(checkout, tip, runner, since(name, root))
+    if has_contract:
+        code, output, evidence = run_contract(checkout, tip, runner, since(name, root))
+    else:
+        code, output, evidence = 0, "", ""
+    if any(line.startswith("FAILED ") for line in checked):
+        code = code or 1
+    output = f"{output}\n{accepted}".strip("\n") if accepted else output
     ended = e2e_results.Result(
         name,
         e2e_results.SKIPPED,

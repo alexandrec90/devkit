@@ -292,6 +292,28 @@ def test_the_health_prompt_crosses_a_wt_command_line(tmp_path):
     assert not set("`'\"") & set(own), own
 
 
+def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_check():
+    """tvshell 2026-12-10: a session judged its own volume fix and called a limiter a
+    leveller. A fixer sent at the checker's fail is told the check is not its to loosen,
+    and that its own intent is not the verdict."""
+    red = local_red(
+        project="tvshell",
+        workflow=fix_plan.RUNTIME_HEALTH,
+        signature=("health::check::tvshell::speaker-levels",),
+        evidence="x",
+    )
+    body = fix_prompts.health_body(red, "b")
+    for expected in (
+        "acceptance check",
+        "never edit the check file",
+        "scripts/acceptance.py measure",
+        "the next checker gives that",
+    ):
+        assert expected in body, expected
+    assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
+    assert "acceptance check" not in fix_prompts.health_body(_health_red("x"), "b")
+
+
 def test_a_health_red_folded_upstream_is_told_how_its_check_is_run():
     assert fix_prompts._rerun(_health_red()) is fix_prompts.HEALTH_RERUN
 

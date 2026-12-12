@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+"""Hold a fix to a check written before it, run by an agent that never saw the fix.
+
+**The gap this closes.** The owner asks for a fix, a session reports it done, and nothing
+changed. tvshell, 2026-12-10: asked to even out the speaker volume, a session added
+LoudMax to Equalizer APO, said it "lifts quiet audio by up to 15 dB", wrote that it
+"couldn't check from here that it actually loaded" and ended on "it should already be
+running". LoudMax is a limiter: measured on 12-11 the gap between speech and music had
+doubled, 14.3 dB to 28.5. The owner had asked for that fix, and for end-to-end tests,
+several times. Telling sessions to verify did not work, because the session doing the
+work was also the one judging it. So the judging moves out of that session:
+
+1. **The check comes first.** A request that is a fix gets `checks/<id>.toml` in the
+   project (`.claude/rules/session-scope.md`): the owner's request and symptom in their
+   words, the commands that measure it on the real machine, and a pass condition with
+   numbers (`Check`). It is written from the request, never from the code that changes.
+2. **A separate checker runs it.** Once the check is on origin's default branch, the
+   half-hourly health run (`runtime_health.py`, after the deploy) starts a fresh
+   background session (`brief`) in a folder of its own. Its only inputs are the request
+   and the check: no transcript, PR or commit message of the fixer's. It runs `measure`,
+   which records the numbers itself (`measured.json`, written by this module, not by the
+   agent), and says with `verdict` whether the check measures what the owner asked
+   for. The audio-sync fix of tvshell's 20261209 mark was real, and was not the
+   volume problem.
+3. **Only a pass closes it.** A pass is the recorded numbers inside every bound *and* a
+   checker that says the check measures the request. "Couldn't verify", a missing
+   measurement, a step that failed, or no verdict by `CHECKER_DEADLINE` are all fails.
+   A fail goes back to the project's fixer as a runtime health red, with the numbers in
+   its output. Once origin's tip moves (the fixer's fix merged and deployed), the
+   checker runs again. The `MAX_FAILS`th fail is reported to the owner
+   (`devkit_notify`), not retried: the check then stays `reported` until the owner runs
+   `reopen`.
+4. **A passed check keeps running.** Every health run measures it again, with no agent,
+   and a later change that breaks it is red as `health::check::<project>::<id>`
+   (`finding_id`). That is one end-to-end test per fix, and it also reaches machine
+   settings outside any repo, like an audio config, which no code test can.
+5. **The owner sees the numbers.** A pass or a reported fail goes to the owner as the
+   checker's verdict and the measured values (`owner_message`), never as the fixer's
+   summary.
+
+State is per machine, under `logs/acceptance/<project>/<id>/`: the check measures this
+machine (`on`, a hostname, pins it to one), and the fail count lives there too, so
+editing the check file cannot reset it. An edit does send it back to the checker,
+passed or not, since an edit may have loosened the check.
+
+Tested in `tests/test_acceptance.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+import tomllib
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import devkit_notify
+import projects_root
+import sweep
+import task_branch as tb
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+CHECKS_DIR = "checks"
+STATE_DIR = Path("logs") / "acceptance"
+STATE_FILE = "state.json"
+MEASURED_FILE = "measured.json"
+VERDICT_FILE = "verdict.json"
+BRIEF_FILE = "brief.md"
+# The checker's working folder: nothing in it but its brief, so it has nothing of the
+# fixer's to read.
+SESSION_DIR = "session"
+WORK_DIR = "work"
+
+# A check id is its file's stem: a slug, so it is a path segment and a finding id at once.
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+# The fail that is reported to the owner rather than sent to another fixer.
+MAX_FAILS = 2
+# How long a checker has to record its verdict before its silence is read as a fail.
+CHECKER_DEADLINE = _dt.timedelta(hours=2)
+# Each command's bound when the check names none, and the most it may name.
+DEFAULT_TIMEOUT = 300.0
+MAX_TIMEOUT = 1800.0
+OUTPUT_KEPT = 4000
+
+PENDING = "pending"  # on origin, never checked, or edited since
+CHECKING = "checking"  # a checker was started and has not yet said
+FAILED = "failed"  # the checker failed it; a fixer has it
+PASSED = "passed"  # closed; re-measured on every health run
+REPORTED = "reported"  # failed `MAX_FAILS` times; the owner has it
+STATUSES = (PENDING, CHECKING, FAILED, PASSED, REPORTED)
+
+# One measurement as a command prints it: `name = value`, a unit after it allowed.
+READING = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*=\s*([-+]?\d+(?:\.\d+)?)\s*[A-Za-z%/]*\s*$")
+# The comparisons a bound may make, and how each is said.
+COMPARISONS = {
+    "max": ("<=", lambda value, limit: value <= limit),
+    "min": (">=", lambda value, limit: value >= limit),
+    "below": ("<", lambda value, limit: value < limit),
+    "above": (">", lambda value, limit: value > limit),
+}
+# The placeholders a command may use, replaced as text: braces anything else names (a
+# device GUID) are left alone, which `str.format` would not do.
+PLACES = ("checkout", "work", "python", "home")
+
+Runner = Callable[..., object]
+Git = sweep.Git
+
+
+def now_stamp(now: _dt.datetime) -> str:
+    return now.isoformat(timespec="seconds")
+
+
+def _time(stamp: str) -> _dt.datetime | None:
+    try:
+        return _dt.datetime.fromisoformat(stamp) if stamp else None
+    except ValueError:
+        return None
+
+
+# --- the check file ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Bound:
+    """A pass condition on one measured value: every comparison given must hold."""
+
+    name: str
+    limits: tuple[tuple[str, float], ...]
+
+    def holds(self, value: float) -> bool:
+        return all(COMPARISONS[kind][1](value, limit) for kind, limit in self.limits)
+
+    def said(self) -> str:
+        return " and ".join(f"{COMPARISONS[kind][0]} {limit:g}" for kind, limit in self.limits)
+
+
+@dataclass(frozen=True)
+class Check:
+    """One `checks/<id>.toml`. `problems` is what makes it unrunnable; parsing never raises."""
+
+    id: str
+    request: str = ""
+    symptom: str = ""
+    asked: str = ""
+    run: tuple[str, ...] = ()
+    bounds: tuple[Bound, ...] = ()
+    on: str = ""
+    timeout: float = DEFAULT_TIMEOUT
+    digest: str = ""
+    text: str = ""
+    problems: tuple[str, ...] = ()
+
+
+def _bound(name: str, raw: object) -> tuple[Bound | None, list[str]]:
+    if not isinstance(raw, dict) or not raw:
+        return None, [f"measure.{name} names no bound (max, min, below or above)"]
+    limits, problems = [], []
+    for kind, limit in raw.items():
+        if kind not in COMPARISONS:
+            problems.append(f"measure.{name}.{kind} is not one of {', '.join(COMPARISONS)}")
+        elif isinstance(limit, bool) or not isinstance(limit, int | float):
+            problems.append(f"measure.{name}.{kind} is not a number")
+        else:
+            limits.append((kind, float(limit)))
+    return (Bound(name, tuple(limits)) if limits and not problems else None), problems
+
+
+def parse(ident: str, text: str) -> Check:
+    """`text` as the check `ident`. Total: what is wrong is listed in `problems`."""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    problems = [] if ID.match(ident) else [f"{ident!r} is not a check id (a lowercase slug)"]
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return Check(ident, digest=digest, text=text, problems=(*problems, f"not TOML: {exc}"))
+
+    def words(key: str) -> str:
+        value = data.get(key, "")
+        if not isinstance(value, str):
+            problems.append(f"{key} is not a string")
+            return ""
+        return value.strip()
+
+    request, symptom, asked, on = words("request"), words("symptom"), words("asked"), words("on")
+    if not request:
+        problems.append("no request: the owner's words are what the checker judges against")
+    run = data.get("run", [])
+    if isinstance(run, str):
+        run = [run]
+    if not isinstance(run, list) or not run or not all(isinstance(c, str) and c for c in run):
+        problems.append("run is not a list of commands")
+        run = []
+    measures = data.get("measure", {})
+    bounds: list[Bound] = []
+    if not isinstance(measures, dict) or not measures:
+        problems.append("no [measure.<name>] table: a pass needs a condition with numbers")
+    else:
+        for name, raw in measures.items():
+            bound, wrong = _bound(name, raw)
+            problems.extend(wrong)
+            if bound is not None:
+                bounds.append(bound)
+    timeout = data.get("timeout", DEFAULT_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+        problems.append("timeout is not a positive number of seconds")
+        timeout = DEFAULT_TIMEOUT
+    return Check(
+        id=ident,
+        request=request,
+        symptom=symptom,
+        asked=asked,
+        run=tuple(run),
+        bounds=tuple(bounds),
+        on=on,
+        timeout=min(float(timeout), MAX_TIMEOUT),
+        digest=digest,
+        text=text,
+        problems=tuple(problems),
+    )
+
+
+def finding_id(project: str, ident: str) -> str:
+    """The id a failing check is red under, in the runtime health result."""
+    return f"health::check::{project}::{ident}"
+
+
+def checks_at(git: Git, ref: str) -> list[Check]:
+    """Every `checks/*.toml` at `ref`, parsed; none when the folder is not there."""
+    listed = git("ls-tree", "--name-only", f"{ref}:{CHECKS_DIR}")
+    if getattr(listed, "returncode", 1) != 0:
+        return []
+    found = []
+    for name in str(getattr(listed, "stdout", "") or "").split():
+        if not name.endswith(".toml"):
+            continue
+        shown = git("show", f"{ref}:{CHECKS_DIR}/{name}")
+        if getattr(shown, "returncode", 1) != 0:
+            continue
+        found.append(parse(name.removesuffix(".toml"), str(getattr(shown, "stdout", "") or "")))
+    return found
+
+
+def runs_here(check: Check, host: str) -> bool:
+    """Whether this machine measures `check`: every machine unless it names one."""
+    return not check.on or check.on.lower() == host.lower()
+
+
+# --- measuring -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """What one run of a check's commands measured, judged against its bounds."""
+
+    passed: bool
+    values: dict[str, float] = field(default_factory=dict)
+    lines: tuple[str, ...] = ()
+    error: str = ""
+    at: str = ""
+    output: str = ""
+
+    def summary(self) -> str:
+        said = "; ".join(self.lines) or "nothing measured"
+        return f"{said} -- {self.error}" if self.error else said
+
+
+def readings(output: str) -> dict[str, float]:
+    """Every `name = value` line in `output`; a name said twice keeps its last value."""
+    found: dict[str, float] = {}
+    for line in output.splitlines():
+        match = READING.match(line)
+        if match:
+            found[match.group(1)] = float(match.group(2))
+    return found
+
+
+def judge(check: Check, values: Mapping[str, float], error: str = "", at: str = "") -> Measurement:
+    """`values` against every bound of `check`. A value not measured fails its bound, and
+    so does any run that stopped on an error: a missing number is never a pass."""
+    lines, passed = [], not error
+    for bound in check.bounds:
+        if bound.name not in values:
+            lines.append(f"{bound.name} not measured (needs {bound.said()})")
+            passed = False
+            continue
+        value = values[bound.name]
+        ok = bound.holds(value)
+        passed = passed and ok
+        lines.append(f"{bound.name}={value:g} (needs {bound.said()}) {'ok' if ok else 'FAIL'}")
+    if not check.bounds:
+        passed = False
+    return Measurement(passed, dict(values), tuple(lines), error, at)
+
+
+def expand(command: str, places: Mapping[str, str]) -> str:
+    """`command` with each `{place}` filled and a `~/` that starts a word made the home."""
+    for name in PLACES:
+        command = command.replace("{" + name + "}", places.get(name, ""))
+    home = places.get("home", "")
+    return re.sub(r"(^|(?<=[\s\"']))~(?=[/\\])", lambda _m: home, command) if home else command
+
+
+def measure(
+    check: Check,
+    checkout: Path,
+    work: Path,
+    runner: Runner = sweep.run_bounded,
+    now: Callable[[], _dt.datetime] = _dt.datetime.now,
+) -> Measurement:
+    """Run `check`'s commands in order, in a fresh `work` folder, and judge what they print.
+
+    Through the shell, since a check is written as the owner would type it. The first
+    command that fails stops the run and fails the check.
+    """
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+    places = {
+        "checkout": str(checkout),
+        "work": str(work),
+        "python": sweep.console_python(),
+        "home": str(Path.home()),
+    }
+    env = {**os.environ, "PYTHONUTF8": "1", "DEVKIT_ACCEPTANCE": "1"}
+    output, error = [], ""
+    for step, command in enumerate(check.run, 1):
+        line = expand(command, places)
+        # A check is the project's own command line, committed and reviewed like its code.
+        done = runner(line, check.timeout, cwd=str(work), env=env, shell=True)
+        out = f"{getattr(done, 'stdout', '') or ''}{getattr(done, 'stderr', '') or ''}"
+        output.append(f"$ {line}\n{out}")
+        code = getattr(done, "returncode", 1)
+        if code != 0:
+            last = [s for s in out.splitlines() if s.strip()]
+            error = f"step {step} exited {code}: {last[-1].strip() if last else 'no output'}"
+            break
+    text = "\n".join(output)
+    result = judge(check, readings(text), error, now_stamp(now()))
+    return replace(result, output=text[-OUTPUT_KEPT:])
+
+
+# --- state ---------------------------------------------------------------------------------
+
+
+@dataclass
+class State:
+    """Where one check stands on this machine."""
+
+    status: str = PENDING
+    digest: str = ""
+    fails: int = 0
+    tip: str = ""
+    dispatched: str = ""
+    concluded: str = ""
+    measured: dict = field(default_factory=dict)
+    verdict: dict = field(default_factory=dict)
+    why: str = ""
+
+
+def check_dir(project: str, ident: str, root: Path = REPO_ROOT) -> Path:
+    return root / STATE_DIR / project / ident
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def load_state(project: str, ident: str, root: Path = REPO_ROOT) -> State:
+    data = _read_json(check_dir(project, ident, root) / STATE_FILE)
+    known = {k: v for k, v in data.items() if k in State.__dataclass_fields__}
+    state = State(**known)
+    return state if state.status in STATUSES else replace(state, status=PENDING)
+
+
+def save_state(project: str, ident: str, state: State, root: Path = REPO_ROOT) -> None:
+    _write_json(check_dir(project, ident, root) / STATE_FILE, asdict(state))
+
+
+def record_measured(project: str, ident: str, result: Measurement, root: Path = REPO_ROOT) -> Path:
+    path = check_dir(project, ident, root) / MEASURED_FILE
+    _write_json(path, asdict(result))
+    return path
+
+
+def record_verdict(
+    project: str, ident: str, measures: bool, why: str, at: str, root: Path = REPO_ROOT
+) -> Path:
+    path = check_dir(project, ident, root) / VERDICT_FILE
+    _write_json(path, {"measures_request": measures, "why": why.strip(), "at": at})
+    return path
+
+
+def _since(record: dict, start: str) -> dict:
+    """`record` when it was written at or after `start`, else nothing: a file from an
+    earlier checker says nothing about this one."""
+    when, begun = _time(str(record.get("at", ""))), _time(start)
+    return record if when is not None and begun is not None and when >= begun else {}
+
+
+# --- the checker ---------------------------------------------------------------------------
+
+
+def brief(project: str, check: Check, tip: str, root: Path = REPO_ROOT) -> str:
+    """Everything the checker is told: the request, the check, the two commands. Nothing
+    of the fix -- no branch, PR, commit or summary -- by design."""
+    python = sweep.console_python()
+    tool = root / "scripts" / "acceptance.py"
+    return f"""You are the acceptance checker for a fix in the project {project}. You did not make
+the fix and must not learn how it was made: read no session transcript, pull request,
+commit message, branch, fixer's notes or intent file. Your only inputs are the owner's
+request and the check written from it, below.
+
+Owner's request: {check.request}
+Symptom as the owner described it: {check.symptom or "(not given)"}
+Asked: {check.asked or "(not given)"}
+
+The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
+
+```toml
+{check.text.strip()}
+```
+
+1. Measure. Run: "{python}" "{tool}" measure {project} {check.id}
+   It runs the check's commands on this machine and records the numbers itself. Do not
+   edit the check, its commands, the project or this machine's configuration. If a step
+   failed for a reason outside the fix (a device asleep, a busy file), you may fix that
+   cause and run it again, and say so in your verdict.
+2. Judge, from the request alone, whether this check measures what the owner asked for:
+   would a pass mean the owner's symptom is gone? A check of a neighbouring problem, or
+   a proxy that can pass while the symptom stays, does not.
+3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<one or two sentences>"
+
+"Could not verify" and "should work" are fails, never passes: record what you measured
+and stop. Then end the session. Change nothing else.
+"""
+
+
+def launch_checker(cwd: Path, name: str, prompt: str, runner: Runner = sweep.run_windowless) -> str:
+    """One background `claude` session at `prompt` in `cwd`: "" when started, else why not.
+
+    It may not edit files: the measurement is recorded by `measure`, the verdict by
+    `verdict`, and a checker that changed the system it judges would be the fixer again.
+    """
+    claude = shutil.which("claude")
+    if not claude:
+        return "claude is not on PATH"
+    done = runner(
+        [
+            claude,
+            "--bg",
+            "--name",
+            name,
+            "--strict-mcp-config",
+            "--disallowedTools",
+            "AskUserQuestion,Edit,Write,NotebookEdit",
+            "--",
+            prompt,
+        ],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    code = getattr(done, "returncode", 1)
+    return "" if code == 0 else f"claude --bg exited {code}"
+
+
+Launch = Callable[[Path, str, str], str]
+Notify = Callable[[str, str], object]
+
+
+def _notify(title: str, message: str) -> object:
+    return devkit_notify.notify(title, message, tags=("white_check_mark",))
+
+
+@dataclass(frozen=True)
+class Seams:
+    """What one health run's acceptance step reaches outside itself."""
+
+    root: Path = REPO_ROOT
+    runner: Runner = sweep.run_bounded
+    launch: Launch = launch_checker
+    notify: Notify = _notify
+    now: Callable[[], _dt.datetime] = _dt.datetime.now
+    host: str = field(default_factory=socket.gethostname)
+
+
+def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
+    """`(title, message)` the owner gets when a check closes or is handed back to them:
+    the checker's verdict and the numbers, never a fixer's account."""
+    numbers = "; ".join(state.measured.get("lines", [])) or "nothing measured"
+    error = state.measured.get("error", "")
+    checker = state.verdict.get("why", "") or "the checker recorded no verdict"
+    if state.status == PASSED:
+        title = f"{project}: fix passed its check ({check.id})"
+        head = "Passed."
+    else:
+        title = f"{project}: fix failed its check {state.fails} times ({check.id})"
+        head = f"Failed {state.fails} times; no more fixers will be sent until you reopen it."
+    message = (
+        f"{head} Asked: {check.request}\nMeasured: {numbers}"
+        f"{f' ({error})' if error else ''}\nChecker: {checker}\n{state.why}"
+    )
+    return title, message.strip()
+
+
+def failed_lines(project: str, check: Check, state: State, why: str) -> list[str]:
+    """The red a fixer gets: its `FAILED` line, then the request and the numbers."""
+    numbers = "; ".join(state.measured.get("lines", [])) or "nothing measured"
+    detail = [
+        f"FAILED {finding_id(project, check.id)} - {why}",
+        f"  acceptance check {CHECKS_DIR}/{check.id}.toml, attempt {state.fails} of {MAX_FAILS}",
+        f"  owner asked: {check.request}",
+        f"  measured: {numbers}",
+    ]
+    if state.measured.get("error"):
+        detail.append(f"  stopped: {state.measured['error']}")
+    if state.verdict.get("why"):
+        detail.append(f"  checker: {state.verdict['why']}")
+    detail.append(
+        "  Fix the system so this check passes; never loosen the check. A new checker "
+        "measures it once your fix is on origin's default branch and deployed."
+    )
+    return detail
+
+
+def _dispatch(project: str, check: Check, state: State, tip: str, seams: Seams) -> State:
+    """Start a checker for `check` at `tip`: its folder cleared, its brief written."""
+    where = check_dir(project, check.id, seams.root)
+    for stale in (MEASURED_FILE, VERDICT_FILE):
+        (where / stale).unlink(missing_ok=True)
+    session = where / SESSION_DIR
+    shutil.rmtree(session, ignore_errors=True)
+    session.mkdir(parents=True, exist_ok=True)
+    text = brief(project, check, tip, seams.root)
+    (session / BRIEF_FILE).write_text(text, encoding="utf-8")
+    refused = seams.launch(session, f"devkit/check-{project}-{check.id}", text)
+    stamp = now_stamp(seams.now())
+    if refused:
+        print(f"acceptance {project}/{check.id}: checker not started -- {refused}", flush=True)
+        return replace(state, status=PENDING, why=f"checker not started: {refused}")
+    print(f"acceptance {project}/{check.id}: checker started at {tip[:9]}", flush=True)
+    return replace(
+        state, status=CHECKING, tip=tip, dispatched=stamp, measured={}, verdict={}, why=""
+    )
+
+
+def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[State, list[str]]:
+    """Read back what the checker left, or its silence past the deadline. `state` is
+    unchanged while it is still within time and has not said."""
+    where = check_dir(project, check.id, seams.root)
+    measured = _since(_read_json(where / MEASURED_FILE), state.dispatched)
+    verdict = _since(_read_json(where / VERDICT_FILE), state.dispatched)
+    now = seams.now()
+    started = _time(state.dispatched)
+    if not verdict and started is not None and now - started < CHECKER_DEADLINE:
+        return state, []
+    state = replace(state, measured=measured, verdict=verdict, concluded=now_stamp(now))
+    if not verdict:
+        why = "the checker recorded no verdict"
+    elif not measured:
+        why = "the checker recorded no measurement"
+    elif not measured.get("passed"):
+        why = "the measured numbers miss the pass condition"
+    elif not verdict.get("measures_request"):
+        why = "the checker judged that the check does not measure what the owner asked"
+    else:
+        state = replace(state, status=PASSED, why="")
+        seams.notify(*owner_message(project, check, state))
+        print(f"acceptance {project}/{check.id}: PASSED -- {measured.get('lines')}", flush=True)
+        return state, []
+    state = replace(state, fails=state.fails + 1, why=why)
+    if state.fails >= MAX_FAILS:
+        state = replace(state, status=REPORTED)
+        seams.notify(*owner_message(project, check, state))
+        print(f"acceptance {project}/{check.id}: reported to the owner -- {why}", flush=True)
+        return state, []
+    state = replace(state, status=FAILED)
+    return state, failed_lines(project, check, state, why)
+
+
+def tend(
+    project: str, checkout: Path, check: Check, tip: str, seams: Seams
+) -> tuple[State, list[str]]:
+    """Move one check on by one health run: `(its state now, its output lines)`, where a
+    `FAILED` line among them is a red for the project's fixer."""
+    if check.problems:
+        line = f"FAILED {finding_id(project, check.id)} - check file unusable: {check.problems[0]}"
+        rest = [f"  {problem}" for problem in check.problems[1:]]
+        return load_state(project, check.id, seams.root), [line, *rest]
+    state = load_state(project, check.id, seams.root)
+    if state.status == REPORTED:
+        return state, []
+    if state.digest != check.digest:
+        # New, or edited since it was judged: an edit may have loosened it, so a pass
+        # under the old text does not carry over. The fail count does.
+        state = replace(state, status=PENDING, digest=check.digest, tip="", dispatched="")
+    lines: list[str] = []
+    if state.status == FAILED:
+        if tip == state.tip:
+            return state, failed_lines(project, check, state, state.why)
+        state = replace(state, status=PENDING)
+    if state.status == PENDING:
+        return _dispatch(project, check, state, tip, seams), []
+    if state.status == CHECKING:
+        return _conclude(project, check, state, seams)
+    # PASSED: measured again, by this module alone, as the end-to-end test it now is.
+    work = check_dir(project, check.id, seams.root) / WORK_DIR
+    result = measure(check, checkout, work, seams.runner, seams.now)
+    record_measured(project, check.id, result, seams.root)
+    state = replace(state, measured=asdict(result))
+    if not result.passed:
+        lines = failed_lines(project, check, state, "a passed check fails again")
+    return state, lines
+
+
+def tend_project(
+    project: str, checkout: Path, git: Git, ref: str, tip: str, seams: Seams
+) -> tuple[bool, list[str]]:
+    """Every check `project` carries at `ref`: `(whether it has any, the output lines)`.
+    A check another machine measures is passed over here."""
+    found = [check for check in checks_at(git, ref) if runs_here(check, seams.host)]
+    lines: list[str] = []
+    for check in found:
+        state, said = tend(project, checkout, check, tip, seams)
+        save_state(project, check.id, state, seams.root)
+        lines.extend(said)
+    return bool(found), lines
+
+
+# --- the checker's commands, and the owner's ------------------------------------------------
+
+
+def _checkout(project: str, root: Path) -> Path:
+    return projects_root.projects_root(root) / project
+
+
+def check_on_origin(project: str, ident: str, root: Path = REPO_ROOT) -> tuple[Path, Check]:
+    """The check as origin's default branch has it, and the checkout it is read from."""
+    checkout = _checkout(project, root)
+    git = sweep.git_for(checkout)
+    base = tb.detect_default_branch(git, fallback="main")
+    for check in checks_at(git, f"origin/{base}"):
+        if check.id == ident:
+            return checkout, check
+    raise SystemExit(f"acceptance: {project} has no {CHECKS_DIR}/{ident}.toml on origin/{base}")
+
+
+def cmd_measure(args: argparse.Namespace) -> int:
+    checkout, check = check_on_origin(args.project, args.id)
+    if check.problems:
+        print(f"the check cannot run: {'; '.join(check.problems)}")
+        return 2
+    work = check_dir(args.project, args.id) / WORK_DIR
+    result = measure(check, checkout, work)
+    record_measured(args.project, args.id, result)
+    print(result.output)
+    print(f"\n{'PASS' if result.passed else 'FAIL'}: {result.summary()}")
+    return 0 if result.passed else 1
+
+
+def cmd_verdict(args: argparse.Namespace) -> int:
+    if not args.why.strip():
+        print("acceptance: --why is required", file=sys.stderr)
+        return 2
+    stamp = now_stamp(_dt.datetime.now())
+    record_verdict(args.project, args.id, args.measures == "yes", args.why, stamp)
+    print(f"verdict recorded for {args.project}/{args.id}")
+    return 0
+
+
+def cmd_list(_args: argparse.Namespace) -> int:
+    base = REPO_ROOT / STATE_DIR
+    for path in sorted(base.glob(f"*/*/{STATE_FILE}")) if base.is_dir() else []:
+        project, ident = path.parent.parent.name, path.parent.name
+        state = load_state(project, ident)
+        numbers = "; ".join(state.measured.get("lines", []))
+        said = f"{project}/{ident}: {state.status} (fails {state.fails}) {numbers} {state.why}"
+        print(said.rstrip())
+    return 0
+
+
+def cmd_reopen(args: argparse.Namespace) -> int:
+    """The owner's step after a report: back to the checker, with a fresh count."""
+    state = load_state(args.project, args.id)
+    save_state(args.project, args.id, replace(state, status=PENDING, fails=0, digest=""))
+    print(f"{args.project}/{args.id}: reopened; the next health run starts a checker")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, helped in (
+        ("measure", "run a check's commands here and record the numbers"),
+        ("verdict", "record the checker's judgement of whether the check measures the request"),
+        ("reopen", "send a reported check back to the checker with a fresh count"),
+    ):
+        verb = sub.add_parser(name, help=helped)
+        verb.add_argument("project")
+        verb.add_argument("id")
+        if name == "verdict":
+            verb.add_argument("--measures", choices=("yes", "no"), required=True)
+            verb.add_argument("--why", required=True)
+    sub.add_parser("list", help="every check on this machine and where it stands")
+    return parser
+
+
+COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "measure": cmd_measure,
+    "verdict": cmd_verdict,
+    "list": cmd_list,
+    "reopen": cmd_reopen,
+}
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    args = build_parser().parse_args(list(argv) if argv is not None else None)
+    return COMMANDS[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

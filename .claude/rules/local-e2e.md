@@ -8,6 +8,7 @@ paths:
   - scripts/e2e.py
   - scripts/deploy.py
   - scripts/health.py
+  - checks/**
 ---
 
 # Rule: The local end-to-end tier
@@ -88,6 +89,26 @@ log record at `ERROR`, and the whole `scripts/health.py` can be
 writes its own log and the script reads it, building `runtime_errors.Finding`s for
 `runtime_errors.report`. Log `ERROR` only for a defect someone has to fix: every such
 line sends a fixer.
+
+**A fix the owner asked for is closed by a check, not by its fixer.** A session that
+judged its own fix called a speaker limiter a volume leveller, and nothing had changed.
+So before changing anything, commit `checks/<id>.toml`, written from the request and
+never from the code you are about to change:
+
+| Key | |
+| --- | --- |
+| `request`, `symptom`, `asked` | the owner's words, and the date |
+| `run` | commands that measure the symptom on the real machine, each value printed as a `name = value` line; `{checkout}`, `{work}`, `{python}` and `{home}` are filled in |
+| `[measure.<name>]` | the pass condition, as numbers: `max`, `min`, `below`, `above` |
+| `on` | the hostname, when only one machine can measure it |
+
+The same job hands each new or edited check to a checker session (devkit's
+`scripts/acceptance.py`). That session sees only the request and the check, measures it,
+and judges whether it measures what the owner asked. Only its pass closes the request,
+and the owner gets its numbers. A fail comes back as a `health::check::<project>::<id>`
+red. A fixer sent at one fixes the system, never the check. The second fail goes to the
+owner. A passed check is measured again on every fire. Measuring the symptom before the
+fix is research, and allowed. "Should work" is not a result.
 
 By hand: `python scripts/e2e.py` here. From devkit's checkout,
 `python scripts/e2e-pass.py run --no-wait <project>` shows what the night will see, and
