@@ -110,6 +110,13 @@ red. A fixer sent at one fixes the system, never the check. The second fail goes
 owner. A passed check is measured again on every fire. Measuring the symptom before the
 fix is research, and allowed. "Should work" is not a result.
 
+**Measure the symptom on the owner's real content, never on a stand-in.** A speaker fix
+turned a 57 dB spread of test tones into 34 dB. On 12 minutes of real Pluto audio, music
+still came out 5.4 LU louder than dialogue, and the owner heard no difference. A tone
+test shows only that a setting does what it was set to do. So `run` measures a real
+recording of what the owner watches or uses, in the owner's own terms. The checker fails
+a check that measures a stand-in.
+
 By hand: `python scripts/e2e.py` here. From devkit's checkout,
 `python scripts/e2e-pass.py run --no-wait <project>` shows what the night will see, and
 `python scripts/e2e-pass.py health <project>` runs the health check alone.

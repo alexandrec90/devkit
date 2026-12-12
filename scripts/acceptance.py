@@ -445,7 +445,11 @@ The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
    cause and run it again, and say so in your verdict.
 2. Judge, from the request alone, whether this check measures what the owner asked for:
    would a pass mean the owner's symptom is gone? A check of a neighbouring problem, or
-   a proxy that can pass while the symptom stays, does not.
+   a proxy that can pass while the symptom stays, does not. Nor does a stand-in for the
+   owner's content: test tones, a synthetic signal or a read of a setting show that
+   the setting does what it was set to do, not that the problem went away. The check
+   must measure the symptom on what the owner actually watches, hears or uses, in the
+   owner's own terms (for loudness, LU between the stretches the owner compared).
 3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<one or two sentences>"
 
 "Could not verify" and "should work" are fails, never passes: record what you measured
