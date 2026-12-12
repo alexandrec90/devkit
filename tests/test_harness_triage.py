@@ -931,6 +931,42 @@ def test_peer_items_reads_the_peers_dir_beside_the_ledger_root(tmp_path, monkeyp
     assert triage.peer_items(tmp_path) == []
 
 
+def test_a_silent_peers_row_about_a_project_not_carried_here_is_not_sent_at(tmp_path, monkeypatch):
+    """955decdd: desktop-b9fc8vp's stalled productivity-tracker adoption was sent at from
+    desktop-ml5f3pj, which has no productivity-tracker checkout to cut a tree from."""
+    devkit = tmp_path / "devkit"
+    devkit.mkdir()
+    (tmp_path / "carameli").mkdir()
+    (devkit / "projects.toml").write_text(
+        'projects = ["devkit", "carameli", "tracker"]\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(devkit))
+    mine = _line("agent-report", project="carameli", host="pc-b", message="carried")
+    theirs = _line("agent-report", project="tracker", host="pc-b", message="not carried")
+    verdict = _line(triage.RESOLVED_EVENT, "tracker", ref="abc", note="x")
+    _peer(devkit, "pc-b", False, mine, theirs, verdict)
+    assert triage.not_carried(devkit) == {"tracker"}
+    got = triage.peer_items(devkit, peers=True)
+    assert {i.detail for i in got if i.event == "agent-report"} == {"carried"}
+    assert any(i.event == triage.RESOLVED_EVENT for i in got), "verdicts are kept"
+
+
+def test_adopted_takes_verdicts_always_and_rows_only_from_a_silent_peer_carried_here():
+    row = triage.read_items(_line("agent-report", project="tracker", message="x"))[0]
+    verdict = triage.read_items(_line(triage.RESOLVED_EVENT, "tracker", ref="a", note="n"))[0]
+    assert triage.adopted(verdict, False, {"tracker"})
+    assert triage.adopted(row, True, set())
+    assert not triage.adopted(row, False, set())
+    assert not triage.adopted(row, True, {"tracker"})
+
+
+def test_not_carried_keeps_every_row_when_the_registry_is_unreadable(tmp_path):
+    assert triage.not_carried(tmp_path) == set()
+    (tmp_path / "projects.toml").write_text("projects = [", encoding="utf-8")
+    assert triage.not_carried(tmp_path) == set()
+
+
 def test_undrained_names_only_the_peers_that_said_they_drain_nothing(tmp_path):
     (tmp_path / triage.DRAINS).write_text('{"a.log": false, "b.log": true}', encoding="utf-8")
     assert triage.undrained(tmp_path) == {"a.log"}

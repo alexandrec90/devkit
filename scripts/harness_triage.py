@@ -46,6 +46,7 @@ from pathlib import Path, PureWindowsPath
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import harness_events  # noqa: E402 - sibling hooks dir, put on the path just above
+import project_registry  # noqa: E402 - a sibling, imported after the path edit above
 
 # The event names that mean a human or an agent should look. Kept here rather than in
 # `workspace-status.py` so the session-start line and this tool cannot disagree about
@@ -869,14 +870,35 @@ def undrained(where: Path) -> set[str]:
     return {str(name) for name, drains in said.items() if drains is False}
 
 
+def not_carried(base: Path) -> set[str]:
+    """The registered projects with no checkout beside the ledger's checkout `base`.
+
+    A peer's row about one of these cannot be worked here: 955decdd was desktop-b9fc8vp's
+    stalled productivity-tracker adoption, sent at from desktop-ml5f3pj, which carries no
+    productivity-tracker tree to cut a worktree from or ship out of, so its session pushed
+    by hand from a throwaway clone. A PC that carries the project and drains its own
+    ledger files that wait itself. Empty when the registry cannot be read: an unknown
+    answer keeps every row, since a row dropped here is one no pass ever sends at.
+    """
+    try:
+        names = project_registry.all_projects(base)
+    except (project_registry.RegistryError, OSError):
+        return set()
+    home = project_registry.projects_root(base)
+    return {name for name in names if not (home / name).is_dir()}
+
+
 def peer_items(root: Path | None = None, peers: bool = False) -> list[Item]:
     """What the mirrored peer shards add: every resolution and reopening on them, so a
     group a peer retired is retired here too; and, with `peers`, every row of a peer
-    that drains nothing (`undrained`), so this machine's pass sends at it."""
+    that drains nothing (`undrained`) about a project this PC carries (`not_carried`),
+    so this machine's pass sends at it."""
     where = peers_dir(root)
     if where is None:
         return []
     owed = undrained(where) if peers else set()
+    base = harness_events.ledger_root(root)
+    elsewhere = not_carried(base) if owed and base is not None else set()
     found: list[Item] = []
     try:
         shards = sorted(p for p in where.glob(harness_events.LEDGER_GLOB) if p.is_file())
@@ -889,13 +911,21 @@ def peer_items(root: Path | None = None, peers: bool = False) -> list[Item]:
             continue
         whole = path.name in owed
         for item in items:
-            if not (whole or item.event in VERDICT_EVENTS):
+            if not adopted(item, whole, elsewhere):
                 continue
             copies = mirrored(where, path.name, item) if whole else []
             if copies:
                 item.fields[MIRROR_FIELD] = " ".join(str(p) for p in copies)
             found.append(item)
     return found
+
+
+def adopted(item: Item, whole: bool, elsewhere: set[str]) -> bool:
+    """Whether a peer shard's `item` is read here: a verdict always; any other row only
+    from a peer that drains nothing (`whole`) and about a project this PC carries."""
+    if item.event in VERDICT_EVENTS:
+        return True
+    return whole and item.project not in elsewhere
 
 
 def load(root: Path | None = None, peers: bool = False) -> list[Item]:
