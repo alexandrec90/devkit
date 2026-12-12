@@ -242,20 +242,14 @@ def pull(
     if base is None or where is None or events.pool_named(base) is not None:
         return []  # no ledger here, or a pool that carries every shard already
     here = handoff.this_host()
-    peers = [host for host in (online(run) if hosts is None else hosts) if host != here]
+    if hosts is None:
+        facts = fleet.known_here(root) if facts is None else facts
+        hosts = fleet.workstations(root, run, facts)[0]
+    peers = [host for host in hosts if host != here]
     if peers and facts is None:
         facts = fleet.known_here(root)
     argv = {host: fleet.remote_for(host, root, SCRIPT, "shard", facts=facts) for host in peers}
     return [copy_one(host, run(argv[host], TIMEOUT), where) for host in peers]
-
-
-def online(run: Runner) -> list[str]:
-    """The workstations Tailscale shows online (`fleet.tailnet_hosts`); none unread."""
-    code, out = run(["tailscale", "status", "--json"], fleet.TAILSCALE_TIMEOUT)
-    try:
-        return fleet.tailnet_hosts(out)[0] if code == 0 else []
-    except (ValueError, AttributeError):
-        return []
 
 
 def copy_one(host: str, said: tuple[int, str], where: Path) -> str:

@@ -317,13 +317,38 @@ def known_here(root: Path) -> fleet_ssh.Known:
         return fleet_ssh.Known()
 
 
+def workstations(
+    root: Path = REPO_ROOT, run: Runner = spawn, facts: fleet_ssh.Known | None = None
+) -> tuple[list[str], list[str], str]:
+    """The workstations to ask and those Tailscale shows offline, and why `tailscale
+    status` could not be read ("" when it was).
+
+    A tailscaled in server mode answers only the account that owns it (`401
+    Unauthorized: Tailscale running in server mode`): desktop-900mt6f's belongs to its
+    Administrator while its scheduled jobs run as its user, so its fleet audit held that
+    PC alone and failed every day (bdee9299, 576c241f). The tunnel still carries SSH, so
+    there every PC that published a fleet record (`fleet_ssh`) is asked as if online, and
+    one that is off says so by failing its SSH. With no records, this PC alone."""
+    code, out = run(["tailscale", "status", "--json"], TAILSCALE_TIMEOUT)
+    if code == 0:
+        try:
+            online, offline = tailnet_hosts(out)
+            return online, offline, ""
+        except (ValueError, AttributeError):
+            said = "its output was not JSON"
+    else:
+        said = out.strip()[-300:] or f"exit {code}"
+    known = known_here(root) if facts is None else facts
+    recorded = {handoff.host_key(host) for host in known.records} - {""}
+    return sorted(recorded | {handoff.this_host()}), [], said
+
+
 def survey(
     root: Path = REPO_ROOT, run: Runner = spawn, facts: fleet_ssh.Known | None = None
 ) -> list[Machine]:
-    """Every workstation on the tailnet. Without Tailscale, just this machine."""
+    """Every workstation on the tailnet (`workstations`)."""
     here = handoff.this_host()
-    code, out = run(["tailscale", "status", "--json"], TAILSCALE_TIMEOUT)
-    online, offline = tailnet_hosts(out) if code == 0 else ([here], [])
+    online, offline, _ = workstations(root, run, facts)
     if here not in online:
         online.append(here)
     if facts is None and online != [here]:

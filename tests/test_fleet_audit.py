@@ -193,6 +193,7 @@ def test_gather_without_tailscale_is_this_pc_and_says_why_no_other_was_asked(mon
     bundle held this PC alone with nothing saying the others were never asked."""
     monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
     monkeypatch.setattr(audit, "snapshot", lambda root: {"host": "desktop-a"})
+    monkeypatch.setattr(audit.fleet, "known_here", lambda root: audit.fleet.fleet_ssh.Known())
     refused = "failed to connect to local tailscaled ... 401 Unauthorized: Tailscale running in server mode"
     found = audit.gather(Path("."), runner(lambda argv: (1, refused)))
     assert found[0] == {"host": "desktop-a"}
@@ -202,6 +203,30 @@ def test_gather_without_tailscale_is_this_pc_and_says_why_no_other_was_asked(mon
     assert len(found) == 2
     assert audit.fleet_size(found) == "1 PC(s); the tailnet could not be read"
     assert audit.fleet_size([{"host": "desktop-a"}, {"host": "desktop-b"}]) == "2 PC(s)"
+
+
+@pytest.mark.usefixtures("checkout_under_home")
+def test_gather_with_tailscale_refusing_this_user_asks_each_pc_with_a_fleet_record(monkeypatch):
+    """576c241f: desktop-900mt6f's tailscaled is in server mode for its Administrator and
+    its jobs run as its user, so the audit failed daily with this PC alone in the bundle.
+    The published SSH records name the peers, the tunnel still carries SSH, and the run
+    is no failure."""
+    record = audit.fleet.fleet_ssh.Record("desktop-b", "u", "ssh-ed25519 AAAA")
+    known = audit.fleet.fleet_ssh.Known(records={"desktop-b": record})
+    monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
+    monkeypatch.setattr(audit, "snapshot", lambda root: {"host": "desktop-a"})
+    monkeypatch.setattr(audit.fleet, "known_here", lambda root: known)
+    refused = "401 Unauthorized: Tailscale running in server mode"
+
+    def answers(argv):
+        if argv[0] == "tailscale":
+            return 1, refused
+        return 0, json.dumps({"host": "desktop-b"})
+
+    found = audit.gather(Path("."), runner(answers))
+    assert [m["host"] for m in found] == ["desktop-a", "desktop-b", audit.TAILNET_UNREAD]
+    assert "error" not in found[2] and refused in found[2]["note"]
+    assert audit.fleet_size(found) == "2 PC(s)"
 
 
 @pytest.mark.parametrize(
