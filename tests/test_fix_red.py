@@ -114,8 +114,27 @@ def test_a_regate_gh_refuses_is_said_with_its_last_line(monkeypatch, tmp_path):
     _regate_world(monkeypatch, 1, "warn\nHTTP 422: Workflow does not have 'workflow_dispatch'\n")
     ok, line = fix_red.regate(tmp_path)
     assert not ok and line.endswith("HTTP 422: Workflow does not have 'workflow_dispatch'")
-    _regate_world(monkeypatch, 1)
-    assert fix_red.regate(tmp_path) == (False, "master -- FAILED to re-run the gate: ?")
+
+
+def test_a_regate_gh_fails_silently_on_is_retried(monkeypatch, tmp_path):
+    """285c2b45 and five more, 2026-12-12: `gh` exited non-zero with both streams empty,
+    each row read `FAILED to re-run the gate: ?`, and the same dispatch went through when
+    run again."""
+    asked = _regate_world(monkeypatch, 0, answers=[(1, ""), (0, "")])
+    ok, line = fix_red.regate(tmp_path)
+    assert ok and line == "master -- no verdict at the tip; gate re-run"
+    assert len(asked) == 2
+
+
+def test_a_regate_gh_never_answers_is_filed_with_its_exit_code(monkeypatch, tmp_path):
+    asked = _regate_world(monkeypatch, 3221225794)
+    ok, line = fix_red.regate(tmp_path)
+    tries = len(fix_red.REGATE_RETRY_SECONDS) + 1
+    assert not ok and len(asked) == tries
+    assert line == (
+        f"master -- FAILED to re-run the gate: gh said nothing (exit 3221225794) on all {tries} tries"
+    )
+    assert "?" not in line
 
 
 _GATEWAY = "HTTP 504: We couldn't respond to your request in time. Sorry about that. (https://api.github.com/x)"
