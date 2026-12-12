@@ -103,7 +103,9 @@ class World:
         stamp = ac.now_stamp(self.clock())
         result = ac.judge(check, ac.readings(out), at=stamp)
         ac.record_measured("tvshell", check.id, result, self.root)
-        ac.record_verdict("tvshell", check.id, measures, why or "it measures the gap", stamp, self.root)
+        ac.record_verdict(
+            "tvshell", check.id, measures, why or "it measures the gap", stamp, self.root
+        )
         self.clock.advance(minutes=30)
 
 
@@ -222,9 +224,14 @@ def test_a_new_check_starts_a_checker_told_only_the_request_and_the_check(tmp_pa
     assert cwd == ac.check_dir("tvshell", "speaker-levels", world.root) / ac.SESSION_DIR
     assert sorted(p.name for p in cwd.iterdir()) == [ac.BRIEF_FILE], "nothing of the fixer's"
     assert name == "devkit/check-tvshell-speaker-levels"
-    for told in (speaker().request, "Bose Revolve II", "measure tvshell speaker-levels",
-                 "verdict tvshell speaker-levels", "read no session transcript",
-                 '"Could not verify" and "should work" are fails'):
+    for told in (
+        speaker().request,
+        "Bose Revolve II",
+        "measure tvshell speaker-levels",
+        "verdict tvshell speaker-levels",
+        "read no session transcript",
+        '"Could not verify" and "should work" are fails',
+    ):
         assert told in prompt, told
 
 

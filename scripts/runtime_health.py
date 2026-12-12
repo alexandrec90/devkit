@@ -129,9 +129,7 @@ def signed(signature: Iterable[str], project: str) -> tuple[str, ...]:
     nothing is signed by (`e2e_results.signature_of`) names it already, and so does an
     acceptance check's (`acceptance.finding_id`)."""
     own = (f"{project}:", acceptance.finding_id(project, ""))
-    return tuple(
-        entry if entry.startswith(own) else f"{project}::{entry}" for entry in signature
-    )
+    return tuple(entry if entry.startswith(own) else f"{project}::{entry}" for entry in signature)
 
 
 def path_for(checkout: Path, sha: str) -> Path:
