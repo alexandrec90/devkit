@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import acceptance
 import deploy_merged
 import e2e_results
 import fix_plan
@@ -208,6 +209,85 @@ def test_check_all_reads_only_what_its_seams_protocol_names():
 
 def test_signed_prefixes_each_id_once():
     assert rh.signed(["a::b", "tvshell::c"], "tvshell") == ("tvshell::a::b", "tvshell::c")
+
+
+def test_an_acceptance_check_id_names_its_project_already():
+    own = "health::check::tvshell::speaker-levels"
+    assert rh.signed([own], "tvshell") == (own,)
+    assert rh.signed(["health::check::radio::x"], "tvshell") == (
+        "tvshell::health::check::radio::x",
+    )
+
+
+SPEAKER_CHECK = (
+    'request = "Even out the speaker volume"\n'
+    'run = ["levels report"]\n'
+    "[measure.step_gap_db]\nmax = 16\n"
+)
+
+
+def _with_checks(contract: bool):
+    """`fake_git`, carrying one acceptance check at origin's tip."""
+    plain = fake_git(contract=contract)
+
+    def git(*args):
+        if args[0] == "ls-tree":
+            return subprocess.CompletedProcess(args, 0, "speaker-levels.toml\n", "")
+        if args[0] == "show":
+            return subprocess.CompletedProcess(args, 0, SPEAKER_CHECK, "")
+        return plain(*args)
+
+    return git
+
+
+def _check_with(tmp_path: Path, runner: Runner, contract: bool, status: str):
+    """`check_project` with one check already in `status`."""
+    root = tmp_path / "devkit"
+    digest = acceptance.parse("speaker-levels", SPEAKER_CHECK).digest
+    state = acceptance.State(status=status, digest=digest, tip=TIP, why="numbers missed")
+    acceptance.save_state("tvshell", "speaker-levels", state, root)
+    checkout = tmp_path / "tvshell"
+    checkout.mkdir(exist_ok=True)
+    launched: list[str] = []
+    seams = acceptance.Seams(
+        root=root,
+        runner=runner,
+        launch=lambda *a: launched.append(a[1]) or "",
+        notify=lambda *_a: None,
+        now=lambda: NOON,
+        host="TVPC",
+    )
+    result = rh.check_project(
+        "tvshell",
+        checkout,
+        root=root,
+        git_for=lambda _p: _with_checks(contract),
+        runner=runner,
+        now=lambda: NOON,
+        checks=seams,
+    )
+    return result, launched
+
+
+def test_a_project_with_checks_and_no_health_script_is_judged_on_its_checks(tmp_path):
+    result, launched = _check_with(tmp_path, Runner(), contract=False, status="failed")
+    assert result is not None and result.status == e2e_results.FAILED
+    assert result.signature == ("health::check::tvshell::speaker-levels",)
+    assert launched == [], "no second checker while the tip has not moved"
+    output = e2e_results.result_dir("tvshell", tmp_path / "devkit", rh.TIER) / "output.log"
+    assert "owner asked: Even out the speaker volume" in output.read_text(encoding="utf-8")
+
+
+def test_a_failed_check_turns_a_healthy_programs_run_red(tmp_path):
+    result, _ = _check_with(tmp_path, Runner(), contract=True, status="failed")
+    assert result is not None and result.status == e2e_results.FAILED
+    assert result.signature == ("health::check::tvshell::speaker-levels",)
+
+
+def test_a_new_check_starts_its_checker_from_the_health_run(tmp_path):
+    result, launched = _check_with(tmp_path, Runner(), contract=False, status="pending")
+    assert launched == ["devkit/check-tvshell-speaker-levels"]
+    assert result is not None and result.status == e2e_results.PASSED, "no verdict yet"
 
 
 def test_a_red_reaches_the_fix_pass_as_a_local_of_its_own_workflow(tmp_path):

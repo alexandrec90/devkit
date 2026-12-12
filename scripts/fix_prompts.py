@@ -774,9 +774,26 @@ def health_body(failure: Failure, branch: str) -> str:
         f"{HEALTH_CONTRACT} reports only where a finding is no defect of this project at all, "
         "a third-party program failing on its own, and then say why in the intent. Where the "
         "evidence is not enough to find the cause, make the program log what would have "
-        "named it, and say so in the intent. This worktree is on the fresh branch "
-        f"{branch} off origin/{failure.base}. {FINISH}"
+        "named it, and say so in the intent. "
+        f"{ACCEPTANCE_NOTE if any(ACCEPTANCE_MARK in s for s in failure.signature) else ''}"
+        f"This worktree is on the fresh branch {branch} off origin/{failure.base}. {FINISH}"
     )
+
+
+# A runtime health id that is an acceptance check (`acceptance.finding_id`), spelled here
+# rather than imported: this module is below the pass, and `acceptance` reaches the CLI.
+ACCEPTANCE_MARK = "health::check::"
+# No quotes or backticks, for the reason `health_body` gives.
+ACCEPTANCE_NOTE = (
+    "A health::check:: finding is an acceptance check: a request of the owner, measured on "
+    "this machine by a checker that never saw the fix, and missed. Its output.log lines "
+    "carry the request and the measured numbers. The defect is in the system the numbers "
+    "measure, not in the check: never edit the check file to pass, since an edit sends it "
+    "back to the checker, which judges it against the words of the owner. Measure it "
+    "yourself with python scripts/acceptance.py measure PROJECT ID in the devkit checkout "
+    "once your change is in place, and put the numbers in the intent. Your intent is not "
+    "the verdict; the next checker gives that. "
+)
 
 
 def medium_body(failure: Failure, branch: str) -> str:

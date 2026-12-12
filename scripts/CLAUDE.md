@@ -279,7 +279,7 @@ runs after the last, and none stands between a change and `main`.
 | medium | each project's `scripts/run-tests.py`, whole suite | a PC whose `devkit.fixPass` is `dispatch`, one project at a time | every 15 minutes, whatever the person is doing; never takes focus | `devkit-medium-tier` |
 | end-to-end, CI half | each project's `scripts/e2e.py --ci` | CI | each default-branch commit, the newest of a burst | the gate's `E2E` job |
 | heavy | each project's `scripts/e2e.py`, may take focus | the PC `devkit.localE2e` assigns | every half hour, what moved, only while the PC is idle; never a project whose `[delivery] e2e` is `ci` | `devkit-local-e2e` |
-| runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on | the same PC | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
+| runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on; and its `checks/*.toml` (`acceptance.py`) | the same PC | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
 | full | the `Nightly` workflow | CI | nightly | `.github/workflows/nightly.yml` |
 
 The medium tier is `e2e_results.MEDIUM`: the same result file in its own folder, and the
@@ -294,7 +294,10 @@ The runtime health check is `e2e_results.HEALTH`, the same shape again, with two
 differences a change must keep (`runtime_health.py` says why): it is **optional**, so a
 project with no script has no result rather than a missing-tier red, and each id it
 records is **prefixed with its project**, since `fix_cycle.shared_signatures` folds one
-id seen in two projects into a devkit session. The heavy tier's skip of a checkout off
+id seen in two projects into a devkit session. **An acceptance check's verdict is never
+the fixer's** (`acceptance.py` says why): keep the checker's inputs to the request and the
+check, the numbers recorded by `measure` rather than by the agent, and every missing
+reading a fail. The heavy tier's skip of a checkout off
 its default branch is a status line for a day and a failure of the job after
 (`e2e-pass.SKIP_CEILING`): tvshell's sat on a spent `land/` branch for eleven days with
 its health test inside that tier, unrun.
