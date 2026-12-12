@@ -100,7 +100,7 @@ never from the code you are about to change:
 | `request`, `symptom`, `asked` | the owner's words, and the date |
 | `run` | commands that measure the symptom on the real machine, each value printed as a `name = value` line; `{checkout}`, `{work}`, `{python}` and `{home}` are filled in |
 | `[measure.<name>]` | the pass condition, as numbers: `max`, `min`, `below`, `above` |
-| `on` | the hostname, when only one machine can measure it |
+| `on` | the hostname, when only one machine can measure it; above the first `[measure]` table, like every key but the bounds |
 
 The same job hands each new or edited check to a checker session (devkit's
 `scripts/acceptance.py`). That session sees only the request and the check, measures it,

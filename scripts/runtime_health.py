@@ -190,59 +190,62 @@ def keep_evidence(name: str, evidence: str, root: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+def _dropped(
+    name: str, tip: str, base: str, previous: e2e_results.Result | None, started: str, root: Path
+) -> e2e_results.Result | None:
+    """A project that dropped its check after a red is recorded as skipped, so the red it
+    left is not read as standing for ever; one that never had a red has no result."""
+    if previous is None or previous.status == e2e_results.SKIPPED:
+        return None
+    gone = e2e_results.Result(
+        name,
+        e2e_results.SKIPPED,
+        sha=tip,
+        base=base,
+        started=started,
+        finished=started,
+        reason=f"origin/{base} has no {CONTRACT}",
+    )
+    e2e_results.write(gone, root, TIER)
+    keep_evidence(name, "", root)
+    return gone
+
+
 def check_project(
     name: str,
     checkout: Path,
     *,
-    root: Path = REPO_ROOT,
     git_for: Callable[[Path], Git] = sweep.git_for,
-    runner: Runner = sweep.run_bounded,
-    now: Callable[[], _dt.datetime] = _dt.datetime.now,
-    checks: acceptance.Seams | None = None,
+    seams: acceptance.Seams | None = None,
 ) -> e2e_results.Result | None:
     """`name`'s health at origin's tip; None when it has no check or origin is unread.
 
-    A project that drops its check after a red is recorded as skipped, so the red it
-    left is not read as standing for ever. Its acceptance checks (`acceptance.py`) are
-    part of its health: each fix's check, once passed, is measured again here, and a
-    project with checks and no `CONTRACT` is judged on its checks alone.
+    Its acceptance checks (`acceptance.py`) are part of its health: each fix's check,
+    once passed, is measured again here, and a project with checks and no `CONTRACT` is
+    judged on its checks alone. `seams` carries the root, runner and clock both halves
+    use, so the health script and the checks can never be run against different ones.
     """
+    seams = seams or acceptance.Seams()
+    root, runner, now = seams.root, seams.runner, seams.now
     git = git_for(checkout)
     if not e2e_results.ok(git("fetch", "--quiet", "origin")):
         return None
     base = tb.detect_default_branch(git, fallback="main")
     tip = e2e_results.origin_tip(git, base)
+    if not tip:
+        return None
     previous = e2e_results.read(name, root, TIER)
     started = now().isoformat(timespec="seconds")
-    checks = checks or acceptance.Seams(root=root, runner=runner, now=now)
-    has_checks, checked = (
-        acceptance.tend_project(name, checkout, git, f"origin/{base}", tip, checks)
-        if tip
-        else (False, [])
-    )
-    accepted = "\n".join(checked)
-    has_contract = bool(tip) and e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}"))
+    has_checks, checked = acceptance.tend_project(name, checkout, git, f"origin/{base}", tip, seams)
+    has_contract = e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}"))
     if not has_contract and not has_checks:
-        if tip and previous is not None and previous.status != e2e_results.SKIPPED:
-            gone = e2e_results.Result(
-                name,
-                e2e_results.SKIPPED,
-                sha=tip,
-                base=base,
-                started=started,
-                finished=started,
-                reason=f"origin/{base} has no {CONTRACT}",
-            )
-            e2e_results.write(gone, root, TIER)
-            keep_evidence(name, "", root)
-            return gone
-        return None
-    if has_contract:
-        code, output, evidence = run_contract(checkout, tip, runner, since(name, root))
-    else:
-        code, output, evidence = 0, "", ""
+        return _dropped(name, tip, base, previous, started, root)
+    code, output, evidence = (
+        run_contract(checkout, tip, runner, since(name, root)) if has_contract else (0, "", "")
+    )
     if any(line.startswith("FAILED ") for line in checked):
         code = code or 1
+    accepted = "\n".join(checked)
     output = f"{output}\n{accepted}".strip("\n") if accepted else output
     ended = e2e_results.Result(
         name,
@@ -285,10 +288,8 @@ def check_all(root: Path, names: Iterable[str], seams: Seams) -> list[e2e_result
         result = check_project(
             name,
             checkout,
-            root=seams.root,
             git_for=seams.git_for,
-            runner=seams.runner,
-            now=seams.now,
+            seams=acceptance.Seams(root=seams.root, runner=seams.runner, now=seams.now),
         )
         if result is not None:
             print(f"health {e2e_results.line_for(result)}", flush=True)

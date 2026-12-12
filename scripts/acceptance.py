@@ -63,6 +63,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_tabs
 import devkit_notify
 import projects_root
 import sweep
@@ -111,6 +112,8 @@ COMPARISONS = {
 # The placeholders a command may use, replaced as text: braces anything else names (a
 # device GUID) are left alone, which `str.format` would not do.
 PLACES = ("checkout", "work", "python", "home")
+# The keys a check file says outside its `[measure.<name>]` tables.
+TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout")
 
 Runner = Callable[..., object]
 Git = sweep.Git
@@ -166,13 +169,52 @@ def _bound(name: str, raw: object) -> tuple[Bound | None, list[str]]:
         return None, [f"measure.{name} names no bound (max, min, below or above)"]
     limits, problems = [], []
     for kind, limit in raw.items():
-        if kind not in COMPARISONS:
+        if kind in TOP_LEVEL:
+            # TOML puts a key under the last table header above it, so an `on` written
+            # at the end of the file lands here and the check would run everywhere.
+            problems.append(
+                f"measure.{name}.{kind}: `{kind}` is a top-level key; move it above the "
+                "first [measure.<name>] table"
+            )
+        elif kind not in COMPARISONS:
             problems.append(f"measure.{name}.{kind} is not one of {', '.join(COMPARISONS)}")
         elif isinstance(limit, bool) or not isinstance(limit, int | float):
             problems.append(f"measure.{name}.{kind} is not a number")
         else:
             limits.append((kind, float(limit)))
     return (Bound(name, tuple(limits)) if limits and not problems else None), problems
+
+
+def _commands(run: object, problems: list[str]) -> tuple[str, ...]:
+    """`run` as its commands: one string is one command, anything else not a list is wrong."""
+    if isinstance(run, str):
+        run = [run]
+    if not isinstance(run, list) or not run or not all(isinstance(c, str) and c for c in run):
+        problems.append("run is not a list of commands")
+        return ()
+    return tuple(run)
+
+
+def _bounds(measures: object, problems: list[str]) -> tuple[Bound, ...]:
+    """Every `[measure.<name>]` table as its `Bound`; none at all is a problem."""
+    if not isinstance(measures, dict) or not measures:
+        problems.append("no [measure.<name>] table: a pass needs a condition with numbers")
+        return ()
+    bounds: list[Bound] = []
+    for name, raw in measures.items():
+        bound, wrong = _bound(name, raw)
+        problems.extend(wrong)
+        if bound is not None:
+            bounds.append(bound)
+    return tuple(bounds)
+
+
+def _timeout(timeout: object, problems: list[str]) -> float:
+    """Each command's bound in seconds, capped at `MAX_TIMEOUT`."""
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+        problems.append("timeout is not a positive number of seconds")
+        return DEFAULT_TIMEOUT
+    return min(float(timeout), MAX_TIMEOUT)
 
 
 def parse(ident: str, text: str) -> Check:
@@ -194,35 +236,15 @@ def parse(ident: str, text: str) -> Check:
     request, symptom, asked, on = words("request"), words("symptom"), words("asked"), words("on")
     if not request:
         problems.append("no request: the owner's words are what the checker judges against")
-    run = data.get("run", [])
-    if isinstance(run, str):
-        run = [run]
-    if not isinstance(run, list) or not run or not all(isinstance(c, str) and c for c in run):
-        problems.append("run is not a list of commands")
-        run = []
-    measures = data.get("measure", {})
-    bounds: list[Bound] = []
-    if not isinstance(measures, dict) or not measures:
-        problems.append("no [measure.<name>] table: a pass needs a condition with numbers")
-    else:
-        for name, raw in measures.items():
-            bound, wrong = _bound(name, raw)
-            problems.extend(wrong)
-            if bound is not None:
-                bounds.append(bound)
-    timeout = data.get("timeout", DEFAULT_TIMEOUT)
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
-        problems.append("timeout is not a positive number of seconds")
-        timeout = DEFAULT_TIMEOUT
     return Check(
         id=ident,
         request=request,
         symptom=symptom,
         asked=asked,
-        run=tuple(run),
-        bounds=tuple(bounds),
+        run=_commands(data.get("run", []), problems),
+        bounds=_bounds(data.get("measure", {}), problems),
         on=on,
-        timeout=min(float(timeout), MAX_TIMEOUT),
+        timeout=_timeout(data.get("timeout", DEFAULT_TIMEOUT), problems),
         digest=digest,
         text=text,
         problems=tuple(problems),
@@ -334,8 +356,7 @@ def measure(
     output, error = [], ""
     for step, command in enumerate(check.run, 1):
         line = expand(command, places)
-        # A check is the project's own command line, committed and reviewed like its code.
-        done = runner(line, check.timeout, cwd=str(work), env=env, shell=True)
+        done = runner(line, check.timeout, cwd=str(work), env=env, shell=True)  # noqa: S604 - a check is the project's own committed command line, reviewed like its code
         out = f"{getattr(done, 'stdout', '') or ''}{getattr(done, 'stderr', '') or ''}"
         output.append(f"$ {line}\n{out}")
         code = getattr(done, "returncode", 1)
@@ -472,6 +493,8 @@ def launch_checker(cwd: Path, name: str, prompt: str, runner: Runner = sweep.run
             "--bg",
             "--name",
             name,
+            "--append-system-prompt",
+            agent_tabs.FILE_WRITES,
             "--strict-mcp-config",
             "--disallowedTools",
             "AskUserQuestion,Edit,Write,NotebookEdit",

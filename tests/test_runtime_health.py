@@ -68,10 +68,8 @@ def _check(tmp_path: Path, runner: Runner, **git) -> e2e_results.Result | None:
     return rh.check_project(
         "tvshell",
         checkout,
-        root=tmp_path / "devkit",
         git_for=lambda _p: fake_git(**git),
-        runner=runner,
-        now=lambda: NOON,
+        seams=acceptance.Seams(root=tmp_path / "devkit", runner=runner, now=lambda: NOON),
     )
 
 
@@ -249,10 +247,15 @@ def _check_with(tmp_path: Path, runner: Runner, contract: bool, status: str):
     checkout = tmp_path / "tvshell"
     checkout.mkdir(exist_ok=True)
     launched: list[str] = []
+
+    def launch(_cwd: Path, name: str, _prompt: str) -> str:
+        launched.append(name)
+        return ""
+
     seams = acceptance.Seams(
         root=root,
         runner=runner,
-        launch=lambda *a: launched.append(a[1]) or "",
+        launch=launch,
         notify=lambda *_a: None,
         now=lambda: NOON,
         host="TVPC",
@@ -260,11 +263,8 @@ def _check_with(tmp_path: Path, runner: Runner, contract: bool, status: str):
     result = rh.check_project(
         "tvshell",
         checkout,
-        root=root,
         git_for=lambda _p: _with_checks(contract),
-        runner=runner,
-        now=lambda: NOON,
-        checks=seams,
+        seams=seams,
     )
     return result, launched
 
