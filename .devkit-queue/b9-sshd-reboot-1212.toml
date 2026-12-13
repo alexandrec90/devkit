@@ -1,0 +1,8 @@
+# sshd on desktop-b9fc8vp stopped answering on 2026-12-11 23:45 local, while Tailscale,
+# RustDesk and SMB there still answer. Its sshd listens on the Tailscale address only, so a
+# start that beat Tailscale to its address leaves it running and deaf. Nothing unelevated
+# can restart a service, but an interactive user may restart Windows, and a restart starts
+# sshd again. Once SSH answers, the remote-access watchdog gets installed there over SSH.
+when = "merged"
+on = "desktop-b9fc8vp"
+run = 'shutdown /r /t 120 /c "devkit queue: restarting to bring sshd back"'
