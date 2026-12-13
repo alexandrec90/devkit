@@ -42,6 +42,14 @@ def test_the_verdict_file_round_trips_and_reads_empty_when_absent(tmp_path):
     assert qa_state.read_verdict("tv", tmp_path) == {"result": "pass"}
 
 
+def test_projects_are_the_folders_holding_a_state_file_by_name(tmp_path):
+    assert qa_state.projects(tmp_path) == [], "no logs/qa folder at all"
+    qa_state.save("tv", qa_state.State(), tmp_path)
+    qa_state.save("photolab", qa_state.State(), tmp_path)
+    qa_state.write_verdict("verdict-only", {"result": "pass"}, tmp_path)
+    assert qa_state.projects(tmp_path) == ["photolab", "tv"], "a verdict alone is no state"
+
+
 def test_the_view_has_a_row_per_project_and_every_report_newest_first(tmp_path):
     assert qa_state.view(tmp_path) == {"projects": [], "reports": []}
     qa_state.save(

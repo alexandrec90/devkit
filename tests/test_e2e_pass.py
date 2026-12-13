@@ -453,9 +453,11 @@ def _due_run(tmp_path, names, idle: float):
         _args(due=True),
         seams,
         run_one,
-        deploy=lambda _c, n, _s: order.append(("deploy", n)),
-        health=lambda _c, n, _s: order.append(("health", n)),
-        qa=lambda _c, n, _s: order.append(("qa", n)),
+        every_fire=(
+            lambda _c, n, _s: order.append(("deploy", n)),
+            lambda _c, n, _s: order.append(("health", n)),
+            lambda _c, n, _s: order.append(("qa", n)),
+        ),
     )
     assert order == [("deploy", names), ("health", names), ("qa", names)], (
         "what merged is deployed on every fire, then the installed programs are read, "
@@ -469,12 +471,27 @@ def test_a_pc_in_use_is_left_alone_without_so_much_as_a_fetch(tmp_path, capsys):
     assert "the PC is in use" in capsys.readouterr().out
 
 
-def test_the_deploy_and_the_health_check_are_the_real_ones_by_default():
+def test_the_deploy_the_health_check_and_robo_qa_are_the_real_ones_by_default():
     import inspect
 
     parameters = inspect.signature(e2e_pass.run_due).parameters
-    assert parameters["deploy"].default is e2e_pass.deploy_merged.deploy_all
-    assert parameters["health"].default is e2e_pass.runtime_health.check_all
+    assert parameters["every_fire"].default is e2e_pass.EVERY_FIRE
+    assert e2e_pass.EVERY_FIRE == (
+        e2e_pass.deploy_merged.deploy_all,
+        e2e_pass.runtime_health.check_all,
+        e2e_pass.robo_qa_all,
+    ), "deployed first, then read, then QA'd"
+
+
+def test_robo_qa_all_hands_the_jobs_root_git_and_clock_to_robo_qa(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(e2e_pass.robo_qa, "tend_all", lambda c, n, s: seen.append((c, n, s)) or [])
+    git = fake_git()
+    seams = e2e_pass.Seams(root=tmp_path, git_for=lambda _p: git, now=lambda: NOON)
+    assert e2e_pass.robo_qa_all(tmp_path / "projects", ["tv"], seams) == []
+    [(checkouts, names, qa)] = seen
+    assert checkouts == tmp_path / "projects" and names == ["tv"]
+    assert qa.root == tmp_path and qa.git_for(tmp_path) is git and qa.now() == NOON
 
 
 # --- a checkout that refuses the tier for a day -----------------------------------------
@@ -682,7 +699,8 @@ def _role_run(tmp_path, role: str, disk=None, hosts=None):
         host="pc-a",
         disk=lambda: disk,
     )
-    code = e2e_pass.run_due(checkouts, _args(due=True), seams, run_one, deploy=lambda *_a: None)
+    steps = (lambda *_a: None, *e2e_pass.EVERY_FIRE[1:])
+    code = e2e_pass.run_due(checkouts, _args(due=True), seams, run_one, every_fire=steps)
     return code, ran, seams
 
 
