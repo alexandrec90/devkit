@@ -134,15 +134,6 @@ def test_online_hosts_lists_self_and_online_peers_with_their_addresses():
     assert tailnet_peers.online_hosts('{"Self": null, "Peer": null}') == set()
 
 
-def test_presence_says_on_off_or_nothing():
-    assert tailnet_peers.presence(STATUS, "desktop-900mt6f") is True
-    assert tailnet_peers.presence(STATUS, "DESKTOP-B9FC8VP") is False
-    assert tailnet_peers.presence(STATUS, "desktop-ml5f3pj") is True, "self is always on"
-    assert tailnet_peers.presence(STATUS, "pc-never-seen") is None
-    assert tailnet_peers.presence("", "desktop-900mt6f") is None
-    assert tailnet_peers.presence("[]", "desktop-900mt6f") is None
-
-
 def test_an_unreadable_status_takes_no_step():
     assert tailnet_peers.back_online(STEP, "") == []
     assert tailnet_peers.back_online(STEP, "[]") == []

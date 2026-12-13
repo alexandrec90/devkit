@@ -55,11 +55,7 @@ EXPORT, PENDING, IMPORT = "export", "pending", "import"
 # The contract's "cannot tell": the store could not be read.
 CANNOT_TELL = 2
 
-# The project's own account of its last run, relative to its checkout. Its last run on
-# *this* machine, most often a `pending --host <this machine>`: its host is the asker, and
-# it never says which machine runs the collector. That is each machine's
-# `collectors.py status` (its `config.ASSIGNMENT`); a task once sent a session to the
-# empty database by reading this file's host as the collector's.
+# The project's own account of its last run, relative to its checkout.
 PROJECT_LOG = Path("logs/handoff.json")
 
 # Seconds. `pending` runs on every pass of every machine that could receive a handoff,
