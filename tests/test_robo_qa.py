@@ -14,8 +14,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import e2e_results  # noqa: E402 - after the sys.path insert, as every script test
-import qa_state  # noqa: E402
-import robo_qa  # noqa: E402
+import qa_state  # noqa: E402 - after the sys.path insert, as every script test
+import robo_qa  # noqa: E402 - after the sys.path insert, as every script test
 
 NOW = _dt.datetime(2026, 12, 12, 12, 0, 0)
 
@@ -382,3 +382,154 @@ def test_dismiss_clears_the_reports_and_keeps_the_rest(tmp_path, monkeypatch):
     qa_state.save("tv", state, tmp_path)
     assert robo_qa.main(["dismiss", "tv"]) == 0
     assert qa_state.load("tv", tmp_path) == replace(state, reports=[])
+
+
+def _state_files_in(tmp_path: Path, monkeypatch) -> None:
+    """Point every `qa_state` default root at `tmp_path`, as the CLI reads them."""
+    for fn in (qa_state.load, qa_state.save, qa_state.write_verdict, qa_state.read_verdict):
+        monkeypatch.setattr(fn, "__defaults__", (tmp_path,))
+    monkeypatch.setattr(qa_state.view, "__defaults__", (tmp_path, None))
+
+
+def test_the_parser_takes_the_three_commands_and_refuses_another_result():
+    parser = robo_qa.build_parser()
+    args = parser.parse_args(["verdict", "tv", "fail", "--why", "x"])
+    assert (args.command, args.project, args.result, args.why) == ("verdict", "tv", "fail", "x")
+    assert parser.parse_args(["list"]).command == "list"
+    assert parser.parse_args(["dismiss", "tv"]).project == "tv"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["verdict", "tv", "maybe", "--why", "x"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["verdict", "tv", "pass"])
+    assert set(robo_qa.COMMANDS) == {"verdict", "list", "dismiss"}
+
+
+def test_cmd_verdict_stamps_the_target_that_is_out(tmp_path, monkeypatch, capsys):
+    _state_files_in(tmp_path, monkeypatch)
+    args = robo_qa.build_parser().parse_args(["verdict", "tv", "pass", "--why", " saw it "])
+    assert robo_qa.cmd_verdict(args) == 2 and "no QA of tv is out" in capsys.readouterr().err
+    qa_state.save("tv", qa_state.State(status=qa_state.QA, target=SHA[3]), tmp_path)
+    assert robo_qa.cmd_verdict(args) == 0
+    verdict = qa_state.read_verdict("tv", tmp_path)
+    assert verdict["why"] == "saw it" and verdict["target"] == SHA[3] and verdict["at"]
+
+
+def test_cmd_list_prints_a_row_per_project_and_each_report(tmp_path, monkeypatch, capsys):
+    _state_files_in(tmp_path, monkeypatch)
+    state = qa_state.State(qa_through=SHA[2], reports=[{"at": "t", "why": "still 4.1 LU"}])
+    qa_state.save("tv", state, tmp_path)
+    assert robo_qa.cmd_list(robo_qa.build_parser().parse_args(["list"])) == 0
+    out = capsys.readouterr().out
+    assert f"tv: idle (QA'd through {SHA[2][:12]})" in out
+    assert "REPORT tv t: still 4.1 LU" in out
+
+
+def test_cmd_dismiss_says_how_many_it_cleared(tmp_path, monkeypatch, capsys):
+    _state_files_in(tmp_path, monkeypatch)
+    qa_state.save("tv", qa_state.State(reports=[{"why": "a"}, {"why": "b"}]), tmp_path)
+    assert robo_qa.cmd_dismiss(robo_qa.build_parser().parse_args(["dismiss", "tv"])) == 0
+    assert "2 report(s) dismissed" in capsys.readouterr().out
+    assert qa_state.load("tv", tmp_path).reports == []
+
+
+def test_tier_shas_skips_a_skipped_tier_and_a_red_one_holds_qa(tmp_path):
+    assert robo_qa.tier_shas("tv", tmp_path) == ([], ""), "no tier has a result here"
+    passed(tmp_path, SHA[3], e2e_results.E2E)
+    passed(tmp_path, SHA[1], e2e_results.MEDIUM, e2e_results.SKIPPED)
+    passed(tmp_path, SHA[4], e2e_results.HEALTH)
+    assert robo_qa.tier_shas("tv", tmp_path) == ([SHA[3], SHA[4]], "")
+    passed(tmp_path, SHA[4], e2e_results.HEALTH, e2e_results.FAILED)
+    shas, why = robo_qa.tier_shas("tv", tmp_path)
+    assert shas == [] and SHA[4][:9] in why and "red" in why
+
+
+def test_gate_sha_reads_the_newest_run_with_a_verdict(tmp_path):
+    assert robo_qa.gate_sha(Repo(runs=[]).gh, "main") == ("", ""), "no gate to wait for"
+    going = Repo(runs=[gate(SHA[5], "", "in_progress")])
+    assert robo_qa.gate_sha(going.gh, "main") == ("", "no PR Gate run has judged the branch yet")
+    green = Repo(runs=[gate(SHA[5], "", "queued"), gate(SHA[4]), gate(SHA[3], "failure")])
+    assert robo_qa.gate_sha(green.gh, "main") == (SHA[4], "")
+
+
+def test_is_ancestor_needs_no_git_for_one_commit_and_asks_it_otherwise():
+    def git(*_args, **_kw):
+        raise AssertionError("a commit is its own ancestor; git was not needed")
+
+    assert robo_qa.is_ancestor(git, SHA[2], SHA[2])
+    repo = Repo()
+    assert robo_qa.is_ancestor(repo.git, SHA[1], SHA[4])
+    assert not robo_qa.is_ancestor(repo.git, SHA[4], SHA[1])
+
+
+def test_brief_cuts_a_long_description_and_says_when_one_is_missing(tmp_path):
+    prs = [
+        {"number": 7, "title": "Long", "body": "x" * (robo_qa.BODY_LIMIT + 50)},
+        {"number": 8, "title": "Bare", "body": None},
+    ]
+    prompt = robo_qa.brief("tv", SHA[4], prs, qa_state.State(), tmp_path)
+    assert "x" * robo_qa.BODY_LIMIT in prompt and "x" * (robo_qa.BODY_LIMIT + 1) not in prompt
+    assert "### #8 Bare" in prompt and "(no description)" in prompt
+    assert "This is round" not in prompt, "a first round says nothing of rounds"
+    assert str(tmp_path / "scripts" / "robo_qa.py") in prompt
+
+
+def test_report_reaches_the_phone_once_per_cause(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    state = qa_state.State(target=SHA[4], prs=[{"number": 4}, {"number": 5}])
+    once = robo_qa.report("tv", state, "4.1 LU apart", harness.seams())
+    assert robo_qa.report("tv", once, "4.1 LU apart", harness.seams()) is once
+    [(title, message)] = harness.notified
+    assert "#4, #5" in title and message == "4.1 LU apart"
+    [entry] = once.reports
+    assert entry["target"] == SHA[4] and entry["at"] == NOW.isoformat(timespec="seconds")
+    robo_qa.report("tv", once, "another cause", harness.seams())
+    assert len(harness.notified) == 2
+
+
+def test_conclude_waits_reads_a_pass_and_counts_a_fail(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    out = qa_state.State(status=qa_state.QA, target=SHA[4], dispatched=NOW.isoformat())
+    state, line = robo_qa.conclude("tv", out, harness.seams())
+    assert state == out and "in progress" in line
+    qa_state.save("tv", out, tmp_path)
+    harness.verdict("fail", "music 5.4 LU over dialogue")
+    state, line = robo_qa.conclude("tv", out, harness.seams())
+    assert state.status == qa_state.FIXING and state.round == 1 and state.tree == ""
+    assert state.history[-1]["result"] == "fail" and "its fix" in line
+    harness.verdict("pass", "within 2 LU")
+    state, line = robo_qa.conclude("tv", out, harness.seams())
+    assert state.status == qa_state.IDLE and state.qa_through == SHA[4] and "passed" in line
+
+
+def test_dispatch_sends_one_session_and_reports_a_refused_launch(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    stale = qa_state.write_verdict("tv", {"result": "pass"}, tmp_path)
+    batch = robo_qa.Batch(SHA[4], [{**PRS[4], "sha": SHA[4], "bookkeeping": ""}])
+    state, line = robo_qa.dispatch("tv", tmp_path, "main", batch, qa_state.State(), harness.seams())
+    assert not stale.exists(), "a verdict from an earlier round is not this one's"
+    assert state.status == qa_state.QA and state.target == SHA[4] and "QA sent" in line
+    assert state.prs == [{"number": 4, "title": PRS[4]["title"], "url": None, "sha": SHA[4]}]
+    assert state.dispatched == NOW.isoformat(timespec="seconds")
+    harness.code = 1
+    state, line = robo_qa.dispatch("tv", tmp_path, "main", batch, qa_state.State(), harness.seams())
+    assert state.status == qa_state.IDLE and "not started -- refused" in line
+    assert "could not start: refused" in state.reports[0]["why"]
+
+
+def test_open_session_starts_nothing_from_an_elevated_token(tmp_path, monkeypatch):
+    import agent_tabs
+    import fix_trees
+
+    monkeypatch.setattr(agent_tabs, "is_elevated", lambda: True)
+    monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda *_a: pytest.fail("a tree was cut"))
+    assert robo_qa.open_session("tv", tmp_path, "main", "p") == (1, "", agent_tabs.ELEVATED)
+
+
+def test_open_session_leaves_nothing_when_no_tree_can_be_cut(tmp_path, monkeypatch):
+    import agent_tabs
+    import fix_trees
+
+    monkeypatch.setattr(agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda _c, name, _b: (None, name))
+    code, tree, said = robo_qa.open_session("tv", tmp_path, "main", "p")
+    assert (code, tree) == (1, "") and "could not cut" in said and "off origin/main" in said

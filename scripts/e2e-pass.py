@@ -287,6 +287,16 @@ def robo_qa_all(checkouts: Path, names: list[str], seams: Seams) -> list[str]:
     )
 
 
+# What every fire does before any test tier, idle or not, in this order: what merged is
+# deployed, the installed programs' health is read, then robo QA judges what passed.
+FireStep = Callable[[Path, list[str], Seams], object]
+EVERY_FIRE: tuple[FireStep, ...] = (
+    deploy_merged.deploy_all,
+    runtime_health.check_all,
+    robo_qa_all,
+)
+
+
 def run_project(
     name: str, project_dir: Path, timeout: float, seams: Seams | None = None
 ) -> e2e_results.Result:
@@ -602,14 +612,12 @@ def run_due(
     args: argparse.Namespace,
     seams: Seams | None = None,
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
-    deploy: Callable[[Path, list[str], Seams], object] = deploy_merged.deploy_all,
-    health: Callable[[Path, list[str], Seams], object] = runtime_health.check_all,
-    qa: Callable[[Path, list[str], Seams], object] | None = None,
+    every_fire: Iterable[FireStep] = EVERY_FIRE,
 ) -> int:
-    """What the scheduled job runs, every half hour: what merged deployed, whoever is at
-    the PC (`deploy_merged.py`), the installed programs' health read
-    (`runtime_health.py`), then each project owed a run, for as long as the PC stays
-    idle.
+    """What the scheduled job runs, every half hour: `every_fire`, whoever is at the PC
+    -- what merged deployed (`deploy_merged.py`), the installed programs' health read
+    (`runtime_health.py`), robo QA (`robo_qa.py`) -- then each project owed a run, for as
+    long as the PC stays idle.
 
     Nothing waits here. A PC in use is the next fire's, a half hour on, so a red is
     re-tested the first time its person steps away rather than the next night. Idle is
@@ -619,9 +627,8 @@ def run_due(
     """
     seams = seams or Seams()
     names = tested_here(registered(), seams.host, seams.root, seams.alive(seams.root, seams.host))
-    deploy(checkouts, names, seams)
-    health(checkouts, names, seams)
-    (qa or robo_qa_all)(checkouts, names, seams)
+    for step in every_fire:
+        step(checkouts, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
         return exit_for(names, seams.root, seams.now())

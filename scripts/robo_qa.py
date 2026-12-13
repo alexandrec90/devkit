@@ -377,18 +377,23 @@ def tend(project: str, checkout: Path, seams: Seams) -> tuple[State, str]:
     if not real:
         state = replace(state, qa_through=target, status=IDLE, round=0, why="")
         return state, f"{project}: only bookkeeping merged; QA'd through {target[:9]}"
-    return dispatch(project, checkout, base, target, real, state, seams)
+    return dispatch(project, checkout, base, Batch(target, real), state, seams)
+
+
+@dataclass(frozen=True)
+class Batch:
+    """What one QA session judges: the green commit, and the PRs merged up to it."""
+
+    target: str
+    prs: list[dict]
 
 
 def dispatch(
-    project: str,
-    checkout: Path,
-    base: str,
-    target: str,
-    prs: list[dict],
-    state: State,
-    seams: Seams,
+    project: str, checkout: Path, base: str, batch: Batch, state: State, seams: Seams
 ) -> tuple[State, str]:
+    """Send a QA session at `batch`: `(state, the line to print)`. A launch refused is
+    reported, and the batch stays un-QA'd for the next fire to send again."""
+    target, prs = batch.target, batch.prs
     state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
     prompt = brief(project, target, prs, state, seams.root)
     qa_state.project_dir(project, seams.root).joinpath(qa_state.VERDICT_FILE).unlink(
