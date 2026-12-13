@@ -70,7 +70,7 @@ import { basename, sep } from 'node:path'
  *
  * A hash, not an allocator: two worktrees can collide, and so can a derived port and a
  * `FRONTEND_HOST_PORT` some other stack legitimately leased — both live in the same
- * 5173..5188 span by design (see `SLOT_SPAN`). That is what `strictPort: true` is for.
+ * 5173..5204 span by design (see `SLOT_SPAN`). That is what `strictPort: true` is for.
  * A collision is an immediate, legible startup error and `VITE_PORT=5186 npm run dev`
  * steps around it; the alternative is a second registry with a lock and a reaper,
  * which is machinery this path exists to avoid.
@@ -104,11 +104,11 @@ const WORKTREE_DIRS: [string[], number][] = [
  * How many distinct offsets exist, including 0. Matches `registry.max_slots` in
  * devkit's `ports.toml`, which is also the minimum spacing that file enforces between
  * any two service bases. Sharing the number keeps a derived dev port inside the
- * frontend base's reserved span (5173..5188) rather than wandering into the next
+ * frontend base's reserved span (5173..5204) rather than wandering into the next
  * service's — the property `ports.toml`'s `validate()` exists to guarantee, and one a
  * second, wider span here would quietly break.
  */
-export const SLOT_SPAN = 16
+export const SLOT_SPAN = 32
 
 /**
  * The worktree name in `dir`, or '' when `dir` is an ordinary checkout.

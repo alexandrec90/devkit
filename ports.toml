@@ -31,7 +31,14 @@
 # with bases <max_slots apart, a high slot of one service would land on a low slot
 # of another (minio 9000 + slot 1 == a console base of 9001 + slot 0). `validate()`
 # fails the file rather than let that ship.
-max_slots = 16
+#
+# Raised from 16 to 32 on 2026-12-13, when d2r_relay took slot 15 -- the last free one.
+# A full registry is not only a new project refused: every box lease and every test
+# that generates a project draws `next_free_slot` from this same pool, so the PR that
+# registered the 16th checkout went red across ~290 tests and was reverted. The
+# tightest base pair (minio 9000 / minio_console 9040) is 40 apart, so 32 keeps the
+# spacing rule; `test_the_shipped_registry_leaves_slots_to_lease` holds the headroom.
+max_slots = 32
 
 [services]
 # service -> conventional host port for slot 0. Keep every pair >= max_slots apart.
@@ -107,3 +114,4 @@ tvshell = 11
 radio = 12
 host-scripts = 13
 personal-website = 14
+d2r_relay = 15

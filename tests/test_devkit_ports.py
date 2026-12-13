@@ -207,6 +207,23 @@ def test_the_shipped_registry_is_valid():
     assert registry.slots["carameli"] == 0
 
 
+LEASE_HEADROOM = 8
+
+
+def test_the_shipped_registry_leaves_slots_to_lease():
+    # Regression: d2r_relay pinned slot 15 of 16, and every test generating a project
+    # (plus every box lease) then died on "all 16 slots are allocated". Pinning the
+    # registry full fails here, by name, instead of across the generator's tests.
+    registry = load(REPO_ROOT)
+    free = registry.max_slots - len(set(registry.slots.values()))
+    assert free >= LEASE_HEADROOM, (
+        f"only {free} of {registry.max_slots} slots are unpinned; boxes and generated "
+        f"projects lease from them. Raise registry.max_slots in ports.toml (keeping "
+        f"every [services] base pair at least that far apart)."
+    )
+    assert registry.next_free_slot() not in registry.slots.values()
+
+
 def test_the_shipped_registry_matches_the_ports_the_stacks_publish_today():
     # Backfilled, not invented: carameli publishes 5432 and ibkr_trader 5433, so
     # adopting the registry must not move either. If this fails, someone renumbered

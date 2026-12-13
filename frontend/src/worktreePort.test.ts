@@ -112,7 +112,7 @@ describe('slotFor', () => {
     // derived port is only safe while it stays under that number. Redis at 6379 is far
     // off, but minio_console sits 40 above minio for exactly this reason — the margin
     // is the guarantee, not the distance.
-    expect(SLOT_SPAN).toBe(16)
+    expect(SLOT_SPAN).toBe(32)
     for (const name of ['cerf', 'heron', 'zephyr', 'carameli--task-0909']) {
       expect(5173 + slotFor(name)).toBeLessThanOrEqual(5173 + SLOT_SPAN - 1)
     }
