@@ -732,16 +732,31 @@ def read_default_branch(
 def collect_default_branches(
     projects_root: Path, projects: list[str]
 ) -> dict[str, tuple[bool | str | None, fix_plan.Failure | None]]:
-    """Every checkout's default branch, read the same way a PR's gate is."""
+    """Every published checkout's default branch, read the same way a PR's gate is.
+
+    A checkout with no `origin` is left out, not read as unreadable (`published`)."""
     root = evidence_root(projects_root)
     verdicts = {}
     for name in projects:
         project_dir = projects_root / name
-        if not project_dir.is_dir():
+        if not project_dir.is_dir() or not published(project_dir):
             continue
         sweep.git_for(project_dir)("fetch", "--quiet", "origin")
         verdicts[name] = read_default_branch(name, project_dir, root)
     return verdicts
+
+
+def published(project_dir: Path) -> bool:
+    """Whether the checkout has an `origin` to hold a gate.
+
+    edb610ce: d2r_relay was generated with `new-project.py --no-remote`, deliberately
+    local, and registered all the same. With no GitHub repo its default branch never had
+    a verdict, so every pass tried to re-run a gate that cannot exist and filed
+    `regate-failed: ... no git remotes found` for a devkit session to chase. A checkout
+    with no remote has no gate to read or re-run; publishing it is the owner's choice,
+    which `new-project.create_remote` makes, not the fix pass."""
+    done = sweep.git_for(project_dir)("remote", "get-url", "origin")
+    return getattr(done, "returncode", 1) == 0 and bool((done.stdout or "").strip())
 
 
 def dispatchable_file(project_dir: Path, workflow: str) -> str:

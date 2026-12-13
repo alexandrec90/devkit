@@ -1154,8 +1154,43 @@ def test_a_pr_github_calls_mergeable_is_never_merged_locally(monkeypatch, tmp_pa
 
 def test_every_checkout_on_disk_has_its_default_branch_read(monkeypatch, tmp_path):
     (tmp_path / "devkit").mkdir()
+    monkeypatch.setattr(ev, "published", lambda _d: True)
     monkeypatch.setattr(ev, "read_default_branch", lambda name, _d, _r: (name == "devkit", None))
     assert ev.collect_default_branches(tmp_path, ["devkit", "missing"]) == {"devkit": (True, None)}
+
+
+def test_a_checkout_with_no_remote_has_no_default_branch_to_read(monkeypatch, tmp_path):
+    """edb610ce: d2r_relay, generated `--no-remote`, read as unread on every pass, and its
+    regate filed `regate-failed: ... no git remotes found` for a devkit session to chase.
+    A checkout with no `origin` is left out: no verdict, so nothing to re-run."""
+    for name in ("devkit", "d2r_relay"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(ev, "published", lambda d: d.name == "devkit")
+    monkeypatch.setattr(ev, "read_default_branch", lambda name, _d, _r: (None, None))
+    assert ev.collect_default_branches(tmp_path, ["devkit", "d2r_relay"]) == {
+        "devkit": (None, None)
+    }
+
+
+def git_answering(returncode: int, stdout: str):
+    return lambda _p: lambda *a: subprocess.CompletedProcess(a, returncode, stdout, "")
+
+
+def test_published_is_an_origin_with_a_url(monkeypatch, tmp_path):
+    monkeypatch.setattr(ev.sweep, "git_for", git_answering(0, "https://github.com/o/r.git\n"))
+    assert ev.published(tmp_path)
+
+
+def test_no_origin_or_an_empty_answer_is_not_published(monkeypatch, tmp_path):
+    monkeypatch.setattr(ev.sweep, "git_for", git_answering(2, ""))
+    assert not ev.published(tmp_path)
+    monkeypatch.setattr(ev.sweep, "git_for", git_answering(0, "\n"))
+    assert not ev.published(tmp_path)
+
+
+def test_a_real_checkout_with_no_remote_is_not_published(tmp_path):
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    assert not ev.published(tmp_path)
 
 
 # --- the verdicts that are not verdicts -------------------------------------------------
