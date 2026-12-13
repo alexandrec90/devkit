@@ -2806,3 +2806,15 @@ def test_managed_drops_the_excluded_names_and_keeps_the_registry_order(monkeypat
     monkeypatch.setattr(sweep, "DEFAULT_EXCLUDE", frozenset({"b"}))
     assert sweep.managed(["b", "a"]) == ["a"]  # the default is read at call time
     assert sweep.managed([]) == []
+
+
+def test_has_origin_reads_the_origin_url(monkeypatch, tmp_path):
+    def answering(code, out):
+        return lambda _p: lambda *a: subprocess.CompletedProcess(a, code, out, "")
+
+    monkeypatch.setattr(sweep, "git_for", answering(0, "https://github.com/o/r.git\n"))
+    assert sweep.has_origin(tmp_path)
+    monkeypatch.setattr(sweep, "git_for", answering(2, ""))
+    assert not sweep.has_origin(tmp_path)
+    monkeypatch.setattr(sweep, "git_for", answering(0, "\n"))
+    assert not sweep.has_origin(tmp_path)

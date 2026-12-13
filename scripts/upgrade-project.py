@@ -140,6 +140,13 @@ SKIP_UNADOPTED = "has no DEVKIT_VERSION -- it has never vendored devkit"
 SKIP_ON_HOLD = (
     "is on hold (`devkit.onHold` in .devkit-machine.json) -- name it explicitly to upgrade it"
 )
+# A checkout with no `origin` (`new-project.py --no-remote`, d2r_relay): an adoption is
+# a box cut off `origin/HEAD` and shipped as a PR, and neither exists here, so cutting
+# one failed the whole nightly run (27544189). Publishing is the owner's choice; once
+# `origin` exists the checkout is upgraded like any other.
+SKIP_UNPUBLISHED = (
+    "has no origin remote -- an adoption is a PR, and there is nothing to open one on"
+)
 
 # How a reader is told to cut the release this run needed and could not have. Named
 # here rather than spelled into each message because there are three of them, and a
@@ -185,6 +192,7 @@ class Candidate:
     is_source: bool = False
     common_dir: str = ""
     on_hold: bool = False
+    published: bool = True
 
 
 def select_all(candidates: list[Candidate]) -> list[tuple[str, str]]:
@@ -211,6 +219,9 @@ def select_all(candidates: list[Candidate]) -> list[tuple[str, str]]:
         if candidate.on_hold:
             decided.append((candidate.name, SKIP_ON_HOLD))
             continue
+        if not candidate.published:
+            decided.append((candidate.name, SKIP_UNPUBLISHED))
+            continue
         # No key means git would not say; treat the checkout as its own store
         # rather than merging every unknown into one bucket.
         key = candidate.common_dir or f"?{candidate.name}"
@@ -233,23 +244,25 @@ def candidates_for(
 ) -> list[Candidate]:
     """Inspect each checkout just enough to feed `select_all`.
 
-    Ordered cheapest first, and the order matters: the ref-store lookup shells out
-    to git, so it never runs for devkit itself, for a directory that was never a
-    consumer, or for a project on hold.
+    Ordered cheapest first, and the order matters: the origin and ref-store lookups
+    shell out to git, so they never run for devkit itself, for a directory that was
+    never a consumer, or for a project on hold.
     """
     paused = frozenset(on_hold)
-    built: list[Candidate] = []
-    for name in names:
-        path = root / name
-        if _same_path(path, devkit):
-            built.append(Candidate(name, is_source=True))
-        elif not (path / "DEVKIT_VERSION").is_file():
-            built.append(Candidate(name, adopts=False))
-        elif name in paused:
-            built.append(Candidate(name, on_hold=True))
-        else:
-            built.append(Candidate(name, common_dir=sweep.common_dir(sweep.git_for(path), path)))
-    return built
+    return [candidate_at(root / name, name, devkit, name in paused) for name in names]
+
+
+def candidate_at(path: Path, name: str, devkit: Path, paused: bool) -> Candidate:
+    """The one `Candidate` for the checkout at `path`, cheapest question first."""
+    if _same_path(path, devkit):
+        return Candidate(name, is_source=True)
+    if not (path / "DEVKIT_VERSION").is_file():
+        return Candidate(name, adopts=False)
+    if paused:
+        return Candidate(name, on_hold=True)
+    if not sweep.has_origin(path):
+        return Candidate(name, published=False)
+    return Candidate(name, common_dir=sweep.common_dir(sweep.git_for(path), path))
 
 
 def _same_path(left: Path, right: Path) -> bool:

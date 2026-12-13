@@ -755,8 +755,7 @@ def published(project_dir: Path) -> bool:
     `regate-failed: ... no git remotes found` for a devkit session to chase. A checkout
     with no remote has no gate to read or re-run; publishing it is the owner's choice,
     which `new-project.create_remote` makes, not the fix pass."""
-    done = sweep.git_for(project_dir)("remote", "get-url", "origin")
-    return getattr(done, "returncode", 1) == 0 and bool((done.stdout or "").strip())
+    return sweep.has_origin(project_dir)
 
 
 def dispatchable_file(project_dir: Path, workflow: str) -> str:
