@@ -71,6 +71,16 @@ def on_a_network(monkeypatch):
     monkeypatch.setattr(up.harness_events, "resolves", lambda **_: True)
 
 
+REAL_HAS_ORIGIN = up.sweep.has_origin
+
+
+@pytest.fixture(autouse=True)
+def every_checkout_has_an_origin(monkeypatch):
+    """The fixture workspaces are `git init`ed with no remote; a checkout with none is
+    skipped (`SKIP_UNPUBLISHED`), so it has one unless a test says otherwise."""
+    monkeypatch.setattr(up.sweep, "has_origin", lambda _path: True)
+
+
 @pytest.fixture(autouse=True)
 def no_policy_reinstall(monkeypatch):
     """No test reaches the real `install-git-policy.py`, whose `--yes` writes to this
@@ -1012,6 +1022,44 @@ def test_candidates_for_marks_the_hold_list_and_only_the_hold_list(tmp_path, mon
     # Named explicitly, `main` passes no hold list: the skip is for the unattended pass.
     named = up.candidates_for(tmp_path, ["ibkr_trader"], tmp_path / "devkit")
     assert up.select_all(named) == [("ibkr_trader", "")]
+
+
+def test_a_checkout_with_no_origin_is_skipped_not_boxed(tmp_path, monkeypatch):
+    """27544189: d2r_relay, generated `--no-remote`, had a box planned off an
+    `origin/HEAD` that cannot exist, and the failure reddened the whole nightly run."""
+    for name in ("carameli", "d2r_relay"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "DEVKIT_VERSION").write_text("abc", encoding="utf-8")
+    monkeypatch.setattr(up.sweep, "common_dir", lambda git, path: str(path / ".git"))
+    monkeypatch.setattr(up.sweep, "has_origin", lambda path: path.name != "d2r_relay")
+
+    built = up.candidates_for(tmp_path, ["carameli", "d2r_relay"], tmp_path / "devkit")
+    assert built[1] == up.Candidate("d2r_relay", published=False)
+    assert up.select_all(built) == [("carameli", ""), ("d2r_relay", up.SKIP_UNPUBLISHED)]
+
+
+def test_a_real_checkout_with_no_remote_is_unpublished(tmp_path, monkeypatch):
+    monkeypatch.setattr(up.sweep, "has_origin", REAL_HAS_ORIGIN)
+    project = tmp_path / "d2r_relay"
+    project.mkdir()
+    (project / "DEVKIT_VERSION").write_text("abc", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    built = up.candidates_for(tmp_path, ["d2r_relay"], tmp_path / "devkit")
+    assert up.select_all(built) == [("d2r_relay", up.SKIP_UNPUBLISHED)]
+
+
+def test_candidate_at_asks_no_git_of_a_paused_project(tmp_path, monkeypatch):
+    (tmp_path / "x").mkdir()
+    (tmp_path / "x" / "DEVKIT_VERSION").write_text("abc", encoding="utf-8")
+    monkeypatch.setattr(up.sweep, "has_origin", lambda _path: pytest.fail("asked git"))
+    assert up.candidate_at(tmp_path / "x", "x", tmp_path / "devkit", True) == up.Candidate(
+        "x", on_hold=True
+    )
+
+
+def test_on_hold_is_said_before_unpublished():
+    decided = up.select_all([up.Candidate("x", on_hold=True, published=False)])
+    assert decided == [("x", up.SKIP_ON_HOLD)]
 
 
 def test_worktree_siblings_are_upgraded_once_and_the_first_listed_wins():

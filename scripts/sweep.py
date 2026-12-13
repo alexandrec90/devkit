@@ -1421,6 +1421,16 @@ def _out(result: subprocess.CompletedProcess[str]) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def has_origin(path: Path) -> bool:
+    """Whether the checkout at `path` has an `origin` remote to push to and gate on.
+
+    A project generated with `new-project.py --no-remote` (d2r_relay) has none, by its
+    owner's choice: no PR can be opened for it, no gate read off it, and no box cut
+    off `origin/HEAD`. `gate_evidence.published` and `upgrade-project.candidates_for`
+    both ask this one question."""
+    return bool(_out(git_for(path)("remote", "get-url", "origin")))
+
+
 def common_dir(git: Git, path: Path) -> str:
     """Absolute path to the ref store this checkout deletes branches from.
 
