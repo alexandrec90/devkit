@@ -754,6 +754,43 @@ def test_no_rerun_when_the_run_summarised_or_was_serial(artifact, monkeypatch, c
     assert not text.startswith(run_tests.SERIAL_NOTE)
 
 
+@pytest.mark.parametrize("runner", ["devkit", "template"])
+def test_a_run_that_died_unsummarised_names_its_exit_code_and_command(
+    artifact, monkeypatch, runner
+):
+    """4e452240: tvshell's run of two test files and the contract tests said FAILED, and
+    the artifact held nothing but progress dots -- not which of the two runs failed, nor
+    how it ended."""
+    module = run_tests if runner == "devkit" else template_runner(monkeypatch)
+    dots = "".join("." for _ in range(80))
+
+    def died(cmd, **_kwargs):
+        return subprocess.CompletedProcess(cmd, 3221225477, dots + "\n", "")
+
+    monkeypatch.setattr(module.subprocess, "run", died)
+    text = module.run_pytest(["py", "-m", "pytest", "-q", "tests/test_a.py", "-m", "x or y"])
+    assert text.startswith("# source: scripts/run-tests.py\n")
+    assert "# pytest exited 3221225477 (not pytest's: " in text
+    assert "0xC0000005" in text
+    assert "# run: pytest -q tests/test_a.py -m x or y" in text
+    assert text.rstrip().endswith(dots)
+
+
+@pytest.mark.parametrize("runner", ["devkit", "template"])
+def test_unsummarised_reads_pytest_s_own_codes_and_empty_output(monkeypatch, runner):
+    module = run_tests if runner == "devkit" else template_runner(monkeypatch)
+    text = module.unsummarised("", 2, ["py", "-m", "pytest", "tests/test_a.py"])
+    assert text.splitlines() == [
+        "# pytest exited 2 (interrupted) before reporting any failure",
+        "# run: pytest tests/test_a.py",
+        "# its last output lines follow; run that command alone to see them all",
+        "(no output)",
+    ]
+    long = "\n".join(f"line {i}" for i in range(100))
+    kept = module.unsummarised(long, 1, ["py", "-m", "pytest"]).splitlines()[3:]
+    assert kept == [f"line {i}" for i in range(100 - module.UNSUMMARISED_TAIL, 100)]
+
+
 def test_serial_drops_only_the_worker_count():
     assert run_tests.serial(["py", "-m", "pytest", "-n", "auto", "-k", "x"]) == [
         "py",

@@ -587,18 +587,45 @@ def run_pytest(cmd: list[str]) -> str:
         raw, code = _pytest(alone)
         if code in (0, PYTEST_NO_TESTS_COLLECTED):
             return SERIAL_NOTE + "# and serially it passed: the parallel run alone failed\n"
-        return SERIAL_NOTE + _artifact(raw)
-    return _artifact(raw)
+        return SERIAL_NOTE + _artifact(raw, code, alone)
+    return _artifact(raw, code, cmd)
 
 
-def _artifact(raw: str) -> str:
+def _artifact(raw: str, code: int, cmd: list[str]) -> str:
     """The artifact's text for a failed run's output."""
     body = cap_failure_blocks(filter_output(raw))
     # Never leave the agent with nothing: if filtering stripped everything (an
-    # unexpected pytest output shape, a collection error), fall back to raw.
+    # unexpected pytest output shape, a collection error, a run that died), say how it
+    # ended and what ran, then its last lines.
     if not body.strip():
-        body = raw.strip()
+        body = unsummarised(raw, code, cmd)
     return "# source: scripts/run-tests.py\n# fix: pytest <the failing test id> --tb=long\n" + body
+
+
+# pytest's own exit codes, for a run that ended without reporting a failure.
+PYTEST_EXIT_CODES = {1: "tests failed", 2: "interrupted", 3: "internal error", 4: "usage error"}
+UNSUMMARISED_TAIL = 40
+
+
+def unsummarised(raw: str, code: int, cmd: list[str]) -> str:
+    """A failed run that named no failure: its exit code, its command, its last lines.
+
+    A run that dies before pytest summarises -- a crash, a kill, an error at exit --
+    printed only progress dots, and with two runs behind one "FAILED" line the artifact
+    said neither which run failed nor how (tvshell, 4e452240). Pure.
+    """
+    meaning = PYTEST_EXIT_CODES.get(code) or (
+        f"not pytest's: the process crashed or was killed, 0x{code & 0xFFFFFFFF:08X}"
+    )
+    tail = raw.strip().splitlines()[-UNSUMMARISED_TAIL:] or ["(no output)"]
+    return "\n".join(
+        [
+            f"# pytest exited {code} ({meaning}) before reporting any failure",
+            f"# run: pytest {' '.join(cmd[3:])}",
+            "# its last output lines follow; run that command alone to see them all",
+            *tail,
+        ]
+    )
 
 
 def _pytest(cmd: list[str]) -> tuple[str, int]:
