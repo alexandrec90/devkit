@@ -423,8 +423,42 @@ def test_a_host_never_seen_does_not_lose_the_task():
     days = am.UNCLAIMED_AFTER_DAYS
     assert days == 3
     late = verdict(task(when=am.MERGED, on="pc-b"), facts(), days)
-    assert late.action == am.REROUTE and "pc-b" in late.why and "unreachable" in late.why
+    assert late.action == am.REROUTE and "pc-b" in late.why and "may be off" in late.why
     assert verdict(task(when=am.MERGED, on="pc-b"), facts(), days - 0.1).action == am.WAIT
+
+
+def test_a_host_on_the_tailnet_is_not_called_off():
+    """desktop-b9fc8vp answered SSH with nobody logged on, and was reported unreachable."""
+    asked: list[str] = []
+
+    def online(host: str) -> bool | None:
+        asked.append(host)
+        return True
+
+    late = verdict(task(when=am.MERGED, on="pc-b"), facts(online=online), 3)
+    assert late.action == am.REROUTE and asked == ["pc-b"]
+    assert "on the tailnet" in late.why and "logged on" in late.why and "SSH" in late.why
+    assert "off" not in late.why.split("logged on")[0]
+
+
+def test_a_host_off_the_tailnet_is_said_to_be():
+    late = verdict(task(when=am.MERGED, on="pc-b"), facts(online=lambda host: False), 3)
+    assert late.action == am.REROUTE and "off the tailnet" in late.why
+
+
+def test_unreachable_docker_asks_no_host():
+    def online(host: str) -> bool | None:
+        raise AssertionError("asked")
+
+    assert "docker" in am.unreachable(task(when=am.MERGED, on=am.DOCKER), online)
+
+
+def test_tailscale_is_not_asked_before_a_reroute():
+    def online(host: str) -> bool | None:
+        raise AssertionError("asked")
+
+    assert verdict(task(when=am.MERGED, on="pc-b"), facts(online=online), 1).action == am.WAIT
+    assert verdict(task(when=am.MERGED), facts(online=online), 3).action == am.TAKE
 
 
 def test_no_docker_anywhere_does_not_lose_the_task_either():

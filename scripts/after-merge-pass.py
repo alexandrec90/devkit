@@ -88,6 +88,7 @@ import machine_role
 import project_registry
 import ship_intent
 import sweep
+import tailnet_peers
 import task_branch as tb
 from _loader import load_by_path
 
@@ -259,6 +260,9 @@ class Seams:
     # Each online peer's own ledger shard copied into `logs/peers/` (`ledger_mirror.pull`).
     # A seam because the real one asks Tailscale and SSHes to every peer.
     mirror: Callable[[Path], list[str]] = ledger_mirror.pull
+    # `tailscale status --json`, read only to word a reroute (`after_merge.unreachable`).
+    # A seam because the real one asks this machine's Tailscale.
+    tailnet: Callable[[], str] = tailnet_peers.status
     # Read off the devkit checkout's ledger, so a test's is never the live one.
     login_refused: Callable[[Path], bool] = login_refused_here
 
@@ -867,6 +871,7 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
 def _facts(board: Board, boards: dict[str, Board], docker: bool, seams: Seams) -> after_merge.Facts:
     git, gh = seams.git_for(board.path), seams.gh_for(board.path)
     facts = after_merge_board.facts_for(board, boards, seams.host, docker, git, gh)
+    facts = replace(facts, online=after_merge_board.online_fact(seams.tailnet))
     home = boards.get(DEVKIT)
     if home is None:
         return facts
