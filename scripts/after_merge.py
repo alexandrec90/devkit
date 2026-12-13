@@ -258,6 +258,9 @@ class Facts:
     merged: Callable[[str, int], bool] = lambda repo, number: False
     done: Callable[[str, str], bool] = lambda project, name: False
     adopted: Callable[[str], bool] = lambda commit: False
+    # Whether a machine is on the tailnet now: True, False, or None when nothing can say.
+    # Asked only of a task about to be rerouted, to word why its machine never took it.
+    online: Callable[[str], bool | None] = lambda host: None
 
 
 @dataclass(frozen=True)
@@ -483,7 +486,7 @@ def judge(task: Task, marks: Marks, facts: Facts, since: float, now: float) -> V
         return Verdict(TAKE)
     if not overdue:
         return Verdict(WAIT, f"on = {task.on}")
-    return Verdict(REROUTE, _unreachable(task))
+    return Verdict(REROUTE, unreachable(task, facts.online))
 
 
 def _unmet(task: Task, marks: Marks, overdue: bool, now: float) -> Verdict:
@@ -499,12 +502,30 @@ def _unmet(task: Task, marks: Marks, overdue: bool, now: float) -> Verdict:
     return Verdict(WAIT, f"when = {task.when}")
 
 
-def _unreachable(task: Task) -> str:
+def unreachable(task: Task, online: Callable[[str], bool | None]) -> str:
+    """Why `task` is rerouted, in words that send its agent the right way.
+
+    A machine on the tailnet that never took a task is not off: every devkit job, the
+    queue runner among them, runs with the interactive token and so only while a user is
+    logged on there. On 2026-12-13 desktop-b9fc8vp answered SSH with nobody logged on,
+    and the reroute that called it unreachable sent its agent the wrong way."""
     if task.on == DOCKER:
         return f"no PC with a working docker took it in {UNCLAIMED_AFTER_DAYS} days"
+    waited = f"has not taken it in {UNCLAIMED_AFTER_DAYS} days"
+    state = online(task.on)
+    if state:
+        return (
+            f"it was meant for {task.on}, which is on the tailnet but {waited}: most likely "
+            "nobody is logged on there, and its devkit jobs -- the queue runner, and anything "
+            "else started at logon, Docker Desktop among them -- run only in a user's session. "
+            "It can be reached over SSH, so what has to happen on that machine can still be "
+            "done from there"
+        )
+    if state is False:
+        return f"it was meant for {task.on}, which is off the tailnet and {waited}"
     return (
-        f"it was meant for {task.on}, which was unreachable: that machine has not taken it "
-        f"in {UNCLAIMED_AFTER_DAYS} days, whether it is off or was never seen"
+        f"it was meant for {task.on}, which {waited}: it may be off, on with nobody logged "
+        "on (its devkit jobs run only in a user's session), or never seen"
     )
 
 
