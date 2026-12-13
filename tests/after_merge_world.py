@@ -69,6 +69,10 @@ class World:
         self.joined = after_merge_pass.fleet_ssh.Joined()
         # The devkit checkouts the ledger mirror was handed: the real one SSHes to peers.
         self.mirrored: list[Path] = []
+        # What `tailscale status --json` says, and how often it was read: the real one
+        # asks this machine's Tailscale. "" is unreadable, so every host is unknown.
+        self.tailnet_status = ""
+        self.tailnet_reads = 0
         self.add_project("carameli")
 
     @property
@@ -167,6 +171,10 @@ class World:
         self.mirrored.append(devkit)
         return [f"ledger-mirror: {devkit.name} read"]
 
+    def tailnet(self) -> str:
+        self.tailnet_reads += 1
+        return self.tailnet_status
+
     def now(self) -> float:
         return time.time() if self.clock is None else self.clock
 
@@ -190,6 +198,7 @@ class World:
             spool=self.spool,
             fleet=self.join,
             mirror=self.mirror,
+            tailnet=self.tailnet,
         )
         return replace(base, **changes)
 

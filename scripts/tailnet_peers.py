@@ -134,6 +134,23 @@ def online_hosts(status_json: str) -> set[str]:
     return up
 
 
+def presence(status_json: str, host: str) -> bool | None:
+    """Whether `host` is online by `tailscale status --json`: None when the status cannot
+    be read or names no node by that host name, which says nothing either way."""
+    try:
+        status = json.loads(status_json)
+    except ValueError:
+        return None
+    if not isinstance(status, dict):
+        return None
+    want = host.strip().lower()
+    nodes = [status.get("Self"), *(status.get("Peer") or {}).values()]
+    for index, node in enumerate(nodes):
+        if isinstance(node, dict) and str(node.get("HostName") or "").lower() == want:
+            return index == 0 or bool(node.get("Online"))
+    return None
+
+
 def back_online(step: str, status_json: str) -> list[str]:
     """The PCs `step` waits for, when every one is online now (`online_hosts`); else [].
 

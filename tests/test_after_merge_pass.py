@@ -6,6 +6,7 @@ task's state may and may not become is `tests/test_after_merge_lifecycle.py`.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 
@@ -596,8 +597,24 @@ def test_a_host_gone_for_days_loses_its_task_to_an_agent_on_a_pc_that_is_awake(w
     world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
     world.run()
     [(_, prompt)] = world.launches
-    assert "never-seen" in prompt and "unreachable" in prompt and "make db" in prompt
+    assert "never-seen" in prompt and "make db" in prompt
+    assert "may be off" in prompt and "never seen" in prompt, "Tailscale said nothing"
     assert world.on_remote(jc.handed_ref(task)) and not world.done(task)
+    assert world.tailnet_reads == 1
+
+
+def test_a_reroute_says_its_host_is_on_the_tailnet_when_tailscale_does(world):
+    """desktop-b9fc8vp answered SSH with nobody logged on, and was reported unreachable."""
+    world.tailnet_status = json.dumps(
+        {"Self": {"HostName": world.host}, "Peer": {"k": {"HostName": "pc-b", "Online": True}}}
+    )
+    world.queue('run = "make db"\nwhen = "merged"\non = "pc-b"\n')
+    world.run()
+    assert world.tailnet_reads == 0, "a pass that reroutes nothing asks no tailscale"
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    [(_, prompt)] = world.launches
+    assert "pc-b, which is on the tailnet" in prompt and "SSH" in prompt
 
 
 def test_the_first_sight_of_a_task_starts_its_clock_and_it_is_kept(world):
