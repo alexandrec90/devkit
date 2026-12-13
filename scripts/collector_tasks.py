@@ -172,7 +172,11 @@ LOG_LINES = 300
 # held an uncommitted lock from 2026-10-03 on (an interactive `uv run`, not this job, but
 # this job runs `uv run` in a checkout every half hour). Frozen, uv installs from the
 # lock as committed and never rewrites it.
-COMMAND_ENV = {"UV_FROZEN": "1"}
+# Unbuffered, so a Python command this fire ends at its bound keeps what it printed: a
+# piped stdout is block-buffered, and the kill drops the buffer. 2026-12-12 00:00
+# social-scraper (abc89941) was ended at 1644 s with not one line, not even the
+# `waiting` it prints first, so nothing said where it had stopped.
+COMMAND_ENV = {"UV_FROZEN": "1", "PYTHONUNBUFFERED": "1"}
 
 # When the scheduler fired, as an ISO UTC timestamp in the command's environment. The
 # command's own clock starts minutes later -- the `needs` coming up, `uv run` starting --
@@ -180,6 +184,13 @@ COMMAND_ENV = {"UV_FROZEN": "1"}
 # social-scraper's 17:30 fire reached its scrape at 17:35:44 (compose 3m24s, uv 2m20s
 # under load), so a cycle deadline counted from the scrape's own start ran past 18:00.
 FIRED_AT = "DEVKIT_FIRED_AT"
+# When this fire will end the command, ISO UTC: what is left of `fire_budget` once the
+# `needs` are up. A command with its own watchdog -- one that prints where it is stuck
+# before ending itself -- must fire it before this, or the kill takes the run first and
+# the log says nothing. abc89941: social-scraper's watchdog sat at 95% of its cycle from
+# the fire (00:28:30), the fire's bound ended it at 00:28:01, and four earlier fixes to
+# the same timeout had never seen a stack.
+ENDS_AT = "DEVKIT_ENDS_AT"
 
 
 def command_env(
@@ -194,6 +205,12 @@ def command_env(
 def fired_env(fired: _dt.datetime) -> dict[str, str]:
     """`FIRED_AT` for a fire at `fired`; a naive time is this machine's local one."""
     return {FIRED_AT: fired.astimezone(_dt.UTC).isoformat(timespec="seconds")}
+
+
+def ends_env(left: int, now: _dt.datetime | None = None) -> dict[str, str]:
+    """`ENDS_AT` for a command bounded to `left` seconds from `now` (this moment)."""
+    ends = (now or _dt.datetime.now(_dt.UTC)) + _dt.timedelta(seconds=left)
+    return {ENDS_AT: ends.astimezone(_dt.UTC).isoformat(timespec="seconds")}
 
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
@@ -831,7 +848,7 @@ def fire(
     if (left := int(until - _time.monotonic())) < LEAST_COMMAND:
         return TIMED_OUT, [*lines, *too_late(collector, int(_time.monotonic() - began))]
     since = _dt.datetime.now(_dt.UTC).timestamp()
-    code, out = run(resolve(collector.command), checkout, left, stamp)
+    code, out = run(resolve(collector.command), checkout, left, {**stamp, **ends_env(left)})
     output = out.splitlines()
     if len(output) > LOG_LINES:
         output = [f"... {len(output) - LOG_LINES} earlier lines dropped", *output[-LOG_LINES:]]

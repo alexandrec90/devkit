@@ -3114,7 +3114,10 @@ def test_fire_logs_under_its_own_name_and_returns_the_commands_code(tmp_path, mo
         lambda argv, cwd, timeout, env=None: envs.append(env) or (3, "blocked"),
     )
     assert code == 3
-    assert envs[-1] == collectors.collector_tasks.fired_env(when), "the pass's own moment"
+    fired_at = collectors.collector_tasks.FIRED_AT
+    assert envs[-1][fired_at] == collectors.collector_tasks.fired_env(when)[fired_at], (
+        "the pass's own moment"
+    )
     log = (root / "logs" / "collector-social-scraper.log").read_text(encoding="utf-8")
     assert log.startswith("# collector social-scraper 2026-10-02T15:00:00 -- exit 3")
 
