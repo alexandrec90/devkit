@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import after_merge
 import job_claims
 import sweep
+import tailnet_peers
 import task_branch as tb
 
 Task = after_merge.Task
@@ -248,7 +249,22 @@ def facts_for(
             return False
         return after_merge.named_done(name, other.tasks, other.successes, other.done_names, host)
 
-    return after_merge.Facts(host, docker, green, released, merged, done)
+    return after_merge.Facts(
+        host, docker, green, released, merged, done, online=online_fact(tailnet_peers.status)
+    )
+
+
+def online_fact(status: Callable[[], str]) -> Callable[[str], bool | None]:
+    """`Facts.online` from `status` (`tailnet_peers.status`), read once and only when a
+    reroute first asks: most passes reroute nothing and spawn no `tailscale`."""
+    read: list[str] = []
+
+    def online(machine: str) -> bool | None:
+        if not read:
+            read.append(status())
+        return tailnet_peers.presence(read[0], machine)
+
+    return online
 
 
 def adopted_fact(board: Board, git: sweep.Git, devkit_git: sweep.Git) -> Callable[[str], bool]:
