@@ -25,7 +25,6 @@ projects = [
     "radio",
     "host-scripts",
     "personal-website",
-    "d2r_relay",
     "pathswitch",
 ]
 
