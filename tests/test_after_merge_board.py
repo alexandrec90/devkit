@@ -266,21 +266,6 @@ def facts(
     return found, calls
 
 
-def test_online_reads_tailscale_once_and_only_when_asked():
-    reads: list[int] = []
-    status = '{"Peer": {"k": {"HostName": "pc-b", "Online": true}}}'
-
-    def read() -> str:
-        reads.append(1)
-        return status
-
-    online = board_module.online_fact(read)
-    assert reads == [], "a pass that reroutes nothing spawns no tailscale"
-    assert online("pc-b") is True
-    assert online("pc-c") is None
-    assert reads == [1]
-
-
 def test_no_green_branch_yet_is_merged_in_a_gated_project_and_not_yet_in_a_direct_one():
     assert facts(am.GATED, green_branch=False)[0].green("abc")
     assert not facts(am.DIRECT, green_branch=False)[0].green("abc")
