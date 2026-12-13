@@ -25,7 +25,6 @@ projects = [
     "radio",
     "host-scripts",
     "personal-website",
-    "d2r_relay",
 ]
 
 # Settings every PC shares, keyed by their full name, quoted ("devkit.collectors"). Read
