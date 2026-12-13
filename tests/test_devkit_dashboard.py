@@ -537,7 +537,18 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     assert state["passes"]["last"]["mode"] == "dispatch"
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
     assert state["dashboards"]["dashboards"] == [], "no projects.toml here: none declared"
+    assert state["qa"] == {"projects": [], "reports": []}, "no project QA'd here yet"
     json.dumps(state)  # what the page is handed must serialise
+
+
+def test_a_robo_qa_report_asks_for_attention_and_its_tab_is_drawn():
+    """A batch that failed QA twice waits for a person on the page, not in a log."""
+    quiet = {"jobs": [], "qa": {"projects": [], "reports": []}}
+    assert dash.overall(quiet) == dash.OK
+    loud = {"jobs": [], "qa": {"projects": [], "reports": [{"project": "tvshell"}]}}
+    assert dash.overall(loud) == dash.WARN
+    text = dash.PAGE.read_text(encoding="utf-8")
+    assert 'data-view="qa"' in text and "renderQa(s)" in text
 
 
 def test_a_request_never_reads_it_only_hands_over_the_last_read():

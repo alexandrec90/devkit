@@ -17,6 +17,7 @@ What it reads, all of it already on this machine, and nothing it writes but its 
 | job runs | `logs/job-runs.jsonl`, one line per `log-wrap.py` run (`record_run`) |
 | collectors | `collectors.status_rows` |
 | dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
+| robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
 
 **Every other dashboard is linked from here, read off the same registry the gateway
 serves from**, so a project's dashboard appears on this page from the moment its entry
@@ -66,6 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collectors
 import dashboards
 import harness_triage
+import qa_state
 import schedule_health
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -765,7 +767,8 @@ def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> lis
 
 
 def overall(state: dict) -> str:
-    """The page's colour: the worst job, the fixers, and red for a person's step."""
+    """The page's colour: the worst job, the fixers, red for a person's step, and
+    attention for a robo QA report."""
     levels = [OK]
     jobs = state.get("jobs")
     if isinstance(jobs, list):
@@ -774,6 +777,9 @@ def overall(state: dict) -> str:
     if isinstance(passes, dict) and "state" in passes:
         levels.append(passes["state"])
         levels += [FAIL] if passes.get("person") else []
+    qa = state.get("qa")
+    if isinstance(qa, dict) and qa.get("reports"):
+        levels.append(WARN)
     return max(levels, key=lambda level: RANK[level])
 
 
@@ -813,6 +819,7 @@ def snapshot(
         "ledger": ledger,
         "jobs": section("jobs", lambda: _jobs(root, failures, now)),
         "dashboards": _section(lambda: _dashboards(root)),
+        "qa": _section(lambda: qa_state.view(root)),
     }
     state["overall"] = overall(state)
     return state

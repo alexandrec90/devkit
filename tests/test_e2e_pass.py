@@ -455,10 +455,11 @@ def _due_run(tmp_path, names, idle: float):
         run_one,
         deploy=lambda _c, n, _s: order.append(("deploy", n)),
         health=lambda _c, n, _s: order.append(("health", n)),
+        qa=lambda _c, n, _s: order.append(("qa", n)),
     )
-    assert order == [("deploy", names), ("health", names)], (
+    assert order == [("deploy", names), ("health", names), ("qa", names)], (
         "what merged is deployed on every fire, then the installed programs are read, "
-        "before anything else"
+        "then robo QA judges what passed, before anything else"
     )
     return code, ran, log
 

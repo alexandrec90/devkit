@@ -117,6 +117,7 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
   <button type="button" data-view="passes">Fix passes</button>
   <button type="button" data-view="issues">Issues<span class="count" id="count-issues"></span></button>
   <button type="button" data-view="jobs">Scheduled jobs<span class="count" id="count-jobs"></span></button>
+  <button type="button" data-view="qa">Robo QA<span class="count" id="count-qa"></span></button>
   <button type="button" data-view="dashboards">Dashboards<span class="count" id="count-dashboards"></span></button>
 </nav>
 </div>
@@ -160,6 +161,13 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
     <h2>Scheduled jobs</h2>
     <p class="sub">The scheduler's view of every devkit job and collector on this machine. Click a row for its runs.</p>
     <div class="tablewrap"><table id="jobs"></table></div>
+  </section>
+
+  <section data-view="qa">
+    <h2>Robo QA</h2>
+    <p class="sub">Once what merged passes every tier, a session checks it really does what each PR promised. A batch that fails twice is reported here; <span class="mono">robo_qa.py dismiss &lt;project&gt;</span> clears it.</p>
+    <div id="qa-reports"></div>
+    <div class="tablewrap"><table id="qa"></table></div>
   </section>
 
   <section data-view="dashboards">
@@ -396,6 +404,24 @@ function renderDashboards(s) {
   $("dashboard-notes").innerHTML = (d.notes || []).map((note) => `<div class="error">${esc(note)}</div>`).join("");
 }
 
+// Robo QA: where each project stands, and the reports a person has to read.
+function renderQa(s) {
+  const q = s.qa || {};
+  if (q.error) { $("qa").innerHTML = errorOf(q); $("qa-reports").innerHTML = ""; $("count-qa").textContent = ""; return; }
+  const rows = q.projects || [], reports = q.reports || [];
+  $("count-qa").textContent = reports.length ? `(${reports.length} to read)` : "";
+  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b> · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
+  const label = {idle: "QA'd", qa: "QA running", fixing: "fix in the tiers"};
+  $("qa").innerHTML = `<thead><tr><th>Project</th><th>State</th><th>QA'd through</th><th>PRs</th><th>Last round</th></tr></thead><tbody>` +
+    (rows.length ? rows.map((r) => `<tr>
+      <td><b>${esc(r.project)}</b></td>
+      <td>${pill(r.status === "idle" ? "ok" : "warn", label[r.status] ?? r.status)}${r.round ? ` <span class="muted">round ${esc(r.round + 1)}</span>` : ""}</td>
+      <td class="mono">${esc(r.qa_through)}</td>
+      <td>${esc((r.prs || []).map((n) => "#" + n).join(", "))}</td>
+      <td class="muted">${r.last && r.last.result ? `${esc(r.last.result)} ${esc(ago(r.last.at))}: ${esc(r.last.why)}` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="muted">No project has been QA'd yet.</td></tr>`) + "</tbody>";
+}
+
 function renderCounts(s) {
   const open = s.ledger?.open_count;
   $("count-issues").textContent = open ? `(${open})` : "";
@@ -420,7 +446,7 @@ window.addEventListener("hashchange", () => VIEWS.includes(location.hash.slice(1
 function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
-  renderDashboards(s); renderCounts(s);
+  renderDashboards(s); renderQa(s); renderCounts(s);
 }
 
 async function fetchState(query) {

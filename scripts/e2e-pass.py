@@ -37,6 +37,8 @@ has stopped running, and only the job's exit code reaches the events ledger.
 **The runtime health check runs on every fire too** (`runtime_health.py`), right after
 the deploy and before the idle wait: it reads what the installed programs logged, in a
 tree at origin's tip, so neither a PC in use nor a checkout off its branch stops it.
+Robo QA follows it (`robo_qa.py`): a project whose merged PRs have passed every tier gets
+a session that validates their real behaviour on this PC.
 
 **Every project owes `scripts/e2e.py`** (`e2e_results.CONTRACT`). One whose
 `origin/<default>` has none is recorded red as a missing tier (`record_missing`), which
@@ -98,6 +100,7 @@ import job_claims
 import low_priority
 import machine_role
 import rc_config
+import robo_qa
 import runtime_health
 import sweep
 import task_branch as tb
@@ -275,6 +278,13 @@ class Seams:
     disk: Callable[[], int | None] = job_claims.disk_here
     # The other hosts with a fresh worker heartbeat (`live_hosts`), for `tested_here`.
     alive: Callable[[Path, str], frozenset[str] | None] = lambda root, host: live_hosts(root, host)
+
+
+def robo_qa_all(checkouts: Path, names: list[str], seams: Seams) -> list[str]:
+    """Robo QA for each project tested here, after the health check has judged it."""
+    return robo_qa.tend_all(
+        checkouts, names, robo_qa.Seams(root=seams.root, git_for=seams.git_for, now=seams.now)
+    )
 
 
 def run_project(
@@ -594,6 +604,7 @@ def run_due(
     run_one: Callable[[str, Path, float, Seams | None], e2e_results.Result] = run_project,
     deploy: Callable[[Path, list[str], Seams], object] = deploy_merged.deploy_all,
     health: Callable[[Path, list[str], Seams], object] = runtime_health.check_all,
+    qa: Callable[[Path, list[str], Seams], object] | None = None,
 ) -> int:
     """What the scheduled job runs, every half hour: what merged deployed, whoever is at
     the PC (`deploy_merged.py`), the installed programs' health read
@@ -610,6 +621,7 @@ def run_due(
     names = tested_here(registered(), seams.host, seams.root, seams.alive(seams.root, seams.host))
     deploy(checkouts, names, seams)
     health(checkouts, names, seams)
+    (qa or robo_qa_all)(checkouts, names, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
         return exit_for(names, seams.root, seams.now())
