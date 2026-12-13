@@ -319,7 +319,25 @@ def test_the_command_is_told_when_the_scheduler_fired_not_when_it_started(tmp_pa
     fired = dt.datetime(2026, 10, 7, 21, 30, 0, 400000, tzinfo=dt.UTC)
     spawn = FakeSpawn((0, ""), (0, "ok"))
     tasks.fire(SCRAPER, checkout(tmp_path), spawn, fired=fired)
-    assert spawn.envs == [None, {tasks.FIRED_AT: "2026-10-07T21:30:00+00:00"}]
+    assert spawn.envs[0] is None
+    assert spawn.envs[1][tasks.FIRED_AT] == "2026-10-07T21:30:00+00:00"
+
+
+def test_the_command_is_told_when_the_fire_will_end_it(tmp_path):
+    """abc89941: the fire ended social-scraper at 00:28:01, before the scrape's own
+    watchdog (00:28:30) could print where it was stuck, so the log held not one line.
+    The command is told the moment its bound runs out, so its watchdog can come first."""
+    before = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    spawn = FakeSpawn((0, ""), (0, "ok"))
+    tasks.fire(SCRAPER, checkout(tmp_path), spawn)
+    ends = dt.datetime.fromisoformat(spawn.envs[1][tasks.ENDS_AT])
+    bound = dt.timedelta(seconds=spawn.calls[1][2])
+    assert before + bound <= ends <= dt.datetime.now(dt.UTC) + bound
+
+
+def test_ends_env_is_utc_seconds_after_now():
+    now = dt.datetime(2026, 12, 12, 0, 0, 36, 500000, tzinfo=dt.UTC)
+    assert tasks.ends_env(1644, now) == {tasks.ENDS_AT: "2026-12-12T00:28:00+00:00"}
 
 
 def test_a_fire_with_no_moment_given_stamps_its_own(tmp_path):
@@ -1145,7 +1163,7 @@ def test_a_collector_runs_uv_frozen_so_it_never_rewrites_the_checkouts_lock(monk
     """The command runs in the static checkout, where a bare `uv run` relocks against a
     moved sibling and leaves `uv.lock` uncommitted on the default branch -- ibkr_trader's
     `main` from 2026-10-03 on."""
-    assert tasks.command_env({"PATH": "p", "UV_FROZEN": "0"}) == {"PATH": "p", "UV_FROZEN": "1"}
+    assert tasks.command_env({"PATH": "p", "UV_FROZEN": "0"})["UV_FROZEN"] == "1"
     FakePopen.hang = False
     monkeypatch.setattr(tasks.subprocess, "Popen", FakePopen)
     tasks.spawn(["uv", "run", "x"], tmp_path, 10)
@@ -1164,6 +1182,7 @@ def test_a_spawns_env_is_added_to_the_commands_and_cannot_unfreeze_it(monkeypatc
     assert tasks.command_env({"PATH": "p"}, {tasks.FIRED_AT: "t"}) == {
         "PATH": "p",
         "UV_FROZEN": "1",
+        "PYTHONUNBUFFERED": "1",
         tasks.FIRED_AT: "t",
     }
     FakePopen.hang = False
@@ -1171,6 +1190,7 @@ def test_a_spawns_env_is_added_to_the_commands_and_cannot_unfreeze_it(monkeypatc
     tasks.spawn(["uv", "run", "x"], tmp_path, 10, {tasks.FIRED_AT: "t"})
     env = FakePopen.instances[-1].kwargs["env"]
     assert env[tasks.FIRED_AT] == "t" and env["UV_FROZEN"] == "1"
+    assert env["PYTHONUNBUFFERED"] == "1", "abc89941: a killed command keeps what it printed"
 
 
 def test_a_timeout_ends_the_whole_tree_and_keeps_what_was_said(monkeypatch, tmp_path):
