@@ -381,11 +381,19 @@ def tend(project: str, checkout: Path, seams: Seams) -> tuple[State, str]:
 
 
 def dispatch(
-    project: str, checkout: Path, base: str, target: str, prs: list[dict], state: State, seams: Seams
+    project: str,
+    checkout: Path,
+    base: str,
+    target: str,
+    prs: list[dict],
+    state: State,
+    seams: Seams,
 ) -> tuple[State, str]:
     state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
     prompt = brief(project, target, prs, state, seams.root)
-    qa_state.project_dir(project, seams.root).joinpath(qa_state.VERDICT_FILE).unlink(missing_ok=True)
+    qa_state.project_dir(project, seams.root).joinpath(qa_state.VERDICT_FILE).unlink(
+        missing_ok=True
+    )
     code, tree, said = seams.launch(project, checkout, base, prompt)
     if code != 0:
         state = report(project, state, f"the QA session could not start: {said}", seams)

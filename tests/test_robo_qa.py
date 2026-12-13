@@ -95,7 +95,9 @@ class Harness:
     def seams(self) -> robo_qa.Seams:
         def launch(_project, _checkout, _base, prompt):
             self.launched.append(prompt)
-            return (self.code, "C:/trees/qa-tv", "") if self.code == 0 else (self.code, "", "refused")
+            return (
+                (self.code, "C:/trees/qa-tv", "") if self.code == 0 else (self.code, "", "refused")
+            )
 
         return robo_qa.Seams(
             root=self.root,
