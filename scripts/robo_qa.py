@@ -1,0 +1,491 @@
+#!/usr/bin/env python3
+"""Robo QA: once what merged has passed every test, a session validates what it really does.
+
+**The gap this closes.** The tiers test what the code says it does. They do not test
+whether the change does what the person asked for, on the real machine with real
+content. tvshell's volume fix passed every tier and a tone test, and the owner heard no
+difference: music stayed 5.4 LU over dialogue. A fixer that grades its own fix reads
+that as done.
+
+So for each project this machine tests (`e2e-pass.tested_here`), every half-hourly fire
+of `devkit-local-e2e` calls `tend`:
+
+1. **Wait for green** (`green_target`). The commit to QA is the newest one every tier has
+   passed at or past: the default branch's PR Gate, and each local tier with a result
+   here (`e2e_results.E2E`, `MEDIUM`, `HEALTH`). A tier that is red holds QA: its fixer
+   goes first. A tier with no result for the project does not apply to it.
+2. **Gather what merged** since the last QA'd commit (`merged_prs`), each PR by its
+   squash subject's `(#N)`, less bookkeeping: tidy commits, releases, devkit adoptions,
+   Dependabot (`bookkeeping`). A batch of only those is QA'd by moving on.
+3. **One QA session per project batch** (`brief`), in a fresh tree of the project on a
+   new branch, with every PR's title and description. It validates real behaviour as a
+   QA would: it runs what was installed and uses it, and it measures on real content.
+   It records `verdict pass` or `verdict fail`. On a fail it also writes the acceptance
+   check for what it found (`.claude/rules/local-e2e.md`), fixes it, and writes an intent
+   that the fix pass ships.
+4. **The fix goes back to step one.** It merges, every tier runs again, and once a commit
+   past the failed one is green, a *new* QA session takes the batch again, the fix
+   included. The QA that wrote a fix never grades it.
+5. **The second failed round** (`MAX_ROUNDS`) is reported: it stays on devkit's dashboard
+   (`qa_state.view`) until dismissed and goes to the owner's phone, and QA moves on
+   from that batch. A session that could not be started is reported once and tried
+   again on every fire: the batch is not QA'd until one runs.
+
+A QA session that records nothing within `QA_DEADLINE` has failed its round. Sessions
+are sent only where `devkit.fixPass` is `dispatch`, the machine's consent to spend them.
+
+    robo_qa.py verdict <project> pass|fail --why "..."   # the QA session's last step
+    robo_qa.py list                                      # every project's QA
+    robo_qa.py dismiss <project>                         # clear its reports
+
+Tested in `tests/test_robo_qa.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import re
+import sys
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import devkit_notify
+import e2e_results
+import gate_evidence
+import project_registry
+import qa_state
+import sweep
+import task_branch as tb
+from qa_state import FIXING, IDLE, QA, State
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+MAX_ROUNDS = 2
+QA_DEADLINE = _dt.timedelta(hours=6)
+# The local tiers whose result counts, where one exists for the project.
+TIERS = (e2e_results.E2E, e2e_results.MEDIUM, e2e_results.HEALTH)
+# A squash merge's subject ends with its PR number.
+SUBJECT_PR = re.compile(r"\(#(\d+)\)\s*$")
+PR_FIELDS = "number,title,body,url,headRefName,author"
+BODY_LIMIT = 2000
+PASS, FAIL = "pass", "fail"
+DISPATCH = "dispatch"
+
+Git = sweep.Git
+# `(project, checkout, base, prompt)` -> `(exit code, the tree, what it said)`.
+Launch = Callable[[str, Path, str, str], tuple[int, str, str]]
+Notify = Callable[[str, str], object]
+
+
+def _stamp(now: _dt.datetime) -> str:
+    return now.isoformat(timespec="seconds")
+
+
+def _time(stamp: str) -> _dt.datetime | None:
+    try:
+        return _dt.datetime.fromisoformat(stamp) if stamp else None
+    except ValueError:
+        return None
+
+
+def _ok(done: object) -> bool:
+    return done is not None and getattr(done, "returncode", 1) == 0
+
+
+def _out(done: object) -> str:
+    return str(getattr(done, "stdout", "") or "").strip()
+
+
+# --- 1. green --------------------------------------------------------------------------------
+
+
+def tier_shas(project: str, root: Path = REPO_ROOT) -> tuple[list[str], str]:
+    """`(the commits each local tier passed, why QA waits)`: a red tier holds it."""
+    shas = []
+    for tier in TIERS:
+        result = e2e_results.read(project, root, tier)
+        if result is None or result.status == e2e_results.SKIPPED:
+            continue
+        if result.status == e2e_results.FAILED:
+            return [], f"{tier.workflow} is red at {result.sha[:9]}"
+        shas.append(result.sha)
+    return shas, ""
+
+
+def gate_sha(gh: Git, base: str) -> tuple[str, str]:
+    """`(the commit the newest judging PR Gate run passed, why QA waits)`. A project
+    with no gate runs at all has no gate to wait for: `("", "")`."""
+    runs = gate_evidence.default_branch_runs(gh, base)
+    if not runs:
+        return "", ""
+    for run in runs:
+        conclusion = str(run.get("conclusion", "")).lower()
+        if str(run.get("status", "")) != "completed" or conclusion in gate_evidence.NO_VERDICT:
+            continue
+        sha = str(run.get("headSha", ""))
+        return (sha, "") if conclusion == "success" else ("", f"PR Gate is red at {sha[:9]}")
+    return "", "no PR Gate run has judged the branch yet"
+
+
+def is_ancestor(git: Git, older: str, newer: str) -> bool:
+    return older == newer or _ok(git("merge-base", "--is-ancestor", older, newer))
+
+
+def oldest(git: Git, shas: list[str]) -> tuple[str, str]:
+    """`(the one of `shas` every other descends from, why there is none)`."""
+    found = shas[0]
+    for sha in shas[1:]:
+        if is_ancestor(git, sha, found):
+            found = sha
+        elif not is_ancestor(git, found, sha):
+            return "", f"the tiers judged diverging commits ({found[:9]}, {sha[:9]})"
+    return found, ""
+
+
+def green_target(project: str, git: Git, gh: Git, base: str, root: Path) -> tuple[str, str]:
+    """`(the newest commit every tier has passed at or past, why QA waits)`."""
+    shas, why = tier_shas(project, root)
+    if why:
+        return "", why
+    passed, why = gate_sha(gh, base)
+    if why:
+        return "", why
+    shas += [passed] if passed else []
+    if not shas:
+        return "", "no test tier has judged the branch"
+    return oldest(git, shas)
+
+
+# --- 2. what merged ----------------------------------------------------------------------
+
+
+def bookkeeping(pr: dict) -> str:
+    """What kind of machine bookkeeping `pr` is, "" for a change QA validates."""
+    title = str(pr.get("title", ""))
+    head = str(pr.get("headRefName", ""))
+    author = str((pr.get("author") or {}).get("login", ""))
+    if title.startswith("Tidy:"):
+        return "tidy"
+    if title.startswith("Release v") or head.startswith("release/"):
+        return "release"
+    if title.startswith("Adopt devkit") or "devkit-upgrade" in head:
+        return "adoption"
+    if "dependabot" in author or head.startswith("dependabot/"):
+        return "dependabot"
+    return ""
+
+
+def _gh_json(done: object) -> object:
+    try:
+        return json.loads(_out(done)) if _ok(done) else None
+    except ValueError:
+        return None
+
+
+def merged_prs(git: Git, gh: Git, since: str, target: str) -> list[dict]:
+    """Each PR squash-merged after `since` up to `target`, oldest first, read off GitHub;
+    one it cannot read keeps the commit's subject. A commit with no `(#N)` was no PR."""
+    log = git("log", "--first-parent", "--format=%H%x09%s", f"{since}..{target}")
+    found = []
+    for line in reversed(_out(log).splitlines()):
+        sha, _, subject = line.partition("\t")
+        match = SUBJECT_PR.search(subject)
+        if not match:
+            continue
+        read = _gh_json(gh("pr", "view", match.group(1), "--json", PR_FIELDS))
+        pr = read if isinstance(read, dict) else {"number": int(match.group(1)), "title": subject}
+        found.append({**pr, "sha": sha, "bookkeeping": bookkeeping(pr)})
+    return found
+
+
+# --- 3. the QA session ---------------------------------------------------------------------
+
+
+def brief(project: str, target: str, prs: list[dict], state: State, root: Path = REPO_ROOT) -> str:
+    """Everything a QA session is told: what merged and what each PR said it would do."""
+    python = sweep.console_python()
+    tool = root / "scripts" / "robo_qa.py"
+    changes = "\n\n".join(
+        f"### #{pr.get('number')} {pr.get('title', '')}\n{pr.get('url', '')}\n\n"
+        f"{str(pr.get('body') or '(no description)').strip()[:BODY_LIMIT]}"
+        for pr in prs
+    )
+    again = (
+        f"\nThis is round {state.round + 1} of {MAX_ROUNDS}. The last QA of this batch "
+        f"failed: {state.why}\nA fix has merged and passed every tier since. Judge the "
+        "batch afresh; that fix is one of the changes below.\n"
+        if state.round
+        else ""
+    )
+    return f"""You are a robo QA session, dispatched by devkit. Read .claude/fixer.md first if
+this checkout has it: it governs you as it governs a fixer, tests and provisioning
+included. Every test tier has passed for the changes below, merged into {project} up to
+{target[:12]}. Tests check what the code says. Your job is what a QA does: check that
+each change does what it promised, for the person who uses this project, on this
+machine, for real.
+{again}
+{changes}
+
+1. From each description, and from any checks/*.toml it added or changed, work out the
+   behaviour it promises. Read code only to find where and how to exercise it, never to
+   decide what is expected.
+2. Exercise it for real: run what is installed on this machine (the deploy has run),
+   use the feature as its user would, read its real output, and measure on real content
+   (the owner's real data, recordings or programs), never on a stand-in such as a test
+   tone, a mock or a unit test. A change with no behaviour a user could see (a refactor,
+   docs, tests) passes once you have confirmed that, saying so.
+3. If every change does what it promised, record:
+   "{python}" "{tool}" verdict {project} pass --why "<what you exercised and saw, per PR>"
+   then write logs/ship-intent.md with nothing changed in this tree, its body saying QA
+   passed, so the pass reads this session as finished (.claude/ship-intent.md).
+4. If any does not, record first:
+   "{python}" "{tool}" verdict {project} fail --why "<per PR: expected, then what you saw, with numbers>"
+   Then fix it in this tree as a fixer would. Write checks/<id>.toml for the failed
+   expectation first (.claude/rules/local-e2e.md), then the fix and the test that would
+   have caught it, then logs/ship-intent.md. Your fix goes through every test tier and
+   then to a new QA session; your judgement of your own fix does not count.
+
+"Could not verify" and "should work" are fails. Record a verdict before anything else
+ends the session.
+"""
+
+
+def open_session(project: str, checkout: Path, base: str, prompt: str) -> tuple[int, str, str]:
+    """A background session in a tree cut for it off `origin/<base>`: `(code, tree, said)`.
+    A refused launch leaves no tree and no branch behind, as `after-merge-pass` does."""
+    import agent_models
+    import agent_tabs
+    import fix_reports
+    import fix_send
+    import fix_trees
+
+    if agent_tabs.is_elevated():
+        return 1, "", agent_tabs.ELEVATED
+    name = tb.branch_name(tb.slugify(f"qa {project}"), set())
+    tree, branch = fix_trees.cut_fresh_tree(checkout, name, base)
+    if tree is None:
+        return 1, "", f"could not cut {branch} off origin/{base}"
+    for note in fix_trees.provision_tree(tree):
+        print(f"  {note}")
+    key = f"qa:{project}"
+    fix_reports.stamp(tree, key, f"robo QA of {project}", problem=key)
+    (tree / fix_reports.ORIGIN_FILE).write_text("fix-pass\n", encoding="utf-8")
+    launch = agent_models.Launch("claude-bg")
+    code = fix_send.fix_prs.open_session(launch, tree, branch, prompt, f"{project} robo QA")
+    if code != 0:
+        git = sweep.git_for(checkout)
+        git("worktree", "remove", "--force", str(tree))
+        git("branch", "-D", branch)
+        return code, "", f"the session launch exited {code}"
+    return 0, str(tree), ""
+
+
+def _notify(title: str, message: str) -> object:
+    return devkit_notify.notify(title, message, tags=("mag",))
+
+
+@dataclass(frozen=True)
+class Seams:
+    """What `tend` reaches outside itself."""
+
+    root: Path = REPO_ROOT
+    git_for: Callable[[Path], Git] = sweep.git_for
+    gh_for: Callable[[Path], Git] = sweep.gh_for
+    launch: Launch = open_session
+    notify: Notify = _notify
+    now: Callable[[], _dt.datetime] = field(default=_dt.datetime.now)
+
+
+# --- 4 and 5. reading back, and reporting -------------------------------------------------
+
+
+def report(project: str, state: State, why: str, seams: Seams) -> State:
+    """A report on the dashboard and to the owner's phone, once per `why`."""
+    if any(r.get("why") == why and r.get("target") == state.target for r in state.reports):
+        return state
+    numbers = ", ".join(f"#{pr.get('number')}" for pr in state.prs) or "no PRs"
+    entry = {"at": _stamp(seams.now()), "target": state.target, "prs": state.prs, "why": why}
+    seams.notify(f"{project}: robo QA needs you ({numbers})", why[:600])
+    return replace(state, reports=[*state.reports, entry])
+
+
+def _round(state: State, result: str, why: str, now: _dt.datetime) -> State:
+    entry = {
+        "at": _stamp(now),
+        "target": state.target,
+        "round": state.round + 1,
+        "result": result,
+        "prs": [pr.get("number") for pr in state.prs],
+        "why": why,
+    }
+    return replace(state, history=[*state.history, entry])
+
+
+def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
+    """Read back the QA session out on `state`: `(state, the line to print)`."""
+    verdict = qa_state.read_verdict(project, seams.root)
+    now = seams.now()
+    when, sent = _time(str(verdict.get("at", ""))), _time(state.dispatched)
+    fresh = when is not None and sent is not None and when >= sent
+    if fresh and verdict.get("target") == state.target:
+        result, why = str(verdict.get("result", "")), str(verdict.get("why", ""))
+    elif sent is not None and now - sent >= QA_DEADLINE:
+        result, why = FAIL, "the QA session recorded no verdict"
+    else:
+        return state, f"{project}: QA of {state.target[:9]} in progress"
+    state = _round(state, result, why, now)
+    if result == PASS:
+        state = replace(state, qa_through=state.target, status=IDLE, round=0, why="", tree="")
+        return state, f"{project}: QA passed at {state.target[:9]}"
+    state = replace(state, round=state.round + 1, why=why, tree="")
+    if state.round >= MAX_ROUNDS:
+        state = report(project, state, f"QA failed {state.round} rounds: {why}", seams)
+        state = replace(state, qa_through=state.target, status=IDLE, round=0)
+        return state, f"{project}: QA failed {MAX_ROUNDS} rounds; reported"
+    state = replace(state, status=FIXING)
+    return state, f"{project}: QA failed at {state.target[:9]}; its fix goes through the tiers"
+
+
+def tend(project: str, checkout: Path, seams: Seams) -> tuple[State, str]:
+    """Move one project's QA on by one fire: `(its state, the line to print)`."""
+    state = qa_state.load(project, seams.root)
+    git, gh = seams.git_for(checkout), seams.gh_for(checkout)
+    if not _ok(git("fetch", "--quiet", "origin")):
+        return state, f"{project}: origin unread"
+    base = tb.detect_default_branch(git, fallback="main")
+    tip = _out(git("rev-parse", f"origin/{base}"))
+    if not tip:
+        return state, f"{project}: no origin/{base}"
+    if not state.qa_through:
+        # QA starts from now: what merged before it was never promised a QA.
+        return replace(state, qa_through=tip), f"{project}: QA starts at {tip[:9]}"
+    if state.status == QA:
+        return conclude(project, state, seams)
+    target, why = green_target(project, git, gh, base, seams.root)
+    if not target:
+        return state, f"{project}: QA waits: {why}"
+    after = state.target if state.status == FIXING else state.qa_through
+    if target == after or not is_ancestor(git, after, target):
+        waiting = "its fix" if state.status == FIXING else "a change"
+        return state, f"{project}: QA waits for {waiting} to pass every tier"
+    prs = merged_prs(git, gh, state.qa_through, target)
+    real = [pr for pr in prs if not pr["bookkeeping"]]
+    if not real:
+        state = replace(state, qa_through=target, status=IDLE, round=0, why="")
+        return state, f"{project}: only bookkeeping merged; QA'd through {target[:9]}"
+    return dispatch(project, checkout, base, target, real, state, seams)
+
+
+def dispatch(
+    project: str, checkout: Path, base: str, target: str, prs: list[dict], state: State, seams: Seams
+) -> tuple[State, str]:
+    state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
+    prompt = brief(project, target, prs, state, seams.root)
+    qa_state.project_dir(project, seams.root).joinpath(qa_state.VERDICT_FILE).unlink(missing_ok=True)
+    code, tree, said = seams.launch(project, checkout, base, prompt)
+    if code != 0:
+        state = report(project, state, f"the QA session could not start: {said}", seams)
+        return state, f"{project}: QA not started -- {said}"
+    state = replace(state, status=QA, dispatched=_stamp(seams.now()), tree=tree)
+    numbers = ", ".join(f"#{pr['number']}" for pr in state.prs)
+    return state, f"{project}: QA sent at {target[:9]} for {numbers}"
+
+
+def _summary(pr: dict) -> dict:
+    return {key: pr.get(key) for key in ("number", "title", "url", "sha")}
+
+
+def dispatches_here(root: Path) -> bool:
+    """Whether this machine spends sessions: `devkit.fixPass` is `dispatch`."""
+    try:
+        return project_registry.setting("devkit.fixPass", "off", repo_root=root) == DISPATCH
+    except project_registry.RegistryError:
+        return False
+
+
+def tend_all(checkouts: Path, names: Iterable[str], seams: Seams) -> list[str]:
+    """Every project in `names` whose checkout is here, tended; the lines printed."""
+    if not dispatches_here(seams.root):
+        print("robo QA: devkit.fixPass is not dispatch on this machine; no QA sent", flush=True)
+        return []
+    lines = []
+    for name in names:
+        checkout = checkouts / name
+        if not checkout.is_dir():
+            continue
+        try:
+            state, line = tend(name, checkout, seams)
+        except OSError as exc:  # one project's broken checkout must not stop the rest
+            line = f"{name}: QA could not be tended -- {exc}"
+        else:
+            qa_state.save(name, state, seams.root)
+        print(f"qa {line}", flush=True)
+        lines.append(line)
+    return lines
+
+
+# --- the CLI -----------------------------------------------------------------------------------
+
+
+def cmd_verdict(args: argparse.Namespace) -> int:
+    state = qa_state.load(args.project)
+    if state.status != QA:
+        print(f"robo QA: no QA of {args.project} is out", file=sys.stderr)
+        return 2
+    if not args.why.strip():
+        print("robo QA: --why is required", file=sys.stderr)
+        return 2
+    verdict = {
+        "result": args.result,
+        "why": args.why.strip(),
+        "target": state.target,
+        "at": _stamp(_dt.datetime.now()),
+    }
+    qa_state.write_verdict(args.project, verdict)
+    print(f"{args.project}: QA {args.result} recorded for {state.target[:12]}")
+    return 0
+
+
+def cmd_list(_args: argparse.Namespace) -> int:
+    seen = qa_state.view()
+    for row in seen["projects"]:
+        print(f"{row['project']}: {row['status']} (QA'd through {row['qa_through']}) {row['why']}")
+    for item in seen["reports"]:
+        print(f"REPORT {item['project']} {item['at']}: {item['why']}")
+    return 0
+
+
+def cmd_dismiss(args: argparse.Namespace) -> int:
+    state = qa_state.load(args.project)
+    qa_state.save(args.project, replace(state, reports=[]))
+    print(f"{args.project}: {len(state.reports)} report(s) dismissed")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    verdict = sub.add_parser("verdict", help="the QA session records what it found")
+    verdict.add_argument("project")
+    verdict.add_argument("result", choices=(PASS, FAIL))
+    verdict.add_argument("--why", required=True)
+    sub.add_parser("list", help="every project's QA, and the open reports")
+    dismiss = sub.add_parser("dismiss", help="clear a project's reports from the dashboard")
+    dismiss.add_argument("project")
+    return parser
+
+
+COMMANDS = {"verdict": cmd_verdict, "list": cmd_list, "dismiss": cmd_dismiss}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return COMMANDS[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
