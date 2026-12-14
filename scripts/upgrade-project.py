@@ -147,6 +147,16 @@ SKIP_ON_HOLD = (
 SKIP_UNPUBLISHED = (
     "has no origin remote -- an adoption is a PR, and there is nothing to open one on"
 )
+# A checkout whose `origin` exists but names no default branch -- no `origin/HEAD`, no
+# `origin/main`, no `origin/master`, as for a remote added before anything was pushed or
+# one pointing at a repository that is not there. v0.11.129 (9794590a): d2r_relay's
+# box could not be planned ("cannot resolve origin/HEAD ... no base branch to cut
+# from"), and that one checkout made the whole release's adoption pass exit 2. It is
+# upgraded like any other once its default branch is on origin.
+SKIP_UNBASED = (
+    "has no default branch on origin (no origin/HEAD, origin/main or origin/master) -- "
+    "there is nothing to cut an adoption box from; push its default branch to adopt"
+)
 
 # How a reader is told to cut the release this run needed and could not have. Named
 # here rather than spelled into each message because there are three of them, and a
@@ -193,6 +203,7 @@ class Candidate:
     common_dir: str = ""
     on_hold: bool = False
     published: bool = True
+    based: bool = True
 
 
 def select_all(candidates: list[Candidate]) -> list[tuple[str, str]]:
@@ -221,6 +232,9 @@ def select_all(candidates: list[Candidate]) -> list[tuple[str, str]]:
             continue
         if not candidate.published:
             decided.append((candidate.name, SKIP_UNPUBLISHED))
+            continue
+        if not candidate.based:
+            decided.append((candidate.name, SKIP_UNBASED))
             continue
         # No key means git would not say; treat the checkout as its own store
         # rather than merging every unknown into one bucket.
@@ -262,7 +276,17 @@ def candidate_at(path: Path, name: str, devkit: Path, paused: bool) -> Candidate
         return Candidate(name, on_hold=True)
     if not sweep.has_origin(path):
         return Candidate(name, published=False)
-    return Candidate(name, common_dir=sweep.common_dir(sweep.git_for(path), path))
+    git = sweep.git_for(path)
+    if not has_base(git):
+        return Candidate(name, based=False)
+    return Candidate(name, common_dir=sweep.common_dir(git, path))
+
+
+def has_base(git: sweep.Git) -> bool:
+    """Whether `origin` names a default branch an adoption box can be cut from: the
+    same question `worktree.plan_new` asks, asked before the box rather than by it
+    (`SKIP_UNBASED`)."""
+    return bool(tb.detect_default_branch(git, fallback=""))
 
 
 def _same_path(left: Path, right: Path) -> bool:
