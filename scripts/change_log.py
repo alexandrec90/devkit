@@ -111,10 +111,10 @@ def parse_time(stamp: object) -> _dt.datetime | None:
 
 def root_of(records: dict, key: str) -> str:
     """The record `key`'s chain root: its `follows`, followed to the end."""
-    seen = {key}
+    start, seen = key, {key}
     while (up := str(records.get(key, {}).get("follows") or "")) and up in records:
-        if up in seen:  # a loop names no root; the record stands alone
-            return key
+        if up in seen:  # a loop names no root; the record it started from stands alone
+            return start
         seen.add(up)
         key = up
     return key
@@ -148,39 +148,52 @@ def stage_status(log: dict, record: dict, stage: str) -> dict:
     return {"status": PENDING, "detail": "no verdict yet"}
 
 
+def _closed_flag(member: dict) -> list[str]:
+    """A PR closed unmerged that no other PR superseded; bookkeeping ones aside."""
+    if member.get("state") != CLOSED or member.get("kind") == BOOKKEEPING:
+        return []
+    if member.get("superseded_by"):
+        return []
+    return [f"{member.get('key', '')} was closed without merging: {member.get('title', '')}"]
+
+
+def _revert_flag(member: dict, members: list[dict]) -> list[str]:
+    """A merged revert of a chain member with no reland merged after it."""
+    if member.get("kind") != REVERT or member.get("state") != MERGED:
+        return []
+    if member.get("follows") not in {m["key"] for m in members}:
+        return []
+    after = str(member.get("merged", ""))
+    for other in members:
+        relanded = other.get("kind") == RELAND and other.get("state") == MERGED
+        if relanded and str(other.get("merged", "")) > after:
+            return []
+    return [f"{member['follows']} was reverted by {member.get('key', '')} and not relanded"]
+
+
+def _stage_flag(number: str, stage: str, seen: dict, now: _dt.datetime) -> list[str]:
+    """A QA batch reported, or a stage red for at least `STUCK`."""
+    if seen.get("status") == REPORTED:
+        return [f"{number}: robo QA failed twice: {seen.get('detail', '')}"]
+    if seen.get("status") != FAILED:
+        return []
+    since = parse_time(seen.get("at"))
+    if since is None or now - since < STUCK:
+        return []
+    return [
+        f"{number}: {STAGE_NAMES[stage]} red since {since:%Y-%m-%d %H:%M} "
+        f"at {str(seen.get('sha', ''))[:9]}: {seen.get('detail', '')}"
+    ]
+
+
 def flags(log: dict, members: list[dict], now: _dt.datetime) -> list[str]:
     """What the owner must hear about this chain, as sentences."""
     said: list[str] = []
-    keys = {m["key"] for m in members}
     for member in members:
-        number = member.get("key", "")
-        if (
-            member.get("state") == CLOSED
-            and member.get("kind") != BOOKKEEPING
-            and not member.get("superseded_by")
-        ):
-            said.append(f"{number} was closed without merging: {member.get('title', '')}")
-        if member.get("kind") == REVERT and member.get("state") == MERGED:
-            later = [
-                m
-                for m in members
-                if m.get("kind") == RELAND
-                and m.get("state") == MERGED
-                and str(m.get("merged", "")) > str(member.get("merged", ""))
-            ]
-            if not later and member.get("follows") in keys:
-                said.append(f"{member['follows']} was reverted by {number} and not relanded")
+        said += _closed_flag(member) + _revert_flag(member, members)
+        stages = member.get("stages") or {}
         for stage in STAGES:
-            seen = (member.get("stages") or {}).get(stage) or {}
-            if seen.get("status") == REPORTED:
-                said.append(f"{number}: robo QA failed twice: {seen.get('detail', '')}")
-            elif seen.get("status") == FAILED:
-                since = parse_time(seen.get("at"))
-                if since is not None and now - since >= STUCK:
-                    said.append(
-                        f"{number}: {STAGE_NAMES[stage]} red since {since:%Y-%m-%d %H:%M} "
-                        f"at {str(seen.get('sha', ''))[:9]}: {seen.get('detail', '')}"
-                    )
+            said += _stage_flag(member.get("key", ""), stage, stages.get(stage) or {}, now)
     return said
 
 
@@ -202,6 +215,16 @@ def _member_view(log: dict, record: dict) -> dict:
     }
 
 
+def _chain_state(latest: dict, open_flags: list[str]) -> str:
+    """fail while flagged or red, warn while pending or open, else ok."""
+    statuses = [s["status"] for s in latest["stages"].values()]
+    if open_flags or FAILED in statuses or REPORTED in statuses:
+        return "fail"
+    if PENDING in statuses or latest["state"] == OPEN:
+        return "warn"
+    return "ok"
+
+
 def chain_view(log: dict, root_key: str, members: list[dict], now: _dt.datetime) -> dict:
     """One change as the page draws it: its root, its state now, its members."""
     root = log["records"][root_key]
@@ -211,13 +234,6 @@ def chain_view(log: dict, root_key: str, members: list[dict], now: _dt.datetime)
     shown = [_member_view(log, member) for member in members]
     merged = [m for m in shown if m["state"] == MERGED]
     latest = merged[-1] if merged else shown[-1]
-    statuses = [s["status"] for s in latest["stages"].values()]
-    if open_flags or FAILED in statuses or REPORTED in statuses:
-        state = "fail"
-    elif PENDING in statuses or latest["state"] == OPEN:
-        state = "warn"
-    else:
-        state = "ok"
     return {
         "project": log["project"],
         "key": root_key,
@@ -226,7 +242,7 @@ def chain_view(log: dict, root_key: str, members: list[dict], now: _dt.datetime)
         "kind": root.get("kind", ""),
         "bookkeeping": all(m["kind"] in (BOOKKEEPING,) for m in shown),
         "last": max(str(m["merged"]) for m in shown),
-        "state": state,
+        "state": _chain_state(latest, open_flags),
         "flags": open_flags,
         "acked": acked if acked else None,
         "stages": latest["stages"],
