@@ -145,12 +145,25 @@ def target_file(target: str) -> str:
     return target.split("::", 1)[0]
 
 
+# An SGR escape sequence. A scheduled job runs under `FORCE_COLOR` (log-wrap's
+# `child_env`), so pytest colours its output, and a coloured section banner or test
+# header opens with one: `startswith("=")` missed the summary's banner, the durations
+# section swallowed every line after it, and the medium tier's artifact named no failing
+# test while it held the failure's block (c6e6e061).
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def plain(text: str) -> str:
+    """`text` with its terminal colour codes removed. Pure."""
+    return ANSI_ESCAPE.sub("", text)
+
+
 def filter_output(raw: str) -> str:
     """Keep the failure sections; drop passing noise and third-party frames.
 
     Pure, so it is unit-testable without running pytest.
     """
-    lines = raw.splitlines()
+    lines = plain(raw).splitlines()
     keep: list[str] = []
     in_failures = in_durations = False
     for line in lines:
@@ -617,7 +630,7 @@ def unsummarised(raw: str, code: int, cmd: list[str]) -> str:
     meaning = PYTEST_EXIT_CODES.get(code) or (
         f"not pytest's: the process crashed or was killed, 0x{code & 0xFFFFFFFF:08X}"
     )
-    tail = raw.strip().splitlines()[-UNSUMMARISED_TAIL:] or ["(no output)"]
+    tail = plain(raw).strip().splitlines()[-UNSUMMARISED_TAIL:] or ["(no output)"]
     return "\n".join(
         [
             f"# pytest exited {code} ({meaning}) before reporting any failure",

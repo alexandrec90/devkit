@@ -1050,6 +1050,9 @@ def expand_like(ids: list[str], items: list[Item]) -> list[str]:
     return [i.id for i in opened if i.signature in wanted]
 
 
+UNKNOWN_ID = "no row on the ledger has this id"
+
+
 def unmatched(ids: list[str], items: list[Item]) -> list[str]:
     """Why each of `ids` that is not open reached nothing under `--resolve-like`.
 
@@ -1067,7 +1070,7 @@ def unmatched(ids: list[str], items: list[Item]) -> list[str]:
             continue
         row = by_id.get(one)
         if row is None:
-            lines.append(f"{one}: no row on the ledger has this id")
+            lines.append(f"{one}: {UNKNOWN_ID}")
             continue
         state = latest.get(one, ("", ""))
         was = f"already resolved at {state[1]}" if state[0] == RESOLVED_EVENT else "not open"
@@ -1077,6 +1080,39 @@ def unmatched(ids: list[str], items: list[Item]) -> list[str]:
         else:
             lines.append(f"{one}: {was}, and nothing with its signature is open")
     return lines
+
+
+def unmatched_report(ids: list[str], items: list[Item]) -> list[str]:
+    """`unmatched`'s lines, and when an id is unknown, whether the ledger read was
+    another clone's (`foreign_ledger`)."""
+    lines = unmatched(ids, items)
+    if any(line.endswith(UNKNOWN_ID) for line in lines):
+        lines += [foreign_ledger(harness_events.ledger_root(), own_checkout())]
+    return [line for line in lines if line]
+
+
+def foreign_ledger(base: Path | None, own: Path) -> str:
+    """The line saying the ledger read is not this checkout's, or "" when it is. Pure.
+
+    `$DEVKIT_DIR` comes first (`harness_events.ledger_root`), which is right from a box
+    and wrong in a session whose own `$DEVKIT_DIR` names another clone: over SSH as
+    another user, `--resolve-like` read that user's ledger and answered "no row on the
+    ledger has this id" with nothing saying which ledger it had read (db57b3c5)."""
+    if base is None or _same_dir(base, own):
+        return ""
+    return (
+        f"read the ledger under {base} ($DEVKIT_DIR), not this checkout's {own}: "
+        f"run with DEVKIT_DIR={own} to read that one"
+    )
+
+
+def _same_dir(a: Path, b: Path) -> bool:
+    return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+
+
+def own_checkout() -> Path:
+    """The checkout this copy runs from, or the one it was cut from when it is a tree."""
+    return harness_events.worktree_tiers.git_checkout(REPO_ROOT) or REPO_ROOT
 
 
 def write_artifact(text: str, root: Path | None = None) -> Path:
@@ -1127,7 +1163,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"harness-triage: {exc}")
             return 2
         print(f"harness-triage: resolved {len(written)} item(s): {' '.join(written)}")
-        for line in unmatched(list(args.resolve_like or []), items):
+        for line in unmatched_report(list(args.resolve_like or []), items):
             print(f"harness-triage: {line}")
         items = load(peers=True)
 

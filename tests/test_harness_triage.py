@@ -1330,6 +1330,65 @@ def test_a_session_friction_row_is_open_and_resolve_like_reaches_it(tmp_path, mo
     assert [i.event for i in triage.open_items(triage.load(tmp_path))] == ["fix-pass-finding"]
 
 
+def test_foreign_ledger_is_silent_on_this_checkouts_own_ledger(tmp_path):
+    assert triage.foreign_ledger(tmp_path, tmp_path) == ""
+    assert triage.foreign_ledger(None, tmp_path) == ""
+
+
+def test_foreign_ledger_names_both_checkouts_and_how_to_read_this_one(tmp_path):
+    theirs, own = tmp_path / "theirs", tmp_path / "own"
+    line = triage.foreign_ledger(theirs, own)
+    assert str(theirs) in line and f"DEVKIT_DIR={own}" in line
+
+
+def test_an_unknown_id_on_another_clones_ledger_says_which_ledger_was_read(
+    tmp_path, monkeypatch, capsys
+):
+    """db57b3c5: over SSH as `administrator`, whose `$DEVKIT_DIR` names its own clone,
+    `--resolve-like caedacbe` run in alexa's checkout read the other ledger and answered
+    only "no row on the ledger has this id"."""
+    theirs = _ledger(tmp_path / "theirs", _line("agent-report", message="x"))
+    own = tmp_path / "own"
+    own.mkdir()
+    monkeypatch.setenv("DEVKIT_DIR", str(theirs))
+    monkeypatch.setattr(triage, "REPO_ROOT", own)
+    assert triage.main(["--resolve-like", "caedacbe", "--note", "fixed"]) == 0
+    out = capsys.readouterr().out
+    assert f"caedacbe: {triage.UNKNOWN_ID}" in out
+    assert f"DEVKIT_DIR={own}" in out
+
+
+def test_own_checkout_is_the_checkout_a_tree_was_cut_from(tmp_path, monkeypatch):
+    main = tmp_path / "devkit"
+    (main / ".git" / "worktrees" / "t").mkdir(parents=True)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 't'}\n", encoding="utf-8")
+    monkeypatch.setattr(triage, "REPO_ROOT", tree)
+    assert triage.own_checkout().resolve() == main.resolve()
+    monkeypatch.setattr(triage, "REPO_ROOT", main)
+    assert triage.own_checkout() == main
+
+
+def test_unmatched_report_adds_the_ledger_line_only_for_an_unknown_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path / "theirs"))
+    (tmp_path / "theirs").mkdir()
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+    assert triage.unmatched_report([], []) == []
+    [unknown, ledger] = triage.unmatched_report(["caedacbe"], [])
+    assert unknown == f"caedacbe: {triage.UNKNOWN_ID}"
+    assert f"DEVKIT_DIR={tmp_path}" in ledger
+
+
+def test_an_unknown_id_on_this_checkouts_own_ledger_adds_no_ledger_line(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("DEVKIT_DIR", str(_ledger(tmp_path, _line("agent-report", message="x"))))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+    assert triage.main(["--resolve-like", "caedacbe", "--note", "fixed"]) == 0
+    assert "DEVKIT_DIR=" not in capsys.readouterr().out
+
+
 def test_unmatched_says_why_a_resolve_like_id_reached_nothing():
     """801ca260: `--resolve-like 2c8b77cd` printed `resolved 0 item(s): ` and no reason;
     the group had been retired and refiled as f3cddf68, which only rereading the log
