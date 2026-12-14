@@ -142,6 +142,31 @@ def test_sweep_without_yes_deletes_nothing(tmp_path, capsys):
     assert freed == 2048, "but it must still report what it would have freed"
 
 
+def test_an_unreadable_target_names_the_elevated_delete_not_nothing_to_clear(
+    tmp_path, monkeypatch, capsys
+):
+    """e1fa1a40: an elevated run's `pytest-of-<user>` refuses this account a listing;
+    read as empty, the sweep said "nothing to clear" over it."""
+    shared = tmp_path / "pytest-of-u"
+    shared.mkdir()
+    real = reclaim.os.scandir
+
+    def refuse(path):
+        if Path(path) == shared:
+            raise PermissionError(5, "Access is denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(reclaim.os, "scandir", refuse)
+    why = reclaim.unreadable(shared)
+    assert "a person's step:" in why and f'rmdir /s /q "{shared}"' in why
+    assert reclaim.unreadable(tmp_path / "absent") == ""
+    assert reclaim.unreadable(tmp_path) == ""
+    reclaim.sweep(reclaim.sweep_targets(tmp_path, "u"), tmp_path, 3.0, apply=True)
+    out = capsys.readouterr().out
+    assert "[warn]" in out and "rmdir /s /q" in out
+    assert shared.exists(), "left for the person, not half-deleted"
+
+
 def test_sweep_with_yes_deletes(tmp_path):
     diag = tmp_path / "DiagOutputDir"
     diag.mkdir()
