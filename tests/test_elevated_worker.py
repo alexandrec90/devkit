@@ -1926,11 +1926,12 @@ def test_git_waits_for_every_other_app_and_the_network_apps_wait_for_git(tmp_pat
     order: list[str] = []
     query, run = rig.query, rig.run
     rig.query = lambda argv, timeout: (
-        order.append("watch") if tuple(argv) == worker.PROCESSES else None
-    ) or query(argv, timeout)
+        (order.append("watch") if tuple(argv) == worker.PROCESSES else None) or query(argv, timeout)
+    )
     rig.run = lambda argv, timeout: (
-        order.append(argv[argv.index("--id") + 1]) if "--id" in argv else None
-    ) or run(argv, timeout)
+        (order.append(argv[argv.index("--id") + 1]) if "--id" in argv else None)
+        or run(argv, timeout)
+    )
     rig.ask(APPS)
     assert rig.fire() == 0
     assert order == ["7zip.7zip", "watch", "Git.Git", "Tailscale.Tailscale"]

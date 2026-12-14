@@ -574,9 +574,7 @@ def test_someone_at_the_pc_holds_docker_whatever_runs_in_it():
 
 
 def test_uvs_pythons_are_upgraded_each_with_its_rollback():
-    machine = Machine(
-        pythons=("3.14.7", "3.12.14"), pythons_after=("3.14.7", "3.14.8", "3.12.14")
-    )
+    machine = Machine(pythons=("3.14.7", "3.12.14"), pythons_after=("3.14.7", "3.14.8", "3.12.14"))
     report = run(machine)
     assert machine.ran("python", "upgrade")
     assert "  upgraded Python 3.14.7 -> 3.14.8 (uv)" in report.lines
