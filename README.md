@@ -1390,6 +1390,12 @@ from the checkout, carrying `{port}`, or a compose `service` with the `backendPo
 publishes. The public port is the project's `app` port in `ports.toml` unless the entry
 names one.
 
+Dashboards run on one PC, `devkit.dashboardHost`, unless an entry names its own `host`.
+Every other PC's gateway still holds the same ports and forwards each request over an
+SSH tunnel to that PC's gateway, so the same URL works from any PC and the PC you are
+sitting at starts nothing. When the host is unreachable, the page returns a 503 that
+says why. A dashboard reads its data on the host.
+
 ```bash
 python scripts/dashboards.py                 # each URL, awake or asleep
 python scripts/dashboards.py open d2-trader  # open it in the browser, which wakes it

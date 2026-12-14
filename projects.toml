@@ -41,6 +41,12 @@ projects = [
 # stops whatever its state file holds -- see README, "Remote Control servers".
 [settings]
 
+# The PC that runs every dashboard (scripts/dashboards.py, "A dashboard can run on another
+# PC"); every other PC's gateway tunnels to it over ssh on the same ports. desktop-b9fc8vp
+# is on around the clock and has memory to spare. The workstation is short of memory
+# and sleeps at night (2026-12-14). A `host` in a dashboard's own entry overrides this.
+"devkit.dashboardHost" = "desktop-b9fc8vp"
+
 # Which machine runs each project's nightly local end-to-end tests (`devkit-local-e2e`,
 # `scripts/e2e-pass.py`). Every PC registers the job; at fire time each tests only what
 # `hosts` assigns it, so two PCs never test, record and send fixers at the same red. Same
@@ -105,7 +111,8 @@ handoff = ["uv", "run", "python", "scripts/handoff.py"]
 # `rebalance`: its browser logins belong to one machine.
 memoryGb = 2
 
-# Dashboards the `devkit-dashboards` gateway (scripts/dashboards.py) serves on 127.0.0.1:
+# Dashboards the `devkit-dashboards` gateway (scripts/dashboards.py) serves on 127.0.0.1,
+# run on `devkit.dashboardHost` and forwarded from every other PC:
 # each sleeps after `idleMinutes` (30 unless set) without a byte and wakes on the next
 # request. `port` is the public one, else the project's `app` port in ports.toml.
 # `{port}` is filled per wake with a free port; `{python}` is the gateway's console
