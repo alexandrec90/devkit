@@ -100,6 +100,24 @@ def test_a_rejection_the_person_takes_back_is_not_filed():
     assert classes(later) == ["user-rejected"], "only the next words can take it back"
 
 
+def test_a_call_the_person_stopped_mid_run_to_speak_is_not_filed():
+    """6f679a23: in a session that never prompts (bypassPermissions), the person pressed
+    Esc while a parallel `Read` ran, to add "And on all PCs." to the task. Claude Code
+    writes the same "doesn't want to proceed" text as for a refusal at a prompt, but marks
+    the row `toolCallEnded: stopped_during_run`: the call was already running, so nobody
+    refused it -- and their next words need not sound like an apology (2d09d89e's
+    `RESUMED`). A row without the mark is still a refusal, and is filed."""
+    stopped = {**result(REJECTED, "1"), "toolCallEnded": "stopped_during_run"}
+    rows = [user("automate every update"), call("cat scripts/CLAUDE.md", "1"), stopped]
+    interrupted = user("[Request interrupted by user for tool use]")
+    assert classes([*rows, interrupted, user("And on all PCs.")]) == []
+    assert classes(rows) == [], "nothing said after it: still no refusal"
+    refused = [*rows[:2], result(REJECTED, "1"), interrupted, user("And on all PCs.")]
+    assert classes(refused) == ["user-rejected"]
+    events = [e for n, row in enumerate(rows, 1) for e in st.claude_events(row, n)]
+    assert [e.stopped for e in events] == [False, False, True]
+
+
 def test_the_bash_tools_own_shell_missing_its_coreutils_is_not_filed():
     """8bdaf003, c4642d3f, e35c772a: one social-scraper session's Bash started with no
     PATH -- `ls`, `cat`, `git`, `head`, `wc` all missing, the exact output -- and was filed

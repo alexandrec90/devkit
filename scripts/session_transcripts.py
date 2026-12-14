@@ -48,6 +48,9 @@ class Event:
     background: bool = False  # a call run with `run_in_background`: its wait holds no turn
     at: str = ""  # the record's ISO `timestamp`, "" when it has none
     sidechain: bool = False  # a subagent's record: nothing reaches it once it has returned
+    # A result for a call the person stopped while it ran (Esc), not one refused at a
+    # prompt: Claude Code writes both as "doesn't want to proceed", and marks only this one.
+    stopped: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,9 @@ def _text(content: object) -> str:
 # API again, as an `api-request-blob` with the same content blocks (from 2026-10-18): read
 # as events, every call and every failure counted twice.
 CONVERSATION = ("user", "assistant")
+# A tool result row's `toolCallEnded` when the call had started before the person stopped
+# it: no permission prompt was ever answered (6f679a23).
+STOPPED_DURING_RUN = "stopped_during_run"
 
 
 def claude_events(row: dict, line: int) -> Iterator[Event]:
@@ -87,9 +93,10 @@ def claude_events(row: dict, line: int) -> Iterator[Event]:
     # A compaction summary and a harness-injected row are typed `user` but are not the user.
     spoken = row.get("type") == "user" and not (row.get("isMeta") or row.get("isCompactSummary"))
     speaker = "user" if spoken else "say" if row.get("type") == "assistant" else ""
+    stopped = row.get("toolCallEnded") == STOPPED_DURING_RUN
     for block in _blocks(message.get("content")):
         if event := _claude_block(block, speaker, line):
-            yield event
+            yield replace(event, stopped=True) if stopped and event.kind == "result" else event
 
 
 def _claude_block(block: dict, speaker: str, line: int) -> Event | None:

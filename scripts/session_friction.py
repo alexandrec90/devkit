@@ -1310,6 +1310,8 @@ class _Session:
             cls, what = _result_class(event.text, command)
             if cls == "environment":
                 cls, what = _result_class(environment_text(command, event.text), command)
+            if cls == "user-rejected" and event.stopped:
+                what = ""  # an Esc while it ran, to speak: nobody refused it (6f679a23)
             self.note(cls, what, event)
             if cls == "user-rejected" and what:
                 self.rejected = (what, event.call_id)
