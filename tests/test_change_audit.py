@@ -84,8 +84,13 @@ class Repo:
 
 
 def run(sha: int, conclusion: str) -> dict:
-    return {"headSha": SHA[sha], "status": "completed", "conclusion": conclusion, "url": f"u{sha}",
-            "createdAt": f"2026-12-13T0{sha}:00:00Z"}  # fmt: skip
+    return {
+        "headSha": SHA[sha],
+        "status": "completed",
+        "conclusion": conclusion,
+        "url": f"u{sha}",
+        "createdAt": f"2026-12-13T0{sha}:00:00Z",
+    }
 
 
 # --- reading -----------------------------------------------------------------------------------------
@@ -148,9 +153,8 @@ def test_audit_records_each_pr_its_stages_and_the_fix_that_turned_a_red(tmp_path
     assert records["#2"]["stages"]["e2e"]["status"] == "passed"
     assert records["#1"]["qa_note"] == "before robo QA started here"
     assert records["#4"]["state"] == change_log.CLOSED and records["#4"]["superseded_by"] == ""
-    assert log["tiers"] == {
-        "e2e": True, "medium": False, "health": False, "deploy": False, "ci": True, "qa": True,
-    }  # fmt: skip
+    on = {"e2e", "ci", "qa"}
+    assert log["tiers"] == {stage: stage in on for stage in change_log.STAGES}
     assert log["fetched"] == change_audit.iso(NOW) and "5 PR(s) read" not in line
     assert line == "tv: 4 PR(s) read, 5 in the trail"
 
@@ -221,20 +225,22 @@ def test_ack_marks_a_chains_flags_as_seen_and_refuses_what_is_not_there(tmp_path
     assert change_audit.cmd_ack(argparse.Namespace(project="tv", number=9, why="x"), tmp_path) == 2
 
 
-def test_list_prints_flagged_changes_first(monkeypatch, capsys):
+def test_cmd_list_prints_flagged_changes_first_and_only_the_named_project(monkeypatch, capsys):
     stages = {s: {"status": "passed"} for s in change_log.STAGES}
+    revert = {"key": "#3", "kind": "revert", "title": "Revert", "link_why": "reverts #1"}
+    fine = {"project": "tv", "key": "#2", "state": "ok", "title": "Fine", "flags": [], "last": "2"}
+    reverted = {"project": "tv", "key": "#1", "state": "fail", "title": "Reverted", "last": "1"}
     chains = [
-        {"project": "tv", "key": "#2", "state": "ok", "title": "Fine", "stages": stages,
-         "members": [{}], "flags": [], "last": "2"},
-        {"project": "tv", "key": "#1", "state": "fail", "title": "Reverted", "stages": stages,
-         "members": [{}, {"key": "#3", "kind": "revert", "title": "Revert", "link_why": "reverts #1"}],
-         "flags": ["#1 was reverted"], "last": "1"},
-    ]  # fmt: skip
+        {**fine, "stages": stages, "members": [{}]},
+        {**reverted, "stages": stages, "members": [{}, revert], "flags": ["#1 was reverted"]},
+    ]
     monkeypatch.setattr(change_audit.change_log, "view", lambda: {"changes": chains})
     assert change_audit.main(["list"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("tv #1 [fail] Reverted") and "FLAG #1 was reverted" in out[2]
     assert out[3].startswith("tv #2 [ok] Fine")
+    assert change_audit.cmd_list(argparse.Namespace(project="other")) == 0
+    assert capsys.readouterr().out == ""
 
 
 def test_run_audits_the_named_projects_or_every_registered_one(monkeypatch):
