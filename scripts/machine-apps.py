@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep this machine's development apps current, unattended: Docker, WSL, Git and the rest.
+"""Keep every app on this machine current, unattended: Docker, WSL, Git and all the rest.
 
 **The third thing nothing was moving.** Dependabot moves each repository's dependencies,
 `global-tools.py` the global npm tools and the agent CLIs. The apps under all of them --
@@ -7,17 +7,18 @@ Docker Desktop, WSL, Git, the GitHub CLI, Node, uv, the VC++ runtimes -- were in
 once by `winget` or by hand and moved by nothing: on 2026-11-30 `winget upgrade` listed
 Docker two releases behind, WSL a major behind and the GitHub CLI five releases behind.
 
-**A list, not the machine.** `elevated_worker.MACHINE_APPS` and `USER_APPS` are the apps a
-development session stands on. Everything else winget can see -- games, chat clients, a
-Java 8 runtime -- is the person's, and an unattended job updating it is a surprise rather
-than maintenance. Within a list, only the same major version (`elevated_worker.same_major`):
-a new major is a migration, so it is reported as held and left to a person.
+**The machine, not a list.** The owner's call, 2026-12-14: every update is the tasks'
+job, on every PC. A hand-kept list of the apps a development session stands on is the
+thing that went stale -- 7-Zip, Tailscale, VS Code, the .NET runtimes and twenty more sat
+behind on every PC under it, and a held new major (WSL 2 to 3) waited for a person who
+never came. So the set is read from winget, as `global-tools.py` reads npm's, and a new
+major moves like any release. Every move leaves a `roll back with:` line.
 
-**Most of the list needs an administrator, and this job is not one.** Per-machine installs
-go through the elevated worker's `upgrade-machine-apps` verb, which runs only the literal
-upgrades its own file names (`elevated_worker.py` has the threat model). `USER_APPS` are
-per-user installs, which the worker would put in the wrong profile, so they are upgraded
-here.
+**Most of it needs an administrator, and this job is not one.** Per-machine installs go
+through the elevated worker's `upgrade-machine-apps` verb, which reads its own
+`--scope machine` listing (`elevated_worker.py` has the threat model). Per-user installs,
+which the worker would put in the wrong profile, are what winget's `--scope user` listing
+names, and are upgraded here, inside `USER_BUDGET`.
 
 **Docker is stopped for its upgrade, and only when nobody is using it.** An upgrade of
 Docker Desktop or WSL stops every container. The worker cannot count containers -- Docker's
@@ -51,6 +52,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -90,8 +92,12 @@ IDLE_FOR = 30 * 60
 CONTAINER_NIGHTS = 3
 # The line a night held for containers leaves, which `nights_held` counts.
 HELD_FOR = "held Docker and WSL for another night: "
-# The worker fires every five minutes and a run is bounded by its 45-minute task limit.
-WAIT_FOR = 60 * 60
+# What a run with nothing to do says.
+CURRENT = "every app is current"
+# The worker fires every five minutes and a run is bounded by its 120-minute task limit.
+WAIT_FOR = 130 * 60
+# No per-user upgrade starts past this; what is left waits for the next night.
+USER_BUDGET = 30 * 60
 POLL = 30
 DOCKER_TIMEOUT = 300
 QUICK_TIMEOUT = 60
@@ -385,14 +391,20 @@ def app_busy(app: str, images: frozenset[str] | None) -> str:
 
 
 def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: Host) -> None:
+    """Upgrade each per-user app of `plan`, bar one whose own program runs, until
+    `USER_BUDGET` has gone."""
     blocked = any(app in USER_APP_IMAGES for app, *_ in plan.upgrades)
     images = running_images(host.run) if blocked else frozenset()
+    started = host.clock()
     for app, old, new in plan.upgrades:
         busy = app_busy(app, images)
+        if not busy and host.clock() - started > USER_BUDGET:
+            busy = "out of time, left for the next night"
         if busy:
             report.say(f"  held {app} {old} -> {new}: {busy}")
             continue
-        done = host.run(worker.upgrade_argv(winget, app, new), worker.UPGRADE_TIMEOUT)
+        argv = worker.upgrade_argv(winget, app, new, worker.USER_SCOPE)
+        done = host.run(argv, worker.UPGRADE_TIMEOUT)
         if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
             report.say(f"  upgraded {app} {old} -> {new}")
             report.say(f"    roll back with: {rollback(app, old)}")
@@ -431,15 +443,16 @@ def install_missing(winget: str, yes: bool, report: Report, host: Host) -> None:
             report.say(f"  FAILED to install {app} for {command}: {last_line(done)}", failed=True)
 
 
-def read_listing(winget: str, report: Report, host: Host) -> str:
-    """winget's upgrade listing, or "" once `report` says why there is none: offline is
-    said and not failed, anything else is a failure."""
-    done = host.run(worker.listing_argv(winget), worker.LISTING_TIMEOUT)
+def read_listing(winget: str, report: Report, host: Host, scope: str = "") -> str:
+    """winget's upgrade listing of `scope` (every scope by default), or "" once `report`
+    says why there is none: offline is said and not failed, anything else is a failure."""
+    done = host.run(worker.listing_argv(winget, scope), worker.LISTING_TIMEOUT)
     if done.returncode == 0 and (done.stdout or "").strip():
         return done.stdout
     offline = not host.online()
+    named = f"winget's {scope} listing" if scope else "winget's listing"
     report.say(
-        f"  {'offline' if offline else 'FAILED'}: winget's listing: {last_line(done)}",
+        f"  {'offline' if offline else 'FAILED'}: {named}: {last_line(done)}",
         failed=not offline,
     )
     return ""
@@ -458,8 +471,10 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS, previous: str = "")
     listing = read_listing(winget, report, host)
     if not listing:
         return report
-    users = worker.plan_apps(listing, worker.USER_APPS, winget)
-    machines = worker.plan_apps(listing, worker.MACHINE_APPS, winget)
+    mine = read_listing(winget, report, host, worker.USER_SCOPE)
+    users = worker.plan_apps(mine, winget)
+    # What is not a per-user install is the worker's; it reads its own listing to act.
+    machines = worker.plan_apps(listing, winget, leave=tuple(worker.parse_listing(mine)))
     if not yes:
         report.lines += describe_plan(users) + describe_plan(machines)
         if machines.wsl_behind:
@@ -467,15 +482,54 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS, previous: str = "")
         install_missing(winget, False, report, host)
         report.say("  dry run -- pass --yes to upgrade")
         return report
-    report.lines += [line for line in describe_plan(users) if line.startswith("  held")]
-    report.lines += [line for line in describe_plan(machines) if line.startswith("  held")]
     upgrade_user_apps(winget, users, report, host)
     install_missing(winget, True, report, host)
     if machines.upgrades or machines.wsl_behind:
         elevated_stage(machines, report, host, nights_held(previous))
     if not report.lines:
-        report.say("  every listed app is current")
+        report.say(f"  {CURRENT}")
     return report
+
+
+# --- what the owner's check measures ----------------------------------------------
+
+# Who a held or failed line is about: `held <app> ...` or `FAILED [(why)] <app> ...`.
+BEHIND_LINE = re.compile(r"^\s*(?:held|FAILED(?: \([^)]*\))?) ([A-Za-z0-9][^\s:]*)")
+
+
+def behind_in(run: str) -> set[str]:
+    """The apps a run of the artifact left behind: held or failed, WSL included."""
+    found = set()
+    for line in run.splitlines():
+        match = BEHIND_LINE.match(line)
+        if match and worker.ID_SHAPE.match(match[1]):
+            found.add(match[1])
+    return found
+
+
+def nights_behind(previous: str) -> dict[str, int]:
+    """How many of the newest runs in a row left each app behind, newest first as
+    `write_artifact` keeps them. An app current on the newest run is not here."""
+    runs = previous.split(f"\n{RUN_MARKER}") if previous.strip() else []
+    streak: dict[str, int] = {}
+    still = None
+    for run in runs:
+        left = behind_in(run)
+        still = left if still is None else still & left
+        if not still:
+            break
+        for app in still:
+            streak[app] = streak.get(app, 0) + 1
+    return streak
+
+
+def measure(previous: str) -> list[str]:
+    """`checks/apps-stay-current.toml`'s readings: the longest run of nights any app was
+    left behind, and how many apps the newest run left."""
+    streak = nights_behind(previous)
+    worst = max(streak.values(), default=0)
+    lines = [f"  {app}: {nights} night(s)" for app, nights in sorted(streak.items())]
+    return [*lines, f"nights_behind = {worst}", f"apps_behind = {len(streak)}"]
 
 
 def read_artifact(root: Path | None = None) -> str:
@@ -501,7 +555,15 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--yes", action="store_true", help="upgrade (default: report only)")
+    parser.add_argument(
+        "--measure",
+        action="store_true",
+        help="print how many nights in a row apps were left behind, from the artifact",
+    )
     options = parser.parse_args(list(argv) if argv is not None else None)
+    if options.measure:
+        print("\n".join(measure(read_artifact(root))))
+        return 0
     report = run_pass(options.yes, host or Host(), windows, read_artifact(root))
     block = "\n".join([f"{RUN_MARKER}{now().strftime('%Y-%m-%d %H:%M')}", *report.lines]) + "\n"
     path = write_artifact(block, root)
