@@ -1142,7 +1142,10 @@ what Tailscale says; `elevated_worker.py`'s docstring has the trade-off.
 `upgrade-machine-apps` runs winget, from its admin-only install folder, for every
 per-machine app its own `--scope machine` listing names as behind, new majors included,
 and `wsl --update`. It holds Docker Desktop and WSL while Docker's engine runs, and runs
-at most once in twelve hours. `machine-apps.py` upgrades the per-user apps itself, and
+at most once in twelve hours. Git goes after every other app, watched ten minutes for a
+moment nothing of Git's runs. `machine-apps.py` stops an idle PC's Docker, containers and
+all, on the first night a release is out, upgrades the per-user apps and uv's Pythons
+(`uv python upgrade`) itself, and
 `machine-apps.py --measure` says how many nights in a row any app was left behind.
 
 Or `elevated_request.request(verb)` from Python. Either way the only thing crossing to the

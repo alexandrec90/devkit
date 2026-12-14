@@ -116,9 +116,10 @@ asks for this verb by name.
   so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
   asks and starts it again after; a request made while Docker runs updates everything else.
 - **Git is held while anything of Git's runs** (`git_running`): its installer aborts then,
-  so upgrading anyway would fail every night an agent's Git Bash is open. The list is read
-  up to `GIT_SAMPLES` times (`git_stays_busy`), since the scheduled jobs' fetches are
-  seconds long and a single read nearly always met one.
+  so upgrading anyway would fail every night an agent's Git Bash is open. Git goes after
+  every other app and the list is read for ten minutes (`GIT_SAMPLES`, `git_stays_busy`),
+  since the scheduled jobs' fetches crowd 05:05 and are seconds long; a night still held
+  names the image that held it. Nothing of Git's is ever ended.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
   left waits for the next request. Each step has its own timeout (`upgrade_timeout`):
   Docker's installer is a 600 MB download, longer than any other step. The budget is sized
@@ -298,8 +299,11 @@ GIT_IMAGES = frozenset({"bash.exe", "sh.exe", "mintty.exe", "git.exe", "git-bash
 # How often, and how far apart, the process list is read for a moment free of Git. One
 # read held Git on 9 of 10 nights to 2026-12-10: the scheduled jobs fetch every few
 # minutes, so a single read nearly always lands on a `git fetch` seconds long. Twelve
-# reads ten seconds apart fit inside `APPS_BUDGET` and find the gap between two fetches.
-GIT_SAMPLES = 12
+# reads over two minutes still held it 7 nights in 8 (2026-12-14), while at midday nothing
+# of Git's ran at all: 05:05 is when the scheduled jobs crowd. So Git goes after every
+# other app (`plan_apps`), when the jobs have thinned, and is watched for ten minutes.
+# Nothing of Git's is ever ended: the holder may be an agent's shell mid-work.
+GIT_SAMPLES = 60
 GIT_POLL = 10
 PROCESSES = (TASKLIST, "/FO", "CSV", "/NH")
 # winget's exit codes that are not failures, as the unsigned value Windows returns: no
@@ -787,7 +791,8 @@ def plan_apps(
         for app, (installed, available) in behind.items()
         if app not in skip and installed != available
     ]
-    upgrades.sort(key=lambda row: row[0] in NETWORK_APPS)
+    # Git after the rest (`GIT_SAMPLES`), and what cuts the network after everything.
+    upgrades.sort(key=lambda row: (row[0] in NETWORK_APPS, row[0] == GIT_APP))
     wsl_behind = WSL_APP in wsl and wsl[WSL_APP][0] != wsl[WSL_APP][1]
     return AppsPlan(winget, tuple(upgrades), (), wsl_behind)
 
@@ -805,29 +810,37 @@ def apps_plan(machine: Machine) -> AppsPlan:
     return plan_apps(listing, winget, wsl_listing=everything)
 
 
-def git_running(machine: Machine) -> bool:
-    """Whether a process Git's installer would abort on is up: an image in `GIT_IMAGES`,
-    whoever's it is (WSL's `bash.exe` too, which costs a night, not a failure). A
-    `tasklist` that does not answer reads as running."""
+def git_holder(machine: Machine) -> str:
+    """The image of a process Git's installer would abort on, "" when none is up: one in
+    `GIT_IMAGES`, whoever's it is (WSL's `bash.exe` too, which costs a night, not a
+    failure). A `tasklist` that does not answer reads as held, and says so."""
     listing = machine.query(PROCESSES, QUERY_TIMEOUT)
     if not listing.strip():
-        return True
+        return "the process list, which did not answer"
     for line in listing.splitlines():
         image = line.split(",", 1)[0].strip().strip('"').lower()
         if image in GIT_IMAGES:
-            return True
-    return False
+            return image
+    return ""
 
 
-def git_stays_busy(machine: Machine) -> bool:
-    """Whether Git runs on every one of `GIT_SAMPLES` reads `GIT_POLL` apart: a moment
-    with nothing of Git's up is the one the upgrade takes. Bounded by count, not clock."""
+def git_running(machine: Machine) -> bool:
+    """Whether `git_holder` names anything."""
+    return bool(git_holder(machine))
+
+
+def git_stays_busy(machine: Machine) -> str:
+    """What held Git on the last of `GIT_SAMPLES` reads `GIT_POLL` apart, or "" at the
+    first read that found nothing of Git's: that moment is the one the upgrade takes.
+    Bounded by count, not clock."""
+    holder = ""
     for sample in range(GIT_SAMPLES):
-        if not git_running(machine):
-            return False
+        holder = git_holder(machine)
+        if not holder:
+            return ""
         if sample < GIT_SAMPLES - 1:
             machine.sleep(GIT_POLL)
-    return True
+    return holder
 
 
 def docker_running(machine: Machine) -> bool:
@@ -861,6 +874,10 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
     ok = True
     for app, old, new in plan.upgrades:
         why = busy_apps.get(app) or out_of_time(machine, started)
+        if not why and app == GIT_APP:
+            # Asked only now, after every other app: see `GIT_SAMPLES`.
+            holder = git_stays_busy(machine)
+            why = f"{holder} ran for {GIT_SAMPLES * GIT_POLL // 60} minutes" if holder else ""
         if why:
             lines.append(f"held {app} {old} -> {new}: {why}")
             continue
@@ -875,14 +892,13 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
 
 
 def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
-    """Why each app the plan would move must wait, by app: a running Docker (which holds
-    WSL too, under `DOCKER_APP`) or a running Git. Only what the plan touches is asked."""
+    """Why each app the plan would move must wait, by app: a running Docker, which holds
+    WSL too, under `DOCKER_APP`. Asked only when the plan touches either. Git is asked in
+    `apps_recover`, when its turn comes."""
     names = {app for app, _old, _new in plan.upgrades}
     busy: dict[str, str] = {}
     if (DOCKER_APP in names or plan.wsl_behind) and docker_running(machine):
         busy[DOCKER_APP] = "Docker is running"
-    if GIT_APP in names and git_stays_busy(machine):
-        busy[GIT_APP] = "a Git Bash or git process is running"
     return busy
 
 

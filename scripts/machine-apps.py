@@ -23,17 +23,21 @@ names, and are upgraded here, inside `USER_BUDGET`.
 **Docker is stopped for its upgrade, and only when nobody is using it.** An upgrade of
 Docker Desktop or WSL stops every container. The worker cannot count containers -- Docker's
 CLI is never run elevated -- so it holds both while Docker's engine runs, and this job is
-what makes the engine not run: when the PC has been idle `IDLE_FOR` and no container is up,
-it stops Docker Desktop, asks, waits for the worker's answer, and starts Docker again.
-`devkit-docker-stop-idle` stops idle stacks at 03:30, so most nights at 05:00 there is
-nothing running to wait for. A night that is busy holds Docker and WSL for the next one.
+what makes the engine not run: when the PC has been idle `IDLE_FOR`, it stops Docker
+Desktop with whatever containers run, asks, waits for the worker's answer, and starts
+Docker again and each container it stopped, by id (`elevated_stage`). Someone at the PC
+holds it, every night; nothing else does.
 
-**A stack that never stops cannot hold Docker forever.** A project that keeps its
-database up (no `[docker] auto_stop`) had four containers running every night, and Docker
-was held from 2026-12-01 on, two releases behind. So after `CONTAINER_NIGHTS` nights in a
-row held for containers alone, read from this job's own artifact (`nights_held`), an idle
-PC's containers are stopped with Docker and each is started again by id once Docker is
-back (`elevated_stage`). Someone at the PC still holds it, every night.
+**Running containers do not hold it.** They once did, for three nights before the fourth
+stopped them: a project that keeps its database up (no `[docker] auto_stop`) and the
+always-on lake PC have containers up every night, so Docker sat days behind each release
+for an outage that came anyway. The owner chose the first night (2026-12-14): the same
+20-30 minutes at 05:00, three days sooner.
+
+**uv's Pythons move too** (`upgrade_pythons`): `uv python upgrade` installs the new patch
+beside the old and re-points the minor-version junction virtualenvs and `~/.local/bin`
+resolve through, so a running interpreter keeps its files and a rollback is
+`uv python uninstall <new>`.
 
 **Being offline is not a failure**, for `global-tools.py`'s reason. Neither is a held app,
 nor a worker that is not installed: `elevated_request` notes that request, and
@@ -51,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import json
 import os
 import re
 import shutil
@@ -87,11 +92,11 @@ WINDOWS = os.name == "nt"
 VERB = elevated_request.UPGRADE_MACHINE_APPS
 # How long nobody may have touched the PC before Docker is stopped under them.
 IDLE_FOR = 30 * 60
-# How many nights in a row running containers may hold Docker before they are stopped for
-# its upgrade and started again after.
-CONTAINER_NIGHTS = 3
-# The line a night held for containers leaves, which `nights_held` counts.
+# The line a night that could not stop Docker leaves.
 HELD_FOR = "held Docker and WSL for another night: "
+# uv's own listing of the Pythons it manages, and its upgrade of every one of them.
+UV_PYTHONS = ("python", "list", "--only-installed", "--managed-python", "--output-format", "json")
+UV_UPGRADE = ("python", "upgrade")
 # What a run with nothing to do says.
 CURRENT = "every app is current"
 # The worker fires every five minutes and a run is bounded by its 120-minute task limit.
@@ -215,31 +220,16 @@ def containers(docker: str, run: Runner) -> int | None:
     return None if ids is None else len(ids)
 
 
-def nights_held(previous: str) -> int:
-    """How many of the newest runs in the artifact `previous`, in a row, held Docker for
-    running containers. Newest first, as `write_artifact` keeps them."""
-    count = 0
-    for run in previous.split(f"\n{RUN_MARKER}") if previous.strip() else []:
-        held = [line for line in run.splitlines() if HELD_FOR in line]
-        if not any("container" in line.split(HELD_FOR, 1)[1] for line in held):
-            break
-        count += 1
-    return count
-
-
-def docker_busy(docker: str | None, host: Host, nights: int = 0) -> str:
+def docker_busy(docker: str | None, host: Host) -> str:
     """Why Docker may not be stopped now, or "" when it may. Only asked of a running engine.
-    Running containers hold it for fewer than `CONTAINER_NIGHTS` nights in a row."""
+    Running containers are no reason: they are stopped with it and started again."""
     if not docker:
         return "Docker's CLI is not on PATH"
     idle = host.idle()
     if idle is None or idle < IDLE_FOR:
         return "someone is using this PC"
-    count = containers(docker, host.run)
-    if count is None:
+    if containers(docker, host.run) is None:
         return "Docker does not answer"
-    if count and nights < CONTAINER_NIGHTS:
-        return f"{count} container{'s' if count != 1 else ''} running"
     return ""
 
 
@@ -277,14 +267,14 @@ def asked(said: str) -> bool:
 
 
 def stop_docker(
-    plan: worker.AppsPlan, docker: str | None, report: Report, host: Host, nights: int = 0
+    plan: worker.AppsPlan, docker: str | None, report: Report, host: Host
 ) -> list[str] | None:
     """Stop an idle running Docker when Docker or WSL is in `plan`: the ids of the
     containers it stopped with it, to start again, or None when it did not stop."""
     wants_docker = plan.wsl_behind or any(app == worker.DOCKER_APP for app, *_ in plan.upgrades)
     if not wants_docker or not engine_running(host.run):
         return None
-    busy = docker_busy(docker, host, nights)
+    busy = docker_busy(docker, host)
     if busy:
         report.say(f"  {HELD_FOR}{busy}")
     if busy or not docker:
@@ -297,8 +287,7 @@ def stop_docker(
     report.say("  stopped Docker Desktop for its upgrade")
     if ids:
         report.say(
-            f"  stopped {len(ids)} running container(s) with it, after {nights} nights held:"
-            " each is started again after"
+            f"  stopped {len(ids)} running container(s) with it: each is started again after"
         )
     return ids
 
@@ -326,11 +315,11 @@ def still_down(docker: str, ids: list[str], host: Host) -> list[str]:
     return [one for one in ids if one not in running]
 
 
-def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host, nights: int = 0) -> None:
+def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
     """Ask the worker for the per-machine upgrades, stopping and restarting an idle Docker
     around it when Docker or WSL is among them, and the containers stopped with it."""
     docker = host.which("docker")
-    stopped = stop_docker(plan, docker, report, host, nights)
+    stopped = stop_docker(plan, docker, report, host)
     since = stamp(host.clock())
     said = host.ask(VERB)
     report.say(f"  elevated: {said}")
@@ -458,12 +447,78 @@ def read_listing(winget: str, report: Report, host: Host, scope: str = "") -> st
     return ""
 
 
-def run_pass(yes: bool, host: Host, windows: bool = WINDOWS, previous: str = "") -> Report:
-    """One night's pass; `previous` is the artifact as earlier runs left it."""
+def uv_pythons(uv: str, host: Host) -> set[str] | None:
+    """The versions of the Pythons uv manages, or None when uv's listing cannot be read."""
+    done = host.run([uv, *UV_PYTHONS], QUICK_TIMEOUT)
+    if done.returncode != 0:
+        return None
+    try:
+        rows = json.loads(done.stdout or "[]")
+    except ValueError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    return {
+        row["version"]
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("version"), str)
+    }
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def minor_of(version: str) -> str:
+    return ".".join(version.split(".")[:2])
+
+
+def python_moves(before: set[str], after: set[str]) -> list[tuple[str, str]]:
+    """`(old, new)` for each version `after` gained on a minor `before` already had: the
+    newest of that minor before, so the line says what the junction pointed at."""
+    moves = []
+    for new in sorted(after - before, key=version_key):
+        olds = [old for old in before if minor_of(old) == minor_of(new)]
+        if olds:
+            moves.append((max(olds, key=version_key), new))
+    return moves
+
+
+def upgrade_pythons(yes: bool, report: Report, host: Host) -> None:
+    """`uv python upgrade` over every Python uv manages, each move with its rollback. No uv
+    or no uv-managed Python is nothing to do; offline is said and not failed."""
+    uv = host.which("uv")
+    if not uv:
+        return
+    before = uv_pythons(uv, host)
+    if before is None:
+        report.say("  FAILED: uv's list of its Pythons could not be read", failed=True)
+        return
+    if not before:
+        return
+    if not yes:
+        report.say(f"  would run uv python upgrade over {', '.join(sorted(before))}")
+        return
+    done = host.run([uv, *UV_UPGRADE], worker.UPGRADE_TIMEOUT)
+    if done.returncode != 0:
+        offline = not host.online()
+        report.say(
+            f"  {'offline' if offline else 'FAILED'}: uv python upgrade: {last_line(done)}",
+            failed=not offline,
+        )
+        return
+    for old, new in python_moves(before, uv_pythons(uv, host) or before):
+        report.say(f"  upgraded Python {old} -> {new} (uv)")
+        report.say(f"    roll back with: uv python uninstall {new}")
+
+
+def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
+    """One night's pass."""
     report = Report()
     if not windows:
         report.say("  Windows-only; nothing to do here")
         return report
+    upgrade_pythons(yes, report, host)
     winget = host.which("winget")
     if not winget:
         report.say("  winget is not on PATH: install App Installer from the Microsoft Store", True)
@@ -485,7 +540,7 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS, previous: str = "")
     upgrade_user_apps(winget, users, report, host)
     install_missing(winget, True, report, host)
     if machines.upgrades or machines.wsl_behind:
-        elevated_stage(machines, report, host, nights_held(previous))
+        elevated_stage(machines, report, host)
     if not report.lines:
         report.say(f"  {CURRENT}")
     return report
@@ -564,7 +619,7 @@ def main(
     if options.measure:
         print("\n".join(measure(read_artifact(root))))
         return 0
-    report = run_pass(options.yes, host or Host(), windows, read_artifact(root))
+    report = run_pass(options.yes, host or Host(), windows)
     block = "\n".join([f"{RUN_MARKER}{now().strftime('%Y-%m-%d %H:%M')}", *report.lines]) + "\n"
     path = write_artifact(block, root)
     print(f"machine-apps: {'FAILED' if report.failed else 'done'}; see {path}")
