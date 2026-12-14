@@ -1663,7 +1663,9 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT, *worker.SLOW_UPGRADES.values())
     assert longest == worker.SLOW_UPGRADES[worker.DOCKER_APP]
     listings = worker.LISTINGS * worker.LISTING_TIMEOUT
-    assert listings + worker.APPS_BUDGET + longest < int(minutes[1]) * 60
+    # Git's watch for a quiet moment starts inside the budget and may end past it.
+    git_wait = worker.GIT_SAMPLES * worker.GIT_POLL
+    assert listings + worker.APPS_BUDGET + git_wait + longest < int(minutes[1]) * 60
 
 
 def test_a_request_reads_the_listings_it_counts(tmp_path):
@@ -1882,8 +1884,56 @@ def test_git_is_held_while_anything_of_gits_runs(tmp_path, processes, held):
     rig.ask(APPS)
     assert rig.fire() == 0
     assert rig.upgraded == ([] if held else ["Git.Git"])
-    assert ("a Git Bash or git process is running" in rig.log) is held
+    assert (f"ran for {worker.GIT_SAMPLES * worker.GIT_POLL // 60} minutes" in rig.log) is held
     assert worker.git_running(rig.machine) is held
+
+
+@pytest.mark.parametrize(
+    ("processes", "holder"),
+    [
+        (
+            '"explorer.exe","1","Console","1","1 K"\r\n"MINTTY.EXE","3","Console","1","1 K"\r\n',
+            "mintty.exe",
+        ),
+        ("", "the process list, which did not answer"),
+        ('"explorer.exe","1","Console","1","1 K"\r\n', ""),
+    ],
+)
+def test_a_held_night_names_what_held_git(tmp_path, processes, holder):
+    """Seven held nights in eight said only "a Git process": the log now says which."""
+    rig = AppsRig(tmp_path, listing=GIT_LISTING)
+    rig.processes = processes
+    assert worker.git_holder(rig.machine) == holder
+    if holder:
+        rig.ask(APPS)
+        rig.fire()
+        assert f"held Git.Git 2.56.1 -> 2.57.0: {holder} ran for 10 minutes" in rig.log
+
+
+def test_git_waits_for_every_other_app_and_the_network_apps_wait_for_git(tmp_path):
+    """05:05 is when the scheduled jobs' fetches crowd; by the end of the run they thin."""
+    listing = (
+        "Tailscale  Tailscale.Tailscale  1.104.7  1.106.4\r\n"
+        "Git        Git.Git              2.56.1   2.57.0\r\n"
+        "7-Zip      7zip.7zip            22.01    26.06\r\n"
+    )
+    assert [app for app, *_ in worker.plan_apps(listing).upgrades] == [
+        "7zip.7zip",
+        "Git.Git",
+        "Tailscale.Tailscale",
+    ]
+    rig = AppsRig(tmp_path, listing=listing)
+    order: list[str] = []
+    query, run = rig.query, rig.run
+    rig.query = lambda argv, timeout: (
+        order.append("watch") if tuple(argv) == worker.PROCESSES else None
+    ) or query(argv, timeout)
+    rig.run = lambda argv, timeout: (
+        order.append(argv[argv.index("--id") + 1]) if "--id" in argv else None
+    ) or run(argv, timeout)
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert order == ["7zip.7zip", "watch", "Git.Git", "Tailscale.Tailscale"]
 
 
 GIT_UP = '"git.exe","4","Console","1","1 K"\r\n'

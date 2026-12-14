@@ -2,8 +2,9 @@
 
 The properties that carry the weight, each a way this job could be worse than none:
 
-1. **Docker is never stopped under someone**: only an idle PC with no container running,
-   or one whose containers have held it `CONTAINER_NIGHTS` nights, started again after.
+1. **Docker is never stopped under someone**: only on an idle PC, its running containers
+   stopped with it and started again after, on the first night (the owner's call,
+   2026-12-14).
 2. **A Docker it stopped is started again**, and one the worker may still be upgrading is not.
 3. **Every app winget lists, new majors too** (the owner's call, 2026-12-14): the per-user
    ones here, the rest asked of the worker, which reads its own listing.
@@ -16,6 +17,7 @@ the pass through a `Host` whose every callable is fake.
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import subprocess
 
 import pytest
@@ -26,6 +28,7 @@ worker = apps.worker
 
 WINGET = r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\winget.exe"
 DOCKER = r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
+UV = r"C:\Users\me\.local\bin\uv.exe"
 LISTING = (
     "Name            Id                    Version   Available  Source\r\n"
     "----------------------------------------------------------------\r\n"
@@ -69,11 +72,18 @@ class Machine:
         online: bool = True,
         processes: str | None = '"python.exe","1","Console","1","1 K"\r\n',
         pwsh: bool = True,
+        pythons: tuple[str, ...] | None = ("3.14.7",),
+        pythons_after: tuple[str, ...] | None = None,
     ):
         self.processes = processes
         self.on_path = {"winget": WINGET, "docker": DOCKER}
         if pwsh:
             self.on_path["pwsh"] = r"C:\Program Files\PowerShell\7\pwsh.exe"
+        # The Pythons uv manages, before and after its upgrade; None is no uv at all.
+        if pythons is not None:
+            self.on_path["uv"] = UV
+        self.pythons = list(pythons or ())
+        self.pythons_after = list(pythons_after if pythons_after is not None else self.pythons)
         self.listing, self.listing_code = listing, listing_code
         self.user_listing = user_listing
         self.engine, self.containers, self.idle_for = engine, containers, idle
@@ -93,6 +103,15 @@ class Machine:
         if tuple(argv) == worker.PROCESSES:
             code = 1 if self.processes is None else 0
             return subprocess.CompletedProcess(argv, code, self.processes or "", "")
+        if argv[:3] == [UV, "python", "list"]:
+            rows = [{"key": f"cpython-{v}", "version": v} for v in self.pythons]
+            code = self.codes.get("uv-list", 0)
+            return subprocess.CompletedProcess(argv, code, json.dumps(rows), "")
+        if argv[:3] == [UV, "python", "upgrade"]:
+            code = self.codes.get("uv-upgrade", 0)
+            if code == 0:
+                self.pythons = self.pythons_after
+            return subprocess.CompletedProcess(argv, code, "", "error: failed to fetch")
         if argv[1:] == ["ps", "--quiet"]:
             if self.containers is None:
                 return subprocess.CompletedProcess(argv, 1, "", "error during connect")
@@ -244,8 +263,7 @@ def test_only_the_worker_lines_of_this_request_are_reported():
     [
         (60.0, 0, "someone is using this PC"),
         (None, 0, "someone is using this PC"),
-        (3600.0, 2, "2 containers running"),
-        (3600.0, 1, "1 container running"),
+        (60.0, 2, "someone is using this PC"),
         (3600.0, None, "Docker does not answer"),
     ],
 )
@@ -256,6 +274,21 @@ def test_a_busy_docker_is_never_stopped_but_the_rest_still_upgrades(idle, contai
     assert f"  held Docker and WSL for another night: {why}" in report.lines
     assert machine.asks == ["upgrade-machine-apps"]
     assert not report.failed
+
+
+def test_running_containers_do_not_hold_docker_on_an_idle_pc_even_on_the_first_night(tmp_path):
+    """The owner's call, 2026-12-14: three nights of waiting bought nothing, since the
+    fourth stopped them anyway, and left Docker three days behind each release."""
+    machine = Machine(containers=2)
+    assert apps.main(["--yes"], machine.host, tmp_path, windows=True) == 0
+    stop = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "stop"])
+    start = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "start"])
+    again = next(i for i, c in enumerate(machine.calls) if c[1:2] == ["start"])
+    assert stop < start < again
+    assert machine.calls[again] == [DOCKER, "start", "abc", "abc"]
+    text = (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8")
+    assert "  stopped 2 running container(s) with it: each is started again after" in text
+    assert "  started 2 container(s) again" in text
 
 
 def test_a_docker_that_is_not_running_is_neither_stopped_nor_started():
@@ -496,7 +529,8 @@ def test_docker_questions_answer_directly():
     assert apps.engine_running(machine.run)
     assert apps.containers(DOCKER, machine.run) == 3
     assert apps.docker_busy(None, machine.host) == "Docker's CLI is not on PATH"
-    assert apps.docker_busy(DOCKER, machine.host) == "3 containers running"
+    assert apps.docker_busy(DOCKER, machine.host) == "", "containers are no reason"
+    assert apps.docker_busy(DOCKER, Machine(containers=None).host) == "Docker does not answer"
 
 
 def test_the_elevated_stage_and_wait_answer_directly():
@@ -523,54 +557,75 @@ def test_docker_is_stopped_only_when_the_plan_needs_it_and_nobody_uses_it():
     assert report.lines == ["  held Docker and WSL for another night: Docker's CLI is not on PATH"]
 
 
-def held_nights(count: int, why: str = "4 containers running") -> str:
-    """An artifact whose newest `count` runs each held Docker for `why`."""
-    night = "=== 2026-12-0{day} 05:05\n  held Docker and WSL for another night: {why}\n"
-    return "".join(night.format(day=9 - n, why=why) for n in range(count))
-
-
-@pytest.mark.parametrize(
-    ("previous", "nights"),
-    [
-        ("", 0),
-        (held_nights(1), 1),
-        (held_nights(5), 5),
-        (held_nights(2, "someone is using this PC") + held_nights(3), 0),
-        (
-            held_nights(2) + f"=== 2026-12-01 05:05\n  {apps.CURRENT}\n" + held_nights(4),
-            2,
-        ),
-    ],
-)
-def test_nights_held_counts_the_newest_runs_held_for_containers_in_a_row(previous, nights):
-    assert apps.nights_held(previous) == nights
-
-
-def test_containers_that_held_docker_for_nights_are_stopped_and_started_again(tmp_path):
-    """A project that keeps its database up held Docker two releases behind from
-    2026-12-01 on: `CONTAINER_NIGHTS` nights in a row, they are stopped with it."""
-    machine = Machine(containers=2)
-    (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
-    (tmp_path / apps.ARTIFACT).write_text(held_nights(apps.CONTAINER_NIGHTS), encoding="utf-8")
-    assert apps.main(["--yes"], machine.host, tmp_path, windows=True) == 0
-    stop = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "stop"])
-    start = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "start"])
-    again = next(i for i, c in enumerate(machine.calls) if c[1:2] == ["start"])
-    assert stop < start < again
-    assert machine.calls[again] == [DOCKER, "start", "abc", "abc"]
-    text = (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8")
-    assert "  started 2 container(s) again" in text
-
-
-def test_containers_hold_docker_until_the_nights_are_up_and_someone_at_the_pc_always():
+def test_someone_at_the_pc_holds_docker_whatever_runs_in_it():
     plan = machine_plan()
-    report = apps.Report()
-    early = apps.CONTAINER_NIGHTS - 1
-    assert apps.stop_docker(plan, DOCKER, report, Machine(containers=2).host, early) is None
-    assert report.lines == ["  held Docker and WSL for another night: 2 containers running"]
     busy = Machine(containers=2, idle=60.0)
-    assert apps.stop_docker(plan, DOCKER, apps.Report(), busy.host, 30) is None
+    report = apps.Report()
+    assert apps.stop_docker(plan, DOCKER, report, busy.host) is None
+    assert report.lines == ["  held Docker and WSL for another night: someone is using this PC"]
     assert not busy.ran("desktop", "stop")
+    assert apps.stop_docker(plan, DOCKER, apps.Report(), Machine(containers=2).host) == [
+        "abc",
+        "abc",
+    ]
+
+
+# --- uv's Pythons ---------------------------------------------------------------
+
+
+def test_uvs_pythons_are_upgraded_each_with_its_rollback():
+    machine = Machine(
+        pythons=("3.14.7", "3.12.14"), pythons_after=("3.14.7", "3.14.8", "3.12.14")
+    )
+    report = run(machine)
+    assert machine.ran("python", "upgrade")
+    assert "  upgraded Python 3.14.7 -> 3.14.8 (uv)" in report.lines
+    assert "    roll back with: uv python uninstall 3.14.8" in report.lines
+    assert not report.failed
+
+
+def test_uv_with_nothing_newer_says_nothing():
+    report = run(Machine(listing="Name  Id  Version  Available\r\n", user_listing=NOTHING))
+    assert report.lines == [f"  {apps.CURRENT}"]
+
+
+def test_a_dry_run_says_it_would_upgrade_uvs_pythons_and_does_not():
+    machine = Machine(pythons=("3.14.7", "3.12.14"))
+    report = run(machine, yes=False)
+    assert "  would run uv python upgrade over 3.12.14, 3.14.7" in report.lines
+    assert not machine.ran("python", "upgrade")
+
+
+@pytest.mark.parametrize("pythons", [None, ()])
+def test_no_uv_or_no_uv_python_is_nothing_to_do(pythons):
+    machine = Machine(pythons=pythons)
+    run(machine)
+    assert not machine.ran("python", "upgrade")
+
+
+@pytest.mark.parametrize(("online", "failed"), [(False, False), (True, True)])
+def test_a_failed_uv_upgrade_fails_unless_offline_and_winget_still_runs(online, failed):
+    machine = Machine(codes={"uv-upgrade": 2}, online=online)
+    report = run(machine)
+    word = "offline" if not online else "FAILED"
+    assert f"  {word}: uv python upgrade: error: failed to fetch" in report.lines
+    assert report.failed is failed
+    assert machine.upgraded == ["astral-sh.uv"]
+
+
+def test_an_unreadable_uv_listing_is_a_failure():
+    report = run(Machine(codes={"uv-list": 1}))
+    assert report.failed
+    assert "  FAILED: uv's list of its Pythons could not be read" in report.lines
+
+
+def test_python_moves_pair_each_new_patch_with_its_minors_newest():
+    assert apps.python_moves({"3.14.7", "3.14.6", "3.12.14"}, {"3.14.10", "3.14.7"}) == [
+        ("3.14.7", "3.14.10")
+    ]
+    assert apps.python_moves({"3.12.14"}, {"3.13.1"}) == [], "a new minor is no move"
+    assert apps.version_key("3.14.10") > apps.version_key("3.14.9")
+    assert apps.minor_of("3.14.7") == "3.14"
 
 
 def test_containers_that_will_not_start_again_are_a_failure_and_a_left_docker_keeps_them():
@@ -584,7 +639,7 @@ def test_containers_that_will_not_start_again_are_a_failure_and_a_left_docker_ke
     silent = Machine(containers=1, worker_says=())
     plan = machine_plan()
     report = apps.Report()
-    apps.elevated_stage(plan, report, silent.host, apps.CONTAINER_NIGHTS)
+    apps.elevated_stage(plan, report, silent.host)
     assert not silent.ran("start") and report.failed
 
 
