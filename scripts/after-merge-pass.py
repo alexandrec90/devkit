@@ -213,6 +213,15 @@ def login_refused_here(devkit_dir: Path) -> bool:
     return fix_loop.login_refused(fix_loop.triage.load(devkit_dir), host)
 
 
+# Why an agent task waits on a machine whose login is refused (`_held_here`). Its clock
+# files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
+# row is open, and that row already awaits the person's `claude auth login`. Filed as
+# `after-merge-stuck` too, each such task was a second group a fixer was sent at, which
+# no session on another PC can run for an `every-machine` task (51c94fd5, b155c257,
+# 34c4a149, f7ee3908, a7fbca4c, all on desktop-b9fc8vp).
+LOGIN_HELD = "held: this machine's Claude Code login is refused"
+
+
 # Deaths that are the machine's, not the task's (`fix_loop.MACHINE_DEATHS`), bar the
 # untrusted checkout, which `_untrusted` answers: the task is offered again with no
 # attempt spent. Six tasks were failed for good on 2026-12-01..07, each after three
@@ -424,7 +433,7 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
     if task.kind == after_merge.ELEVATED and not cycle.seams.spool.is_dir():
         return _no_worker(task, cycle)
     if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
-        return "held: this machine's Claude Code login is refused"
+        return LOGIN_HELD
     if task.kind == after_merge.RUN and (why := _trust_refusal(board, cycle)):
         detail = f"{task.project}: task {task.name} refused: {why}"
         cycle.journal.add(Finding("after-merge-untrusted", task.project, detail))
@@ -907,6 +916,8 @@ def _clock(task: Task, why: str | None, board: Board, cycle: Cycle) -> None:
     cycle.say(f"{task.project} {task.name}: not started: {why}")
     now = cycle.seams.now()
     if now - cycle.due.setdefault(key, now) < after_merge.UNCLAIMED_SECONDS:
+        return
+    if why == LOGIN_HELD:
         return
     detail = (
         f"{task.project}: after-merge task {task.name} ({task.id}) has been due for "

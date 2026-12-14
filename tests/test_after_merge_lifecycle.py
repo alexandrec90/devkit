@@ -481,6 +481,22 @@ def test_a_memory_hold_for_three_days_is_filed(world):
     assert len(stuck(world)) == 1
 
 
+def test_a_login_hold_for_three_days_files_nothing_beside_the_login_row(world):
+    """51c94fd5, b155c257, 34c4a149, f7ee3908, a7fbca4c: five `every-machine` agent tasks
+    on desktop-b9fc8vp, each filed stuck for a fixer while the one cause, the refused
+    login, already awaited a person."""
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.session = fix_reports.LOGGED_OUT
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    world.run()
+    assert stuck(world) == []
+    assert after_merge_pass.login_refused_here(world.devkit)
+    assert not world.done(task)
+
+
 def test_a_spool_unwritable_for_three_days_is_filed(world):
     world.spool.mkdir()
     (world.spool / "restart-wsl-service.request").mkdir()
