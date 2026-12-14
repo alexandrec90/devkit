@@ -244,6 +244,7 @@ def test_a_green_batch_sends_one_qa_session_told_what_each_pr_promised(tmp_path)
     assert "Under a second." in prompt and "Make the guide load faster" in prompt
     assert "verdict tv pass" in prompt and "verdict tv fail" in prompt
     assert "checks/<id>.toml" in prompt and "ship-intent" in prompt
+    assert "Follows: #N" in prompt, "its fix is grouped under the PRs that failed QA"
     assert "stand-in" in prompt, "real behaviour, on real content"
 
 

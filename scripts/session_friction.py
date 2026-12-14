@@ -1310,6 +1310,8 @@ class _Session:
             cls, what = _result_class(event.text, command)
             if cls == "environment":
                 cls, what = _result_class(environment_text(command, event.text), command)
+            if cls == "user-rejected" and event.stopped:
+                what = ""  # an Esc while it ran, to speak: nobody refused it (6f679a23)
             self.note(cls, what, event)
             if cls == "user-rejected" and what:
                 self.rejected = (what, event.call_id)
@@ -1442,17 +1444,23 @@ def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
 # no project's rules, so nobody told it how to wait and no project can fix that it was
 # not: 507a7a04, a person's session at `C:\Users\alexa\vs-code` pacing a merge, was filed
 # against a project named `vs-code`. A poll's cost is an instruction unheeded, and it is
-# judged as a heredoc write is: where the instruction was. The section moved from the
-# always-loaded rule to `FIXER_RULE`, since a project session waits on no gate, so a copy
-# from before the move still counts.
+# judged as a heredoc write is: where the instruction was. Only the always-loaded rule
+# counts: `FIXER_RULE` carries the gate's case, and a person's session never loads it,
+# though every devkit tree holds it. 5b7313ea recurred 22 times on such a session
+# polling a reboot, told nothing by what it loaded. A dispatched session is judged
+# without this (`judged`), its prompt saying how to wait. `WAITING_RULE` is the heading
+# engineering.md carried before it moved to `FIXER_RULE`, so an old copy still counts.
 WAITING_RULE = "## Waiting: one backgrounded call, not a poll loop"
+WAITING_CLAUSE = "**Wait on anything outside the session in one backgrounded call, never a loop.**"
 FIXER_RULE = ".claude/fixer.md"
 
 
 def asks_for_backgrounded_waits(cwd: str, workspace_root: Path, project: str) -> bool:
-    """The session's rules carried `WAITING_RULE`, per `_engineering_says`."""
-    files = (FIXER_RULE, ENGINEERING_RULE)
-    return _engineering_says(WAITING_RULE, cwd, workspace_root, project, files)
+    """The session's always-loaded rule says how to wait, per `_engineering_says`."""
+    return any(
+        _engineering_says(phrase, cwd, workspace_root, project)
+        for phrase in (WAITING_CLAUSE, WAITING_RULE)
+    )
 
 
 # "No module named 'x'" -- quoted, as Python names a module import failed on. Unquoted

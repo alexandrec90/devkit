@@ -246,7 +246,8 @@ machine, for real.
    "{python}" "{tool}" verdict {project} fail --why "<per PR: expected, then what you saw, with numbers>"
    Then fix it in this tree as a fixer would. Write checks/<id>.toml for the failed
    expectation first (.claude/rules/local-e2e.md), then the fix and the test that would
-   have caught it, then logs/ship-intent.md. Your fix goes through every test tier and
+   have caught it, then logs/ship-intent.md, its body ending with a Follows: #N line
+   for each PR that failed. Your fix goes through every test tier and
    then to a new QA session; your judgement of your own fix does not count.
 
 "Could not verify" and "should work" are fails. Record a verdict before anything else

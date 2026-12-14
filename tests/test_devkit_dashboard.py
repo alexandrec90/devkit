@@ -538,7 +538,21 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
     assert state["dashboards"]["dashboards"] == [], "no projects.toml here: none declared"
     assert state["qa"] == {"projects": [], "reports": []}, "no project QA'd here yet"
+    assert state["changes"] == {"projects": [], "changes": [], "attention": 0}, "no trail yet"
     json.dumps(state)  # what the page is handed must serialise
+
+
+def test_the_change_trail_is_the_repos_and_survives_the_fleet_merge(tmp_path, monkeypatch):
+    """The trail is read once by the serving PC: a peer's `--machine` never carries it,
+    and merging the PCs' sections must not drop it from the page."""
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    trail = {"projects": ["p"], "changes": [], "attention": 1}
+    monkeypatch.setattr(dash.change_log, "view", lambda root, now: trail)
+    slow = frozenset({"fixers", "jobs"})
+    assert "changes" not in dash.machine_snapshot(tmp_path, NOW, skip=slow)
+    state = dash.snapshot(tmp_path, NOW, skip=slow, peers=lambda: {})
+    assert state["changes"] == trail and state["overall"] == dash.WARN
+    assert dash.snapshot(tmp_path, NOW, skip=dash.SLOW, peers=lambda: {})["changes"] == dash.PENDING
 
 
 def test_a_robo_qa_report_asks_for_attention_and_its_tab_is_drawn():
@@ -549,6 +563,19 @@ def test_a_robo_qa_report_asks_for_attention_and_its_tab_is_drawn():
     assert dash.overall(loud) == dash.WARN
     text = dash.PAGE.read_text(encoding="utf-8")
     assert 'data-view="qa"' in text and "renderQa(s)" in text
+
+
+def test_a_flagged_change_asks_for_attention_and_the_trail_is_drawn_once_read():
+    """A revert never relanded or a PR lost unmerged waits for the owner on the page."""
+    assert "changes" in dash.SLOW, "every project's trail is read by the worker, not the quick read"
+    quiet = {"jobs": [], "changes": {"changes": [], "attention": 0}}
+    assert dash.overall(quiet) == dash.OK
+    assert dash.overall({"jobs": [], "changes": dict(dash.PENDING)}) == dash.OK
+    assert dash.overall({"jobs": [], "changes": {"changes": [], "attention": 2}}) == dash.WARN
+    text = dash.PAGE.read_text(encoding="utf-8")
+    nav = text.split('<nav class="views"', 1)[1].split("</nav>", 1)[0]
+    assert nav.index('data-view="changes"') < nav.index('data-view="fixers"'), "second tab"
+    assert "renderChanges(s)" in text and "What went wrong" in text
 
 
 def test_a_request_never_reads_it_only_hands_over_the_last_read():
@@ -924,6 +951,36 @@ def test_qa_keeps_each_project_from_the_pc_whose_round_is_latest():
     assert merged["reports"] == [{"project": "p", "at": "x", "host": "pc-b"}]
 
 
+def test_tagged_names_each_rows_pc_and_drops_what_is_not_a_row():
+    assert dash.tagged([{"a": 1}, "junk"], "pc-b") == [{"a": 1, "host": "pc-b"}]
+    assert dash.tagged(dict(dash.PENDING), "pc-b") == []
+
+
+def test_summed_days_adds_every_number_per_day_and_skips_the_rest():
+    a = [{"day": "2026-11-26", "sessions": 1, "ok": True}, {"no": "day"}]
+    b = [{"day": "2026-11-26", "sessions": 2}, {"day": "2026-11-25", "sessions": 4}]
+    assert dash.summed_days([a, b, None]) == [
+        {"day": "2026-11-25", "sessions": 4},
+        {"day": "2026-11-26", "sessions": 3},
+    ]
+
+
+def test_pass_verdict_is_the_worst_pc_said_by_the_loud_ones():
+    assert dash.pass_verdict([])[0] == dash.WARN
+    ok = ("pc-a", {"state": dash.OK, "verdict": "fine"})
+    bad = ("pc-b", {"state": dash.FAIL, "verdict": "red"})
+    assert dash.pass_verdict([ok, bad]) == (dash.FAIL, "pc-b: red")
+    assert dash.pass_verdict([ok]) == (dash.OK, "pc-a: fine")
+
+
+def test_merged_person_steps_are_one_row_per_step_across_pcs():
+    a = {"person": [{"step": "reboot", "count": 1}]}
+    b = {"person": [{"step": "reboot", "count": 2}, {"step": "elevate", "count": 1}]}
+    steps = {s["step"]: s for s in dash.merged_person_steps([("pc-a", a), ("pc-b", b)])}
+    assert steps["reboot"]["count"] == 3 and steps["reboot"]["hosts"] == ["pc-a", "pc-b"]
+    assert steps["elevate"]["hosts"] == ["pc-b"]
+
+
 def machine(host, jobs=None, **sections):
     return {"host": host, "generated": "2026-11-27T18:00:00+00:00", "jobs": jobs or [], **sections}
 
@@ -981,7 +1038,9 @@ def fleet_here(monkeypatch, tmp_path, answers):
     monkeypatch.setattr(dash.fleet, "known_here", lambda root: dash.fleet.fleet_ssh.Known())
     # Where the peer's checkout is comes from its fleet record: `fleet.py`'s own tests.
     monkeypatch.setattr(
-        dash.fleet, "remote_for", lambda host, root, script, *args, facts=None: ["ssh", host, script, *args]
+        dash.fleet,
+        "remote_for",
+        lambda host, root, script, *args, facts=None: ["ssh", host, script, *args],
     )
     run = Peers(answers)
     return dash.Fleet(tmp_path, run=run), run
@@ -1032,7 +1091,7 @@ def test_the_snapshot_merges_what_the_peers_answered(tmp_path, monkeypatch):
     monkeypatch.setattr(dash, "_jobs", lambda *a: [{"name": "devkit-a", "state": dash.OK}])
     peer = machine("pc-b", [{"name": "devkit-a", "state": dash.WARN}])
     state = dash.snapshot(tmp_path, NOW, peers=lambda: {"pc-b": {"snapshot": peer}})
-    assert [(j["host"], j["name"]) for j in state["jobs"]][0] == ("pc-b", "devkit-a")
+    assert next((j["host"], j["name"]) for j in state["jobs"]) == ("pc-b", "devkit-a")
     assert [m["host"] for m in state["machines"]][1:] == ["pc-b"]
     assert state["overall"] == dash.WARN
     json.dumps(state)

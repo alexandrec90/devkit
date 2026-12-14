@@ -121,6 +121,20 @@ TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout", "owner_switc
 # switched on, `on = 0` when the owner turned it off on purpose (tvshell's tray leveller).
 SWITCH_READING = "on"
 
+# The fail whose fault is the check, not the system: the numbers passed, and the checker
+# said the check does not measure the request. "Fix the system, never the check" left that
+# fail with no actor (tvshell's dell-wake, 2026-12-14: both numbers ok, the checker's
+# reasons "cannot see the Dell's picture" and "passed with nothing to test"), so its fixer
+# is told to make the check measure the request -- a tightening, which a checker judges.
+MISMEASURED = "the checker judged that the check does not measure what the owner asked"
+REWRITE_THE_CHECK = (
+    "  The fault is the check, not the system: make the check measure what the owner asked, "
+    "as the checker's reasons say -- measure the symptom on what the owner actually uses, "
+    "and where it passed with nothing to test, require something to test (a `min` on the "
+    "count of what it saw). Keep or tighten every existing bound, never loosen or drop one: "
+    "a new checker judges the edited check, and an edit that loosens it fails again."
+)
+
 Runner = Callable[..., object]
 Git = sweep.Git
 
@@ -600,6 +614,9 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
         detail.append(f"  stopped: {state.measured['error']}")
     if state.verdict.get("why"):
         detail.append(f"  checker: {state.verdict['why']}")
+    if why == MISMEASURED:
+        detail.append(REWRITE_THE_CHECK)
+        return detail
     detail.append(
         "  Fix the system so this check passes; never loosen the check. A new checker "
         "measures it once your fix is on origin's default branch and deployed. Only where "
@@ -648,7 +665,7 @@ def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[S
     elif not measured.get("passed"):
         why = "the measured numbers miss the pass condition"
     elif not verdict.get("measures_request"):
-        why = "the checker judged that the check does not measure what the owner asked"
+        why = MISMEASURED
     else:
         state = replace(state, status=PASSED, why="")
         seams.notify(*owner_message(project, check, state))

@@ -1523,6 +1523,38 @@ def test_every_request_for_a_remote_dashboard_goes_through_the_tunnel(upstream, 
     assert backend.wakes == 1 and backend.kicks == 0
 
 
+PAGE_LOAD = b"GET / HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\n\r\n"
+
+
+def test_answered_here_serves_the_starting_page_but_never_for_a_remote_dashboard():
+    here, there = socket.socketpair()
+    with here, there:
+        asleep = AsleepBackend()
+        assert dashboards.answered_here(here, PAGE_LOAD, asleep) and asleep.kicks == 1
+        assert there.recv(65536).startswith(b"HTTP/1.1 503"), "the starting page, at once"
+        assert not dashboards.answered_here(here, PAGE_LOAD, AsleepBackend(ready=True))
+        remote = RemoteBackend()
+        assert not dashboards.answered_here(here, PAGE_LOAD, remote) and remote.kicks == 0
+
+
+def test_dial_upstream_tells_the_client_why_there_is_no_connection():
+    here, there = socket.socketpair()
+    with here, there:
+        backend = FakeBackend(port=1)
+
+        def refuse(port):
+            raise OSError("refused")
+
+        assert dashboards.dial_upstream(here, backend, refuse) is None
+        assert backend.wakes == 2 and backend.losses == 2
+        assert b"accepted no connection" in there.recv(65536)
+        failing = FakeBackend(error="no checkout")
+        assert dashboards.dial_upstream(here, failing, refuse) is None and failing.wakes == 1
+        assert b"no checkout" in there.recv(65536)
+        dialled = dashboards.dial_upstream(here, FakeBackend(port=7), lambda port: port)
+        assert dialled == 7
+
+
 def test_status_says_where_a_remote_dashboard_runs():
     dashboard = Dashboard(project="a", port=9100, command=("s", "{port}"), host="pc-b")
     rows = {"listening": True, "error": "", "host": "pc-b"}

@@ -140,8 +140,9 @@ INTERVAL_MINUTES = 5
 # Above the worker's worst run, and not by much: `IgnoreNew` means one wedged run
 # suppresses every fire until this expires. The worst is a Docker upgrade started at the
 # end of `APPS_BUDGET`, with its own 30-minute timeout (`elevated_worker.SLOW_UPGRADES`);
-# 25 minutes held only a 10-minute step, too short for Docker's 600 MB download.
-TIME_LIMIT = "PT45M"
+# 25 minutes held only a 10-minute step, too short for Docker's 600 MB download. 120 since
+# the verb moves every app winget lists, not nine, and its budget grew to an hour.
+TIME_LIMIT = "PT120M"
 
 # Programs named bare by the modules this drives, and what `absolute` makes of them.
 TOOLS = frozenset({"icacls", "schtasks", "whoami"})
@@ -455,6 +456,24 @@ def _clear_and_retry(remover: Callable, path: str, _error: BaseException) -> Non
     remover(path)
 
 
+def clear_scratch() -> str:
+    """Delete `SCRATCH`, the worker's TEMP, before the tree is judged; "" when it is gone
+    or was left for `tree_problems` to refuse. Nothing in it is trusted or kept: winget
+    leaves its downloads there, and a worker that once ran as the logged-on user left them
+    owned by that user, which refused every reinstall until a person deleted them by hand.
+    Only under a `ROOT` and `HOME` that verify, so no other account can swap the folder
+    for a link between the look and the delete; `rmtree` follows no link or junction."""
+    if not os.path.lexists(SCRATCH) or is_link(SCRATCH) or not os.path.isdir(SCRATCH):
+        return ""
+    if is_link(HOME) or judged(ROOT) or judged(HOME):
+        return ""
+    try:
+        shutil.rmtree(SCRATCH, onexc=_clear_and_retry)
+    except OSError as exc:
+        return f"{SCRATCH} could not be cleared ({exc}). Delete it from this terminal, then re-run."
+    return ""
+
+
 def install_files(source: Path, who: str, run: installer_cli.Runner) -> str:
     """Everything under `ROOT`, owners set. "" when it worked. Runs nothing from there."""
     home = Path(HOME)
@@ -515,6 +534,10 @@ def install(run: installer_cli.Runner = _run_argv, for_user: str = "") -> int:
     claimed = claim_root()
     if claimed:
         print(claimed, file=sys.stderr)
+        return 1
+    cleared = clear_scratch()
+    if cleared:
+        print(cleared, file=sys.stderr)
         return 1
     found = tree_problems()
     if found:

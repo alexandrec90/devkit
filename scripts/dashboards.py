@@ -959,7 +959,8 @@ class Backend:
     once: the first starts it and the rest wait on the lock for its port.
 
     With `remote` set, the dashboard runs on that PC, and awake is a tunnel to its gateway
-    (module docstring): `checkout` is only where `ssh` runs from.
+    (module docstring): `checkout` is only where `ssh` runs from. `serve` sets it, as it
+    hands over `scripts`, after construction.
     """
 
     def __init__(
@@ -971,13 +972,13 @@ class Backend:
         log: Callable[[str], None],
         output: Path,
         machinery: Machinery | None = None,
-        remote: str = "",
     ):
         machinery = machinery or Machinery()
         run = machinery.run
         # The port's scripts page, which `serve` hands each backend; None serves none.
         self.scripts: script_runs.ScriptRunner | None = None
-        self.remote = remote
+        # The PC this dashboard runs on, when it is not this one.
+        self.remote = ""
         self.dashboard = dashboard
         self.checkout = checkout
         self.python = python
@@ -1106,10 +1107,14 @@ class Backend:
             elif is_idle(self.last_activity, self.clock(), dashboard.idle_minutes):
                 self.log(f"{dashboard.project}: idle {dashboard.idle_minutes} min, asleep")
                 self._halt()
-            elif not self.remote and not dashboard.container and should_redeploy(
-                self.started_at,
-                read_head(self.checkout, self.run),
-                default_branch(self.checkout, self.run),
+            elif (
+                not self.remote
+                and not dashboard.container
+                and should_redeploy(
+                    self.started_at,
+                    read_head(self.checkout, self.run),
+                    default_branch(self.checkout, self.run),
+                )
             ):
                 self.log(f"{dashboard.project}: merged code; next request starts it")
                 self._halt()
@@ -1245,6 +1250,48 @@ def connect(port: int) -> socket.socket:
     return socket.create_connection((HOST, port), timeout=10)
 
 
+def answered_here(client: socket.socket, first: bytes, backend: Backend) -> bool:
+    """Answer a request the gateway serves itself -- the scripts page, `WAKE_PATH`, or the
+    starting page while the dashboard wakes -- and say whether it did. Another PC's
+    dashboard answers none here: its gateway answers all of these itself."""
+    request = None if backend.remote else parse_request(first)
+    if request is None:
+        return False
+    if request.path.startswith(script_runs.SCRIPTS_PATH):
+        serve_scripts(client, first, request, backend)
+        return True
+    if request.path == WAKE_PATH:
+        body = json.dumps(backend.progress()).encode()
+        with contextlib.suppress(OSError):
+            client.sendall(respond("200 OK", "application/json", body))
+        return True
+    if is_page_load(request) and not backend.ready():
+        backend.wake_in_background()
+        with contextlib.suppress(OSError):
+            client.sendall(starting_page(backend.dashboard.project))
+        return True
+    return False
+
+
+def dial_upstream(
+    client: socket.socket, backend: Backend, dial: Callable[[int], socket.socket]
+) -> socket.socket | None:
+    """The woken dashboard's connection, tried twice; None once `client` has been told why
+    there is none."""
+    for _attempt in range(2):
+        try:
+            return dial(backend.wake())
+        except WakeError as exc:
+            with contextlib.suppress(OSError):
+                client.sendall(unavailable(str(exc)))
+            return None
+        except OSError:
+            backend.lost()
+    with contextlib.suppress(OSError):
+        client.sendall(unavailable("it accepted no connection"))
+    return None
+
+
 def serve_connection(
     client: socket.socket,
     backend: Backend,
@@ -1257,37 +1304,10 @@ def serve_connection(
             first = client.recv(CHUNK)
         except OSError:
             return
-        if not first:
+        if not first or answered_here(client, first, backend):
             return
-        # Another PC's dashboard: its gateway answers all of these itself, so they pass.
-        request = None if backend.remote else parse_request(first)
-        if request is not None and request.path.startswith(script_runs.SCRIPTS_PATH):
-            serve_scripts(client, first, request, backend)
-            return
-        if request is not None and request.path == WAKE_PATH:
-            body = json.dumps(backend.progress()).encode()
-            with contextlib.suppress(OSError):
-                client.sendall(respond("200 OK", "application/json", body))
-            return
-        if request is not None and is_page_load(request) and not backend.ready():
-            backend.wake_in_background()
-            with contextlib.suppress(OSError):
-                client.sendall(starting_page(backend.dashboard.project))
-            return
-        upstream = None
-        for _attempt in range(2):
-            try:
-                upstream = dial(backend.wake())
-                break
-            except WakeError as exc:
-                with contextlib.suppress(OSError):
-                    client.sendall(unavailable(str(exc)))
-                return
-            except OSError:
-                backend.lost()
+        upstream = dial_upstream(client, backend, dial)
         if upstream is None:
-            with contextlib.suppress(OSError):
-                client.sendall(unavailable("it accepted no connection"))
             return
         with contextlib.closing(upstream):
             client.settimeout(None)
@@ -1505,9 +1525,9 @@ def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> 
         remote = remote_host(dashboard, here)
         if remote:
             log(f"{dashboard.project}: runs on {remote}; forwarded over ssh")
-            backends.append(
-                Backend(dashboard, root, python=python, log=log, output=output, remote=remote)
-            )
+            forwarded = Backend(dashboard, root, python=python, log=log, output=output)
+            forwarded.remote = remote
+            backends.append(forwarded)
             continue
         checkout = checkout_of(dashboard.project, root)
         if not checkout.is_dir():

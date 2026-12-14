@@ -1418,16 +1418,40 @@ APPS_LISTING = (
     "Windows Subsystem for Linux Microsoft.WSL              2.6.3.0       3.0.5         winget\r\n"
     "23 upgrades available.\r\n"
 )
+# What `--scope machine` lists of that machine, with no source column: uv is per-user and
+# WSL is listed only unscoped.
+MACHINE_LISTING = "".join(
+    line.removesuffix("winget\r\n").rstrip() + "\r\n"
+    for line in APPS_LISTING.splitlines(keepends=True)
+    if "astral-sh.uv" not in line and "Microsoft.WSL" not in line
+)
+MACHINE_APPS = [
+    "7zip.7zip",
+    "Docker.DockerDesktop",
+    "GitHub.cli",
+    "OpenJS.NodeJS.18",
+    "Python.Launcher",
+]
 DOCKER_UP = '"com.docker.backend.exe","4242","Console","1","80,000 K"\r\n'
 DOCKER_DOWN = "INFO: No tasks are running which match the specified criteria.\r\n"
 
 
 class AppsRig(Rig):
-    """A machine whose winget lists `APPS_LISTING` and whose Docker is up or down."""
+    """A machine whose winget lists `listing` for its per-machine apps and `everything`
+    unscoped (by default the same), and whose Docker is up or down."""
 
-    def __init__(self, tmp_path: Path, listing: str = APPS_LISTING, docker: str = DOCKER_DOWN):
+    def __init__(
+        self,
+        tmp_path: Path,
+        listing: str = MACHINE_LISTING,
+        docker: str = DOCKER_DOWN,
+        everything: str | None = None,
+    ):
         super().__init__(tmp_path)
         self.listing = listing
+        if everything is None:
+            everything = APPS_LISTING if listing == MACHINE_LISTING else listing
+        self.everything = everything
         self.docker = docker
         self.processes = '"explorer.exe","1","Console","1","1 K"\r\n'
         self.codes: dict[str, int] = {}
@@ -1448,7 +1472,9 @@ class AppsRig(Rig):
             return self.docker
         if tuple(argv) == worker.PROCESSES:
             return self.processes
-        assert tuple(argv) == worker.listing_argv(WINGET)
+        if tuple(argv) == worker.listing_argv(WINGET):
+            return self.everything
+        assert tuple(argv) == worker.listing_argv(WINGET, worker.MACHINE_SCOPE)
         return self.listing
 
     @property
@@ -1466,61 +1492,109 @@ class AppsRig(Rig):
         return (self.home / worker.LOG_NAME).read_text(encoding="utf-8")
 
 
-def test_the_listing_is_read_by_exact_id_whatever_the_names_width():
-    found = worker.parse_upgrades(APPS_LISTING, [*worker.MACHINE_APPS, *worker.USER_APPS])
-    assert found == {
+def test_every_row_of_the_listing_is_read_by_its_id_whatever_the_names_width():
+    assert worker.parse_listing(APPS_LISTING) == {
+        "7zip.7zip": ("22.01", "26.06"),
         "Docker.DockerDesktop": ("4.98.0", "4.100.1"),
         "GitHub.cli": ("2.101.0", "2.106.0"),
         "OpenJS.NodeJS.18": ("18.15.0", "18.20.8"),
+        "Python.Launcher": ("<3.14.7", "3.15.2"),
         "astral-sh.uv": ("0.12.18", "0.13.10"),
+        "Microsoft.WSL": ("2.6.3.0", "3.0.5"),
+    }
+    assert worker.parse_listing(MACHINE_LISTING) == {
+        app: found
+        for app, found in worker.parse_listing(APPS_LISTING).items()
+        if app in MACHINE_APPS
     }
 
 
-def test_an_installed_range_is_kept_whole_and_is_no_major():
-    found = worker.parse_upgrades(APPS_LISTING, ["Python.Launcher"])
-    assert found == {"Python.Launcher": ("<3.14.7", "3.15.2")}
-    assert not worker.same_major("<3.14.7", "3.15.2")
+def test_an_installed_range_and_an_unknown_version_are_kept_whole():
+    found = worker.parse_listing(
+        "Python Launcher   Python.Launcher     < 3.14.7   3.15.2\r\n"
+        "Battle.net        Blizzard.BattleNet  Unknown    2.0.0.4232\r\n"
+    )
+    assert found == {
+        "Python.Launcher": ("<3.14.7", "3.15.2"),
+        "Blizzard.BattleNet": ("Unknown", "2.0.0.4232"),
+    }
 
 
 def test_an_id_is_matched_whole_never_as_a_prefix():
     assert worker.parse_upgrades(APPS_LISTING, ["OpenJS.NodeJS", "Docker"]) == {}
+    assert worker.parse_upgrades(APPS_LISTING, ["GitHub.cli"]) == {
+        "GitHub.cli": ("2.101.0", "2.106.0")
+    }
 
 
 @pytest.mark.parametrize("available", ["--override", "x", "", "4.1&&calc"])
 def test_an_available_version_not_shaped_like_one_is_no_line_of_ours(available):
     line = f"Docker Desktop  Docker.DockerDesktop  4.98.0  {available}  winget\n"
-    assert worker.parse_upgrades(line, [worker.DOCKER_APP]) == {}
+    assert worker.parse_listing(line) == {}
 
 
 @pytest.mark.parametrize(
-    ("installed", "available", "same"),
+    "line",
     [
-        ("2.101.0", "2.106.0", True),
-        ("18.15.0", "18.20.8", True),
-        ("0.12.18", "0.13.10", True),
-        ("2.6.3.0", "3.0.5", False),
-        ("Unknown", "2.0", False),
-        ("9.9", "10.0", False),
+        "Name  Id  Version  Available  Source\r\n",
+        "-----------------------------------------\r\n",
+        "17 upgrades available.\r\n",
+        "Visual Studio Build Tools  Microsoft.VisualStudio.2019.Bui\N{HORIZONTAL ELLIPSIS}  16.11.25  16.11.64\r\n",
+        "Evil  --override.x  1.0  2.0\r\n",
+        "Evil  a.b&calc  1.0  2.0\r\n",
+        "No installed package found matching input criteria.\r\n",
     ],
 )
-def test_only_the_same_major_moves(installed, available, same):
-    assert worker.same_major(installed, available) is same
+def test_a_row_whose_id_is_not_shaped_like_one_is_no_row(line):
+    """A header, a footer, a cell winget cut short, or anything that could be a flag."""
+    assert worker.parse_listing(line) == {}
 
 
-def test_the_plan_holds_a_new_major_and_sees_wsl_behind():
-    plan = worker.plan_apps(APPS_LISTING.replace("2.101.0", "1.9.0"), worker.MACHINE_APPS, WINGET)
-    assert [app for app, *_ in plan.upgrades] == ["OpenJS.NodeJS.18", "Docker.DockerDesktop"]
-    assert plan.held == (("GitHub.cli", "1.9.0", "2.106.0", "a new major version"),)
+def test_a_new_major_moves_like_any_release_and_wsl_is_seen_behind():
+    """2026-12-14: holding majors for a person left WSL a major behind on every PC."""
+    plan = worker.plan_apps(APPS_LISTING.replace("2.101.0", "1.9.0"), WINGET)
+    assert ("GitHub.cli", "1.9.0", "2.106.0") in plan.upgrades
+    assert plan.held == ()
     assert plan.wsl_behind
+    assert worker.WSL_APP not in [app for app, *_ in plan.upgrades]
+
+
+def test_the_plan_leaves_what_it_is_told_and_reads_wsl_where_told():
+    plan = worker.plan_apps(MACHINE_LISTING, WINGET, leave=("7zip.7zip",), wsl_listing="")
+    assert [app for app, *_ in plan.upgrades] == MACHINE_APPS[1:]
+    assert not plan.wsl_behind
+    assert worker.plan_apps(MACHINE_LISTING, wsl_listing=APPS_LISTING).wsl_behind
+
+
+def test_an_app_that_cuts_the_network_is_upgraded_last():
+    listing = (
+        "Tailscale  Tailscale.Tailscale  1.104.7  1.106.4\r\n"
+        "WARP       Cloudflare.Warp      26.8     26.9\r\n"
+        "7-Zip      7zip.7zip            22.01    26.06\r\n"
+    )
+    plan = worker.plan_apps(listing)
+    assert [app for app, *_ in plan.upgrades] == [
+        "7zip.7zip",
+        "Tailscale.Tailscale",
+        "Cloudflare.Warp",
+    ]
 
 
 @pytest.mark.parametrize(
-    ("app", "version"),
-    [("7zip.7zip", "26.06"), ("Docker.DockerDesktop", "--override"), ("GitHub.cli", "")],
+    ("app", "version", "scope"),
+    [
+        ("Docker.DockerDesktop", "--override", ""),
+        ("GitHub.cli", "", ""),
+        ("--override", "1.0", ""),
+        ("Docker", "1.0", ""),
+        ("a.b c", "1.0", ""),
+        ("-x.y", "1.0", ""),
+        ("GitHub.cli", "2.106.0", "system"),
+    ],
 )
-def test_an_upgrade_argv_takes_only_our_apps_and_a_version(app, version):
+def test_an_upgrade_argv_takes_only_an_id_a_version_and_a_scope(app, version, scope):
     with pytest.raises(ValueError):
-        worker.upgrade_argv(WINGET, app, version)
+        worker.upgrade_argv(WINGET, app, version, scope)
 
 
 def test_an_upgrade_argv_is_exact_pinned_and_silent():
@@ -1528,23 +1602,36 @@ def test_an_upgrade_argv_is_exact_pinned_and_silent():
     assert argv[:7] == (WINGET, "upgrade", "--id", "GitHub.cli", "--exact", "--version", "2.106.0")
     assert {"--silent", "--disable-interactivity", "--accept-package-agreements"} <= set(argv)
     assert argv[argv.index("--source") + 1] == "winget"
+    assert "--scope" not in argv
+    scoped = worker.upgrade_argv(WINGET, "7zip.7zip", "26.06", worker.MACHINE_SCOPE)
+    assert scoped[scoped.index("--scope") + 1] == "machine"
+
+
+def test_a_listing_argv_names_its_scope_and_includes_unknown_versions():
+    assert "--scope" not in worker.listing_argv(WINGET)
+    argv = worker.listing_argv(WINGET, worker.USER_SCOPE)
+    assert argv[argv.index("--scope") + 1] == "user"
+    assert "--include-unknown" in argv
+    with pytest.raises(ValueError):
+        worker.listing_argv(WINGET, "--all")
 
 
 def test_an_idle_docker_is_upgraded_and_wsl_updated_after_the_apps(tmp_path):
     rig = AppsRig(tmp_path)
     rig.ask(APPS)
     assert rig.fire() == 0
-    assert rig.upgraded == ["GitHub.cli", "OpenJS.NodeJS.18", "Docker.DockerDesktop"]
+    assert rig.upgraded == MACHINE_APPS
     assert rig.ran[-1] == worker.WSL_UPDATE
     assert rig.results[APPS]["result"] == worker.RECOVERED
     assert "upgrade-machine-apps: upgraded Docker.DockerDesktop 4.98.0 -> 4.100.1" in rig.log
+    assert all(argv[argv.index("--scope") + 1] == "machine" for argv in rig.ran if "--id" in argv)
 
 
 def test_a_running_docker_holds_docker_and_wsl_and_upgrades_the_rest(tmp_path):
     rig = AppsRig(tmp_path, docker=DOCKER_UP)
     rig.ask(APPS)
     assert rig.fire() == 0
-    assert rig.upgraded == ["GitHub.cli", "OpenJS.NodeJS.18"]
+    assert rig.upgraded == [app for app in MACHINE_APPS if app != worker.DOCKER_APP]
     assert worker.WSL_UPDATE not in rig.ran
     assert "held Docker.DockerDesktop 4.98.0 -> 4.100.1: Docker is running" in rig.log
     assert "held Microsoft.WSL: Docker is running" in rig.log
@@ -1563,7 +1650,7 @@ def test_no_step_starts_past_the_budget(tmp_path):
     rig.step = worker.APPS_BUDGET + 1
     rig.ask(APPS)
     assert rig.fire() == 0
-    assert rig.upgraded == ["GitHub.cli"]
+    assert rig.upgraded == ["7zip.7zip"]
     assert worker.WSL_UPDATE not in rig.ran
     assert "out of time, left for the next request" in rig.log
 
@@ -1573,11 +1660,23 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     installer = load_script("scripts/install-elevated-worker.py")
     minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
     assert minutes is not None
-    longest = max(
-        worker.WSL_UPDATE_TIMEOUT, *(worker.upgrade_timeout(app) for app in worker.MACHINE_APPS)
-    )
+    longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT, *worker.SLOW_UPGRADES.values())
     assert longest == worker.SLOW_UPGRADES[worker.DOCKER_APP]
-    assert 2 * worker.LISTING_TIMEOUT + worker.APPS_BUDGET + longest < int(minutes[1]) * 60
+    listings = worker.LISTINGS * worker.LISTING_TIMEOUT
+    # Git's watch for a quiet moment starts inside the budget and may end past it.
+    git_wait = worker.GIT_SAMPLES * worker.GIT_POLL
+    assert listings + worker.APPS_BUDGET + git_wait + longest < int(minutes[1]) * 60
+
+
+def test_a_request_reads_the_listings_it_counts(tmp_path):
+    rig = AppsRig(tmp_path)
+    asked = []
+    query = rig.query
+    rig.query = lambda argv, timeout: asked.append(tuple(argv)) or query(argv, timeout)
+    rig.ask(APPS)
+    rig.fire()
+    listings = [argv for argv in asked if argv[1:2] == ("upgrade",)]
+    assert len(listings) == worker.LISTINGS
 
 
 def test_docker_gets_the_time_its_download_takes_and_the_rest_the_default(tmp_path):
@@ -1590,9 +1689,7 @@ def test_docker_gets_the_time_its_download_takes_and_the_rest_the_default(tmp_pa
         (argv[3], t) for argv, t in zip(rig.ran, rig.run_timeouts, strict=False) if "--id" in argv
     ]
     assert dict(upgrades) == {
-        "GitHub.cli": worker.UPGRADE_TIMEOUT,
-        "OpenJS.NodeJS.18": worker.UPGRADE_TIMEOUT,
-        worker.DOCKER_APP: 30 * 60,
+        app: 30 * 60 if app == worker.DOCKER_APP else worker.UPGRADE_TIMEOUT for app in MACHINE_APPS
     }
     assert worker.upgrade_timeout(worker.DOCKER_APP) > 15.5 * 60
 
@@ -1623,7 +1720,7 @@ def test_what_reads_as_a_failed_upgrade(tmp_path, code, fine):
     rig.ask(APPS)
     assert rig.fire() == (0 if fine else 1)
     assert rig.results[APPS]["result"] == (worker.RECOVERED if fine else worker.FAILED)
-    assert rig.upgraded[-1] == worker.DOCKER_APP, "one failure does not stop the rest"
+    assert rig.upgraded[-1] == MACHINE_APPS[-1], "one failure does not stop the rest"
 
 
 def test_nothing_behind_is_healthy_and_spends_no_window(tmp_path):
@@ -1635,13 +1732,21 @@ def test_nothing_behind_is_healthy_and_spends_no_window(tmp_path):
     assert not (rig.home / worker.LIMITS_NAME).exists()
 
 
-def test_a_new_major_alone_is_nothing_to_do(tmp_path):
-    held = "GitHub CLI   GitHub.cli   1.9.0   2.106.0   winget\r\n"
-    rig = AppsRig(tmp_path, listing=held)
+def test_a_new_major_alone_is_upgraded(tmp_path):
+    major = "GitHub CLI   GitHub.cli   1.9.0   2.106.0\r\n"
+    rig = AppsRig(tmp_path, listing=major)
     rig.ask(APPS)
-    rig.fire()
-    assert rig.ran == []
-    assert rig.results[APPS]["result"] == worker.HEALTHY
+    assert rig.fire() == 0
+    assert rig.upgraded == ["GitHub.cli"]
+    assert rig.results[APPS]["result"] == worker.RECOVERED
+
+
+def test_wsl_behind_alone_is_a_request_to_serve(tmp_path):
+    """winget lists WSL only unscoped, so the machine listing alone would never see it."""
+    rig = AppsRig(tmp_path, listing="Name  Id  Version  Available\r\n", everything=APPS_LISTING)
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.upgraded == [] and rig.ran == [worker.WSL_UPDATE]
 
 
 @pytest.mark.parametrize(
@@ -1707,8 +1812,7 @@ def test_the_plan_helpers_answer_directly(tmp_path):
     rig = AppsRig(tmp_path)
     plan = worker.apps_plan(rig.machine)
     assert plan.winget == WINGET and plan.wsl_behind and not plan.error
-    assert worker.major("18.20.8") == "18" and worker.major("Unknown") == ""
-    assert worker.apps_unhealthy(rig.machine, rig.layout) == "a listed machine app is behind"
+    assert worker.apps_unhealthy(rig.machine, rig.layout) == "a machine app is behind"
     ok, lines = worker.apps_recover(rig.machine, rig.layout)
     assert ok and lines[-1] == "wsl --update exited 0"
     assert not worker.docker_running(rig.machine)
@@ -1756,7 +1860,7 @@ def test_busy_apps_and_wsl_each_say_why_they_wait(tmp_path):
 
 def test_an_app_listed_at_its_installed_version_is_not_upgraded():
     line = "GitHub CLI  GitHub.cli  2.106.0  2.106.0  winget\n"
-    assert worker.plan_apps(line, worker.MACHINE_APPS).upgrades == ()
+    assert worker.plan_apps(line).upgrades == ()
 
 
 GIT_LISTING = "Git  Git.Git  2.56.1  2.57.0  winget\r\n"
@@ -1780,8 +1884,57 @@ def test_git_is_held_while_anything_of_gits_runs(tmp_path, processes, held):
     rig.ask(APPS)
     assert rig.fire() == 0
     assert rig.upgraded == ([] if held else ["Git.Git"])
-    assert ("a Git Bash or git process is running" in rig.log) is held
+    assert (f"ran for {worker.GIT_SAMPLES * worker.GIT_POLL // 60} minutes" in rig.log) is held
     assert worker.git_running(rig.machine) is held
+
+
+@pytest.mark.parametrize(
+    ("processes", "holder"),
+    [
+        (
+            '"explorer.exe","1","Console","1","1 K"\r\n"MINTTY.EXE","3","Console","1","1 K"\r\n',
+            "mintty.exe",
+        ),
+        ("", "the process list, which did not answer"),
+        ('"explorer.exe","1","Console","1","1 K"\r\n', ""),
+    ],
+)
+def test_a_held_night_names_what_held_git(tmp_path, processes, holder):
+    """Seven held nights in eight said only "a Git process": the log now says which."""
+    rig = AppsRig(tmp_path, listing=GIT_LISTING)
+    rig.processes = processes
+    assert worker.git_holder(rig.machine) == holder
+    if holder:
+        rig.ask(APPS)
+        rig.fire()
+        assert f"held Git.Git 2.56.1 -> 2.57.0: {holder} ran for 10 minutes" in rig.log
+
+
+def test_git_waits_for_every_other_app_and_the_network_apps_wait_for_git(tmp_path):
+    """05:05 is when the scheduled jobs' fetches crowd; by the end of the run they thin."""
+    listing = (
+        "Tailscale  Tailscale.Tailscale  1.104.7  1.106.4\r\n"
+        "Git        Git.Git              2.56.1   2.57.0\r\n"
+        "7-Zip      7zip.7zip            22.01    26.06\r\n"
+    )
+    assert [app for app, *_ in worker.plan_apps(listing).upgrades] == [
+        "7zip.7zip",
+        "Git.Git",
+        "Tailscale.Tailscale",
+    ]
+    rig = AppsRig(tmp_path, listing=listing)
+    order: list[str] = []
+    query, run = rig.query, rig.run
+    rig.query = lambda argv, timeout: (
+        (order.append("watch") if tuple(argv) == worker.PROCESSES else None) or query(argv, timeout)
+    )
+    rig.run = lambda argv, timeout: (
+        (order.append(argv[argv.index("--id") + 1]) if "--id" in argv else None)
+        or run(argv, timeout)
+    )
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert order == ["7zip.7zip", "watch", "Git.Git", "Tailscale.Tailscale"]
 
 
 GIT_UP = '"git.exe","4","Console","1","1 K"\r\n'
@@ -1835,6 +1988,10 @@ def test_the_process_list_is_not_asked_when_git_is_current(tmp_path):
     assert worker.PROCESSES not in asked
 
 
-def test_the_apps_lists_are_disjoint_and_wsl_is_in_neither():
-    assert not set(worker.MACHINE_APPS) & set(worker.USER_APPS)
-    assert worker.WSL_APP not in worker.MACHINE_APPS + worker.USER_APPS
+def test_wsl_is_never_upgraded_through_winget(tmp_path):
+    """`wsl --update` is how WSL moves, as the first verb moves it."""
+    rig = AppsRig(tmp_path, listing=APPS_LISTING)
+    rig.ask(APPS)
+    rig.fire()
+    assert worker.WSL_APP not in rig.upgraded
+    assert worker.WSL_UPDATE in rig.ran

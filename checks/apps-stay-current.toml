@@ -1,0 +1,24 @@
+request = """
+I notice there's a pending update for docker. All updates should be handled automatically
+by tasks. Not just docker. All moving parts. And on all PCs.
+
+(Follow-up, same day, on what was still not covered: Git held every night, Docker waiting
+three nights for containers, uv's Pythons.) Upgrade docker first night and do make other
+changes.
+"""
+symptom = """
+Docker Desktop sat at 4.98.0 for 14 nights while 4.101 and 4.102 were out, held every
+night by running containers and once failed on a timeout. winget listed 24 pending
+upgrades on this PC and 9 to 22 on the others: 7-Zip, Tailscale, VS Code, the .NET runtimes,
+WSL a major behind. The nightly job moved only a hand-kept list of nine apps, held every
+new major for a person, and one PC had no elevated worker at all.
+"""
+asked = "2026-12-14"
+run = ["{python} {checkout}/scripts/machine-apps.py --measure"]
+
+# The newest unbroken run of nightly passes that left any one app behind, held or failed.
+# Running containers no longer hold Docker at all. Two nights in a row someone sat at the
+# PC, or a uv or Git process ran throughout, are allowed; a third is an update nothing
+# is handling.
+[measure.nights_behind]
+max = 2

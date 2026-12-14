@@ -27,6 +27,7 @@ What each PC reads, all of it on that PC, and nothing it writes but its cache:
 | collectors | `collectors.status_rows` |
 | dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
 | robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
+| changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py` (`change_log.view`) |
 
 **Every other dashboard is linked from here, read off the same registry the gateway
 serves from**, so a project's dashboard appears on this page from the moment its entry
@@ -78,6 +79,7 @@ import collectors
 import dashboards
 import fleet
 import harness_triage
+import change_log
 import qa_state
 import schedule_health
 
@@ -804,7 +806,11 @@ def fleet_items(root: Path, items: list[harness_triage.Item]) -> list[harness_tr
 
 def tagged(rows: object, host: str) -> list[dict]:
     """Each row of a section's list, saying which PC it came from."""
-    return [{**row, "host": host} for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return (
+        [{**row, "host": host} for row in rows if isinstance(row, dict)]
+        if isinstance(rows, list)
+        else []
+    )
 
 
 def summed_days(parts: Iterable[object]) -> list[dict]:
@@ -828,6 +834,27 @@ def _readable(parts: Parts, key: str) -> Parts:
     return [(host, part) for host, part in parts if isinstance(part, dict) and key in part]
 
 
+def pass_verdict(ran: Parts) -> tuple[str, str]:
+    """The fixers' colour and sentence from the PCs that have run a pass: the worst
+    state, said by the PCs that are not OK, or by all of them when none is loud."""
+    if not ran:
+        return WARN, "no fix pass has run on any PC"
+    loud = [(host, part) for host, part in ran if part.get("state") != OK]
+    level = max((part.get("state", OK) for _host, part in ran), key=lambda s: RANK.get(s, 0))
+    return level, "; ".join(f"{host}: {part.get('verdict', '')}" for host, part in loud or ran)
+
+
+def merged_person_steps(readable: Parts) -> list[dict]:
+    """A person's steps across PCs: one row per step, its counts added, its PCs named."""
+    steps: dict[str, dict] = {}
+    for host, part in readable:
+        for step in tagged(part.get("person"), host):
+            entry = steps.setdefault(step.get("step", ""), {**step, "count": 0, "hosts": []})
+            entry["count"] += int(step.get("count") or 0)
+            entry["hosts"].append(host)
+    return list(steps.values())
+
+
 def merge_passes(parts: Parts) -> Any:
     """Every PC's fix passes as one section. A PC with none on record is left out of the
     verdict: only the PCs that run the pass say anything about the fixers."""
@@ -835,18 +862,7 @@ def merge_passes(parts: Parts) -> Any:
     if not readable:
         return parts[0][1] if parts else dict(PENDING)
     ran = [(host, part) for host, part in readable if part.get("last")]
-    if not ran:
-        level, said = WARN, "no fix pass has run on any PC"
-    else:
-        loud = [(host, part) for host, part in ran if part.get("state") != OK]
-        level = max((part.get("state", OK) for _host, part in ran), key=lambda s: RANK.get(s, 0))
-        said = "; ".join(f"{host}: {part.get('verdict', '')}" for host, part in loud or ran)
-    steps: dict[str, dict] = {}
-    for host, part in readable:
-        for step in tagged(part.get("person"), host):
-            entry = steps.setdefault(step.get("step", ""), {**step, "count": 0, "hosts": []})
-            entry["count"] += int(step.get("count") or 0)
-            entry["hosts"].append(host)
+    level, said = pass_verdict(ran)
     lasts = [{**part["last"], "host": host} for host, part in ran]
     recent = sorted(
         (row for host, part in readable for row in tagged(part.get("recent"), host)),
@@ -862,7 +878,7 @@ def merge_passes(parts: Parts) -> Any:
         "last": max(lasts, key=lambda row: str(row.get("when", ""))) if lasts else None,
         "last_sent": max((str(part.get("last_sent") or "") for _h, part in readable), default=""),
         "waiting": waiting,
-        "person": list(steps.values()),
+        "person": merged_person_steps(readable),
         "recent": recent[:PASSES_SHOWN],
         "days": summed_days(part.get("days") for _host, part in readable),
         "record": FIX_RECORD.as_posix(),
@@ -906,7 +922,9 @@ def merge_jobs(parts: Parts) -> Any:
                     "runs": [],
                 }
             )
-    return sorted(rows, key=lambda row: (-RANK.get(row.get("state", OK), 0), row["host"], row.get("name", "")))
+    return sorted(
+        rows, key=lambda row: (-RANK.get(row.get("state", OK), 0), row["host"], row.get("name", ""))
+    )
 
 
 def merge_qa(parts: Parts) -> Any:
@@ -917,7 +935,9 @@ def merge_qa(parts: Parts) -> Any:
         return parts[0][1] if parts else dict(PENDING)
 
     def latest(row: dict) -> tuple[bool, str]:
-        last = row.get("last") if isinstance(row.get("last"), dict) else {}
+        last = row.get("last")
+        if not isinstance(last, dict):
+            last = {}
         return row.get("status") != "idle", str(last.get("at", "") or row.get("since", ""))
 
     best: dict[str, dict] = {}
@@ -1018,7 +1038,10 @@ class Fleet:
         if code != 0:
             if "--machine" in out or "can't open file" in out:
                 return {"error": "its devkit checkout predates the fleet page -- pull devkit there"}
-            said = fleet.fleet_ssh.diagnose(out, host, facts) or f"ssh exited {code}: {out.strip()[-200:]}"
+            said = (
+                fleet.fleet_ssh.diagnose(out, host, facts)
+                or f"ssh exited {code}: {out.strip()[-200:]}"
+            )
             return {"error": said}
         try:
             snap = json.loads(out)
@@ -1086,7 +1109,7 @@ def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> lis
 
 def overall(state: dict) -> str:
     """The page's colour: the worst job, the fixers, red for a person's step, and
-    attention for a robo QA report."""
+    attention for a robo QA report or a change flagged in the trail."""
     levels = [OK]
     jobs = state.get("jobs")
     if isinstance(jobs, list):
@@ -1101,13 +1124,16 @@ def overall(state: dict) -> str:
     machines = state.get("machines")
     if isinstance(machines, list):
         levels += [m["state"] for m in machines if isinstance(m, dict) and m.get("state") in RANK]
+    changes = state.get("changes")
+    if isinstance(changes, dict) and changes.get("attention"):
+        levels.append(WARN)
     return max(levels, key=lambda level: RANK[level])
 
 
-# The sections that can take seconds: the scheduler query, and a first read of every new
-# fixer transcript. `State.prime` reads the rest before the server listens, and the
-# worker's full read brings these.
-SLOW = frozenset({"fixers", "jobs"})
+# The sections that can take seconds: the scheduler query, a first read of every new
+# fixer transcript, and every project's change trail. `State.prime` reads the rest
+# before the server listens, and the worker's full read brings these.
+SLOW = frozenset({"fixers", "jobs", "changes"})
 PENDING = {"pending": True}
 
 
@@ -1165,6 +1191,10 @@ def snapshot(
         **merge_machines(mine, peers() if peers else {}),
         "ledger": _section(lambda: ledger_view(fleet_items(root, items), now)),
         "dashboards": _section(lambda: _dashboards(root)),
+        # The change trail is the repo's, not a PC's: read here, never asked of peers.
+        "changes": (
+            dict(PENDING) if "changes" in skip else _section(lambda: change_log.view(root, now))
+        ),
     }
     state["overall"] = overall(state)
     return state

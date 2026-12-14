@@ -27,8 +27,8 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
   never rewritten: sshd's `administrators_authorized_keys` (`fleet-authorize`). No tree of
   the user's is touched, which is what keeps this out of `elevated_writes.py`'s findings.
   `wsl --update` installs WSL itself, as `docker-maint.py recover-wsl` does, and winget
-  each of `MACHINE_APPS`, both with `TEMP` inside `ROOT` so an installer downloaded is
-  never in a folder the user can write.
+  each per-machine app it lists as behind, both with `TEMP` inside `ROOT` so an installer
+  downloaded is never in a folder the user can write.
 - **A healthy service is left alone.** Ending `WSLService` ends every distro and Docker's
   VM, so a request is not an instruction: `unhealthy` has to find the service stuck, with
   queries that need no elevation and a bound on each.
@@ -88,16 +88,25 @@ access, or a shared tailnet, makes this the line to revisit.
 
 ## The third verb, `upgrade-machine-apps`, and what it trusts
 
-Docker Desktop, Git, the GitHub CLI, Node and the VC++ runtimes install per machine, so
-moving them takes an administrator, and nothing was: the nightly `machine-apps.py` found
-Docker two releases behind and WSL a major behind. That job asks for this verb by name.
+Per-machine installs take an administrator to move, and nothing was moving them: the
+nightly `machine-apps.py` found Docker two releases behind and WSL a major behind. That job
+asks for this verb by name.
 
-- **Only `MACHINE_APPS`, each by exact id, from the `winget` source.** The ids and every
-  flag are literals here. The one value not a literal is the version, read from winget's
-  own listing run by this process and held to `VERSION_SHAPE`; it pins the upgrade to the
-  release the listing named, so a release landing between the two calls is not installed.
-- **Never a new major version** (`same_major`): that is a migration, not an update. WSL is
-  the exception, updated by its own `wsl --update` like the first verb, not by winget.
+- **Every per-machine app winget lists as behind, by exact id, from the `winget` source.**
+  The owner's call (2026-12-14): every update is the tasks' job, not only the apps a
+  development session stands on. A hand-kept list was the thing that went stale -- 7-Zip,
+  Tailscale, VS Code and the .NET runtimes sat behind on every PC under the old one. The
+  set is read from winget's own `--scope machine` listing, run by this process: a
+  per-machine install is registered under `HKLM`, which no unelevated process writes, so
+  what the user controls cannot add an id here. Every flag is a literal; each id is held
+  to `ID_SHAPE` and each version to `VERSION_SHAPE`, the version pinning the upgrade to
+  the release the listing named. WSL is updated by its own `wsl --update` like the first
+  verb, not by winget.
+- **A new major moves too.** Holding majors for a person left WSL a major behind with
+  nobody ever taking the step. Every upgrade's line carries a `roll back with:` in
+  `machine-apps.log`, and a failed one reaches the pass through `RESULTS`.
+- **An app that cuts the network goes last** (`NETWORK_APPS`): Tailscale's or WARP's
+  installer drops the tunnel, and every download after it would fail.
 - **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
   the system can write, never through the user's `%LOCALAPPDATA%` alias or `PATH`.
   Installers are downloaded into `SCRATCH` and checked against the manifest's hash by winget.
@@ -107,12 +116,14 @@ Docker two releases behind and WSL a major behind. That job asks for this verb b
   so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
   asks and starts it again after; a request made while Docker runs updates everything else.
 - **Git is held while anything of Git's runs** (`git_running`): its installer aborts then,
-  so upgrading anyway would fail every night an agent's Git Bash is open. The list is read
-  up to `GIT_SAMPLES` times (`git_stays_busy`), since the scheduled jobs' fetches are
-  seconds long and a single read nearly always met one.
+  so upgrading anyway would fail every night an agent's Git Bash is open. Git goes after
+  every other app and the list is read for ten minutes (`GIT_SAMPLES`, `git_stays_busy`),
+  since the scheduled jobs' fetches crowd 05:05 and are seconds long; a night still held
+  names the image that held it. Nothing of Git's is ever ended.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
   left waits for the next request. Each step has its own timeout (`upgrade_timeout`):
-  Docker's installer is a 600 MB download, longer than any other step.
+  Docker's installer is a 600 MB download, longer than any other step. The budget is sized
+  for a whole machine's backlog, not a list of nine.
 
 **The trade-off, which this cannot close: winget reads its settings from its package's
 per-user folder, which the user can write.** Adding a source needs an administrator, and
@@ -249,7 +260,7 @@ HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 KEY_COMMENT = re.compile(r"^[\x21-\x7e]{1,128}$")
 
 # `upgrade-machine-apps` (see the module docstring). `machine-apps.py` imports these, so
-# the job and the worker read one list.
+# the job and the worker read one listing the same way.
 WINDOWS_APPS = PROGRAM_FILES + r"\WindowsApps"
 WINGET_PACKAGE = "Microsoft.DesktopAppInstaller_"
 WINGET_PUBLISHER = "_x64__8wekyb3d8bbwe"
@@ -257,27 +268,24 @@ WINGET_NAME = "winget.exe"
 TASKLIST = SYSTEM32 + r"\tasklist.exe"
 DOCKER_APP = "Docker.DockerDesktop"
 WSL_APP = "Microsoft.WSL"
-# Per-machine installs, so an administrator's. Node by every id winget gives a line of it;
-# `same_major` keeps each on its major.
-MACHINE_APPS = (
-    "Git.Git",
-    "GitHub.cli",
-    "OpenJS.NodeJS.LTS",
-    "OpenJS.NodeJS.18",
-    "OpenJS.NodeJS.20",
-    "OpenJS.NodeJS.22",
-    "Microsoft.VCRedist.2015+.x64",
-    "Microsoft.VCRedist.2015+.x86",
-    DOCKER_APP,
-)
-# Per-user installs: elevated, winget would put them in the wrong profile, so the
-# unelevated job upgrades these itself.
-USER_APPS = ("astral-sh.uv",)
+# Which installs a listing names: this worker's, the per-machine ones, and the job's, the
+# per-user ones, which elevated winget would put in the wrong profile.
+MACHINE_SCOPE = "machine"
+USER_SCOPE = "user"
+SCOPES = ("", MACHINE_SCOPE, USER_SCOPE)
+# Apps whose installer drops the network while it runs, so each goes after every other.
+NETWORK_APPS = ("Tailscale.Tailscale", "Cloudflare.Warp")
 WINGET_SOURCE = ("--source", "winget")
 WINGET_QUIET = ("--disable-interactivity", "--accept-source-agreements")
 WINGET_INSTALL = ("--silent", "--accept-package-agreements")
-# What winget's own listing may put in an argv: a version and nothing shaped like a flag.
+# Lists an app whose installed version winget cannot read (`Unknown`) as behind too.
+WINGET_UNKNOWN = ("--include-unknown",)
+# The source column of an unscoped listing, after the available version.
+WINGET_SOURCES = frozenset({"winget", "msstore"})
+# What winget's own listing may put in an argv: a version and nothing shaped like a flag,
+# and a package id: dotted words, never a leading `-`, nothing a shell or winget parses.
 VERSION_SHAPE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,63}$")
+ID_SHAPE = re.compile(r"^(?=.{3,128}$)[A-Za-z0-9][A-Za-z0-9+_-]*(?:\.[A-Za-z0-9+_-]+)+$")
 # The process Docker Desktop's engine runs as. Not Desktop's own image: this file never
 # names a Docker program it could start (`tests/test_elevated_worker.py`).
 DOCKER_BACKEND = "com.docker.backend.exe"
@@ -291,8 +299,11 @@ GIT_IMAGES = frozenset({"bash.exe", "sh.exe", "mintty.exe", "git.exe", "git-bash
 # How often, and how far apart, the process list is read for a moment free of Git. One
 # read held Git on 9 of 10 nights to 2026-12-10: the scheduled jobs fetch every few
 # minutes, so a single read nearly always lands on a `git fetch` seconds long. Twelve
-# reads ten seconds apart fit inside `APPS_BUDGET` and find the gap between two fetches.
-GIT_SAMPLES = 12
+# reads over two minutes still held it 7 nights in 8 (2026-12-14), while at midday nothing
+# of Git's ran at all: 05:05 is when the scheduled jobs crowd. So Git goes after every
+# other app (`plan_apps`), when the jobs have thinned, and is watched for ten minutes.
+# Nothing of Git's is ever ended: the holder may be an agent's shell mid-work.
+GIT_SAMPLES = 60
 GIT_POLL = 10
 PROCESSES = (TASKLIST, "/FO", "CSV", "/NH")
 # winget's exit codes that are not failures, as the unsigned value Windows returns: no
@@ -309,10 +320,14 @@ UPGRADE_TIMEOUT = 600
 # was idle (`FAILED (exit 0x7c)`, the `TIMED_OUT` sentinel), so Docker could never move. Thirty
 # minutes covers that download and the install after it.
 SLOW_UPGRADES = {DOCKER_APP: 30 * 60}
-# No step starts past this. Two listings, one late step and its timeout stay inside the
-# task's time limit (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
-# mid-install.
-APPS_BUDGET = 8 * 60
+# No step starts past this. `LISTINGS` listings, one late step and its timeout stay inside
+# the task's time limit (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
+# mid-install. An hour: a whole machine is about twenty apps, most a minute or two, and
+# a backlog left past it waits `APPS_EVERY` for the next request.
+APPS_BUDGET = 60 * 60
+# The listings a request reads: the machine's apps and WSL, each in `unhealthy` and again
+# in `recover`.
+LISTINGS = 4
 
 
 @dataclass(frozen=True)
@@ -693,15 +708,21 @@ def find_winget(apps: str = WINDOWS_APPS) -> str:
     return max(found)[1] if found else ""
 
 
-def listing_argv(winget: str) -> tuple[str, ...]:
-    return (winget, "upgrade", *WINGET_SOURCE, *WINGET_QUIET)
+def listing_argv(winget: str, scope: str = "") -> tuple[str, ...]:
+    """winget's upgrade listing: every scope, or the one `scope` names (`SCOPES`)."""
+    if scope not in SCOPES:
+        raise ValueError(f"not a winget scope: {scope!r}")
+    scoped = ("--scope", scope) if scope else ()
+    return (winget, "upgrade", *scoped, *WINGET_UNKNOWN, *WINGET_SOURCE, *WINGET_QUIET)
 
 
-def upgrade_argv(winget: str, app: str, version: str) -> tuple[str, ...]:
-    """One app to one version. `app` is a literal of `MACHINE_APPS` or `USER_APPS`, and
-    `version` passed `VERSION_SHAPE`; both are checked again here, since this is the argv."""
-    if app not in MACHINE_APPS + USER_APPS or not VERSION_SHAPE.match(version):
-        raise ValueError(f"not an upgrade this may run: {app!r} {version!r}")
+def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[str, ...]:
+    """One app to one version, in `scope` when one is named. `app` passed `ID_SHAPE` and
+    `version` `VERSION_SHAPE` when the listing was read; both are checked again here,
+    since this is the argv."""
+    if not ID_SHAPE.match(app) or not VERSION_SHAPE.match(version) or scope not in SCOPES:
+        raise ValueError(f"not an upgrade this may run: {app!r} {version!r} {scope!r}")
+    scoped = ("--scope", scope) if scope else ()
     return (
         winget,
         "upgrade",
@@ -710,41 +731,38 @@ def upgrade_argv(winget: str, app: str, version: str) -> tuple[str, ...]:
         "--exact",
         "--version",
         version,
+        *scoped,
         *WINGET_SOURCE,
         *WINGET_INSTALL,
         *WINGET_QUIET,
     )
 
 
-def parse_upgrades(listing: str, apps: Sequence[str]) -> dict[str, tuple[str, str]]:
-    """`{app: (installed, available)}` for each of `apps` on a line of `winget upgrade`'s
-    table. Found by the exact id among a line's words rather than by column: a name may be
-    any width. An installed version winget spells as a range (`< 3.14.7`) is kept whole;
-    an available one not shaped like a version is no line of ours."""
+def parse_listing(listing: str) -> dict[str, tuple[str, str]]:
+    """`{app: (installed, available)}` for every row of `winget upgrade`'s table, in its
+    order. Read from the right, since a name may be any width and hold spaces: the source
+    when there is one, the available version, the installed one -- a range (`< 3.14.7`)
+    kept whole -- then the id. A row whose id or available version is not shaped like one
+    (a header, a footer, a cell winget cut short with an ellipsis) is no row."""
     found: dict[str, tuple[str, str]] = {}
     for line in re.split(r"[\r\n]+", listing or ""):
         words = line.split()
-        for app in apps:
-            if app in found or app not in words:
-                continue
-            rest = words[words.index(app) + 1 :]
-            if len(rest) >= 3 and rest[0] in ("<", ">"):
-                rest = [rest[0] + rest[1], *rest[2:]]
-            if len(rest) >= 2 and VERSION_SHAPE.match(rest[1]):
-                found[app] = (rest[0], rest[1])
+        if words and words[-1] in WINGET_SOURCES:
+            words = words[:-1]
+        if len(words) < 3:
+            continue
+        available, installed, at = words[-1], words[-2], -3
+        if len(words) >= 4 and words[-3] in ("<", ">"):
+            installed, at = words[-3] + words[-2], -4
+        app = words[at]
+        if app not in found and ID_SHAPE.match(app) and VERSION_SHAPE.match(available):
+            found[app] = (installed, available)
     return found
 
 
-def major(version: str) -> str:
-    """The leading number of a version, "" when it does not start with one."""
-    found = re.match(r"\d+", version)
-    return found.group(0) if found else ""
-
-
-def same_major(installed: str, available: str) -> bool:
-    """Whether moving `installed` to `available` stays on its major. An installed version
-    that is unknown or a range says nothing, so it is not."""
-    return bool(major(installed)) and major(installed) == major(available)
+def parse_upgrades(listing: str, apps: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """`parse_listing` for `apps` alone, each matched by its whole id."""
+    return {app: found for app, found in parse_listing(listing).items() if app in apps}
 
 
 @dataclass(frozen=True)
@@ -759,58 +777,70 @@ class AppsPlan:
     error: str = ""
 
 
-def plan_apps(listing: str, apps: Sequence[str], winget: str = "") -> AppsPlan:
-    """The plan for `apps` from a listing. Shared with `machine-apps.py`, which plans its
-    `USER_APPS` and reports the whole machine from the same words."""
-    behind = parse_upgrades(listing, [*apps, WSL_APP])
-    upgrades, held = [], []
-    for app in apps:
-        if app not in behind:
-            continue
-        installed, available = behind[app]
-        if installed == available:
-            continue
-        if same_major(installed, available):
-            upgrades.append((app, installed, available))
-        else:
-            held.append((app, installed, available, "a new major version"))
-    return AppsPlan(winget, tuple(upgrades), tuple(held), WSL_APP in behind)
+def plan_apps(
+    listing: str, winget: str = "", leave: Sequence[str] = (), wsl_listing: str | None = None
+) -> AppsPlan:
+    """Every app `listing` names as behind, bar WSL (`wsl --update`'s) and `leave`, with
+    `NETWORK_APPS` last. WSL is read from `wsl_listing`, else `listing`. Shared with
+    `machine-apps.py`, which plans the per-user apps from the same words."""
+    behind = parse_listing(listing)
+    wsl = parse_listing(listing if wsl_listing is None else wsl_listing)
+    skip = {WSL_APP, *leave}
+    upgrades = [
+        (app, installed, available)
+        for app, (installed, available) in behind.items()
+        if app not in skip and installed != available
+    ]
+    # Git after the rest (`GIT_SAMPLES`), and what cuts the network after everything.
+    upgrades.sort(key=lambda row: (row[0] in NETWORK_APPS, row[0] == GIT_APP))
+    wsl_behind = WSL_APP in wsl and wsl[WSL_APP][0] != wsl[WSL_APP][1]
+    return AppsPlan(winget, tuple(upgrades), (), wsl_behind)
 
 
 def apps_plan(machine: Machine) -> AppsPlan:
-    """Find winget and read its listing: `plan_apps` for `MACHINE_APPS`. Writes nothing."""
+    """Find winget and read its listings: `plan_apps` over the per-machine apps, and WSL
+    from the unscoped listing, where winget lists it. Writes nothing."""
     winget = machine.winget() if machine.winget is not None else ""
     if not winget:
         return AppsPlan(error="no winget under the system's WindowsApps folder")
-    listing = machine.query(listing_argv(winget), LISTING_TIMEOUT)
+    listing = machine.query(listing_argv(winget, MACHINE_SCOPE), LISTING_TIMEOUT)
     if not listing.strip():
         return AppsPlan(winget, error="winget's listing came back empty")
-    return plan_apps(listing, MACHINE_APPS, winget)
+    everything = machine.query(listing_argv(winget), LISTING_TIMEOUT)
+    return plan_apps(listing, winget, wsl_listing=everything)
 
 
-def git_running(machine: Machine) -> bool:
-    """Whether a process Git's installer would abort on is up: an image in `GIT_IMAGES`,
-    whoever's it is (WSL's `bash.exe` too, which costs a night, not a failure). A
-    `tasklist` that does not answer reads as running."""
+def git_holder(machine: Machine) -> str:
+    """The image of a process Git's installer would abort on, "" when none is up: one in
+    `GIT_IMAGES`, whoever's it is (WSL's `bash.exe` too, which costs a night, not a
+    failure). A `tasklist` that does not answer reads as held, and says so."""
     listing = machine.query(PROCESSES, QUERY_TIMEOUT)
     if not listing.strip():
-        return True
+        return "the process list, which did not answer"
     for line in listing.splitlines():
         image = line.split(",", 1)[0].strip().strip('"').lower()
         if image in GIT_IMAGES:
-            return True
-    return False
+            return image
+    return ""
 
 
-def git_stays_busy(machine: Machine) -> bool:
-    """Whether Git runs on every one of `GIT_SAMPLES` reads `GIT_POLL` apart: a moment
-    with nothing of Git's up is the one the upgrade takes. Bounded by count, not clock."""
+def git_running(machine: Machine) -> bool:
+    """Whether `git_holder` names anything."""
+    return bool(git_holder(machine))
+
+
+def git_stays_busy(machine: Machine) -> str:
+    """What held Git on the last of `GIT_SAMPLES` reads `GIT_POLL` apart, or "" at the
+    first read that found nothing of Git's: that moment is the one the upgrade takes.
+    Bounded by count, not clock."""
+    holder = ""
     for sample in range(GIT_SAMPLES):
-        if not git_running(machine):
-            return False
+        holder = git_holder(machine)
+        if not holder:
+            return ""
         if sample < GIT_SAMPLES - 1:
             machine.sleep(GIT_POLL)
-    return True
+    return holder
 
 
 def docker_running(machine: Machine) -> bool:
@@ -821,20 +851,20 @@ def docker_running(machine: Machine) -> bool:
 
 
 def apps_unhealthy(machine: Machine, _layout: Layout) -> str:
-    """Why apps need upgrading, or "" when none of ours is behind on its major and WSL is
+    """Why apps need upgrading, or "" when no per-machine app is behind and WSL is
     current. Stable words: the pass files a failure by them."""
     plan = apps_plan(machine)
     if plan.error:
         return f"the machine's apps could not be checked: {plan.error}"
     if plan.upgrades or plan.wsl_behind:
-        return "a listed machine app is behind"
+        return "a machine app is behind"
     return ""
 
 
 def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
     """Upgrade each app the plan names, then WSL, inside `APPS_BUDGET`; `(none failed,
-    lines)`. Held back is not failed: a busy Docker, a new major and an exhausted budget
-    are each waiting for another night."""
+    lines)`. Held back is not failed: a busy Docker or Git and an exhausted budget are
+    each waiting for another night."""
     started = machine.now()
     plan = apps_plan(machine)
     if plan.error:
@@ -844,6 +874,10 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
     ok = True
     for app, old, new in plan.upgrades:
         why = busy_apps.get(app) or out_of_time(machine, started)
+        if not why and app == GIT_APP:
+            # Asked only now, after every other app: see `GIT_SAMPLES`.
+            holder = git_stays_busy(machine)
+            why = f"{holder} ran for {GIT_SAMPLES * GIT_POLL // 60} minutes" if holder else ""
         if why:
             lines.append(f"held {app} {old} -> {new}: {why}")
             continue
@@ -858,14 +892,13 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
 
 
 def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
-    """Why each app the plan would move must wait, by app: a running Docker (which holds
-    WSL too, under `DOCKER_APP`) or a running Git. Only what the plan touches is asked."""
+    """Why each app the plan would move must wait, by app: a running Docker, which holds
+    WSL too, under `DOCKER_APP`. Asked only when the plan touches either. Git is asked in
+    `apps_recover`, when its turn comes."""
     names = {app for app, _old, _new in plan.upgrades}
     busy: dict[str, str] = {}
     if (DOCKER_APP in names or plan.wsl_behind) and docker_running(machine):
         busy[DOCKER_APP] = "Docker is running"
-    if GIT_APP in names and git_stays_busy(machine):
-        busy[GIT_APP] = "a Git Bash or git process is running"
     return busy
 
 
@@ -890,9 +923,9 @@ def upgrade_timeout(app: str) -> int:
 
 
 def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
-    """Run one pinned upgrade: `(it went fine, the line saying so)`."""
+    """Run one pinned per-machine upgrade: `(it went fine, the line saying so)`."""
     timeout = upgrade_timeout(app)
-    code = machine.run(upgrade_argv(winget, app, new), timeout)
+    code = machine.run(upgrade_argv(winget, app, new, MACHINE_SCOPE), timeout)
     if code == TIMED_OUT:
         return False, f"FAILED (timed out after {timeout // 60} minutes) {app} {old} -> {new}"
     # Masked: Windows hands back a DWORD, which some Pythons read as signed.
@@ -929,7 +962,7 @@ VERBS: dict[str, Verb] = {
         apps_unhealthy,
         apps_recover,
         APPS_EVERY,
-        fixed="every listed app it could reach is upgraded; worker.log says what was held",
+        fixed="every app it could reach is upgraded; worker.log says what was held",
         unfixed="an upgrade failed; worker.log says which",
     ),
 }
