@@ -439,6 +439,53 @@ def test_a_claim_lost_runs_nothing_and_records_nothing(tmp_path, capsys):
     assert "claimed by another machine" in capsys.readouterr().out
 
 
+def _red_at(seams, sha: str) -> results.Result:
+    red = results.Result(
+        project="carameli",
+        status=results.FAILED,
+        sha=sha,
+        base="main",
+        finished=NOW.isoformat(),
+        exit_code=1,
+        signature=("tests/test_x.py::test_y",),
+        last_green="a0a0a0a0",
+    )
+    results.write(red, seams.root, TIER)
+    return red
+
+
+def test_a_claim_lost_cedes_this_pcs_red_at_an_older_commit(tmp_path):
+    """The regression (fleet audit 2026-12-14): desktop-900mt6f's devkit red at 28b3f9ce7
+    sat held for nine hours on a re-test this PC never ran, every fire finding the tip
+    claimed by desktop-b9fc8vp, which had passed it."""
+    seams = _seams(tmp_path, claim=lambda _c, _j: False)
+    _red_at(seams, "0ld0ld0ld0ld")
+    assert tier_pass.judge(_target(tmp_path), 60.0, seams) is None
+    left = results.read("carameli", seams.root, TIER)
+    assert left is not None
+    assert (left.status, left.sha, left.last_green) == (results.SKIPPED, TIP, "a0a0a0a0")
+    assert left.reason == tier_pass.CEDED.format(tip=TIP[:9])
+    assert results.to_failure(left, TIP, seams.root, TIER) is None
+
+
+def test_cede_with_no_result_writes_nothing(tmp_path):
+    seams = _seams(tmp_path)
+    assert tier_pass.cede(_target(tmp_path), seams) is None
+    assert results.read("carameli", seams.root, TIER) is None
+
+
+@pytest.mark.parametrize("at_tip", [True, False])
+def test_a_claim_lost_leaves_a_red_at_the_tip_and_any_green_alone(tmp_path, at_tip):
+    seams = _seams(tmp_path, claim=lambda _c, _j: False)
+    if at_tip:
+        kept = _red_at(seams, TIP)
+    else:
+        kept = results.Result(project="carameli", status=results.PASSED, sha="0ld0ld0ld0ld")
+        results.write(kept, seams.root, TIER)
+    assert tier_pass.judge(_target(tmp_path), 60.0, seams) is None
+    assert results.read("carameli", seams.root, TIER) == kept
+
+
 def test_a_project_with_nothing_to_run_is_recorded_red_as_a_missing_tier(tmp_path):
     """Like `scripts/e2e.py`: a skip reads as green, and it would never end."""
     runs = FakeRuns()

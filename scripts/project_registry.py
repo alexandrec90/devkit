@@ -123,9 +123,14 @@ def parse_shared_settings(text: str) -> dict[str, object]:
 
 
 def parse_machine(text: str) -> dict[str, object]:
-    """The machine file's settings: one JSON object keyed by full setting name."""
+    """The machine file's settings: one JSON object keyed by full setting name.
+
+    A leading byte-order mark is read past. Windows PowerShell 5's `Set-Content -Encoding
+    utf8` writes one, and `json.loads` refuses it, so every setting read as unset: on
+    desktop-b9fc8vp `fix_cycle.mode_here` said `off` and `devkit.onHold` held nothing
+    while `fix_switch`'s pattern still read `dispatch` (fleet audit 2026-12-14)."""
     try:
-        data = json.loads(text)
+        data = json.loads(text.removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}"))
     except json.JSONDecodeError as exc:
         raise RegistryError(f"{MACHINE_FILE_NAME}: {exc}") from exc
     if not isinstance(data, dict):

@@ -95,6 +95,17 @@ def test_the_machine_file_is_one_object():
     assert pr.parse_machine('{"devkit.fixPass": "plan"}') == {"devkit.fixPass": "plan"}
 
 
+def test_a_machine_file_with_a_byte_order_mark_is_read(tmp_path):
+    """The regression (fleet audit 2026-12-14): desktop-b9fc8vp's file, written by
+    Windows PowerShell 5 with a BOM, raised here, so every setting read as unset."""
+    root, devkit = _tree(tmp_path)
+    (root / pr.MACHINE_FILE_NAME).write_bytes(
+        b'\xef\xbb\xbf{\r\n  "devkit.fixPass": "dispatch",\r\n  "devkit.onHold": ["a"]\r\n}\r\n'
+    )
+    assert pr.setting("devkit.fixPass", repo_root=devkit, root=root) == "dispatch"
+    assert pr.setting("devkit.onHold", repo_root=devkit, root=root) == ["a"]
+
+
 @pytest.mark.parametrize("text", ["[]", "{", ""])
 def test_a_malformed_machine_file_raises(text):
     with pytest.raises(pr.RegistryError):

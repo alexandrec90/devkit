@@ -387,6 +387,36 @@ def not_applicable(target: Target, why: str, seams: Seams) -> e2e_results.Result
     return result
 
 
+CEDED = "claimed by another machine at {tip}: that PC's run judges it"
+
+
+def cede(target: Target, seams: Seams) -> e2e_results.Result | None:
+    """Replace this machine's red at an older commit with a skip at `target.tip`, once
+    another PC has claimed the tip; the skip written, or None when there was no such red.
+
+    Only this machine re-tests its own red, and it never would: each fire found the tip
+    claimed elsewhere, so the fix pass held desktop-900mt6f's devkit red at 28b3f9ce7 for
+    nine hours on "the next scheduled local run re-tests the tip" while desktop-b9fc8vp
+    passed ab0466940 (fleet audit 2026-12-14). The claiming PC's own result is the verdict
+    on the tip now; `last_green` is kept, so a red there still bisects from it."""
+    last = e2e_results.read(target.name, seams.root, TIER)
+    if last is None or last.status != e2e_results.FAILED or last.sha == target.tip:
+        return None
+    stamp = seams.now().isoformat(timespec="seconds")
+    ceded = e2e_results.Result(
+        project=target.name,
+        status=e2e_results.SKIPPED,
+        sha=target.tip,
+        base=target.base,
+        started=stamp,
+        finished=stamp,
+        reason=CEDED.format(tip=target.tip[:9]),
+        last_green=last.last_green,
+    )
+    e2e_results.write(ceded, seams.root, TIER)
+    return ceded
+
+
 def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | None:
     """One project at the tip as origin has it now; None when another machine has it.
 
@@ -418,6 +448,7 @@ def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | 
             return None
         if not seams.claim(target.checkout, job):
             print(f"{target.name}: claimed by another machine at {fresh.tip[:9]}", flush=True)
+            cede(fresh, seams)
             return None
     if not command and script is None:
         stamp = seams.now().isoformat(timespec="seconds")

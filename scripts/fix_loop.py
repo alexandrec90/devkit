@@ -56,9 +56,11 @@ import fix_findings
 import fix_ledger
 import fix_reports
 import fix_stall
+import fix_stranded
 import fix_tripwires
 import fix_verify
 import friction_pending
+import job_claims
 import ship_intent
 import harness_triage as triage
 import project_tasks
@@ -159,6 +161,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
     journal.add(*journal.step("harvest", _harvest, ctx, cursor, default=[]))
     journal.add(*journal.step("jobs", job_findings, ctx, default=[]))
     journal.add(*journal.step("collectors", collector_findings, ctx, default=[]))
+    journal.add(*journal.step("stranded", fix_stranded.findings, ctx.devkit_dir, default=[]))
     if ctx.writes:
         closed.verified += journal.step("verify", _verify, ctx, default=[])
         closed.verified += journal.step("recheck", _recheck, ctx, default=[])
@@ -170,6 +173,10 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         closed.verified += journal.step("rejoined", retire_rejoined, ctx, default=[])
         closed.verified += journal.step("job-passed", retire_passed_jobs, ctx, default=[])
         closed.verified += journal.step("unstalled", retire_unstalled, ctx, default=[])
+        closed.verified += journal.step("disk-freed", retire_disk_freed, ctx, default=[])
+        closed.verified += journal.step(
+            "unstranded", fix_stranded.retire_unstranded, ctx.devkit_dir, default=[]
+        )
         runner = ship_intent.run_quiet
         closed.stopped = journal.step(
             "stop", bg_sessions.stop_finished, closed.finished, runner, default=[]
@@ -1290,6 +1297,39 @@ def retire_passed_jobs(ctx: Context) -> list[str]:
         triage.resolve([item.id for item in bucket], note, root=ctx.devkit_dir)
         lines.append(f"retired [{bucket[0].id}] -- {note}")
     return lines
+
+
+DISK_KIND = "disk-held"
+
+
+def retire_disk_freed(
+    ctx: Context, free_mb: Callable[[], int | None] = job_claims.disk_here
+) -> list[str]:
+    """Retire each open `DISK_KIND` row this machine filed once its checkouts' drive is
+    back above the disk floor (`job_claims.disk_refusal`); lines for the record.
+
+    Nothing else retired one: caedacbe told the person to run `cleanmgr` on
+    desktop-900mt6f for three days after the drive had gone from 7.8 GB to 35 GB free
+    (fleet audit 2026-12-14). The drive itself is the proof the step asked for, so the
+    row goes as of this pass; a send held for disk again files it afresh. Only this
+    PC's own rows: another PC's drive is not the one read here, and the disk is asked
+    only when such a row is open."""
+    marker = f"{DISK_KIND}: "
+    host = triage.harness_events.host_name()
+    rows = [
+        item
+        for item in triage.open_items(triage.load(ctx.devkit_dir), (fix_findings.FINDING,))
+        if item.fields.get("detail", "").startswith(marker)
+        and item.host in (host, triage.harness_events.UNKNOWN_HOST)
+    ]
+    if not rows:
+        return []
+    free = free_mb()
+    if free is None or job_claims.disk_refusal(free):
+        return []
+    note = f"the drive is above the disk floor again: {free} MB free"
+    triage.resolve([item.id for item in rows], note, root=ctx.devkit_dir)
+    return [f"retired [{item.id}] -- {note}" for item in rows]
 
 
 def retire_untripped(ctx: Context, trips: fix_tripwires.Trips) -> list[str]:

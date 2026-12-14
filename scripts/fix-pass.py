@@ -410,7 +410,7 @@ def reclaim_disk(
     if STAGING_SAID in output:
         fix_loop.fix_findings.file(
             journal,
-            "disk-held",
+            fix_loop.DISK_KIND,
             fix_cycle.DEVKIT,
             STAGING_DETAIL,
             fix_loop.fix_findings.kept(artifact, journal.devkit_dir, "reclaim-disk"),
