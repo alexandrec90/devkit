@@ -457,6 +457,61 @@ def test_a_link_under_home_is_a_refusal(planted, monkeypatch):
     assert [problem for problem in problems if "is a link" in problem]
 
 
+def test_a_scratch_a_user_owns_is_cleared_not_refused(planted, monkeypatch):
+    """50ea1dec: a worker that once ran as the logged-on user left winget's downloads in
+    `tmp\\WinGet` owned by that user, and every reinstall refused until a hand delete."""
+    assert installer.install(Fake()) == 0
+    left = planted / "elevated" / "tmp" / "WinGet" / "pkg"
+    left.mkdir(parents=True)
+    (left / "setup.exe").touch()
+    bad = {"WinGet": f"O:{SID}D:(A;;FA;;;{SID})", "setup.exe": f"O:{SID}D:(A;;FA;;;{SID})"}
+    monkeypatch.setattr(installer.elevated_request, "descriptor", descriptors(planted, bad))
+    assert installer.tree_problems(), "the leftover is what refused before"
+    assert installer.install(Fake()) == 0
+    assert not (planted / "elevated" / "tmp" / "WinGet").exists()
+    assert (planted / "elevated" / "tmp").is_dir(), "made again for the worker"
+
+
+def test_scratch_is_left_alone_under_a_home_that_does_not_verify(planted, monkeypatch):
+    """Another account that owns `HOME` could swap the folder for a link mid-delete."""
+    assert installer.install(Fake()) == 0
+    kept = planted / "elevated" / "tmp" / "kept"
+    kept.touch()
+    bad = {"elevated": f"O:{SID}D:(A;;FA;;;BA)"}
+    monkeypatch.setattr(installer.elevated_request, "descriptor", descriptors(planted, bad))
+    assert installer.clear_scratch() == ""
+    assert kept.exists()
+    assert installer.install(Fake()) == 1
+
+
+def test_a_scratch_that_is_a_link_is_not_followed(planted, monkeypatch):
+    assert installer.install(Fake()) == 0
+    kept = planted / "elevated" / "tmp" / "kept"
+    kept.touch()
+    scratch = planted / "elevated" / "tmp"
+    monkeypatch.setattr(installer, "is_link", lambda path: Path(path) == scratch)
+    assert installer.clear_scratch() == ""
+    assert kept.exists()
+    assert [p for p in installer.tree_problems() if "is a link" in p]
+
+
+def test_a_scratch_that_will_not_delete_runs_nothing(planted, monkeypatch, capsys):
+    assert installer.install(Fake()) == 0
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(installer.shutil, "rmtree", refuse)
+    run = Fake()
+    assert installer.install(run) == 1
+    assert run.calls == []
+    assert "could not be cleared" in capsys.readouterr().err
+
+
+def test_no_scratch_yet_is_nothing_to_clear(planted):
+    assert installer.clear_scratch() == ""
+
+
 def test_a_folder_in_the_spool_is_a_refusal(planted):
     assert installer.install(Fake()) == 0
     (planted / "requests" / "planted").mkdir()
