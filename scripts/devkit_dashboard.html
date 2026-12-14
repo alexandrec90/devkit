@@ -35,6 +35,8 @@ header .meta { color: var(--text-secondary); font-size: 13px; }
 header button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
 header button:disabled { cursor: progress; color: var(--text-secondary); }
+header .machines { display: flex; gap: 6px; flex-wrap: wrap; }
+td.host { white-space: nowrap; color: var(--text-secondary); font-size: 12px; }
 header .links { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 header .links a { text-decoration: none; }
 header .links a:hover .pill { background: var(--surface-1); }
@@ -108,6 +110,7 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
   <h1>devkit</h1>
   <span id="overall" class="pill"><span class="dot"></span>loading</span>
   <span class="meta" id="meta"></span>
+  <span class="machines" id="machines"></span>
   <span class="links" id="links"></span>
   <button id="refresh" type="button">Refresh now</button>
 </header>
@@ -129,7 +132,7 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
 
   <section data-view="fixers">
     <h2>Fixers</h2>
-    <p class="sub">Sessions the fix pass dispatched, from their transcripts. Tokens are counted once per API response.</p>
+    <p class="sub">Sessions the fix pass dispatched on every PC, from their transcripts. Tokens are counted once per API response.</p>
     <div class="grid2">
       <div class="card"><h3>Tokens per day</h3>
         <div class="legend"><span><i style="background:var(--series-1)"></i>output</span></div>
@@ -152,14 +155,14 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
 
   <section data-view="issues">
     <h2>Issues</h2>
-    <p class="sub">The harness-events ledger: what was registered, what was resolved, and what is open now.</p>
+    <p class="sub">The harness-events ledger of every PC: what was registered, what was resolved, and what is open now.</p>
     <div class="tabs" id="issue-tabs"></div>
     <div class="tablewrap"><table id="issues"></table></div>
   </section>
 
   <section data-view="jobs">
     <h2>Scheduled jobs</h2>
-    <p class="sub">The scheduler's view of every devkit job and collector on this machine. Click a row for its runs.</p>
+    <p class="sub">Each PC's scheduler: every devkit job and collector, worst first. Click a row for its runs.</p>
     <div class="tablewrap"><table id="jobs"></table></div>
   </section>
 
@@ -267,7 +270,10 @@ function renderTop(s) {
   // A quick read leaves the jobs out, so its colour is not the page's yet.
   o.className = s.partial ? "pill" : "pill " + s.overall;
   o.innerHTML = `<span class="dot"></span>${esc(s.partial ? "loading" : LABEL[s.overall])}`;
-  $("meta").textContent = `${s.host} · read ${new Date(s.generated).toLocaleTimeString()}` + (s.partial ? " · still reading jobs and fixers…" : "") + (s.worker_error ? " · last read failed: " + s.worker_error : "");
+  const pcs = s.machines || [];
+  $("meta").textContent = `${pcs.length > 1 ? pcs.length + " PCs" : s.host} · read ${new Date(s.generated).toLocaleTimeString()}` + (s.partial ? " · still reading jobs and fixers…" : "") + (pcs.some((m) => m.pending) ? " · asking " + pcs.filter((m) => m.pending).map((m) => m.host).join(", ") + "…" : "") + (s.worker_error ? " · last read failed: " + s.worker_error : "");
+  // Each PC's colour; hover says when it last answered, or why it did not.
+  $("machines").innerHTML = pcs.map((m) => `<span title="${esc(m.error || (m.generated ? "read " + ago(m.generated) : "not answered yet"))}">${pill(m.state, m.host + (m.here ? " (serving)" : "") + (m.offline ? " · off" : ""))}</span>`).join("");
   document.title = s.partial ? "devkit" : `devkit — ${LABEL[s.overall]}`;
   const fx = s.fixers?.days || [], lg = s.ledger?.days || [], jobs = Array.isArray(s.jobs) ? s.jobs : [];
   const week = (rows) => (rows || []).slice(-7);
@@ -279,13 +285,15 @@ function renderTop(s) {
     ["Issues resolved", sum(week(lg), "resolved"), "last 7 days"],
     ["Issues registered", sum(week(lg), "registered"), "last 7 days"],
     ["Open on the ledger", s.ledger?.open_count ?? "—", Object.entries(s.ledger?.open_by_kind || {}).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing open"],
-    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? jobs.filter((j) => j.state !== "ok").map((j) => j.name).slice(0, 3).join(", ") : "all healthy"],
+    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? jobs.filter((j) => j.state !== "ok").map((j) => j.host ? `${j.name} on ${j.host}` : j.name).slice(0, 3).join(", ") : "all healthy"],
   ];
   $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${esc(note)}</div></div>`).join("");
   const p = s.passes || {}, alerts = [];
   for (const step of p.person || [])
-    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
+    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${(step.hosts || []).length ? ` <span class="muted">on ${esc(step.hosts.join(", "))}</span>` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
   if (p.state && p.state !== "ok") alerts.push(`<div class="alert warn">${pill("warn", "fixers")} <span class="what">${esc(p.verdict)}</span></div>`);
+  for (const m of pcs.filter((m) => m.error && !m.offline))
+    alerts.push(`<div class="alert warn">${pill("warn", m.host)} <span class="what">${esc(m.error)}</span>${m.generated ? ` <span class="muted">(showing its answer from ${esc(ago(m.generated))})</span>` : ""}</div>`);
   $("alerts").innerHTML = alerts.join("");
 }
 
@@ -298,9 +306,9 @@ function renderFixers(s) {
     {key: "resolved", label: "resolved", color: "var(--series-3)"},
   ]);
   const rows = f.sessions || [];
-  $("fixers").innerHTML = pendingOf(f) || errorOf(f) || `<thead><tr><th>Started</th><th>Project</th><th>Task</th><th class="num">Ran</th><th class="num">Calls</th><th class="num">Output</th><th class="num">Input · cache</th><th class="num">Resolved</th></tr></thead><tbody>` +
+  $("fixers").innerHTML = pendingOf(f) || errorOf(f) || `<thead><tr><th>Started</th><th>PC</th><th>Project</th><th>Task</th><th class="num">Ran</th><th class="num">Calls</th><th class="num">Output</th><th class="num">Input · cache</th><th class="num">Resolved</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
-      <td class="when">${when(r.started)}</td>
+      <td class="when">${when(r.started)}</td><td class="host">${esc(r.host)}</td>
       <td><b>${esc(r.project)}</b><div class="muted mono">${esc(r.tree)}</div></td>
       <td class="wrap">${esc(r.task)}<div class="muted">${esc(r.model)}</div></td>
       <td class="num">${esc(dur(r.minutes * 60))}</td>
@@ -308,7 +316,7 @@ function renderFixers(s) {
       <td class="num">${esc(n(r.output))}</td>
       <td class="num" title="fresh ${esc(r.input)} · cache write ${esc(r.cache_write)} · cache read ${esc(r.cache_read)}">${esc(n(r.input + r.cache_write))} · ${esc(n(r.cache_read))}</td>
       <td class="num">${r.resolved ? `<span class="ok">${esc(r.resolved)}</span>` : '<span class="muted">0</span>'}</td></tr>`).join("")
-    : `<tr><td colspan="8" class="muted">No fixer sessions in the last 30 days.</td></tr>`) + "</tbody>";
+    : `<tr><td colspan="9" class="muted">No fixer sessions in the last 30 days.</td></tr>`) + "</tbody>";
 }
 
 function renderPasses(s) {
@@ -316,16 +324,16 @@ function renderPasses(s) {
   if (p.error) { $("passes").innerHTML = errorOf(p); return; }
   const lastRow = p.last || {};
   $("passes-sub").innerHTML = lastRow.when
-    ? `Last pass ${esc(ago(lastRow.when))} (${esc(lastRow.mode)}); last fixer sent ${esc(ago(p.last_sent) || "never")}. ${pill(p.state, p.verdict)}`
-    : "No fix pass has run on this machine.";
+    ? `Last pass ${esc(ago(lastRow.when))}${lastRow.host ? " on " + esc(lastRow.host) : ""} (${esc(lastRow.mode)}); last fixer sent ${esc(ago(p.last_sent) || "never")}. ${pill(p.state, p.verdict)}`
+    : "No fix pass has run on any PC.";
   bars($("chart-passes"), p.days, [
     {key: "passes", label: "passes", color: "var(--series-1)"},
     {key: "sends", label: "fixers sent", color: "var(--series-2)"},
   ]);
   const rows = p.recent || [];
-  $("passes").innerHTML = `<thead><tr><th>When</th><th>Mode</th><th>Sent</th><th class="num">Filed</th><th class="num">Backlog</th><th class="num">Owed</th><th class="num">At work</th><th class="num">Waiting</th><th>Harness</th></tr></thead><tbody>` +
+  $("passes").innerHTML = `<thead><tr><th>When</th><th>PC</th><th>Mode</th><th>Sent</th><th class="num">Filed</th><th class="num">Backlog</th><th class="num">Owed</th><th class="num">At work</th><th class="num">Waiting</th><th>Harness</th></tr></thead><tbody>` +
     rows.map((r) => `<tr>
-      <td class="when">${when(r.when)}</td><td>${esc(r.mode)}</td>
+      <td class="when">${when(r.when)}</td><td class="host">${esc(r.host)}</td><td>${esc(r.mode)}</td>
       <td class="wrap">${r.sent.length ? r.sent.map((x) => `<span class="chip">${esc(x)}</span>`).join("") : '<span class="muted">—</span>'}</td>
       <td class="num">${esc(r.filed)}</td><td class="num">${esc(r.backlog)}</td><td class="num">${esc(r.owed)}</td>
       <td class="num">${esc(r.working)}</td><td class="num">${esc(r.waiting)}</td>
@@ -340,12 +348,12 @@ function renderIssues(s) {
   if (l.error) { $("issues").innerHTML = errorOf(l); return; }
   const rows = l[issueTab] || [];
   const resolvedTab = issueTab === "resolved";
-  $("issues").innerHTML = `<thead><tr><th>When</th><th>Kind</th><th>Project</th><th>${resolvedTab ? "Note" : "Detail"}</th><th>${resolvedTab ? "Landed in" : "Id"}</th></tr></thead><tbody>` +
+  $("issues").innerHTML = `<thead><tr><th>When</th><th>PC</th><th>Kind</th><th>Project</th><th>${resolvedTab ? "Note" : "Detail"}</th><th>${resolvedTab ? "Landed in" : "Id"}</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
-      <td class="when">${when(r.when)}</td><td><span class="chip">${esc(r.event)}</span></td><td>${esc(r.project === "-" ? "" : r.project)}</td>
+      <td class="when">${when(r.when)}</td><td class="host">${esc(r.host)}</td><td><span class="chip">${esc(r.event)}</span></td><td>${esc(r.project === "-" ? "" : r.project)}</td>
       <td class="wrap">${esc(resolvedTab ? r.note : r.detail)}${!resolvedTab && r.cause ? `<div class="muted mono">${esc(r.cause)}</div>` : ""}</td>
       <td class="mono">${esc(resolvedTab ? r.pr : r.id)}</td></tr>`).join("")
-    : `<tr><td colspan="5" class="muted">Nothing here.</td></tr>`) + "</tbody>";
+    : `<tr><td colspan="6" class="muted">Nothing here.</td></tr>`) + "</tbody>";
 }
 
 function runBars(runs) {
@@ -355,12 +363,15 @@ function runBars(runs) {
 
 function renderJobs(s) {
   if (!Array.isArray(s.jobs)) { $("jobs").innerHTML = pendingOf(s.jobs) || errorOf(s.jobs); return; }
-  const head = `<thead><tr><th>Job</th><th>Last run</th><th class="num">Ran</th><th class="num">Output</th><th>Next</th><th class="num">Every</th><th class="num">Failed (7d)</th><th>Recent runs</th></tr></thead>`;
+  const head = `<thead><tr><th>Job</th><th>PC</th><th>Last run</th><th class="num">Ran</th><th class="num">Output</th><th>Next</th><th class="num">Every</th><th class="num">Failed (7d)</th><th>Recent runs</th></tr></thead>`;
   const body = s.jobs.map((j, i) => {
     const r0 = (j.runs || [])[0];
     const failed = j.failures_7d ? `<span class="fail">${esc(j.failures_7d)}</span>${j.open_failures ? ` <span class="muted">(${esc(j.open_failures)} open)</span>` : ""}` : '<span class="muted">0</span>';
-    let row = `<tr class="job" data-name="${esc(j.name)}">
+    // The same job runs on every PC: a row is known by both.
+    const key = `${j.host || ""}/${j.name}`;
+    let row = `<tr class="job" data-name="${esc(key)}">
       <td>${pill(j.state, j.name)}${j.detail ? `<div class="muted" style="margin-top:3px">${esc(j.detail)}</div>` : ""}</td>
+      <td class="host">${esc(j.host)}</td>
       <td class="when">${j.last_run ? `${when(j.last_run)}<div class="muted">${esc(ago(j.last_run))}</div>` : (j.event_only ? '<span class="muted">at logon</span>' : '<span class="muted">—</span>')}</td>
       <td class="num">${r0 ? esc(dur(r0.seconds)) : '<span class="muted">—</span>'}${j.median_seconds ? `<div class="muted">median ${esc(dur(j.median_seconds))}</div>` : ""}</td>
       <td class="num">${r0 ? `${esc(bytes(r0.output_bytes))}<div class="muted">${esc(r0.output_lines)} lines</div>` : '<span class="muted">—</span>'}</td>
@@ -368,9 +379,9 @@ function renderJobs(s) {
       <td class="num">${j.every_minutes ? esc(j.every_minutes >= 1440 ? Math.round(j.every_minutes / 1440) + "d" : j.every_minutes >= 60 ? Math.round(j.every_minutes / 60) + "h" : j.every_minutes + "m") : '<span class="muted">—</span>'}</td>
       <td class="num">${failed}</td>
       <td>${(j.runs || []).length ? runBars(j.runs) : '<span class="muted">none recorded</span>'}</td></tr>`;
-    if (open.has(j.name)) {
+    if (open.has(key)) {
       const lf = j.last_failure;
-      row += `<tr class="more"><td colspan="8">
+      row += `<tr class="more"><td colspan="9">
         <div class="muted" style="margin-bottom:6px">${j.artifact ? `record: <span class="mono">${esc(j.artifact)}</span> · ` : ""}${j.label ? `runs as <span class="mono">${esc(j.label)}</span> · ` : ""}${j.status ? `scheduler: ${esc(j.status)} · ` : ""}${j.enabled === false ? '<span class="fail">disabled</span> · ' : ""}last result ${esc(j.last_result ?? "—")}</div>
         ${lf ? `<div style="margin-bottom:8px"><b>Last failure</b> ${when(lf.when)} ${lf.open ? pill("fail", "open") : pill("ok", "resolved")}<div class="mono" style="margin-top:3px">${esc(lf.cause || lf.detail)}</div></div>` : ""}
         ${(j.runs || []).length ? `<table><thead><tr><th>Started</th><th class="num">Ran</th><th class="num">Exit</th><th class="num">Output</th><th>Cause</th></tr></thead><tbody>${j.runs.map((r) => `<tr><td class="when">${when(r.started)}</td><td class="num">${esc(dur(r.seconds))}</td><td class="num ${r.exit ? "fail" : ""}">${esc(r.exit)}</td><td class="num">${esc(bytes(r.output_bytes))} · ${esc(r.output_lines)} lines</td><td class="mono">${esc(r.cause)}</td></tr>`).join("")}</tbody></table>` : '<span class="muted">No runs recorded yet: a job is recorded from its first run under log-wrap.py.</span>'}
@@ -410,11 +421,11 @@ function renderQa(s) {
   if (q.error) { $("qa").innerHTML = errorOf(q); $("qa-reports").innerHTML = ""; $("count-qa").textContent = ""; return; }
   const rows = q.projects || [], reports = q.reports || [];
   $("count-qa").textContent = reports.length ? `(${reports.length} to read)` : "";
-  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b> · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
+  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b>${r.host ? ` on ${esc(r.host)}` : ""} · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
   const label = {idle: "QA'd", qa: "QA running", fixing: "fix in the tiers"};
   $("qa").innerHTML = `<thead><tr><th>Project</th><th>State</th><th>QA'd through</th><th>PRs</th><th>Last round</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
-      <td><b>${esc(r.project)}</b></td>
+      <td><b>${esc(r.project)}</b>${r.host ? `<div class="muted">${esc(r.host)}</div>` : ""}</td>
       <td>${pill(r.status === "idle" ? "ok" : "warn", label[r.status] ?? r.status)}${r.round ? ` <span class="muted">round ${esc(r.round + 1)}</span>` : ""}</td>
       <td class="mono">${esc(r.qa_through)}</td>
       <td>${esc((r.prs || []).map((n) => "#" + n).join(", "))}</td>
