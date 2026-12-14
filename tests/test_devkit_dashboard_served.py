@@ -45,6 +45,7 @@ SECTIONS = (
     "jobs",
     "dashboards",
     "qa",
+    "changes",
     "overall",
 )
 # How long the real script may take to listen, and then to finish its first full read.
@@ -84,6 +85,7 @@ def full_state(slow: bool) -> dict:
         "jobs": dict(dash.PENDING) if slow else [],
         "dashboards": {"dashboards": [], "notes": []},
         "qa": {"projects": [], "reports": []},
+        "changes": dict(dash.PENDING) if slow else {"projects": [], "changes": [], "attention": 0},
     }
     state["overall"] = dash.overall(state)
     return state
@@ -220,6 +222,6 @@ def test_the_real_dashboard_serves_every_section_and_finishes_reading(running):
         state = state_at(running)
     assert state["partial"] is False, f"no full read within {SETTLE_SECONDS}s"
     assert not state.get("worker_error"), state.get("worker_error")
-    for name in ("passes", "fixers", "ledger", "jobs", "dashboards", "qa"):
+    for name in ("passes", "fixers", "ledger", "jobs", "dashboards", "qa", "changes"):
         section = state[name]
         assert not (isinstance(section, dict) and "error" in section), f"{name}: {section}"

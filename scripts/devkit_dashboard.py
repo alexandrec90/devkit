@@ -18,6 +18,7 @@ What it reads, all of it already on this machine, and nothing it writes but its 
 | collectors | `collectors.status_rows` |
 | dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
 | robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
+| changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py` (`change_log.view`) |
 
 **Every other dashboard is linked from here, read off the same registry the gateway
 serves from**, so a project's dashboard appears on this page from the moment its entry
@@ -67,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collectors
 import dashboards
 import harness_triage
+import change_log
 import qa_state
 import schedule_health
 
@@ -768,7 +770,7 @@ def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> lis
 
 def overall(state: dict) -> str:
     """The page's colour: the worst job, the fixers, red for a person's step, and
-    attention for a robo QA report."""
+    attention for a robo QA report or a change flagged in the trail."""
     levels = [OK]
     jobs = state.get("jobs")
     if isinstance(jobs, list):
@@ -780,13 +782,16 @@ def overall(state: dict) -> str:
     qa = state.get("qa")
     if isinstance(qa, dict) and qa.get("reports"):
         levels.append(WARN)
+    changes = state.get("changes")
+    if isinstance(changes, dict) and changes.get("attention"):
+        levels.append(WARN)
     return max(levels, key=lambda level: RANK[level])
 
 
-# The sections that can take seconds: the scheduler query, and a first read of every new
-# fixer transcript. `State.prime` reads the rest before the server listens, and the
-# worker's full read brings these.
-SLOW = frozenset({"fixers", "jobs"})
+# The sections that can take seconds: the scheduler query, a first read of every new
+# fixer transcript, and every project's change trail. `State.prime` reads the rest
+# before the server listens, and the worker's full read brings these.
+SLOW = frozenset({"fixers", "jobs", "changes"})
 PENDING = {"pending": True}
 
 
@@ -820,6 +825,7 @@ def snapshot(
         "jobs": section("jobs", lambda: _jobs(root, failures, now)),
         "dashboards": _section(lambda: _dashboards(root)),
         "qa": _section(lambda: qa_state.view(root)),
+        "changes": section("changes", lambda: change_log.view(root, now)),
     }
     state["overall"] = overall(state)
     return state
