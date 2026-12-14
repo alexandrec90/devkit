@@ -639,6 +639,31 @@ def superseded_trees(
     ]
 
 
+def unreadable(path: Path) -> str:
+    """Why `path`, a directory, cannot be listed by this account, with the remedy; "" when
+    it can or is absent.
+
+    `dir_size` reads such a tree as empty, so the sweep said "nothing to clear" over a
+    `pytest-of-<user>` an elevated run had made: Python 3.13 gives a `mkdir(mode=0o700)`
+    an ACL for its creator's elevated token alone, so the same user unelevated is refused
+    it, and every bare `python -m pytest` outside a devkit tree then dies at its start
+    (e1fa1a40). Only an administrator can delete it.
+    """
+    try:
+        if not path.is_dir():
+            return ""
+        with os.scandir(path) as entries:
+            next(entries, None)
+    except PermissionError:
+        return (
+            f"{path} cannot be listed by this account (made by an elevated process?) -- "
+            f'a person\'s step: from an elevated terminal, run `rmdir /s /q "{path}"`'
+        )
+    except OSError:
+        return ""
+    return ""
+
+
 def dir_size(path: Path) -> int:
     """Bytes held below `path`, ignoring anything that cannot be read."""
     total = 0
@@ -939,6 +964,33 @@ def restart_stacks(names: list[str], apply: bool) -> str | None:
     return f"docker start: {detail}"
 
 
+def _sweep_target(target: SweepTarget, apply: bool) -> int:
+    """One tree of `sweep`: the bytes that went, or would go without `apply`."""
+    if why := unreadable(target.path):
+        print(f"  {target.label:<24} [warn] {why}")
+        return 0
+    size = dir_size(target.path)
+    if size == 0:
+        print(f"  {target.label:<24} nothing to clear")
+        return 0
+    print(f"  {target.label:<24} {size / GB:6.2f} GB  -- {target.why}")
+    if not apply:
+        return size
+    # `min_age_days` on the target had never been read, so a caller that set it got a
+    # full delete and no warning. Honouring it is the fix -- and 0.0 has to mean *no
+    # gate* rather than "older than this instant", which is a race a file written
+    # milliseconds earlier loses on Windows's coarser timestamps. It cost a green
+    # existing test to find, which is the only reason it was found.
+    cutoff = time.time() - target.min_age_days * 86400 if target.min_age_days else None
+    for item in target.path.rglob("*"):
+        try:
+            if item.is_file() and (cutoff is None or item.stat().st_mtime < cutoff):
+                item.unlink()
+        except OSError:
+            continue
+    return size - dir_size(target.path)
+
+
 def sweep(targets: list[SweepTarget], temp: Path, min_age_days: float, apply: bool) -> int:
     """Delete the disposable trees and stale loose files. Returns bytes reclaimed.
 
@@ -948,29 +1000,7 @@ def sweep(targets: list[SweepTarget], temp: Path, min_age_days: float, apply: bo
     optimistic number would put GB in the total that are still on the volume, under the
     same banner as a `free disk` delta that disagrees with it.
     """
-    freed = 0
-    for target in targets:
-        size = dir_size(target.path)
-        if size == 0:
-            print(f"  {target.label:<24} nothing to clear")
-            continue
-        print(f"  {target.label:<24} {size / GB:6.2f} GB  -- {target.why}")
-        if not apply:
-            freed += size
-            continue
-        # `min_age_days` on the target had never been read, so a caller that set it got a
-        # full delete and no warning. Honouring it is the fix -- and 0.0 has to mean *no
-        # gate* rather than "older than this instant", which is a race a file written
-        # milliseconds earlier loses on Windows's coarser timestamps. It cost a green
-        # existing test to find, which is the only reason it was found.
-        cutoff = time.time() - target.min_age_days * 86400 if target.min_age_days else None
-        for item in target.path.rglob("*"):
-            try:
-                if item.is_file() and (cutoff is None or item.stat().st_mtime < cutoff):
-                    item.unlink()
-            except OSError:
-                continue
-        freed += size - dir_size(target.path)
+    freed = sum(_sweep_target(target, apply) for target in targets)
 
     stale = stale_files(temp, min_age_days)
     stale_bytes = 0

@@ -439,7 +439,7 @@ def test_a_claim_lost_runs_nothing_and_records_nothing(tmp_path, capsys):
     assert "claimed by another machine" in capsys.readouterr().out
 
 
-def _red_at(seams, sha: str) -> results.Result:
+def _red_at(seams, sha: str):  # `results` is a module held in a variable, not a type
     red = results.Result(
         project="carameli",
         status=results.FAILED,

@@ -990,7 +990,9 @@ def _predates_fix(
     """
     items = triage.load(ctx.devkit_dir)
     if lookup is None:
-        lookup = fix_verify.gh_lookup(ctx.root, ctx.projects, sweep.gh_for)
+        lookup = fix_verify.gh_lookup(
+            ctx.root, ctx.projects, sweep.gh_for, fix_verify.elsewhere(ctx.devkit_dir)
+        )
     host = triage.harness_events.host_name()
     lines = []
     for item in triage.open_items(items, (FAILED_RUN_EVENT,)):
@@ -1117,8 +1119,9 @@ def _carries(row: dict, since: _dt.datetime) -> bool:
 
 def _verify(ctx: Context) -> list[str]:
     items = triage.load(ctx.devkit_dir)
-    lookup = fix_verify.gh_lookup(ctx.root, ctx.projects, sweep.gh_for)
-    mentions = fix_verify.gh_mentions(ctx.root, ctx.projects, sweep.gh_for)
+    remote = fix_verify.elsewhere(ctx.devkit_dir)
+    lookup = fix_verify.gh_lookup(ctx.root, ctx.projects, sweep.gh_for, remote)
+    mentions = fix_verify.gh_mentions(ctx.root, ctx.projects, sweep.gh_for, remote)
     cache = ctx.ledger_path.parent / fix_verify.CACHE_NAME
     outcome = fix_verify.verify(items, lookup, cache, ctx.now, mentions)
     lines = []

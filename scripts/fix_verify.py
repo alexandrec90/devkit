@@ -25,11 +25,12 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fix_trigger
 import harness_triage as triage
 
 # What a resolution in flight *is* lives in `harness_triage`, below this module, because
@@ -284,25 +285,53 @@ def verify(
     return outcome
 
 
-def gh_lookup(root: Path, projects: list[str], gh_for) -> Lookup:
+def elsewhere(devkit_dir: Path) -> dict[str, str]:
+    """`{project: "owner/name"}` for each registered project with no checkout here.
+
+    The ledger is shared across PCs, so this pass verifies resolutions of projects it
+    does not carry. Asked only through their checkouts, those answered nothing, and two
+    tvshell groups (9b7c0a3c, ad134cbd) were reopened by desktop-b9fc8vp, which carries
+    no tvshell, though tvshell #109 had merged their fix two minutes after the
+    resolution. A project's repository is devkit's owner and its registered name, as
+    every one is; a devkit with no readable GitHub origin asks nothing more.
+    """
+    owner = fix_trigger.slug_of(devkit_dir).partition("/")[0]
+    if not owner:
+        return {}
+    return {name: f"{owner}/{name}" for name in sorted(triage.not_carried(devkit_dir))}
+
+
+def _askers(root: Path, names: list[str], gh_for, remote: Mapping[str, str]):
+    """`(gh, extra args)` for each of `names` this machine can ask about: through its
+    checkout, else by `--repo` from `root` for one in `remote`."""
+    for name in names:
+        if (root / name).is_dir():
+            yield gh_for(root / name), ()
+        elif name in remote:
+            yield gh_for(root), ("--repo", remote[name])
+
+
+def gh_lookup(
+    root: Path, projects: list[str], gh_for, remote: Mapping[str, str] | None = None
+) -> Lookup:
     """The real `Lookup`: `gh pr view` for a number, `gh pr list --head` for a branch.
 
-    A `gh` that cannot answer answers nothing, which `judge` reads as "no PR yet" --
-    so an outage can at worst reopen a group after `UNLANDED_AFTER`, never retire one.
+    A project with no checkout here is asked by `--repo` when `remote` names it
+    (`elsewhere`). A `gh` that cannot answer answers nothing, which `judge` reads as
+    "no PR yet" -- so an outage can at worst reopen a group after `UNLANDED_AFTER`,
+    never retire one.
     """
+    remote = remote or {}
 
     def prs(project: str, what: str) -> list[Pr]:
-        where = [project] if project else projects
+        where = [project] if project else [*projects, *remote]
         found: list[Pr] = []
-        for name in where:
-            if not (root / name).is_dir():
-                continue
-            gh = gh_for(root / name)
+        for gh, repo in _askers(root, list(dict.fromkeys(where)), gh_for, remote):
             if what.isdigit():
-                answer: object = [_json(gh("pr", "view", what, "--json", PR_FIELDS))]
+                answer: object = [_json(gh("pr", "view", what, *repo, "--json", PR_FIELDS))]
             else:
                 answer = _json(
-                    gh("pr", "list", "--head", what, "--state", "all", "--json", PR_FIELDS)
+                    gh("pr", "list", "--head", what, "--state", "all", *repo, "--json", PR_FIELDS)
                 )
             found += _rows(answer)
         return found
@@ -310,22 +339,35 @@ def gh_lookup(root: Path, projects: list[str], gh_for) -> Lookup:
     return prs
 
 
-def gh_mentions(root: Path, projects: list[str], gh_for) -> Mentions:
-    """The real `Mentions`: GitHub's search for the id over every project's merged PRs.
+def gh_mentions(
+    root: Path, projects: list[str], gh_for, remote: Mapping[str, str] | None = None
+) -> Mentions:
+    """The real `Mentions`: GitHub's search for the id over every project's merged PRs,
+    those with no checkout here by `--repo` as in `gh_lookup`.
 
     The same outage rule as `gh_lookup`: no answer finds nothing, and the reopen stands.
     """
+    remote = remote or {}
 
     def prs(ref: str) -> list[Pr]:
         found: list[Pr] = []
-        for name in projects:
-            if (root / name).is_dir():
-                gh = gh_for(root / name)
-                found += _rows(
-                    _json(
-                        gh("pr", "list", "--state", "merged", "--search", ref, "--json", PR_FIELDS)
+        names = list(dict.fromkeys([*projects, *remote]))
+        for gh, repo in _askers(root, names, gh_for, remote):
+            found += _rows(
+                _json(
+                    gh(
+                        "pr",
+                        "list",
+                        "--state",
+                        "merged",
+                        "--search",
+                        ref,
+                        *repo,
+                        "--json",
+                        PR_FIELDS,
                     )
                 )
+            )
         return found
 
     return prs

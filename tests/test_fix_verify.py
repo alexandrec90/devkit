@@ -332,6 +332,55 @@ def test_the_lookup_asks_gh_by_number_in_one_project_and_by_branch_in_all(tmp_pa
     ]
 
 
+def test_a_project_with_no_checkout_here_is_asked_by_repo(tmp_path):
+    """9b7c0a3c, ad134cbd: desktop-b9fc8vp carries no tvshell, so it never asked about
+    the branch whose PR (#109) merged the fix, and reopened both groups two days on."""
+    (tmp_path / "devkit").mkdir()
+    calls = []
+
+    def gh_for(where):
+        def gh(*args):
+            calls.append((where.name, args))
+            merged = {"state": "MERGED", "mergedAt": "2026-09-26T06:00:00Z", "url": "u/109"}
+            payload = merged if args[1] == "view" else [merged]
+            return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+        return gh
+
+    remote = {"tvshell": "o/tvshell"}
+    lookup = fix_verify.gh_lookup(tmp_path, ["devkit"], gh_for, remote)
+    pr = fix_verify.Pr("MERGED", "2026-09-26T06:00:00Z", "u/109")
+    assert lookup("", "agent/mark") == [pr, pr]
+    assert lookup("tvshell", "109") == [pr]
+    assert lookup("gone", "1") == [], "neither carried nor known: nothing asked"
+    fields = ("--json", "state,mergedAt,url")
+    by_branch = ("pr", "list", "--head", "agent/mark", "--state", "all")
+    assert calls == [
+        ("devkit", (*by_branch, *fields)),
+        (tmp_path.name, (*by_branch, "--repo", "o/tvshell", *fields)),
+        (tmp_path.name, ("pr", "view", "109", "--repo", "o/tvshell", *fields)),
+    ]
+    calls.clear()
+    mentions = fix_verify.gh_mentions(tmp_path, ["devkit"], gh_for, remote)
+    assert mentions("9b7c0a3c") == [pr, pr]
+    search = ("pr", "list", "--state", "merged", "--search", "9b7c0a3c")
+    assert calls == [
+        ("devkit", (*search, *fields)),
+        (tmp_path.name, (*search, "--repo", "o/tvshell", *fields)),
+    ]
+
+
+def test_elsewhere_names_each_uncarried_project_under_devkits_owner(tmp_path, monkeypatch):
+    devkit = tmp_path / "devkit"
+    (devkit / ".git").mkdir(parents=True)
+    monkeypatch.setattr(triage, "not_carried", lambda base: {"tvshell", "netlog"})
+    assert fix_verify.elsewhere(devkit) == {}, "no readable origin: nothing more is asked"
+    (devkit / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/o/devkit.git\n', encoding="utf-8"
+    )
+    assert fix_verify.elsewhere(devkit) == {"netlog": "o/netlog", "tvshell": "o/tvshell"}
+
+
 def test_a_gh_that_cannot_answer_answers_nothing(tmp_path):
     (tmp_path / "devkit").mkdir()
     failing = lambda _d: lambda *a: subprocess.CompletedProcess(a, 1, "", "HTTP 401")

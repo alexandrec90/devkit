@@ -34,7 +34,6 @@ complexity::scripts/preview-task.py::merge_candidates = 17
 complexity::scripts/preview-task.py::wait_for_all = 27
 complexity::scripts/preview-ui-host.py::main = 27
 complexity::scripts/reclaim.py::main = 22
-complexity::scripts/reclaim.py::sweep = 16
 complexity::scripts/resume-sessions.py::main = 22
 complexity::scripts/sweep.py::inspect = 20
 complexity::scripts/sweep.py::main = 18
