@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -182,6 +183,8 @@ def test_the_committed_registry_declares_the_seven_dashboards_cleanly():
     assert by_project["devkit"].port == 8790
     assert by_project["devkit"].command[1] == "scripts/devkit_dashboard.py"
     assert (REPO_ROOT / by_project["devkit"].command[1]).is_file()
+    # The workstation is short of memory and sleeps at night: the always-on PC runs them.
+    assert {d.host for d in found} == {"desktop-b9fc8vp"}
 
 
 def test_the_registry_port_is_the_app_port_plus_the_slot():
@@ -721,6 +724,8 @@ def upstream():
 
 
 class FakeBackend:
+    remote = ""
+
     def __init__(self, port=0, error=None):
         self.port = port
         self.error = error
@@ -1349,3 +1354,241 @@ def test_the_gateway_never_retires_while_a_script_runs(tmp_path):
         assert gateway.retiring()
     finally:
         gateway.close()
+
+
+# --- a dashboard another PC runs -------------------------------------------------------
+
+
+def test_an_entry_runs_on_the_default_host_unless_it_names_its_own():
+    found, notes = dashboards.parse_setting(
+        setting(
+            {
+                "a": {"command": ["s", "{port}"], "port": 9100},
+                "b": {"command": ["s", "{port}"], "port": 9101, "host": "PC-Two.tail12.ts.net"},
+            }
+        ),
+        no_port,
+        "pc-one",
+    )
+    assert notes == []
+    assert [(d.project, d.host) for d in found] == [("a", "pc-one"), ("b", "pc-two")]
+
+
+def test_with_no_host_anywhere_every_pc_runs_its_own():
+    found, _notes = dashboards.parse_setting(
+        setting({"a": {"command": ["s", "{port}"], "port": 9100}}), no_port
+    )
+    assert found[0].host == ""
+
+
+@pytest.mark.parametrize("host", ["", "  ", "...", 7, None, ["pc"]])
+def test_a_host_that_names_no_pc_is_a_note(host):
+    found, notes = dashboards.parse_setting(
+        setting({"p": {"command": ["s", "{port}"], "port": 9100, "host": host}}), no_port
+    )
+    assert found == [] and notes == ["p: `host` must be a PC's name"]
+
+
+def test_a_host_can_never_reach_ssh_as_an_option():
+    host = dashboards.parse_host("-oProxyCommand=calc")
+    assert host and not host.startswith("-")
+
+
+def test_the_default_host_setting_is_read_or_named_as_wrong():
+    assert dashboards.default_host_of(None) == ("", [])
+    assert dashboards.default_host_of("Desktop-B9FC8VP") == ("desktop-b9fc8vp", [])
+    host, notes = dashboards.default_host_of(3)
+    assert host == "" and dashboards.HOST_SETTING in notes[0]
+
+
+def test_declared_reads_the_default_host(tmp_path):
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    text = (devkit / "projects.toml").read_text(encoding="utf-8")
+    head = f'[settings]\n"{dashboards.HOST_SETTING}" = "pc-b"\n\n'
+    (devkit / "projects.toml").write_text(head + text, encoding="utf-8")
+    found, notes = dashboards.declared(devkit)
+    assert notes == [] and found[0].host == "pc-b"
+
+
+@pytest.mark.parametrize(
+    ("host", "here", "remote"),
+    [
+        ("", ("pc-a",), ""),
+        ("pc-a", ("pc-a",), ""),
+        ("pc-a", ("renamed", "PC-A"), ""),
+        ("pc-b", ("pc-a", "PC-A"), "pc-b"),
+    ],
+)
+def test_a_dashboard_is_remote_only_where_its_host_is_not_this_pc(host, here, remote):
+    dashboard = Dashboard(project="p", port=9100, command=("s", "{port}"), host=host)
+    assert dashboards.remote_host(dashboard, here) == remote
+
+
+def test_names_here_include_the_hostname(monkeypatch):
+    monkeypatch.setattr(dashboards.socket, "gethostname", lambda: "DESKTOP-X")
+    assert "DESKTOP-X" in dashboards.names_here()
+
+
+def test_the_tunnel_holds_loopback_at_both_ends_and_never_prompts():
+    argv = dashboards.tunnel_argv("pc-b", 50123, 8790)
+    assert argv[0] == "ssh" and argv[-1] == "pc-b" and "-N" in argv
+    assert argv[argv.index("-L") + 1] == "127.0.0.1:50123:127.0.0.1:8790"
+    for option in ("BatchMode=yes", "ExitOnForwardFailure=yes"):
+        assert option in argv
+
+
+class RemoteMachine(Machine):
+    """A `Machine` that also records the path each probe asked for."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.paths: list[str] = []
+
+    def probe(self, port, path):
+        self.paths.append(path)
+        return super().probe(port, path)
+
+    def backend(self, dashboard, checkout):
+        made = super().backend(dashboard, checkout)
+        made.remote = "pc-b"
+        return made
+
+
+REMOTE_CONTAINER = Dashboard(
+    project="p", port=9100, service="app", backend_port=19100, start_seconds=600, host="pc-b"
+)
+
+
+def test_waking_a_remote_dashboard_opens_a_tunnel_to_its_hosts_gateway(tmp_path):
+    machine = RemoteMachine(ready_after=1)
+    backend = machine.backend(REMOTE_CONTAINER, tmp_path / "no-checkout-here")
+    port = backend.wake()
+    assert machine.started == [dashboards.tunnel_argv("pc-b", port, 9100)]
+    assert set(machine.paths) == {dashboards.WAKE_PATH}, "asks the gateway, wakes nothing"
+    assert not any(c[:1] in (["docker"], ["git"]) for c in machine.commands)
+    assert backend.state()["host"] == "pc-b"
+
+
+def test_a_tunnel_that_never_reaches_the_host_names_it(tmp_path):
+    machine = RemoteMachine(ready_after=10**6)
+    backend = machine.backend(REMOTE_CONTAINER, tmp_path)
+    with pytest.raises(dashboards.WakeError, match=r"pc-b's gateway did not answer on port 9100"):
+        backend.wake()
+    assert machine.stopped, "the tunnel is closed, not left half open"
+    assert machine.clock.now - 1000.0 < REMOTE_CONTAINER.start_seconds
+
+
+def test_an_ssh_that_exits_says_what_it_printed(tmp_path):
+    machine = RemoteMachine(ready_after=10**6)
+
+    def start(argv, cwd, output):
+        output.write_text("ssh: connect to host pc-b port 22: Connection timed out\n")
+        process = machine.start(argv, cwd, output)
+        process.returncode = 255
+        return process
+
+    backend = machine.backend(REMOTE_CONTAINER, tmp_path)
+    backend.start = start
+    with pytest.raises(dashboards.WakeError, match="Connection timed out"):
+        backend.wake()
+
+
+def test_a_remote_dashboard_sleeps_by_closing_its_tunnel_and_is_never_adopted(tmp_path):
+    machine = RemoteMachine()
+    backend = machine.backend(REMOTE_CONTAINER, tmp_path)
+    backend.tick()
+    assert not backend.awake and machine.paths == [], "no compose service of its own to adopt"
+    backend.wake()
+    machine.clock.advance(31 * 60)
+    backend.tick()
+    assert not backend.awake and machine.stopped == [machine.process]
+    assert not any(c[:1] == ["docker"] for c in machine.commands)
+
+
+class RemoteBackend(AsleepBackend):
+    remote = "pc-b"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/", dashboards.WAKE_PATH, dashboards.script_runs.SCRIPTS_PATH],
+)
+def test_every_request_for_a_remote_dashboard_goes_through_the_tunnel(upstream, path):
+    backend = RemoteBackend(port=upstream)
+    server = gateway_for(backend)
+    try:
+        assert navigate(server.getsockname()[1], path) == (200, f"hello {path}")
+    finally:
+        server.close()
+    assert backend.wakes == 1 and backend.kicks == 0
+
+
+PAGE_LOAD = b"GET / HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\n\r\n"
+
+
+def test_answered_here_serves_the_starting_page_but_never_for_a_remote_dashboard():
+    here, there = socket.socketpair()
+    with here, there:
+        asleep = AsleepBackend()
+        assert dashboards.answered_here(here, PAGE_LOAD, asleep) and asleep.kicks == 1
+        assert there.recv(65536).startswith(b"HTTP/1.1 503"), "the starting page, at once"
+        assert not dashboards.answered_here(here, PAGE_LOAD, AsleepBackend(ready=True))
+        remote = RemoteBackend()
+        assert not dashboards.answered_here(here, PAGE_LOAD, remote) and remote.kicks == 0
+
+
+def test_dial_upstream_tells_the_client_why_there_is_no_connection():
+    here, there = socket.socketpair()
+    with here, there:
+        backend = FakeBackend(port=1)
+
+        def refuse(port):
+            raise OSError("refused")
+
+        assert dashboards.dial_upstream(here, backend, refuse) is None
+        assert backend.wakes == 2 and backend.losses == 2
+        assert b"accepted no connection" in there.recv(65536)
+        failing = FakeBackend(error="no checkout")
+        assert dashboards.dial_upstream(here, failing, refuse) is None and failing.wakes == 1
+        assert b"no checkout" in there.recv(65536)
+        dialled = dashboards.dial_upstream(here, FakeBackend(port=7), lambda port: port)
+        assert dialled == 7
+
+
+def test_status_says_where_a_remote_dashboard_runs():
+    dashboard = Dashboard(project="a", port=9100, command=("s", "{port}"), host="pc-b")
+    rows = {"listening": True, "error": "", "host": "pc-b"}
+    closed = dashboards.status_lines([dashboard], {"dashboards": {"a": rows}})
+    assert closed[0].endswith("runs on pc-b, tunnel closed")
+    rows.update(awake=True, idleSeconds=60)
+    opened = dashboards.status_lines([dashboard], {"dashboards": {"a": rows}})
+    assert opened[0].endswith("runs on pc-b, tunnel open, idle 1 min")
+
+
+def test_serve_forwards_a_remote_dashboard_with_no_checkout_here(tmp_path, monkeypatch):
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    monkeypatch.setattr(dashboards, "die_with_me", lambda: "")
+    monkeypatch.setattr(dashboards, "names_here", lambda: ("pc-a",))
+    monkeypatch.setattr(dashboards, "checkout_of", lambda project, root: tmp_path / "absent")
+    made: list[dashboards.Gateway] = []
+
+    class Stub:
+        def __init__(self, backends, **_kwargs):
+            self.backends = backends
+            made.append(self)
+
+        def run(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(dashboards, "Gateway", Stub)
+    fresh = types.SimpleNamespace(stale=lambda: False)
+    monkeypatch.setattr(dashboards.OwnCode, "now", classmethod(lambda cls, *a, **k: fresh))
+    dashboard = Dashboard(project="p", port=9100, command=("s", "{port}"), host="pc-b")
+    assert dashboards.serve(devkit, [dashboard], []) == 0
+    (backend,) = made[0].backends
+    assert backend.remote == "pc-b" and backend.scripts is None
+    log = (devkit / dashboards.ARTIFACT).read_text(encoding="utf-8")
+    assert "p: runs on pc-b; forwarded over ssh" in log

@@ -6,7 +6,16 @@ Served by the dashboard gateway (`dashboards.py`) like any project's, from the e
 and is redeployed when `main` moves. It replaced the taskbar tray, which could say one
 line per job; a page can say what each one did.
 
-What it reads, all of it already on this machine, and nothing it writes but its cache:
+**It shows every PC, not the one that serves it.** The fix pass, its fixers, the jobs
+and robo QA run on whichever PC took them, so the page that reports one PC reports a
+fraction. Each PC answers for its own (`MACHINE_SECTIONS`, `--machine`). The serving PC
+asks every other one over ssh, on a thread of its own every `PEER_SECONDS` (`Fleet`, the
+same reach `fleet.py` has), and merges every row with the PC it came from. The ledger
+needs no asking: each PC's after-merge pass already mirrors its peers' shards here
+(`fleet_items`). A PC that stops answering keeps its last answer, marked amber with why,
+and one Tailscale shows off is grey, since a PC asleep at night is nothing wrong.
+
+What each PC reads, all of it on that PC, and nothing it writes but its cache:
 
 | section | source |
 | --- | --- |
@@ -40,6 +49,7 @@ fixers are not counted: their transcripts carry no per-response usage to dedupe 
 
     devkit_dashboard.py --port N    # serve it: what the gateway runs on a wake
     devkit_dashboard.py --once      # the same state as JSON, on stdout
+    devkit_dashboard.py --machine   # this PC's own sections: what a peer answers
 
 Stdlib only, as a script the gateway's console interpreter runs must be. Tested in
 `tests/test_devkit_dashboard.py`.
@@ -58,7 +68,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,6 +77,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collectors
 import dashboards
+import fleet
 import harness_triage
 import change_log
 import qa_state
@@ -480,6 +491,7 @@ def sessions_view(sessions: list[dict], resolutions: list[dict], now: _dt.dateti
 def _ledger_row(item: harness_triage.Item) -> dict:
     return {
         "id": item.id,
+        "host": item.host,
         "when": item.stamp,
         "event": item.event,
         "project": item.project,
@@ -753,6 +765,333 @@ def _section(build: Callable[[], Any]) -> Any:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+# --- the fleet ------------------------------------------------------------------------
+
+# The sections each PC holds alone and answers for itself (`machine_snapshot`). The ledger
+# is not one of them: every PC's after-merge pass already copies its peers' shards here
+# (`ledger_mirror.py`), so it is read whole on this PC (`fleet_items`). The dashboards
+# section is this PC's gateway, which serves them.
+MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa")
+# How often each other PC is asked, and how long one may take to answer. A peer's first
+# answer can read every new fixer transcript there, and later ones only what changed.
+PEER_SECONDS = 120
+PEER_TIMEOUT = 300
+
+
+def fleet_items(root: Path, items: list[harness_triage.Item]) -> list[harness_triage.Item]:
+    """`items` and every row of every peer shard mirrored here, each line once, by stamp.
+
+    `harness_triage.load` takes only a peer's verdicts, and its rows only from a peer that
+    drains nothing, because that is what this PC's pass may send at. A page showing the
+    fleet shows every PC's rows."""
+    where = harness_triage.peers_dir(root)
+    seen = {item.id for item in items}
+    found = list(items)
+    try:
+        shards = sorted(where.glob(harness_triage.harness_events.LEDGER_GLOB)) if where else []
+    except OSError:
+        shards = []
+    for path in shards:
+        try:
+            rows = harness_triage.read_items(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        for item in rows:
+            if item.id not in seen:
+                seen.add(item.id)
+                found.append(item)
+    found.sort(key=lambda item: item.stamp)
+    return found
+
+
+def tagged(rows: object, host: str) -> list[dict]:
+    """Each row of a section's list, saying which PC it came from."""
+    return (
+        [{**row, "host": host} for row in rows if isinstance(row, dict)]
+        if isinstance(rows, list)
+        else []
+    )
+
+
+def summed_days(parts: Iterable[object]) -> list[dict]:
+    """Per-day charts added up across PCs: every numeric field of each day's row."""
+    totals: dict[str, dict] = {}
+    for days in parts:
+        for row in days if isinstance(days, list) else []:
+            if not isinstance(row, dict) or "day" not in row:
+                continue
+            total = totals.setdefault(str(row["day"]), {"day": str(row["day"])})
+            for key, value in row.items():
+                if key != "day" and isinstance(value, int | float) and not isinstance(value, bool):
+                    total[key] = total.get(key, 0) + value
+    return [totals[day] for day in sorted(totals)]
+
+
+Parts = list[tuple[str, Any]]
+
+
+def _readable(parts: Parts, key: str) -> Parts:
+    return [(host, part) for host, part in parts if isinstance(part, dict) and key in part]
+
+
+def pass_verdict(ran: Parts) -> tuple[str, str]:
+    """The fixers' colour and sentence from the PCs that have run a pass: the worst
+    state, said by the PCs that are not OK, or by all of them when none is loud."""
+    if not ran:
+        return WARN, "no fix pass has run on any PC"
+    loud = [(host, part) for host, part in ran if part.get("state") != OK]
+    level = max((part.get("state", OK) for _host, part in ran), key=lambda s: RANK.get(s, 0))
+    return level, "; ".join(f"{host}: {part.get('verdict', '')}" for host, part in loud or ran)
+
+
+def merged_person_steps(readable: Parts) -> list[dict]:
+    """A person's steps across PCs: one row per step, its counts added, its PCs named."""
+    steps: dict[str, dict] = {}
+    for host, part in readable:
+        for step in tagged(part.get("person"), host):
+            entry = steps.setdefault(step.get("step", ""), {**step, "count": 0, "hosts": []})
+            entry["count"] += int(step.get("count") or 0)
+            entry["hosts"].append(host)
+    return list(steps.values())
+
+
+def merge_passes(parts: Parts) -> Any:
+    """Every PC's fix passes as one section. A PC with none on record is left out of the
+    verdict: only the PCs that run the pass say anything about the fixers."""
+    readable = _readable(parts, "state")
+    if not readable:
+        return parts[0][1] if parts else dict(PENDING)
+    ran = [(host, part) for host, part in readable if part.get("last")]
+    level, said = pass_verdict(ran)
+    lasts = [{**part["last"], "host": host} for host, part in ran]
+    recent = sorted(
+        (row for host, part in readable for row in tagged(part.get("recent"), host)),
+        key=lambda row: str(row.get("when", "")),
+        reverse=True,
+    )
+    waiting: dict = {}
+    for _host, part in readable:
+        waiting.update(part.get("waiting") or {})
+    return {
+        "state": level,
+        "verdict": said,
+        "last": max(lasts, key=lambda row: str(row.get("when", ""))) if lasts else None,
+        "last_sent": max((str(part.get("last_sent") or "") for _h, part in readable), default=""),
+        "waiting": waiting,
+        "person": merged_person_steps(readable),
+        "recent": recent[:PASSES_SHOWN],
+        "days": summed_days(part.get("days") for _host, part in readable),
+        "record": FIX_RECORD.as_posix(),
+        "hosts": [host for host, _part in ran],
+    }
+
+
+def merge_fixers(parts: Parts) -> Any:
+    """Every PC's fixer sessions, newest first, and their tokens per day added up."""
+    readable = _readable(parts, "sessions")
+    if not readable:
+        return parts[0][1] if parts else dict(PENDING)
+    sessions = sorted(
+        (row for host, part in readable for row in tagged(part.get("sessions"), host)),
+        key=lambda row: str(row.get("started", "")),
+        reverse=True,
+    )
+    return {
+        "sessions": sessions[: LISTED * 2],
+        "days": summed_days(part.get("days") for _host, part in readable),
+    }
+
+
+def merge_jobs(parts: Parts) -> Any:
+    """Every PC's scheduled jobs, worst first. This PC's own section unread or unreadable
+    is shown as it is; another PC whose scheduler could not be read is a row saying so."""
+    if not parts or not isinstance(parts[0][1], list):
+        return parts[0][1] if parts else dict(PENDING)
+    rows: list[dict] = []
+    for host, part in parts:
+        if isinstance(part, list):
+            rows += tagged(part, host)
+        elif isinstance(part, dict) and part.get("error"):
+            rows.append(
+                {
+                    "name": "scheduler",
+                    "host": host,
+                    "kind": "job",
+                    "state": WARN,
+                    "detail": f"could not be read there: {part['error']}",
+                    "runs": [],
+                }
+            )
+    return sorted(
+        rows, key=lambda row: (-RANK.get(row.get("state", OK), 0), row["host"], row.get("name", ""))
+    )
+
+
+def merge_qa(parts: Parts) -> Any:
+    """Robo QA across PCs: one row per project, from the PC whose round is latest, and
+    every PC's open reports."""
+    readable = _readable(parts, "projects")
+    if not readable:
+        return parts[0][1] if parts else dict(PENDING)
+
+    def latest(row: dict) -> tuple[bool, str]:
+        last = row.get("last")
+        if not isinstance(last, dict):
+            last = {}
+        return row.get("status") != "idle", str(last.get("at", "") or row.get("since", ""))
+
+    best: dict[str, dict] = {}
+    for host, part in readable:
+        for row in tagged(part.get("projects"), host):
+            name = str(row.get("project", ""))
+            if name not in best or latest(row) > latest(best[name]):
+                best[name] = row
+    reports = sorted(
+        (row for host, part in readable for row in tagged(part.get("reports"), host)),
+        key=lambda row: str(row.get("at", "")),
+        reverse=True,
+    )
+    return {"projects": [best[name] for name in sorted(best)], "reports": reports}
+
+
+MERGERS: dict[str, Callable[[Parts], Any]] = {
+    "passes": merge_passes,
+    "fixers": merge_fixers,
+    "jobs": merge_jobs,
+    "qa": merge_qa,
+}
+
+
+def machine_level(snap: dict) -> str:
+    """One PC's colour from its own sections: its jobs, its pass if it runs one, a
+    person's step it awaits, a QA report."""
+    passes = snap.get("passes")
+    ran = isinstance(passes, dict) and bool(passes.get("last"))
+    return overall({**snap, "passes": passes if ran else {}})
+
+
+def machine_row(host: str, here: bool, snap: dict | None, said: Mapping[str, Any]) -> dict:
+    """One PC in the fleet strip. Off on Tailscale is grey, not amber: a PC asleep at night
+    is not something wrong."""
+    error = str(said.get("error") or "")
+    if said.get("offline"):
+        level = "idle"
+    elif snap is None:
+        # Not answered yet is grey; never answered, with a reason, is amber.
+        level = WARN if error else "idle"
+    else:
+        level = machine_level(snap)
+        # An answer kept from before the PC stopped answering: amber, never green.
+        level = WARN if error and level == OK else level
+    return {
+        "host": host,
+        "here": here,
+        "state": level,
+        "generated": str((snap or {}).get("generated", "")),
+        "error": error,
+        "offline": bool(said.get("offline")),
+        "pending": snap is None and not error and not said.get("offline"),
+    }
+
+
+def merge_machines(mine: dict, others: Mapping[str, Mapping[str, Any]]) -> dict:
+    """This PC's sections and every other PC's last answer, as one page's sections."""
+    here = str(mine.get("host", ""))
+    peers = sorted(others.items())
+    parts = [(here, mine)] + [
+        (host, said["snapshot"]) for host, said in peers if isinstance(said.get("snapshot"), dict)
+    ]
+    merged: dict[str, Any] = {
+        name: MERGERS[name]([(host, snap.get(name)) for host, snap in parts])
+        for name in MACHINE_SECTIONS
+    }
+    merged["machines"] = [machine_row(here, True, mine, {})] + [
+        machine_row(host, False, said.get("snapshot"), said) for host, said in peers
+    ]
+    return merged
+
+
+class Fleet:
+    """Every other PC's `--machine` answer, asked over ssh on a thread of its own.
+
+    A request never waits on it, and neither does this PC's own read: `get` hands over
+    what the last round brought. A PC that stops answering keeps its last answer, marked
+    with why; one Tailscale shows offline is listed as such and asked nothing."""
+
+    def __init__(
+        self,
+        root: Path = REPO_ROOT,
+        run: fleet.Runner | None = None,
+        every: float = PEER_SECONDS,
+    ):
+        self.root = root
+        self.run = run or fleet.spawn
+        self.every = every
+        self.here = fleet.handoff.this_host()
+        self.lock = threading.Lock()
+        self.found: dict[str, dict] = {}
+
+    def ask(self, host: str, facts: fleet.fleet_ssh.Known) -> dict:
+        """One PC's answer: `{"snapshot": ...}` or `{"error": why}`."""
+        argv = fleet.remote_for(host, self.root, "devkit_dashboard.py", "--machine", facts=facts)
+        code, out = self.run(argv, PEER_TIMEOUT)
+        if code != 0:
+            if "--machine" in out or "can't open file" in out:
+                return {"error": "its devkit checkout predates the fleet page -- pull devkit there"}
+            said = (
+                fleet.fleet_ssh.diagnose(out, host, facts)
+                or f"ssh exited {code}: {out.strip()[-200:]}"
+            )
+            return {"error": said}
+        try:
+            snap = json.loads(out)
+        except ValueError as exc:
+            return {"error": f"answered oddly: {exc}"[:200]}
+        return {"snapshot": snap} if isinstance(snap, dict) else {"error": "answered oddly"}
+
+    def record(self, host: str, said: dict) -> None:
+        with self.lock:
+            kept = self.found.get(host, {}).get("snapshot")
+            if "snapshot" not in said and kept is not None:
+                said = {**said, "snapshot": kept}
+            self.found[host] = said
+
+    def read_once(self) -> None:
+        facts = fleet.known_here(self.root)
+        online, offline, _said = fleet.workstations(self.root, self.run, facts)
+        for host in offline:
+            if host != self.here:
+                self.record(host, {"offline": True, "error": fleet.OFFLINE})
+        asked = [host for host in online if host != self.here]
+        with self.lock:
+            for host in asked:
+                self.found.setdefault(host, {})
+        threads = [
+            threading.Thread(target=lambda h=host: self.record(h, self.ask(h, facts)), daemon=True)
+            for host in asked
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def start(self) -> threading.Thread:
+        def work() -> None:
+            while True:
+                reader = threading.Thread(target=self.read_once, daemon=True)
+                reader.start()
+                reader.join()
+                time.sleep(self.every)
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        return thread
+
+    def get(self) -> dict[str, dict]:
+        with self.lock:
+            return {host: dict(said) for host, said in self.found.items()}
+
+
 def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> list[dict]:
     tasks = collectors.scheduled_tasks(root)
     jobs = schedule_health.query(also=frozenset(tasks))
@@ -782,6 +1121,9 @@ def overall(state: dict) -> str:
     qa = state.get("qa")
     if isinstance(qa, dict) and qa.get("reports"):
         levels.append(WARN)
+    machines = state.get("machines")
+    if isinstance(machines, list):
+        levels += [m["state"] for m in machines if isinstance(m, dict) and m.get("state") in RANK]
     changes = state.get("changes")
     if isinstance(changes, dict) and changes.get("attention"):
         levels.append(WARN)
@@ -795,24 +1137,27 @@ SLOW = frozenset({"fixers", "jobs", "changes"})
 PENDING = {"pending": True}
 
 
-def snapshot(
-    root: Path = REPO_ROOT, now: _dt.datetime | None = None, skip: frozenset[str] = frozenset()
+def machine_snapshot(
+    root: Path = REPO_ROOT,
+    now: _dt.datetime | None = None,
+    skip: frozenset[str] = frozenset(),
+    items: list[harness_triage.Item] | None = None,
 ) -> dict:
-    """Everything the page draws, read fresh; each section named in `skip` is `PENDING`
-    and the state is `partial`."""
+    """This PC's own sections (`MACHINE_SECTIONS`): what `--machine` prints for the PC
+    that serves the page, which asks every other one over ssh (`Fleet`)."""
     now = now or _dt.datetime.now(_dt.timezone.utc)
+    if items is None:
+        loaded = _section(lambda: harness_triage.load(root))
+        items = loaded if isinstance(loaded, list) else []
+    resolutions = [_ledger_row(i) for i in items if i.event == harness_triage.RESOLVED_EVENT]
+    failures = job_failures(items)
 
     def section(name: str, build: Callable[[], Any]) -> Any:
         return dict(PENDING) if name in skip else _section(build)
 
-    items = _section(lambda: harness_triage.load(root))
-    items = items if isinstance(items, list) else []
-    ledger = _section(lambda: ledger_view(items, now))
-    resolutions = ledger.get("resolved", []) if isinstance(ledger, dict) else []
-    failures = job_failures(items)
-    state = {
+    return {
+        "host": fleet.handoff.this_host(),
         "generated": _iso(now),
-        "host": socket.gethostname(),
         "partial": bool(skip),
         "passes": _section(lambda: passes_view(read_jsonl(root / FIX_HISTORY), now)),
         "fixers": section(
@@ -821,11 +1166,35 @@ def snapshot(
                 fixer_sessions(CLAUDE_PROJECTS, root / SESSION_CACHE, now), resolutions, now
             ),
         ),
-        "ledger": ledger,
         "jobs": section("jobs", lambda: _jobs(root, failures, now)),
-        "dashboards": _section(lambda: _dashboards(root)),
         "qa": _section(lambda: qa_state.view(root)),
-        "changes": section("changes", lambda: change_log.view(root, now)),
+    }
+
+
+def snapshot(
+    root: Path = REPO_ROOT,
+    now: _dt.datetime | None = None,
+    skip: frozenset[str] = frozenset(),
+    peers: Callable[[], Mapping[str, Mapping[str, Any]]] | None = None,
+) -> dict:
+    """Everything the page draws, read fresh; each section named in `skip` is `PENDING`
+    and the state is `partial`. `peers` hands over every other PC's last answer
+    (`Fleet.get`), merged into each of `MACHINE_SECTIONS`; without it, this PC alone."""
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    items = _section(lambda: harness_triage.load(root))
+    items = items if isinstance(items, list) else []
+    mine = machine_snapshot(root, now, skip, items)
+    state = {
+        "generated": _iso(now),
+        "host": socket.gethostname(),
+        "partial": bool(skip),
+        **merge_machines(mine, peers() if peers else {}),
+        "ledger": _section(lambda: ledger_view(fleet_items(root, items), now)),
+        "dashboards": _section(lambda: _dashboards(root)),
+        # The change trail is the repo's, not a PC's: read here, never asked of peers.
+        "changes": (
+            dict(PENDING) if "changes" in skip else _section(lambda: change_log.view(root, now))
+        ),
     }
     state["overall"] = overall(state)
     return state
@@ -950,12 +1319,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="serve on 127.0.0.1:PORT")
     parser.add_argument("--once", action="store_true", help="print the state as JSON and exit")
+    parser.add_argument(
+        "--machine", action="store_true", help="print this PC's own sections as JSON and exit"
+    )
     args = parser.parse_args(argv)
+    if args.machine:
+        print(json.dumps(machine_snapshot()))
+        return 0
     if args.once or not args.port:
         print(json.dumps(snapshot(), indent=2))
         return 0
     watch_parent()
-    state = State(quick=quick_snapshot)
+    peers = Fleet()
+    peers.start()
+    state = State(
+        read=lambda: snapshot(peers=peers.get), quick=lambda: snapshot(skip=SLOW, peers=peers.get)
+    )
     state.prime()
     server = ThreadingHTTPServer((HOST, args.port), handler(state))
     state.start()

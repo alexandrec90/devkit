@@ -542,6 +542,19 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     json.dumps(state)  # what the page is handed must serialise
 
 
+def test_the_change_trail_is_the_repos_and_survives_the_fleet_merge(tmp_path, monkeypatch):
+    """The trail is read once by the serving PC: a peer's `--machine` never carries it,
+    and merging the PCs' sections must not drop it from the page."""
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    trail = {"projects": ["p"], "changes": [], "attention": 1}
+    monkeypatch.setattr(dash.change_log, "view", lambda root, now: trail)
+    slow = frozenset({"fixers", "jobs"})
+    assert "changes" not in dash.machine_snapshot(tmp_path, NOW, skip=slow)
+    state = dash.snapshot(tmp_path, NOW, skip=slow, peers=lambda: {})
+    assert state["changes"] == trail and state["overall"] == dash.WARN
+    assert dash.snapshot(tmp_path, NOW, skip=dash.SLOW, peers=lambda: {})["changes"] == dash.PENDING
+
+
 def test_a_robo_qa_report_asks_for_attention_and_its_tab_is_drawn():
     """A batch that failed QA twice waits for a person on the page, not in a log."""
     quiet = {"jobs": [], "qa": {"projects": [], "reports": []}}
@@ -850,3 +863,249 @@ def test_once_prints_the_state_as_json(monkeypatch, capsys):
 )
 def test_dashboard_state_reads_one_gateway_row(row, said):
     assert dash.dashboard_state(row) == said
+
+
+# --- the fleet: every PC on one page --------------------------------------------------------
+
+
+def test_the_ledger_is_every_peer_shard_mirrored_here_each_line_once(tmp_path):
+    mine = items("2026-11-27T10:00:00+00:00\tevent=session-friction\thost=pc-a\tdetail=mine")
+    peers = dash.harness_triage.peers_dir(tmp_path)
+    peers.mkdir(parents=True)
+    theirs = "2026-11-27T09:00:00+00:00\tevent=fix-pass-finding\thost=pc-b\tdetail=theirs"
+    (peers / "harness-events-pc-b.log").write_text(theirs + "\n", encoding="utf-8")
+    (peers / "harness-events-pc-c.log").write_text(theirs + "\n", encoding="utf-8")
+    found = dash.fleet_items(tmp_path, mine)
+    assert [(i.host, i.detail) for i in found] == [("pc-b", "theirs"), ("pc-a", "mine")]
+    view = dash.ledger_view(found, NOW)
+    assert {row["host"] for row in view["open"]} == {"pc-a", "pc-b"}
+
+
+def test_no_mirrored_peers_is_this_pc_alone(tmp_path):
+    mine = items("2026-11-27T10:00:00+00:00\tevent=session-friction\tdetail=x")
+    assert dash.fleet_items(tmp_path, mine) == mine
+
+
+def passes(host_last=None, **fields):
+    history = [pass_row(**fields)] if host_last is None else [pass_row(when=host_last, **fields)]
+    return dash.passes_view(history, NOW)
+
+
+def test_passes_merge_newest_first_and_a_pc_without_a_pass_says_nothing():
+    a = passes("2026-11-27T17:00:00+00:00")
+    b = passes("2026-11-27T17:30:00+00:00", harness=["red main"])
+    none = dash.passes_view([], NOW)
+    merged = dash.merge_passes([("pc-a", a), ("pc-b", b), ("pc-c", none)])
+    assert merged["state"] == dash.WARN and merged["verdict"].startswith("pc-b: harness red")
+    assert "pc-c" not in merged["verdict"], "a PC that runs no pass has no verdict"
+    assert merged["last"]["host"] == "pc-b"
+    assert [r["host"] for r in merged["recent"]] == ["pc-b", "pc-a"]
+    assert merged["days"][-1]["passes"] == 2 and merged["hosts"] == ["pc-a", "pc-b"]
+
+
+def test_no_pc_with_a_pass_is_amber_and_an_unread_section_passes_through():
+    merged = dash.merge_passes([("pc-a", dash.passes_view([], NOW))])
+    assert merged["state"] == dash.WARN and "any PC" in merged["verdict"]
+    assert dash.merge_passes([("pc-a", {"error": "x"})]) == {"error": "x"}
+
+
+def test_one_persons_step_on_two_pcs_is_one_step_naming_both():
+    step = "run `claude auth login`"
+    a = passes(person=[step])
+    merged = dash.merge_passes([("pc-a", a), ("pc-b", passes(person=[step]))])
+    assert len(merged["person"]) == 1
+    assert merged["person"][0]["count"] == 2 and merged["person"][0]["hosts"] == ["pc-a", "pc-b"]
+
+
+def test_fixers_merge_newest_first_with_their_pc_and_add_their_tokens():
+    day = {"day": "2026-11-27", "sessions": 1, "output": 5, "input": 6}
+    a = {"sessions": [{"started": "2026-11-27T01:00:00Z"}], "days": [day]}
+    b = {"sessions": [{"started": "2026-11-27T02:00:00Z"}], "days": [day]}
+    merged = dash.merge_fixers([("pc-a", a), ("pc-b", b)])
+    assert [s["host"] for s in merged["sessions"]] == ["pc-b", "pc-a"]
+    assert merged["days"] == [{"day": "2026-11-27", "sessions": 2, "output": 10, "input": 12}]
+    assert dash.merge_fixers([("pc-a", dash.PENDING)]) == dash.PENDING
+
+
+def test_jobs_merge_worst_first_and_a_peer_scheduler_unread_is_a_row():
+    a = [{"name": "devkit-x", "state": dash.OK}]
+    b = [{"name": "devkit-x", "state": dash.FAIL}]
+    merged = dash.merge_jobs([("pc-a", a), ("pc-b", b), ("pc-c", {"error": "no schtasks"})])
+    assert [(j["host"], j["state"]) for j in merged] == [
+        ("pc-b", dash.FAIL),
+        ("pc-c", dash.WARN),
+        ("pc-a", dash.OK),
+    ]
+    assert "no schtasks" in merged[1]["detail"]
+    assert dash.merge_jobs([("pc-a", dash.PENDING), ("pc-b", b)]) == dash.PENDING
+
+
+def test_qa_keeps_each_project_from_the_pc_whose_round_is_latest():
+    idle = {"project": "p", "status": "idle", "last": {"at": "2026-11-26T00:00:00Z"}}
+    later = {"project": "p", "status": "idle", "last": {"at": "2026-11-27T00:00:00Z"}}
+    running = {"project": "q", "status": "qa", "last": {}}
+    a = {"projects": [idle, {"project": "q", "status": "idle", "last": {}}], "reports": []}
+    b = {"projects": [later, running], "reports": [{"project": "p", "at": "x"}]}
+    merged = dash.merge_qa([("pc-a", a), ("pc-b", b)])
+    assert [(r["project"], r["host"]) for r in merged["projects"]] == [("p", "pc-b"), ("q", "pc-b")]
+    assert merged["reports"] == [{"project": "p", "at": "x", "host": "pc-b"}]
+
+
+def test_tagged_names_each_rows_pc_and_drops_what_is_not_a_row():
+    assert dash.tagged([{"a": 1}, "junk"], "pc-b") == [{"a": 1, "host": "pc-b"}]
+    assert dash.tagged(dict(dash.PENDING), "pc-b") == []
+
+
+def test_summed_days_adds_every_number_per_day_and_skips_the_rest():
+    a = [{"day": "2026-11-26", "sessions": 1, "ok": True}, {"no": "day"}]
+    b = [{"day": "2026-11-26", "sessions": 2}, {"day": "2026-11-25", "sessions": 4}]
+    assert dash.summed_days([a, b, None]) == [
+        {"day": "2026-11-25", "sessions": 4},
+        {"day": "2026-11-26", "sessions": 3},
+    ]
+
+
+def test_pass_verdict_is_the_worst_pc_said_by_the_loud_ones():
+    assert dash.pass_verdict([])[0] == dash.WARN
+    ok = ("pc-a", {"state": dash.OK, "verdict": "fine"})
+    bad = ("pc-b", {"state": dash.FAIL, "verdict": "red"})
+    assert dash.pass_verdict([ok, bad]) == (dash.FAIL, "pc-b: red")
+    assert dash.pass_verdict([ok]) == (dash.OK, "pc-a: fine")
+
+
+def test_merged_person_steps_are_one_row_per_step_across_pcs():
+    a = {"person": [{"step": "reboot", "count": 1}]}
+    b = {"person": [{"step": "reboot", "count": 2}, {"step": "elevate", "count": 1}]}
+    steps = {s["step"]: s for s in dash.merged_person_steps([("pc-a", a), ("pc-b", b)])}
+    assert steps["reboot"]["count"] == 3 and steps["reboot"]["hosts"] == ["pc-a", "pc-b"]
+    assert steps["elevate"]["hosts"] == ["pc-b"]
+
+
+def machine(host, jobs=None, **sections):
+    return {"host": host, "generated": "2026-11-27T18:00:00+00:00", "jobs": jobs or [], **sections}
+
+
+def test_every_pc_is_a_row_and_one_asleep_at_night_is_grey_not_amber():
+    mine = machine("pc-a", passes=passes())
+    others = {
+        "pc-b": {"snapshot": machine("pc-b", [{"name": "j", "state": dash.FAIL}])},
+        "pc-c": {"offline": True, "error": "offline on Tailscale"},
+        "pc-d": {},
+    }
+    merged = dash.merge_machines(mine, others)
+    rows = {m["host"]: m for m in merged["machines"]}
+    assert rows["pc-a"]["here"] and rows["pc-a"]["state"] == dash.OK
+    assert rows["pc-b"]["state"] == dash.FAIL
+    assert rows["pc-c"]["state"] == "idle" and rows["pc-c"]["offline"]
+    assert rows["pc-d"]["pending"] and rows["pc-d"]["state"] == "idle"
+    assert [j["host"] for j in merged["jobs"]] == ["pc-b"]
+    assert dash.overall({**merged, "passes": merged["passes"]}) == dash.FAIL
+
+
+def test_a_pc_that_stopped_answering_keeps_its_last_answer_marked_amber():
+    row = dash.machine_row("pc-b", False, machine("pc-b"), {"error": "ssh exited 255"})
+    assert row["state"] == dash.WARN and row["generated"] and row["error"]
+    never = dash.machine_row("pc-b", False, None, {"error": "key not authorized"})
+    assert never["state"] == dash.WARN and not never["pending"]
+
+
+def test_a_pc_that_runs_no_pass_is_not_amber_for_it():
+    snap = machine("pc-b", passes=dash.passes_view([], NOW))
+    assert dash.machine_level(snap) == dash.OK
+
+
+class Peers:
+    """`fleet.spawn` as `Fleet` calls it: tailscale, then one ssh per peer."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.asked: list[list[str]] = []
+
+    def __call__(self, argv, _timeout):
+        self.asked.append(list(argv))
+        if argv[0] == "tailscale":
+            peers = {
+                str(n): {"HostName": h, "OS": "windows", "Online": h != "pc-off"}
+                for n, h in enumerate(["pc-b", "pc-c", "pc-off"])
+            }
+            return 0, json.dumps({"Self": {"HostName": "pc-a", "OS": "windows"}, "Peer": peers})
+        host = next(h for h in self.answers if h in argv)
+        return self.answers[host]
+
+
+def fleet_here(monkeypatch, tmp_path, answers):
+    monkeypatch.setattr(dash.fleet.handoff, "this_host", lambda: "pc-a")
+    monkeypatch.setattr(dash.fleet, "known_here", lambda root: dash.fleet.fleet_ssh.Known())
+    # Where the peer's checkout is comes from its fleet record: `fleet.py`'s own tests.
+    monkeypatch.setattr(
+        dash.fleet,
+        "remote_for",
+        lambda host, root, script, *args, facts=None: ["ssh", host, script, *args],
+    )
+    run = Peers(answers)
+    return dash.Fleet(tmp_path, run=run), run
+
+
+def test_the_fleet_asks_every_other_pc_online_and_lists_the_offline(monkeypatch, tmp_path):
+    peers, run = fleet_here(
+        monkeypatch,
+        tmp_path,
+        {"pc-b": (0, json.dumps(machine("pc-b"))), "pc-c": (255, "Connection refused")},
+    )
+    peers.read_once()
+    got = peers.get()
+    assert got["pc-b"]["snapshot"]["host"] == "pc-b"
+    assert "error" in got["pc-c"] and "snapshot" not in got["pc-c"]
+    assert got["pc-off"]["offline"]
+    ssh = [argv for argv in run.asked if argv[0] == "ssh"]
+    assert len(ssh) == 2 and all("--machine" in argv for argv in ssh)
+    assert not any("pc-a" in argv for argv in ssh), "this PC is read, never asked"
+
+
+def test_a_peer_that_stops_answering_keeps_its_last_answer(monkeypatch, tmp_path):
+    peers, run = fleet_here(
+        monkeypatch, tmp_path, {"pc-b": (0, json.dumps(machine("pc-b"))), "pc-c": (0, "{}")}
+    )
+    peers.read_once()
+    run.answers["pc-b"] = (255, "ssh: connect to host pc-b port 22: timed out")
+    peers.read_once()
+    said = peers.get()["pc-b"]
+    assert said["snapshot"]["host"] == "pc-b" and said["error"]
+
+
+def test_a_peer_on_an_older_checkout_is_told_to_pull(monkeypatch, tmp_path):
+    peers, _run = fleet_here(
+        monkeypatch,
+        tmp_path,
+        {"pc-b": (2, "error: unrecognized arguments: --machine"), "pc-c": (0, "[]")},
+    )
+    peers.read_once()
+    got = peers.get()
+    assert "pull devkit" in got["pc-b"]["error"]
+    assert got["pc-c"]["error"] == "answered oddly"
+
+
+def test_the_snapshot_merges_what_the_peers_answered(tmp_path, monkeypatch):
+    monkeypatch.setattr(dash, "CLAUDE_PROJECTS", tmp_path / "none")
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    monkeypatch.setattr(dash, "_jobs", lambda *a: [{"name": "devkit-a", "state": dash.OK}])
+    peer = machine("pc-b", [{"name": "devkit-a", "state": dash.WARN}])
+    state = dash.snapshot(tmp_path, NOW, peers=lambda: {"pc-b": {"snapshot": peer}})
+    assert next((j["host"], j["name"]) for j in state["jobs"]) == ("pc-b", "devkit-a")
+    assert [m["host"] for m in state["machines"]][1:] == ["pc-b"]
+    assert state["overall"] == dash.WARN
+    json.dumps(state)
+
+
+def test_machine_prints_this_pcs_own_sections(monkeypatch, capsys):
+    monkeypatch.setattr(dash, "machine_snapshot", lambda: {"host": "pc-a", "jobs": []})
+    assert dash.main(["--machine"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"host": "pc-a", "jobs": []}
+
+
+def test_the_page_shows_which_pc_each_row_is_from():
+    text = dash.PAGE.read_text(encoding="utf-8")
+    assert 'id="machines"' in text and "s.machines" in text
+    for table in ("renderJobs", "renderFixers", "renderPasses", "renderIssues"):
+        body = text.split(f"function {table}(", 1)[1].split("\n}\n", 1)[0]
+        assert "<th>PC</th>" in body and ("r.host" in body or "j.host" in body), table

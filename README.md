@@ -1394,6 +1394,12 @@ from the checkout, carrying `{port}`, or a compose `service` with the `backendPo
 publishes. The public port is the project's `app` port in `ports.toml` unless the entry
 names one.
 
+Dashboards run on one PC, `devkit.dashboardHost`, unless an entry names its own `host`.
+Every other PC's gateway still holds the same ports and forwards each request over an
+SSH tunnel to that PC's gateway, so the same URL works from any PC and the PC you are
+sitting at starts nothing. When the host is unreachable, the page returns a 503 that
+says why. A dashboard reads its data on the host.
+
 ```bash
 python scripts/dashboards.py                 # each URL, awake or asleep
 python scripts/dashboards.py open d2-trader  # open it in the browser, which wakes it
@@ -1645,9 +1651,17 @@ under it (`OFF_THE_LEDGER` in `tests/test_installer_contract.py`: the gateway, t
 pass, the elevated worker) shows the scheduler's view alone. "How much it printed" is the generic measure of what a job did: no collector
 reports rows collected today, so a collector row carries its project's own health verdict.
 
+The page covers every PC, not only the one serving it. It asks each other PC over SSH
+for that PC's own passes, fixers, jobs and robo QA every couple of minutes, using the
+same reach as `fleet.py`. It reads the ledger from the peer shards each PC already
+mirrors, and marks every row with the PC it came from. A strip in the header colours
+each PC. A PC that is off on Tailscale is grey, and one that stopped answering is amber,
+with its last answer still shown.
+
 ```bash
 python scripts/dashboards.py open devkit        # the page, which wakes it
 python scripts/devkit_dashboard.py --once       # the same state as JSON
+python scripts/devkit_dashboard.py --machine    # this PC's own part, as a peer answers
 ```
 
 The global-tools pass is the machine-wide counterpart to the project upgrade. Some of

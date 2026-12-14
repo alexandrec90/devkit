@@ -736,3 +736,25 @@ def test_read_artifact_is_empty_before_any_run_and_the_last_block_after(tmp_path
     assert apps.read_artifact(tmp_path) == ""
     apps.write_artifact("block one\n", tmp_path)
     assert apps.read_artifact(tmp_path).startswith("block one\n")
+
+
+def test_uv_pythons_reads_the_versions_and_none_for_an_unreadable_listing():
+    machine = Machine(pythons=("3.14.7", "3.12.14"))
+    assert apps.uv_pythons(UV, machine.host) == {"3.14.7", "3.12.14"}
+    assert apps.uv_pythons(UV, Machine(codes={"uv-list": 1}).host) is None
+
+
+def test_upgrade_pythons_says_each_move_with_its_rollback_and_a_dry_run_moves_nothing():
+    machine = Machine(pythons=("3.14.7",), pythons_after=("3.14.7", "3.14.8"))
+    report = apps.Report()
+    apps.upgrade_pythons(True, report, machine.host)
+    assert "  upgraded Python 3.14.7 -> 3.14.8 (uv)" in report.lines and not report.failed
+    assert "    roll back with: uv python uninstall 3.14.8" in report.lines
+    dry = Machine(pythons=("3.14.7",), pythons_after=("3.14.8",))
+    quiet = apps.Report()
+    apps.upgrade_pythons(False, quiet, dry.host)
+    assert quiet.lines == ["  would run uv python upgrade over 3.14.7"]
+    assert not dry.ran("python", "upgrade")
+    nothing = apps.Report()
+    apps.upgrade_pythons(True, nothing, Machine(pythons=None).host)
+    assert nothing.lines == []

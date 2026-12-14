@@ -64,6 +64,21 @@ and a file the gateway loaded from `scripts/`, or the registry, reads differentl
 stops as soon as no dashboard is awake, so nobody's page is cut off, and the task's
 15-minute repetition (`install-dashboards.py`) starts the merged code.
 
+**A dashboard can run on another PC** (`HOST_SETTING`, or an entry's own `host`): a
+fleet name, as `fleet_ssh.py` writes it into `~/.ssh/config`. The PC of that name serves
+it as above. Every other PC's gateway still holds the same public port, so a URL and a
+bookmark work from any PC. It never starts the dashboard there; it opens an SSH tunnel
+to the host's gateway on that same port (`tunnel_argv`) and forwards through it. The
+host's gateway then wakes the dashboard, draws its starting page, and runs its scripts,
+because every request goes through the tunnel unanswered here, `WAKE_PATH` and the
+scripts page included. The tunnel is up once the host's gateway answers `WAKE_PATH`,
+which wakes nothing there, and it sleeps on the dashboard's idle clock. Both gateways
+stay on loopback, so the tailnet gains no open port, and the scripts page's same-origin
+checks hold because the port is the same at both ends. An unreachable host is a `503`
+naming what `ssh` said, never a local start: the point is that this PC's memory is spared.
+The dashboard reads its data on the host, so one that reads only this PC's files
+shows the host's.
+
 On Windows the gateway puts itself in a job object that kills its children when it ends,
 so a dashboard never outlives its gateway holding memory on a port nothing forwards to.
 
@@ -99,6 +114,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import collector_handoff
 import devkit_ports
 import node_toolchain
 import project_registry
@@ -109,6 +125,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 
 SETTING = "devkit.dashboards"
+# The PC that runs every dashboard whose entry names no `host` (module docstring).
+HOST_SETTING = "devkit.dashboardHost"
 
 HOST = "127.0.0.1"
 DEFAULT_IDLE_MINUTES = 30
@@ -128,6 +146,8 @@ OUTPUT_DIR = Path("logs/dashboards")
 ARTIFACT_MAX_BYTES = 1_000_000
 
 TICK_SECONDS = 30
+# How long a tunnel has to reach the host's gateway: the host's own wake is its business.
+TUNNEL_SECONDS = 20
 PROBE_INTERVAL = 0.5
 PROBE_TIMEOUT = 2.0
 # How long an accepted connection may send nothing before it is dropped unserved.
@@ -150,6 +170,8 @@ class Dashboard:
     path: str = DEFAULT_PATH
     idle_minutes: int = DEFAULT_IDLE_MINUTES
     start_seconds: int = DEFAULT_START_SECONDS
+    # The PC that runs it, as `collector_handoff.host_key` spells it; "" is every PC.
+    host: str = ""
 
     @property
     def container(self) -> bool:
@@ -222,8 +244,19 @@ def _public_port(
     return port, "" if port is not None else f"{project}: `port` must be a port number"
 
 
+def parse_host(raw: object) -> str:
+    """A PC's name as `collector_handoff.host_key` spells it, "" for anything that is not
+    one. The key cannot start with `-`, so it can never reach `ssh` as an option."""
+    return collector_handoff.host_key(raw) if isinstance(raw, str) else ""
+
+
 def _option_fields(project: str, raw: Mapping[str, Any]) -> Fields:
     fields: dict[str, Any] = {}
+    if "host" in raw:
+        host = parse_host(raw["host"])
+        if not host:
+            return {}, f"{project}: `host` must be a PC's name"
+        fields["host"] = host
     for key, name in (("idleMinutes", "idle_minutes"), ("startSeconds", "start_seconds")):
         if key not in raw:
             continue
@@ -240,9 +273,13 @@ def _option_fields(project: str, raw: Mapping[str, Any]) -> Fields:
 
 
 def parse_entry(
-    project: str, raw: object, default_port: Callable[[str], int | None]
+    project: str,
+    raw: object,
+    default_port: Callable[[str], int | None],
+    default_host: str = "",
 ) -> tuple[Dashboard | None, str]:
-    """`(dashboard, "")`, or `(None, why)` for an entry that declares nothing usable."""
+    """`(dashboard, "")`, or `(None, why)` for an entry that declares nothing usable.
+    An entry naming no `host` runs on `default_host`."""
     if not isinstance(raw, dict):
         return None, f"{project}: an entry must be an object"
     fields, why = _kind_fields(project, raw)
@@ -256,11 +293,12 @@ def parse_entry(
     options, why = _option_fields(project, raw)
     if why:
         return None, why
+    options.setdefault("host", default_host)
     return Dashboard(project=project, port=port, **fields, **options), ""
 
 
 def parse_setting(
-    raw: object, default_port: Callable[[str], int | None]
+    raw: object, default_port: Callable[[str], int | None], default_host: str = ""
 ) -> tuple[list[Dashboard], list[str]]:
     """`(dashboards, notes)` out of `SETTING`'s value, as stored. Never raises.
 
@@ -275,7 +313,7 @@ def parse_setting(
     notes: list[str] = []
     taken: dict[int, str] = {}
     for project, entry in raw.items():
-        dashboard, note = parse_entry(project, entry, default_port)
+        dashboard, note = parse_entry(project, entry, default_port, default_host)
         if dashboard is None:
             notes.append(note)
             continue
@@ -318,9 +356,61 @@ def declared(root: Path) -> tuple[list[Dashboard], list[str]]:
     any notes -- one naming the file when it is missing or does not parse."""
     try:
         raw = project_registry.setting(SETTING, repo_root=root)
+        raw_host = project_registry.setting(HOST_SETTING, repo_root=root)
     except (project_registry.RegistryError, OSError) as exc:
         return [], [str(exc)]
-    return parse_setting(raw, registry_port(root))
+    default_host, notes = default_host_of(raw_host)
+    found, more = parse_setting(raw, registry_port(root), default_host)
+    return found, notes + more
+
+
+def default_host_of(raw: object) -> tuple[str, list[str]]:
+    """`HOST_SETTING`'s PC, and a note when it is set to something that is not one: then
+    every dashboard runs where its gateway does, as with the setting unset."""
+    if raw is None:
+        return "", []
+    host = parse_host(raw)
+    if host:
+        return host, []
+    return "", [f"`{HOST_SETTING}` must be a PC's name; each PC serves its own dashboards"]
+
+
+def remote_host(dashboard: Dashboard, here: Iterable[str]) -> str:
+    """The PC this gateway tunnels `dashboard` to, "" when it runs here. `here` is every
+    name this PC answers to: a host it does not recognise as itself would tunnel to its
+    own port, and a gateway forwarding to itself forwards forever."""
+    names = {parse_host(name) for name in here}
+    return "" if not dashboard.host or dashboard.host in names else dashboard.host
+
+
+def names_here() -> tuple[str, ...]:
+    """This PC's names: the one devkit files under (`$DEVKIT_HOST` or the hostname), and
+    the hostname itself, for a `$DEVKIT_HOST` that renamed it."""
+    return (collector_handoff.this_host(), socket.gethostname())
+
+
+def tunnel_argv(host: str, local_port: int, remote_port: int) -> list[str]:
+    """`ssh` holding `local_port` on this PC's loopback open to `remote_port` on the
+    host's. `BatchMode` because nobody is there to type a password, and
+    `ExitOnForwardFailure` so a refused forward is an exit, not a tunnel that drops
+    every connection."""
+    return [
+        "ssh",
+        "-N",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "LogLevel=ERROR",
+        "-L",
+        f"{HOST}:{local_port}:{HOST}:{remote_port}",
+        host,
+    ]
 
 
 def checkout_of(project: str, root: Path) -> Path:
@@ -867,6 +957,10 @@ class Backend:
 
     Every transition holds `lock`, so the burst of connections a page load opens wakes it
     once: the first starts it and the rest wait on the lock for its port.
+
+    With `remote` set, the dashboard runs on that PC, and awake is a tunnel to its gateway
+    (module docstring): `checkout` is only where `ssh` runs from. `serve` sets it, as it
+    hands over `scripts`, after construction.
     """
 
     def __init__(
@@ -883,6 +977,8 @@ class Backend:
         run = machinery.run
         # The port's scripts page, which `serve` hands each backend; None serves none.
         self.scripts: script_runs.ScriptRunner | None = None
+        # The PC this dashboard runs on, when it is not this one.
+        self.remote = ""
         self.dashboard = dashboard
         self.checkout = checkout
         self.python = python
@@ -963,8 +1059,13 @@ class Backend:
             "seconds": int(self.clock() - self.kicked_at) if kicked is not None else 0,
             "limit": self.dashboard.start_seconds,
             "error": "" if ready or waking else self.error,
-            "output": [] if self.dashboard.container else tail_since(self.output, self.kicked_wall),
+            "output": [] if self._compose else tail_since(self.output, self.kicked_wall),
         }
+
+    @property
+    def _compose(self) -> bool:
+        """A compose service this gateway starts and stops: not one another PC runs."""
+        return self.dashboard.container and not self.remote
 
     def lost(self) -> None:
         """The dashboard refused a connection: count it asleep, so the next one wakes it."""
@@ -978,7 +1079,7 @@ class Backend:
         someone else -- is awake, and sleeps on the usual clock rather than running on
         unmanaged."""
         dashboard = self.dashboard
-        if dashboard.container and self.probe(dashboard.backend_port, dashboard.path):
+        if self._compose and self.probe(dashboard.backend_port, dashboard.path):
             with self.lock:
                 self.awake = True
                 self.backend_port = dashboard.backend_port
@@ -992,7 +1093,7 @@ class Backend:
         by hand or by another job, starts it behind the gateway's back, and unadopted it
         would never sleep again.
         """
-        if not self.awake and self.dashboard.container:
+        if not self.awake and self._compose:
             self.adopt()
             return
         with self.lock:
@@ -1006,10 +1107,14 @@ class Backend:
             elif is_idle(self.last_activity, self.clock(), dashboard.idle_minutes):
                 self.log(f"{dashboard.project}: idle {dashboard.idle_minutes} min, asleep")
                 self._halt()
-            elif not dashboard.container and should_redeploy(
-                self.started_at,
-                read_head(self.checkout, self.run),
-                default_branch(self.checkout, self.run),
+            elif (
+                not self.remote
+                and not dashboard.container
+                and should_redeploy(
+                    self.started_at,
+                    read_head(self.checkout, self.run),
+                    default_branch(self.checkout, self.run),
+                )
             ):
                 self.log(f"{dashboard.project}: merged code; next request starts it")
                 self._halt()
@@ -1026,17 +1131,22 @@ class Backend:
             "awake": self.awake,
             "idleSeconds": idle_for if self.awake else None,
             "error": self.error,
+            "host": self.remote,
         }
 
     # --- under the lock ---
 
     def _alive(self) -> bool:
-        if self.dashboard.container:
+        if self._compose:
             return True
         return self.process is not None and self.process.poll() is None
 
     def _start(self) -> None:
         dashboard = self.dashboard
+        if self.remote:
+            deadline = self.clock() + TUNNEL_SECONDS
+            self._await(self._start_tunnel(), deadline, WAKE_PATH)
+            return
         if not self.checkout.is_dir():
             raise WakeError(f"no checkout at {self.checkout}")
         if dashboard.container:
@@ -1077,7 +1187,17 @@ class Backend:
             raise WakeError(f"could not run {argv[0]}: {exc}") from exc
         return port
 
-    def _await(self, port: int, deadline: float) -> None:
+    def _start_tunnel(self) -> int:
+        """`ssh` forwarding a free loopback port to the host's gateway."""
+        port = free_port()
+        argv = tunnel_argv(self.remote, port, self.dashboard.port)
+        try:
+            self.process = self.start(argv, self.checkout, self.output)
+        except OSError as exc:
+            raise WakeError(f"could not run ssh: {exc}") from exc
+        return port
+
+    def _await(self, port: int, deadline: float, path: str = "") -> None:
         """Probe `port` until it answers, the process dies, or `deadline` passes."""
         dashboard = self.dashboard
         while True:
@@ -1087,17 +1207,22 @@ class Backend:
                 cause = build_cause(self.output)
                 said = f": {cause}" if cause else ""
                 raise WakeError(f"exited ({code}) before serving{said}; see {self.output}")
-            if self.probe(port, dashboard.path):
+            if self.probe(port, path or dashboard.path):
                 self.backend_port = port
                 return
             if self.clock() >= deadline:
                 self._halt()
+                if self.remote:
+                    raise WakeError(
+                        f"{self.remote}'s gateway did not answer on port {dashboard.port}"
+                        f" within {TUNNEL_SECONDS}s; see {self.output}"
+                    )
                 raise WakeError(f"not serving after {dashboard.start_seconds}s; see {self.output}")
             self.pause(PROBE_INTERVAL)
 
     def _halt(self) -> None:
         dashboard = self.dashboard
-        if dashboard.container:
+        if self._compose:
             self.run(["docker", "compose", "stop", dashboard.service], cwd=self.checkout)
         elif self.process is not None:
             self.stop(self.process)
@@ -1125,6 +1250,48 @@ def connect(port: int) -> socket.socket:
     return socket.create_connection((HOST, port), timeout=10)
 
 
+def answered_here(client: socket.socket, first: bytes, backend: Backend) -> bool:
+    """Answer a request the gateway serves itself -- the scripts page, `WAKE_PATH`, or the
+    starting page while the dashboard wakes -- and say whether it did. Another PC's
+    dashboard answers none here: its gateway answers all of these itself."""
+    request = None if backend.remote else parse_request(first)
+    if request is None:
+        return False
+    if request.path.startswith(script_runs.SCRIPTS_PATH):
+        serve_scripts(client, first, request, backend)
+        return True
+    if request.path == WAKE_PATH:
+        body = json.dumps(backend.progress()).encode()
+        with contextlib.suppress(OSError):
+            client.sendall(respond("200 OK", "application/json", body))
+        return True
+    if is_page_load(request) and not backend.ready():
+        backend.wake_in_background()
+        with contextlib.suppress(OSError):
+            client.sendall(starting_page(backend.dashboard.project))
+        return True
+    return False
+
+
+def dial_upstream(
+    client: socket.socket, backend: Backend, dial: Callable[[int], socket.socket]
+) -> socket.socket | None:
+    """The woken dashboard's connection, tried twice; None once `client` has been told why
+    there is none."""
+    for _attempt in range(2):
+        try:
+            return dial(backend.wake())
+        except WakeError as exc:
+            with contextlib.suppress(OSError):
+                client.sendall(unavailable(str(exc)))
+            return None
+        except OSError:
+            backend.lost()
+    with contextlib.suppress(OSError):
+        client.sendall(unavailable("it accepted no connection"))
+    return None
+
+
 def serve_connection(
     client: socket.socket,
     backend: Backend,
@@ -1137,36 +1304,10 @@ def serve_connection(
             first = client.recv(CHUNK)
         except OSError:
             return
-        if not first:
+        if not first or answered_here(client, first, backend):
             return
-        request = parse_request(first)
-        if request is not None and request.path.startswith(script_runs.SCRIPTS_PATH):
-            serve_scripts(client, first, request, backend)
-            return
-        if request is not None and request.path == WAKE_PATH:
-            body = json.dumps(backend.progress()).encode()
-            with contextlib.suppress(OSError):
-                client.sendall(respond("200 OK", "application/json", body))
-            return
-        if request is not None and is_page_load(request) and not backend.ready():
-            backend.wake_in_background()
-            with contextlib.suppress(OSError):
-                client.sendall(starting_page(backend.dashboard.project))
-            return
-        upstream = None
-        for _attempt in range(2):
-            try:
-                upstream = dial(backend.wake())
-                break
-            except WakeError as exc:
-                with contextlib.suppress(OSError):
-                    client.sendall(unavailable(str(exc)))
-                return
-            except OSError:
-                backend.lost()
+        upstream = dial_upstream(client, backend, dial)
         if upstream is None:
-            with contextlib.suppress(OSError):
-                client.sendall(unavailable("it accepted no connection"))
             return
         with contextlib.closing(upstream):
             client.settimeout(None)
@@ -1325,6 +1466,11 @@ def _verdict(row: object) -> str:
         return f"error: {row['error']}"
     if not row.get("listening"):
         return "not listening"
+    if row.get("host"):
+        where = f"runs on {row['host']}"
+        if row.get("awake"):
+            return f"{where}, tunnel open, idle {int(row.get('idleSeconds') or 0) // 60} min"
+        return f"{where}, tunnel closed"
     if row.get("awake"):
         return f"awake, idle {int(row.get('idleSeconds') or 0) // 60} min"
     return "asleep"
@@ -1372,8 +1518,17 @@ def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> 
     # One token per gateway: the scripts page carries it, and a POST without it is refused
     # (`script_runs.refused`). A gateway restart makes an open page say to reload.
     token = secrets.token_hex(16)
+    here = names_here()
     backends = []
     for dashboard in dashboards:
+        output = root / OUTPUT_DIR / f"{dashboard.project}.log"
+        remote = remote_host(dashboard, here)
+        if remote:
+            log(f"{dashboard.project}: runs on {remote}; forwarded over ssh")
+            forwarded = Backend(dashboard, root, python=python, log=log, output=output)
+            forwarded.remote = remote
+            backends.append(forwarded)
+            continue
         checkout = checkout_of(dashboard.project, root)
         if not checkout.is_dir():
             log(f"{dashboard.project}: no checkout on this PC; skipped")
@@ -1389,7 +1544,7 @@ def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> 
             checkout,
             python=python,
             log=log,
-            output=root / OUTPUT_DIR / f"{dashboard.project}.log",
+            output=output,
         )
         backend.scripts = script_runs.ScriptRunner(
             place,
