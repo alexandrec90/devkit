@@ -286,6 +286,31 @@ def test_a_lint_finding_is_keyed_by_file_not_by_line():
     )
 
 
+# ruff's default `full` output names the file on a ` --> ` line under the rule, and
+# detect-secrets on a `Location:` line; both as a gate job log carries them.
+RUFF_FULL = (
+    "Lint\tLint\t2026-12-14T21:28:12.0190921Z   pythonLocation: /opt/hostedtoolcache/x64\n"
+    "Lint\tLint\t2026-12-14T21:28:14.3Z RUF043 Pattern passed to `match=` contains metacharacters\n"
+    "Lint\tLint\t2026-12-14T21:28:14.3Z   --> tests/test_router_deploy.py:62:54\n"
+    "Pre-commit gate\tRun every hook\t2026-12-14T21:28:44.8Z    --> tests/test_router.py:111:5\n"
+    "Pre-commit gate\tRun every hook\t2026-12-14T21:28:52.1Z ERROR: Potential secrets about to be"
+    " committed to git repo!\n"
+    "Pre-commit gate\tRun every hook\t2026-12-14T21:28:52.1Z Secret Type: Secret Keyword\n"
+    "Pre-commit gate\tRun every hook\t2026-12-14T21:28:52.1Z Location:    offline_ai/clients.py:27\n"
+)
+
+
+def test_ruff_full_output_and_detect_secrets_are_keyed_by_the_file_they_name():
+    """Two consumers' mains red on their own ruff and detect-secrets findings fell back to
+    the job names they share, `Lint / ...` and `Pre-commit gate / ...`, so the pair read
+    as one harness failure and went to a devkit session with nothing to fix (edb01a3c)."""
+    assert fix_plan.signature_from_logs([RUFF_FULL]) == (
+        "lint offline_ai/clients.py",
+        "lint tests/test_router.py",
+        "lint tests/test_router_deploy.py",
+    )
+
+
 def test_the_message_after_the_id_is_not_part_of_the_signature():
     """It carries a value or a line number that differs between two runs of the same
     failure, and a signature that changed every run would never match its own PR."""

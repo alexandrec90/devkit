@@ -205,6 +205,11 @@ FAILED_LINE = re.compile(r"^(?:FAILED|ERROR(?= \S+\.py)) (\S+)")
 # ruff (`path:1:2: E501 ...`) and mypy (`path:1: error: ...`) both start with the file
 # and a line; the file is the stable part.
 LINT_LINE = re.compile(r"^(\S+?\.\w+):\d+(?::\d+)?: (?:error|[A-Z]{1,4}\d{3,4})\b")
+# ruff's default `full` format names the file on its own line under the rule
+# (`  --> path:1:2`), and detect-secrets on `Location:    path:1`. Missing both, two
+# consumers red on their own code fell back to the job names every gate shares, read as
+# one harness failure and went to a devkit session with nothing to fix (edb01a3c).
+WHERE_LINE = re.compile(r"^\s*(?:-->|Location:)\s+(\S+?):\d+(?::\d+)?\s*$")
 # vitest and jest: ` FAIL  src/a.test.ts > suite > case`, or the file alone when it
 # failed to load. The id keeps vitest's ` > ` path, which is as stable as pytest's `::`.
 JS_FAIL_LINE = re.compile(r"^\s*FAIL\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?(?: > .+)?)\s*$")
@@ -380,7 +385,7 @@ def _entry(raw: str) -> str:
         return failed.group(1)
     if js := JS_FAIL_LINE.match(line):
         return js.group(1).strip()
-    if lint := LINT_LINE.match(line):
+    if lint := LINT_LINE.match(line) or WHERE_LINE.match(line):
         return f"lint {lint.group(1)}"
     return ""
 
