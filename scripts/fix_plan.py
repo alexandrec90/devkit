@@ -314,6 +314,9 @@ class Failure:
     # run started (`runtime_health.redeployed`), whose install cut the window the red was
     # read in; "" when nothing was installed since.
     redeployed: str = ""
+    # LOCAL, runtime health only: the tip that edited every acceptance check the red names
+    # since its run (`runtime_health.rechecked`); "" when any finding is not such a check.
+    check_edited: str = ""
     # LOCAL, medium tier only: why this machine's tier cannot re-test the tip, in fixed
     # text (`tier_state.disk_held` -> `RETEST_HELD_FOR_DISK`); "" when nothing holds it.
     retest_held: str = ""
@@ -802,6 +805,8 @@ def local_hold(failure: Failure) -> Decision | None:
     """
     if failure.workflow == RUNTIME_HEALTH and failure.redeployed:
         return Decision(HOLD, redeployed_note(failure), (failure,))
+    if failure.workflow == RUNTIME_HEALTH and failure.check_edited:
+        return Decision(HOLD, check_edited_note(failure), (failure,))
     if is_stale_local(failure):
         why = failure.retest_held or STALE_LOCAL_WHY
         return Decision(HOLD, tip_note(failure, why), (failure,))
@@ -917,6 +922,19 @@ def redeployed_note(failure: Failure) -> str:
         f"{describe(failure)}; its red run is at {failure.sha[:9] or 'an older commit'}, "
         f"and {failure.redeployed[:9]} was deployed cleanly since: the next health run "
         "reads only what happened after that install"
+    )
+
+
+def check_edited_note(failure: Failure) -> str:
+    """A runtime health red whose every acceptance check was edited since its run.
+
+    tvshell's #131 rewrote the check its checker said mismeasured, and the pass still sent
+    a fixer at the verdict on the old one (d11af38f). The next health run judges the edit.
+    """
+    return (
+        f"{describe(failure)}; its red run is at {failure.sha[:9] or 'an older commit'}, "
+        f"and every check it names was edited by {failure.check_edited[:9]}: the next "
+        "health run judges the edited checks"
     )
 
 

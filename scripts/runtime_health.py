@@ -124,6 +124,50 @@ def redeployed(
     return marked
 
 
+def check_edited(failure: fix_plan.Failure, git: e2e_results.Git) -> str:
+    """The tip, when every finding of a health red is an acceptance check whose
+    `checks/<id>.toml` changed between the red run and that tip; else "".
+
+    tvshell's #131 rewrote `dell-wake`'s check as its checker's mismeasure verdict asked,
+    and the pass still sent a fixer at the red read at the commit before it (d11af38f):
+    no deploy came between, so `redeployed` had nothing to hold it on. An edited check is
+    judged afresh by the next health run, so the old verdict is about a check that is
+    gone. A crash among the findings, or a diff git cannot read, is sent as it is.
+    """
+    if failure.workflow != fix_plan.RUNTIME_HEALTH or failure.tip in ("", failure.sha):
+        return ""
+    own = acceptance.finding_id(failure.project, "")
+    if not failure.sha or not failure.signature:
+        return ""
+    for finding in failure.signature:
+        ident = finding.removeprefix(own)
+        if ident == finding or not ident:
+            return ""
+        path = f"{acceptance.CHECKS_DIR}/{ident}.toml"
+        done = git("diff", "--quiet", failure.sha, failure.tip, "--", path)
+        if getattr(done, "returncode", 0) != 1:
+            return ""
+    return failure.tip
+
+
+def rechecked(
+    failures: Iterable[fix_plan.Failure],
+    projects_root: Path,
+    git_for: Callable[[Path], e2e_results.Git],
+) -> list[fix_plan.Failure]:
+    """`failures`, each runtime health red whose every check was edited since its run
+    marked with the tip that edited them (`fix_plan.Failure.check_edited`), which the
+    plan holds for the next health run (`check_edited`)."""
+    marked = []
+    for failure in failures:
+        if failure.kind == fix_plan.LOCAL and failure.workflow == fix_plan.RUNTIME_HEALTH:
+            checkout = projects_root / failure.project
+            if checkout.is_dir() and (tip := check_edited(failure, git_for(checkout))):
+                failure = replace(failure, check_edited=tip)
+        marked.append(failure)
+    return marked
+
+
 def signed(signature: Iterable[str], project: str) -> tuple[str, ...]:
     """Each id named for its project, once: `<project>::<id>`. The line a run that named
     nothing is signed by (`e2e_results.signature_of`) names it already, and so does an
