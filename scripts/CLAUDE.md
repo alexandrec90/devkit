@@ -283,6 +283,14 @@ runs after the last, and none stands between a change and `main`.
 | robo QA | a session that uses what merged, as a QA would, against each PR's description (`robo_qa.py`) | the same PC, where `devkit.fixPass` is `dispatch` | once every tier above has passed a commit past the last QA'd one | `devkit-local-e2e` |
 | full | the `Nightly` workflow | CI | nightly | `.github/workflows/nightly.yml` |
 
+Every tier's verdict also lands in **the trail of every change** (`change_audit.py`, the
+dashboard's Changes tab), which is the only history they have: each result file is
+overwritten by the next run. Keep its two promises: **a verdict is followed, never
+replaced** (`change_verdicts.record_verdict`), and **a red is blamed only on the PRs
+merged since the stage's last verdict** (`change_verdicts.apply`). Breaking the first
+loses the trail of a red that was fixed; breaking the second paints every PR of the
+backfill red on a trail's first fire.
+
 The medium tier is `e2e_results.MEDIUM`: the same result file in its own folder, and the
 same `fix_plan.LOCAL` red, so a change to either tier's result reaches both. What differs
 is `tier-pass.py`'s to say. It tests only the tip, in a tree nobody works in

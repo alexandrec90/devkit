@@ -92,6 +92,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import change_audit
 import deploy_merged
 import devkit_project
 import disposable_tree
@@ -287,13 +288,23 @@ def robo_qa_all(checkouts: Path, names: list[str], seams: Seams) -> list[str]:
     )
 
 
+def audit_changes(checkouts: Path, names: list[str], seams: Seams) -> list[str]:
+    """The audit trail of every change (`change_audit.py`), for every registered project
+    checked out here, not only those tested here: the trail is of the changes, and a
+    stage this PC cannot see is recorded as having no result here."""
+    every = list(dict.fromkeys([*names, *registered()]))
+    return change_audit.audit_all(checkouts, every, change_audit.Seams(root=seams.root))
+
+
 # What every fire does before any test tier, idle or not, in this order: what merged is
-# deployed, the installed programs' health is read, then robo QA judges what passed.
+# deployed, the installed programs' health is read, robo QA judges what passed, and the
+# trail of every change records what each of those said.
 FireStep = Callable[[Path, list[str], Seams], object]
 EVERY_FIRE: tuple[FireStep, ...] = (
     deploy_merged.deploy_all,
     runtime_health.check_all,
     robo_qa_all,
+    audit_changes,
 )
 
 

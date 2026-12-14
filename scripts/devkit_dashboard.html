@@ -68,6 +68,15 @@ h2 { font-size: 15px; margin: 0 0 4px; font-weight: 650; }
 .alert .what { color: var(--text-primary); }
 .alert code { font-family: var(--mono); font-size: 12px; color: var(--text-secondary); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 12px; font-size: 13px; }
+.filters input[type=search] { min-width: 240px; }
+.stage { padding: 1px 7px 1px 6px; font-size: 11px; }
+.stage.na { color: var(--text-tertiary); }
+.desc { white-space: pre-wrap; font-size: 12.5px; color: var(--text-primary); background: var(--surface-2);
+  border-radius: 6px; padding: 8px 10px; margin: 6px 0 10px; max-height: 260px; overflow: auto; }
+.member { border-left: 3px solid var(--line); padding: 4px 0 4px 10px; margin: 8px 0; }
+.member .why { color: var(--warning-ink); font-size: 12.5px; }
+.flag { color: var(--critical-ink); font-size: 12.5px; }
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
 .card { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow: hidden; }
 .card h3 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -113,6 +122,7 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
 </header>
 <nav class="views" id="views">
   <button type="button" data-view="overview">Overview</button>
+  <button type="button" data-view="changes">Changes<span class="count" id="count-changes"></span></button>
   <button type="button" data-view="fixers">Fixers</button>
   <button type="button" data-view="passes">Fix passes</button>
   <button type="button" data-view="issues">Issues<span class="count" id="count-issues"></span></button>
@@ -125,6 +135,18 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
   <section data-view="overview">
     <div class="tiles" id="tiles"></div>
     <div class="alerts" id="alerts"></div>
+  </section>
+
+  <section data-view="changes">
+    <h2>Changes</h2>
+    <p class="sub">Every PR in every project, with each follow-up (a fix, robo QA's fix, a revert, a reland) grouped under the change it followed. Each stage is what was observed for the change as it stands now; a red that went green keeps its history. Flags are what you should know: a revert never relanded, a PR closed without merging, a stage red for a day, a batch robo QA failed twice. <span class="mono">change_audit.py ack &lt;project&gt; &lt;number&gt; --why "…"</span> marks a chain's flags as seen.</p>
+    <div class="filters">
+      <select id="changes-project"><option value="">every project</option></select>
+      <label><input type="checkbox" id="changes-flagged"> flagged only</label>
+      <label><input type="checkbox" id="changes-bookkeeping"> show bookkeeping</label>
+      <input type="search" id="changes-search" placeholder="search titles and descriptions">
+    </div>
+    <div class="tablewrap"><table id="changes"></table></div>
   </section>
 
   <section data-view="fixers">
@@ -286,6 +308,8 @@ function renderTop(s) {
   for (const step of p.person || [])
     alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
   if (p.state && p.state !== "ok") alerts.push(`<div class="alert warn">${pill("warn", "fixers")} <span class="what">${esc(p.verdict)}</span></div>`);
+  for (const c of (s.changes?.changes || []).filter((c) => c.flags.length).slice(0, 8))
+    alerts.push(`<div class="alert warn">${pill("warn", c.project)} <span class="what">${esc(c.key)} ${esc(c.title)}: ${esc(c.flags[0])}</span>${c.flags.length > 1 ? ` <span class="muted">(+${c.flags.length - 1} more on the Changes tab)</span>` : ""}</div>`);
   $("alerts").innerHTML = alerts.join("");
 }
 
@@ -404,6 +428,80 @@ function renderDashboards(s) {
   $("dashboard-notes").innerHTML = (d.notes || []).map((note) => `<div class="error">${esc(note)}</div>`).join("");
 }
 
+// The trail of every change: each chain a row, its follow-ups and history on a click.
+const STAGES = [["ci", "CI"], ["e2e", "E2E"], ["medium", "Medium"], ["health", "Health"], ["deploy", "Deployed"], ["qa", "QA"]];
+const STAGE_PILL = {passed: "ok", failed: "fail", reported: "fail", pending: "warn", "n/a": "idle"};
+const KIND = {change: "change", fix: "fixer's fix", "qa-fix": "robo QA's fix", revert: "revert", reland: "reland", bookkeeping: "bookkeeping", direct: "pushed with no PR"};
+const changesOpen = new Set();
+function stagePill(name, st) {
+  const status = (st && st.status) || "pending";
+  const title = [status, st && st.sha ? String(st.sha).slice(0, 9) : "", st && st.at ? when(st.at) : "", st && st.detail ? st.detail : ""].filter(Boolean).join(" · ");
+  return `<span class="pill stage ${STAGE_PILL[status] || "idle"}${status === "n/a" ? " na" : ""}" title="${esc(title)}"><span class="dot"></span>${esc(name)}</span>`;
+}
+function stageHistory(m) {
+  const lines = [];
+  for (const [key, name] of STAGES) {
+    const st = m.stages[key] || {};
+    for (const past of st.history || [])
+      if (past.status === "failed")
+        lines.push(`<div class="why">${esc(name)} was red at <span class="mono">${esc(String(past.sha || "").slice(0, 9))}</span> ${esc(ago(past.at))}: ${esc(past.detail)}${st.fixed_by ? ` · green again after ${esc(st.fixed_by)}` : st.status === "passed" ? " · green again with no fix in between" : ""}</div>`);
+    if (st.status === "failed" || st.status === "reported")
+      lines.push(`<div class="flag">${esc(name)} ${esc(st.status === "reported" ? "reported" : "red")} at <span class="mono">${esc(String(st.sha || "").slice(0, 9))}</span> ${esc(ago(st.at))}: ${esc(st.detail)}</div>`);
+  }
+  return lines.join("");
+}
+function memberBlock(m, first) {
+  const link = m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.key)}</a>` : `<span class="mono">${esc(m.key)}</span>`;
+  return `<div class="member">
+    <div><b>${link}</b> ${esc(m.title)} <span class="muted">· ${esc(KIND[m.kind] || m.kind)} · ${esc(m.state)} ${esc(ago(m.merged))}${m.branch ? ` · <span class="mono">${esc(m.branch)}</span>` : ""}</span></div>
+    ${!first && m.link_why ? `<div class="why">What went wrong: ${esc(m.link_why)}</div>` : ""}
+    <div style="margin-top:4px">${STAGES.map(([k, n]) => stagePill(n, m.stages[k])).join(" ")}</div>
+    ${stageHistory(m)}
+    ${m.body ? `<div class="desc">${esc(m.body)}</div>` : '<div class="muted">No description.</div>'}
+  </div>`;
+}
+function renderChanges(s) {
+  const c = s.changes || {};
+  const table = $("changes");
+  if (pending(c)) { table.innerHTML = `<tbody><tr><td class="muted">Reading every project's trail…</td></tr></tbody>`; return; }
+  if (c.error) { table.innerHTML = errorOf(c); return; }
+  const rows = c.changes || [];
+  $("count-changes").textContent = c.attention ? `(${c.attention} flagged)` : "";
+  const sel = $("changes-project"), chosen = sel.value;
+  const names = [...new Set(rows.map((r) => r.project))].sort();
+  sel.innerHTML = `<option value="">every project</option>` + names.map((p) => `<option${p === chosen ? " selected" : ""}>${esc(p)}</option>`).join("");
+  const flagged = $("changes-flagged").checked, books = $("changes-bookkeeping").checked;
+  const q = $("changes-search").value.trim().toLowerCase();
+  const shown = rows.filter((r) => (!chosen || r.project === chosen) && (!flagged || r.flags.length) && (books || !r.bookkeeping || r.flags.length)
+    && (!q || r.members.some((m) => (m.title + " " + m.body + " " + m.key).toLowerCase().includes(q))));
+  const head = `<thead><tr><th>Change</th><th>Last</th>${STAGES.map(([, n]) => `<th>${esc(n)}</th>`).join("")}<th>Flags</th></tr></thead>`;
+  const body = shown.map((r) => {
+    const id = r.project + r.key;
+    const follow = r.members.length > 1 ? ` <span class="muted">+${r.members.length - 1} follow-up${r.members.length > 2 ? "s" : ""}</span>` : "";
+    let row = `<tr class="change" data-id="${esc(id)}">
+      <td>${pill(r.state, r.project)} <b>${esc(r.key)}</b> ${esc(r.title)}${follow}</td>
+      <td class="when">${esc(ago(r.last))}</td>
+      ${STAGES.map(([k, n]) => `<td>${stagePill(n, r.stages[k])}</td>`).join("")}
+      <td>${r.flags.length ? `<span class="flag">${esc(r.flags.length)} flag${r.flags.length > 1 ? "s" : ""}</span>` : r.acked ? '<span class="muted">seen</span>' : ""}</td></tr>`;
+    if (changesOpen.has(id)) {
+      row += `<tr class="more"><td colspan="${STAGES.length + 3}">
+        ${r.flags.map((f) => `<div class="flag">⚑ ${esc(f)}</div>`).join("")}
+        ${r.acked ? `<div class="muted">Seen ${esc(ago(r.acked.at))}: ${esc(r.acked.why)}</div>` : ""}
+        ${r.members.map((m, i) => memberBlock(m, i === 0)).join("")}
+      </td></tr>`;
+    }
+    return row;
+  }).join("") || `<tr><td colspan="${STAGES.length + 3}" class="muted">No change matches. The trail fills on the next devkit-local-e2e fire.</td></tr>`;
+  table.innerHTML = head + "<tbody>" + body + "</tbody>";
+  table.querySelectorAll("tr.change").forEach((tr) => tr.onclick = () => {
+    const id = tr.dataset.id;
+    changesOpen.has(id) ? changesOpen.delete(id) : changesOpen.add(id);
+    renderChanges(last);
+  });
+}
+["changes-project", "changes-flagged", "changes-bookkeeping", "changes-search"].forEach((id) =>
+  $(id).addEventListener(id === "changes-search" ? "input" : "change", () => last && renderChanges(last)));
+
 // Robo QA: where each project stands, and the reports a person has to read.
 function renderQa(s) {
   const q = s.qa || {};
@@ -446,7 +544,7 @@ window.addEventListener("hashchange", () => VIEWS.includes(location.hash.slice(1
 function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
-  renderDashboards(s); renderQa(s); renderCounts(s);
+  renderDashboards(s); renderQa(s); renderChanges(s); renderCounts(s);
 }
 
 async function fetchState(query) {

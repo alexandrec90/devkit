@@ -480,7 +480,21 @@ def test_the_deploy_the_health_check_and_robo_qa_are_the_real_ones_by_default():
         e2e_pass.deploy_merged.deploy_all,
         e2e_pass.runtime_health.check_all,
         e2e_pass.robo_qa_all,
-    ), "deployed first, then read, then QA'd"
+        e2e_pass.audit_changes,
+    ), "deployed first, then read, then QA'd, then each change's trail brought up to date"
+
+
+def test_the_change_trail_covers_every_registered_project_not_only_those_tested_here(
+    tmp_path, monkeypatch
+):
+    seen = []
+    monkeypatch.setattr(e2e_pass, "registered", lambda: ["tvshell", "data-lake"])
+    monkeypatch.setattr(
+        e2e_pass.change_audit, "audit_all", lambda c, n, s: seen.append((c, n, s.root)) or []
+    )
+    seams = e2e_pass.Seams(root=tmp_path)
+    e2e_pass.audit_changes(tmp_path / "checkouts", ["tvshell"], seams)
+    assert seen == [(tmp_path / "checkouts", ["tvshell", "data-lake"], tmp_path)]
 
 
 def test_robo_qa_all_hands_the_jobs_root_git_and_clock_to_robo_qa(tmp_path, monkeypatch):

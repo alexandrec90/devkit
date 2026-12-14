@@ -538,6 +538,7 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
     assert state["dashboards"]["dashboards"] == [], "no projects.toml here: none declared"
     assert state["qa"] == {"projects": [], "reports": []}, "no project QA'd here yet"
+    assert state["changes"] == {"projects": [], "changes": [], "attention": 0}, "no trail yet"
     json.dumps(state)  # what the page is handed must serialise
 
 
@@ -549,6 +550,19 @@ def test_a_robo_qa_report_asks_for_attention_and_its_tab_is_drawn():
     assert dash.overall(loud) == dash.WARN
     text = dash.PAGE.read_text(encoding="utf-8")
     assert 'data-view="qa"' in text and "renderQa(s)" in text
+
+
+def test_a_flagged_change_asks_for_attention_and_the_trail_is_drawn_once_read():
+    """A revert never relanded or a PR lost unmerged waits for the owner on the page."""
+    assert "changes" in dash.SLOW, "every project's trail is read by the worker, not the quick read"
+    quiet = {"jobs": [], "changes": {"changes": [], "attention": 0}}
+    assert dash.overall(quiet) == dash.OK
+    assert dash.overall({"jobs": [], "changes": dict(dash.PENDING)}) == dash.OK
+    assert dash.overall({"jobs": [], "changes": {"changes": [], "attention": 2}}) == dash.WARN
+    text = dash.PAGE.read_text(encoding="utf-8")
+    nav = text.split('<nav class="views"', 1)[1].split("</nav>", 1)[0]
+    assert nav.index('data-view="changes"') < nav.index('data-view="fixers"'), "second tab"
+    assert "renderChanges(s)" in text and "What went wrong" in text
 
 
 def test_a_request_never_reads_it_only_hands_over_the_last_read():
