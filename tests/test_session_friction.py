@@ -709,6 +709,9 @@ def test_the_rule_prescribes_every_wait_the_poll_detector_excuses():
     assert sf.WAITING_RULE in rule
     engineering = (REPO_ROOT / sf.ENGINEERING_RULE).read_text(encoding="utf-8")
     assert "## Waiting" not in engineering, "moved out of the always-loaded tier"
+    assert sf.WAITING_CLAUSE in engineering, "a person's session is told how to wait too"
+    clause = engineering.split(sf.WAITING_CLAUSE, 1)[1].split("\n\n", 1)[0]
+    assert "run_in_background" in clause and "Monitor" in clause
     section = rule.split("## Waiting", 1)[1].split("\n## ", 1)[0]
     assert "run_in_background" in section and "`until` loop" in section
     assert all(f"`{tool}`" in section for tool in sf.WAIT_TOOLS)
@@ -1839,14 +1842,16 @@ def test_a_poll_is_friction_only_where_the_rules_say_how_to_wait(tmp_path):
     )
 
 
-def test_a_poll_is_judged_by_the_waiting_section_in_fixer_md_too(tmp_path):
-    """The section moved from `engineering.md` to `fixer.md`. A tree on the new copy is
-    still told how to wait, so its poll is friction; one carrying neither file's section
-    was told nothing; one on an old copy still counts by `engineering.md`."""
+def test_a_poll_is_judged_by_the_always_loaded_rule_alone(tmp_path):
+    """5b7313ea, 22 resolutions: a person's session in a devkit tree polled a reboot, and
+    the tree's `fixer.md` counted as telling it how to wait, though a person's session
+    never loads that file. Only `engineering.md` tells it: its clause, or the section an
+    old copy carried."""
     (tmp_path / ".claude" / "rules").mkdir(parents=True)
     (tmp_path / sf.ENGINEERING_RULE).write_text("no section here\n", encoding="utf-8")
-    assert not sf.asks_for_backgrounded_waits(str(tmp_path), tmp_path, "x")
     (tmp_path / sf.FIXER_RULE).write_text(f"{sf.WAITING_RULE}\n", encoding="utf-8")
+    assert not sf.asks_for_backgrounded_waits(str(tmp_path), tmp_path, "x"), "fixer.md alone"
+    (tmp_path / sf.ENGINEERING_RULE).write_text(f"{sf.WAITING_CLAUSE}\n", encoding="utf-8")
     assert sf.asks_for_backgrounded_waits(str(tmp_path), tmp_path, "x")
     old = tmp_path / "old"
     (old / ".claude" / "rules").mkdir(parents=True)
