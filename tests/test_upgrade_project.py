@@ -79,6 +79,7 @@ def every_checkout_has_an_origin(monkeypatch):
     """The fixture workspaces are `git init`ed with no remote; a checkout with none is
     skipped (`SKIP_UNPUBLISHED`), so it has one unless a test says otherwise."""
     monkeypatch.setattr(up.sweep, "has_origin", lambda _path: True)
+    monkeypatch.setattr(up, "has_base", lambda _git: True)
 
 
 @pytest.fixture(autouse=True)
@@ -1046,6 +1047,44 @@ def test_a_real_checkout_with_no_remote_is_unpublished(tmp_path, monkeypatch):
     subprocess.run(["git", "init", "-q", str(project)], check=True)
     built = up.candidates_for(tmp_path, ["d2r_relay"], tmp_path / "devkit")
     assert up.select_all(built) == [("d2r_relay", up.SKIP_UNPUBLISHED)]
+
+
+REAL_HAS_BASE = up.has_base
+
+
+def test_an_origin_with_no_default_branch_is_skipped_not_fatal(tmp_path, monkeypatch):
+    """9794590a: d2r_relay had an origin naming no default branch, its box could not be
+    planned, and the v0.11.129 adoption pass exited 2 for every project over it."""
+    monkeypatch.setattr(up, "has_base", REAL_HAS_BASE)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    project = tmp_path / "d2r_relay"
+    project.mkdir()
+    (project / "DEVKIT_VERSION").write_text("abc", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(["git", "-C", str(project), "remote", "add", "origin", str(remote)], check=True)
+    built = up.candidates_for(tmp_path, ["d2r_relay"], tmp_path / "devkit")
+    assert built == [up.Candidate("d2r_relay", based=False)]
+    assert up.select_all(built) == [("d2r_relay", up.SKIP_UNBASED)]
+
+
+def test_an_origin_with_a_default_branch_is_upgraded(tmp_path, monkeypatch):
+    monkeypatch.setattr(up, "has_base", REAL_HAS_BASE)
+    monkeypatch.setattr(up.sweep, "common_dir", lambda git, path: str(path / ".git"))
+    project = tmp_path / "carameli"
+    project.mkdir()
+    (project / "DEVKIT_VERSION").write_text("abc", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    git = ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    built = up.candidates_for(tmp_path, ["carameli"], tmp_path / "devkit")
+    assert up.select_all(built) == [("carameli", "")]
+
+
+def test_unpublished_is_said_before_unbased():
+    decided = up.select_all([up.Candidate("x", published=False, based=False)])
+    assert decided == [("x", up.SKIP_UNPUBLISHED)]
 
 
 def test_candidate_at_asks_no_git_of_a_paused_project(tmp_path, monkeypatch):
