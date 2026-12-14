@@ -420,7 +420,14 @@ def _no_worker(task: Task, cycle: Cycle) -> str:
 
 
 def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
-    """Why this machine does not claim `task`, or ""."""
+    """Why this machine does not claim `task`, or "".
+
+    A refused login is read first: nothing else that holds an agent task matters while it
+    stands, and read after the memory hold it was filed `after-merge-stuck` as that
+    (91cb9fe2, c1cd95fe, b34340ad, 41b484e4, a594ab1d), which `_clock` exempts only as this.
+    """
+    if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
+        return LOGIN_HELD
     needs = job_claims.Needs(
         docker=task.on == after_merge.DOCKER,
         checkout=board.project,
@@ -432,8 +439,6 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
         return why
     if task.kind == after_merge.ELEVATED and not cycle.seams.spool.is_dir():
         return _no_worker(task, cycle)
-    if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
-        return LOGIN_HELD
     if task.kind == after_merge.RUN and (why := _trust_refusal(board, cycle)):
         detail = f"{task.project}: task {task.name} refused: {why}"
         cycle.journal.add(Finding("after-merge-untrusted", task.project, detail))
