@@ -52,9 +52,7 @@ BACKFILL = _dt.timedelta(days=30)
 OVERLAP = _dt.timedelta(days=2)
 PR_LIMIT = 400
 ORDER_LIMIT = 4000
-PR_FIELDS = (
-    "number,title,body,url,headRefName,state,createdAt,mergedAt,closedAt,mergeCommit,author"
-)
+PR_FIELDS = "number,title,body,url,headRefName,state,createdAt,mergedAt,closedAt,mergeCommit,author"
 
 Git = sweep.Git
 
@@ -91,7 +89,9 @@ def read_direct(git: Git, base: str, since: str) -> list[tuple[str, str, str]]:
     """`(sha, when, subject)` of each default-branch commit since `since` with no PR."""
     fmt = "--format=%H%x09%cI%x09%s"
     found = []
-    for line in _out(git("log", "--first-parent", f"--since={since}", fmt, f"origin/{base}")).splitlines():
+    for line in _out(
+        git("log", "--first-parent", f"--since={since}", fmt, f"origin/{base}")
+    ).splitlines():
         sha, _, rest = line.partition("\t")
         when, _, subject = rest.partition("\t")
         if sha and not change_links.PR_NUMBER.search(subject):
@@ -186,7 +186,9 @@ def cmd_list(args: argparse.Namespace) -> int:
     for chain in sorted(seen["changes"], key=lambda c: (not c["flags"], c["last"])):
         if args.project and chain["project"] != args.project:
             continue
-        stages = " ".join(f"{change_log.STAGE_NAMES[s]}={chain['stages'][s]['status']}" for s in change_log.STAGES)
+        stages = " ".join(
+            f"{change_log.STAGE_NAMES[s]}={chain['stages'][s]['status']}" for s in change_log.STAGES
+        )
         print(f"{chain['project']} {chain['key']} [{chain['state']}] {chain['title']} -- {stages}")
         for member in chain["members"][1:]:
             print(f"    {member['key']} {member['kind']}: {member['title']} ({member['link_why']})")
@@ -201,7 +203,10 @@ def cmd_ack(args: argparse.Namespace, root: Path = REPO_ROOT) -> int:
     records = log["records"]
     key = change_log.root_of(records, f"#{args.number}")
     if key not in records or not args.why.strip():
-        print(f"change_audit: no #{args.number} in {args.project}'s trail, or no --why", file=sys.stderr)
+        print(
+            f"change_audit: no #{args.number} in {args.project}'s trail, or no --why",
+            file=sys.stderr,
+        )
         return 2
     now = _dt.datetime.now(_dt.UTC)
     raised = change_log.flags(log, change_log.chains(records)[key], now)

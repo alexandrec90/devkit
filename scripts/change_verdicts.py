@@ -60,7 +60,11 @@ def ci_verdicts(gh: sweep.Git, base: str) -> list[Verdict]:
         status = PASSED if conclusion == "success" else FAILED
         url = str(run.get("url", ""))
         detail = url if status == PASSED else f"{conclusion}: {url}"
-        found.append(Verdict("ci", str(run.get("headSha", "")), status, str(run.get("createdAt", "")), detail))
+        found.append(
+            Verdict(
+                "ci", str(run.get("headSha", "")), status, str(run.get("createdAt", "")), detail
+            )
+        )
     return found
 
 
@@ -73,11 +77,15 @@ def tier_verdicts(project: str, root: Path) -> tuple[list[Verdict], dict[str, bo
         if result is None or result.status == e2e_results.SKIPPED:
             continue
         detail = " ".join(result.signature) or result.reason
-        found.append(Verdict(stage, result.sha, result.status, result.finished, detail[:DETAIL_KEPT]))
+        found.append(
+            Verdict(stage, result.sha, result.status, result.finished, detail[:DETAIL_KEPT])
+        )
     deployed = deploy_merged.read(project, root)
     has["deploy"] = deployed is not None
     if deployed is not None:
-        found.append(Verdict("deploy", deployed.sha, deployed.status, deployed.finished, deployed.reason))
+        found.append(
+            Verdict("deploy", deployed.sha, deployed.status, deployed.finished, deployed.reason)
+        )
     return found, has
 
 
@@ -98,7 +106,12 @@ def fixer(records: dict, place: dict[str, int], red: dict, span: tuple[int, int]
 
 
 def _entry(verdict: Verdict) -> dict:
-    return {"status": verdict.status, "sha": verdict.sha, "at": verdict.at, "detail": verdict.detail}
+    return {
+        "status": verdict.status,
+        "sha": verdict.sha,
+        "at": verdict.at,
+        "detail": verdict.detail,
+    }
 
 
 def _past(seen: dict) -> dict:
@@ -146,7 +159,11 @@ def apply(log: dict, place: dict[str, int], verdicts: Iterable[Verdict]) -> None
     records = log["records"]
     through: dict[str, str] = log.setdefault("through", {})
     merged = sorted(
-        (r for r in records.values() if r.get("state") == change_log.MERGED and r.get("sha") in place),
+        (
+            r
+            for r in records.values()
+            if r.get("state") == change_log.MERGED and r.get("sha") in place
+        ),
         key=lambda r: place[r["sha"]],
     )
     for verdict in sorted(verdicts, key=lambda v: (place.get(v.sha, -1), v.at)):

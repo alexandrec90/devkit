@@ -129,7 +129,9 @@ def qa_failure(record: dict, qa_history: list[dict]) -> dict:
     failed = [
         entry
         for entry in qa_history
-        if entry.get("result") == robo_qa.FAIL and entry.get("prs") and str(entry.get("at", "")) <= opened
+        if entry.get("result") == robo_qa.FAIL
+        and entry.get("prs")
+        and str(entry.get("at", "")) <= opened
     ]
     return failed[-1] if failed else {}
 
@@ -172,5 +174,8 @@ def superseder(records: dict, closed: dict) -> str:
 def mark_superseded(records: dict) -> None:
     """Each PR closed unmerged, with the merged PR that did its work, if any did."""
     for record in records.values():
-        if record.get("state") == change_log.CLOSED and record.get("kind") != change_log.BOOKKEEPING:
+        if (
+            record.get("state") == change_log.CLOSED
+            and record.get("kind") != change_log.BOOKKEEPING
+        ):
             record["superseded_by"] = superseder(records, record)

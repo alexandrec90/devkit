@@ -45,7 +45,10 @@ def records_of(*prs: dict) -> dict:
         ({"title": 'Revert "Tell a task (#1039)"'}, change_log.REVERT),
         ({"title": "Reland: tell a task"}, change_log.RELAND),
         ({"title": "Fix it", "headRefName": "agent/qa-tvshell-1214"}, change_log.QA_FIX),
-        ({"title": "Wake the monitors", "headRefName": "agent/fix-runtime-health-1213"}, change_log.FIX),
+        (
+            {"title": "Wake the monitors", "headRefName": "agent/fix-runtime-health-1213"},
+            change_log.FIX,
+        ),
         ({"title": "Add a leveller", "headRefName": "land/add-a-leveller"}, change_log.CHANGE),
     ],
 )
@@ -69,8 +72,12 @@ def test_a_refreshed_pr_keeps_what_was_observed_of_it():
 
 def test_a_commit_with_no_pr_is_bookkeeping_or_was_pushed_directly():
     records: dict = {}
-    tidy = change_links.upsert_direct(records, "a" * 40, "2026-12-13T10:00:00-05:00", "Release v0.11.130")
-    pushed = change_links.upsert_direct(records, "b" * 40, "2026-12-13T10:00:00-05:00", "Hotfix the tray")
+    tidy = change_links.upsert_direct(
+        records, "a" * 40, "2026-12-13T10:00:00-05:00", "Release v0.11.130"
+    )
+    pushed = change_links.upsert_direct(
+        records, "b" * 40, "2026-12-13T10:00:00-05:00", "Hotfix the tray"
+    )
     assert tidy["kind"] == change_log.BOOKKEEPING and pushed["kind"] == change_log.DIRECT
     assert pushed["key"] == "commit:" + "b" * 12 and pushed["state"] == change_log.MERGED
 
@@ -92,7 +99,10 @@ def test_a_follows_line_links_and_wins_over_any_other_link():
     )
     records["#2"]["follows"] = "#9"
     change_links.link(records, [])
-    assert records["#2"]["follows"] == "#1" and records["#2"]["link_why"] == "named on its Follows line"
+    assert (
+        records["#2"]["follows"] == "#1"
+        and records["#2"]["link_why"] == "named on its Follows line"
+    )
 
 
 def test_the_follows_line_every_shipping_instruction_teaches_is_the_one_read_here():

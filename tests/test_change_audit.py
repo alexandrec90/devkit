@@ -62,7 +62,9 @@ class Repo:
         if args[0] == "symbolic-ref":
             return done("refs/remotes/origin/main")
         if args[0] == "rev-list":
-            return done("\n".join(SHA[n] for n in (5, 4, 3, 2, 1))) if self.rev_list else done("", 128)
+            return (
+                done("\n".join(SHA[n] for n in (5, 4, 3, 2, 1))) if self.rev_list else done("", 128)
+            )
         if args[0] == "log":
             return done(f"{SHA[5]}\t2026-12-13T12:00:00-05:00\tHotfix the tray\n")
         raise AssertionError(args)
@@ -133,7 +135,9 @@ def test_gather_starts_the_trail_a_backfill_back_and_keeps_older_prs_out(tmp_pat
 
 def test_audit_records_each_pr_its_stages_and_the_fix_that_turned_a_red(tmp_path):
     repo = Repo(runs=[run(3, "success"), run(2, "failure"), run(1, "success")])
-    e2e_results.write(e2e_results.Result("tv", "passed", sha=SHA[3], finished="f"), tmp_path, e2e_results.E2E)
+    e2e_results.write(
+        e2e_results.Result("tv", "passed", sha=SHA[3], finished="f"), tmp_path, e2e_results.E2E
+    )
     qa_state.save("tv", qa_state.State(qa_through=SHA[1]), tmp_path)
     log, line = change_audit.audit("tv", tmp_path / "tv", repo.seams(tmp_path))
     records = log["records"]
@@ -168,7 +172,9 @@ def test_an_unread_branch_leaves_the_trail_as_it_was(tmp_path):
     assert log == change_log.empty("tv") and "waits" in line
 
 
-def test_audit_all_saves_each_checkout_and_one_failure_is_only_its_line(tmp_path, monkeypatch, capsys):
+def test_audit_all_saves_each_checkout_and_one_failure_is_only_its_line(
+    tmp_path, monkeypatch, capsys
+):
     for name in ("tv", "lake", "plain"):
         (tmp_path / name).mkdir()
     (tmp_path / "tv" / ".git").mkdir()
@@ -180,8 +186,12 @@ def test_audit_all_saves_each_checkout_and_one_failure_is_only_its_line(tmp_path
         return change_log.empty(name), f"{name}: fine"
 
     monkeypatch.setattr(change_audit, "audit", audit)
-    lines = change_audit.audit_all(tmp_path, ["tv", "lake", "plain", "absent"], Repo().seams(tmp_path))
-    assert lines[0] == "tv: fine" and lines[1].startswith("lake: the trail was not brought up to date")
+    lines = change_audit.audit_all(
+        tmp_path, ["tv", "lake", "plain", "absent"], Repo().seams(tmp_path)
+    )
+    assert lines[0] == "tv: fine" and lines[1].startswith(
+        "lake: the trail was not brought up to date"
+    )
     assert len(lines) == 2, "no checkout, no trail"
     assert change_log.projects(tmp_path) == ["tv"]
     assert "changes tv: fine" in capsys.readouterr().out
@@ -193,13 +203,21 @@ def test_audit_all_saves_each_checkout_and_one_failure_is_only_its_line(tmp_path
 def test_ack_marks_a_chains_flags_as_seen_and_refuses_what_is_not_there(tmp_path, capsys):
     log = change_log.empty("tv")
     log["records"] = {
-        "#1": {"key": "#1", "title": "Lost", "state": change_log.CLOSED, "kind": "change", "stages": {}}
+        "#1": {
+            "key": "#1",
+            "title": "Lost",
+            "state": change_log.CLOSED,
+            "kind": "change",
+            "stages": {},
+        }
     }
     change_log.save(log, tmp_path)
     args = argparse.Namespace(project="tv", number=1, why="dropped on purpose")
     assert change_audit.cmd_ack(args, tmp_path) == 0
     acked = change_log.load("tv", tmp_path)["records"]["#1"]["acked"]
-    assert acked["why"] == "dropped on purpose" and acked["flags"] == ["#1 was closed without merging: Lost"]
+    assert acked["why"] == "dropped on purpose" and acked["flags"] == [
+        "#1 was closed without merging: Lost"
+    ]
     assert change_audit.cmd_ack(argparse.Namespace(project="tv", number=9, why="x"), tmp_path) == 2
 
 
@@ -221,7 +239,9 @@ def test_list_prints_flagged_changes_first(monkeypatch, capsys):
 
 def test_run_audits_the_named_projects_or_every_registered_one(monkeypatch):
     seen = []
-    monkeypatch.setattr(change_audit, "audit_all", lambda root, names, seams: seen.append(names) or [])
+    monkeypatch.setattr(
+        change_audit, "audit_all", lambda root, names, seams: seen.append(names) or []
+    )
     monkeypatch.setattr(change_audit.devkit_project, "known_projects", lambda: ["tv", "lake"])
     assert change_audit.cmd_run(argparse.Namespace(projects=["tv"])) == 0
     assert change_audit.cmd_run(argparse.Namespace(projects=[])) == 0

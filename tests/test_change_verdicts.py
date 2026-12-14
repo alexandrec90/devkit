@@ -124,10 +124,34 @@ def test_record_verdict_ignores_a_red_after_a_verdict_and_a_green_on_a_green():
 
 def test_ci_verdicts_are_the_gates_judging_runs():
     runs = [
-        {"headSha": SHA[3], "status": "in_progress", "conclusion": "", "url": "u3", "createdAt": "t3"},
-        {"headSha": SHA[2], "status": "completed", "conclusion": "cancelled", "url": "u2", "createdAt": "t2"},
-        {"headSha": SHA[1], "status": "completed", "conclusion": "failure", "url": "u1", "createdAt": "t1"},
-        {"headSha": SHA[4], "status": "completed", "conclusion": "success", "url": "u4", "createdAt": "t4"},
+        {
+            "headSha": SHA[3],
+            "status": "in_progress",
+            "conclusion": "",
+            "url": "u3",
+            "createdAt": "t3",
+        },
+        {
+            "headSha": SHA[2],
+            "status": "completed",
+            "conclusion": "cancelled",
+            "url": "u2",
+            "createdAt": "t2",
+        },
+        {
+            "headSha": SHA[1],
+            "status": "completed",
+            "conclusion": "failure",
+            "url": "u1",
+            "createdAt": "t1",
+        },
+        {
+            "headSha": SHA[4],
+            "status": "completed",
+            "conclusion": "success",
+            "url": "u4",
+            "createdAt": "t4",
+        },
     ]
 
     def gh(*_args, **_kw):
@@ -144,7 +168,11 @@ def test_tier_verdicts_read_this_pcs_results_and_say_which_stages_have_any(tmp_p
     write(e2e_results.Result("tv", "passed", sha=SHA[1], finished="f1"), tmp_path, e2e_results.E2E)
     red = e2e_results.Result("tv", "failed", sha=SHA[2], finished="f2", signature=("a::b", "c::d"))
     write(red, tmp_path, e2e_results.MEDIUM)
-    write(e2e_results.Result("tv", "skipped", sha=SHA[2], reason="no stack"), tmp_path, e2e_results.HEALTH)
+    write(
+        e2e_results.Result("tv", "skipped", sha=SHA[2], reason="no stack"),
+        tmp_path,
+        e2e_results.HEALTH,
+    )
     found, has = cv.tier_verdicts("tv", tmp_path)
     assert [(v.stage, v.status, v.detail) for v in found] == [
         ("e2e", "passed", ""),
@@ -194,7 +222,9 @@ def test_a_pr_with_no_qa_round_is_told_where_it_stands():
 def test_apply_qa_notes_every_pr_without_a_round_and_none_with_one():
     log = log_of(rec(1), rec(2), rec(4))
     log["qa_start"] = SHA[1]
-    state = qa(qa_through=SHA[2], history=[{"result": "pass", "prs": [2], "target": SHA[2], "at": "a"}])
+    state = qa(
+        qa_through=SHA[2], history=[{"result": "pass", "prs": [2], "target": SHA[2], "at": "a"}]
+    )
     cv.apply_qa(log, state, PLACE)
     records = log["records"]
     assert records["#1"]["qa_note"] == "before robo QA started here"

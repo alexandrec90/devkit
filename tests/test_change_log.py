@@ -63,9 +63,13 @@ def test_an_older_log_gains_every_key_a_newer_one_has(tmp_path):
 
 
 def test_parse_time_reads_utc_naive_and_offset_stamps_and_refuses_the_rest():
-    assert change_log.parse_time("2026-12-13T10:00:00Z") == _dt.datetime(2026, 12, 13, 10, tzinfo=_dt.UTC)
+    assert change_log.parse_time("2026-12-13T10:00:00Z") == _dt.datetime(
+        2026, 12, 13, 10, tzinfo=_dt.UTC
+    )
     assert change_log.parse_time("2026-12-13T10:00:00").tzinfo is not None
-    assert change_log.parse_time("2026-12-13T05:00:00-05:00") == _dt.datetime(2026, 12, 13, 10, tzinfo=_dt.UTC)
+    assert change_log.parse_time("2026-12-13T05:00:00-05:00") == _dt.datetime(
+        2026, 12, 13, 10, tzinfo=_dt.UTC
+    )
     assert change_log.parse_time("") is None and change_log.parse_time("soon") is None
 
 
@@ -86,7 +90,11 @@ def test_a_chain_is_its_root_and_every_record_that_follows_it_oldest_first():
 
 
 def test_a_loop_of_follows_names_no_root_and_a_missing_target_ends_the_walk():
-    records = {"#1": rec("#1", follows="#2"), "#2": rec("#2", follows="#1"), "#3": rec("#3", follows="#7")}
+    records = {
+        "#1": rec("#1", follows="#2"),
+        "#2": rec("#2", follows="#1"),
+        "#3": rec("#3", follows="#7"),
+    }
     assert change_log.root_of(records, "#1") == "#1"
     assert change_log.root_of(records, "#3") == "#3"
 
@@ -134,7 +142,9 @@ def test_a_revert_is_flagged_until_a_reland_merges_after_it():
     original = rec("#1", merged="2026-12-10T00:00:00Z")
     revert = rec("#2", kind=change_log.REVERT, follows="#1", merged="2026-12-11T00:00:00Z")
     log = log_of(original, revert)
-    assert change_log.flags(log, [original, revert], NOW) == ["#1 was reverted by #2 and not relanded"]
+    assert change_log.flags(log, [original, revert], NOW) == [
+        "#1 was reverted by #2 and not relanded"
+    ]
     reland = rec("#3", kind=change_log.RELAND, follows="#1", merged="2026-12-12T00:00:00Z")
     assert change_log.flags(log, [original, revert, reland], NOW) == []
 
@@ -166,7 +176,13 @@ def test_a_chain_is_red_while_flagged_and_a_seen_flag_stops_counting():
 
 def test_a_chain_takes_its_stages_from_its_latest_merged_member():
     red = rec("#1", stages={"ci": failed(NOW.isoformat())}, merged="2026-12-13T00:00:00Z")
-    fix = rec("#2", follows="#1", kind=change_log.FIX, stages={"ci": passed()}, merged="2026-12-13T05:00:00Z")
+    fix = rec(
+        "#2",
+        follows="#1",
+        kind=change_log.FIX,
+        stages={"ci": passed()},
+        merged="2026-12-13T05:00:00Z",
+    )
     log = log_of(red, fix, tiers={"ci": True, "e2e": True})
     chain = change_log.chain_view(log, "#1", [red, fix], NOW)
     assert chain["stages"]["ci"]["status"] == change_log.PASSED
@@ -193,4 +209,8 @@ def test_the_view_shows_recent_changes_newest_first_and_flagged_ones_at_any_age(
     assert [c["key"] for c in seen["changes"]] == ["#4", "#3", "#2"], "#1 is old and unflagged"
     assert seen["attention"] == 1 and seen["changes"][0]["bookkeeping"]
     assert seen["projects"][0]["project"] == "tv"
-    assert change_log.view(tmp_path / "none", NOW) == {"projects": [], "changes": [], "attention": 0}
+    assert change_log.view(tmp_path / "none", NOW) == {
+        "projects": [],
+        "changes": [],
+        "attention": 0,
+    }
