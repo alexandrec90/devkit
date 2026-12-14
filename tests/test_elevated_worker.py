@@ -1503,7 +1503,8 @@ def test_every_row_of_the_listing_is_read_by_its_id_whatever_the_names_width():
         "Microsoft.WSL": ("2.6.3.0", "3.0.5"),
     }
     assert worker.parse_listing(MACHINE_LISTING) == {
-        app: found for app, found in worker.parse_listing(APPS_LISTING).items()
+        app: found
+        for app, found in worker.parse_listing(APPS_LISTING).items()
         if app in MACHINE_APPS
     }
 
@@ -1659,9 +1660,7 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     installer = load_script("scripts/install-elevated-worker.py")
     minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
     assert minutes is not None
-    longest = max(
-        worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT, *worker.SLOW_UPGRADES.values()
-    )
+    longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT, *worker.SLOW_UPGRADES.values())
     assert longest == worker.SLOW_UPGRADES[worker.DOCKER_APP]
     listings = worker.LISTINGS * worker.LISTING_TIMEOUT
     assert listings + worker.APPS_BUDGET + longest < int(minutes[1]) * 60
@@ -1688,8 +1687,7 @@ def test_docker_gets_the_time_its_download_takes_and_the_rest_the_default(tmp_pa
         (argv[3], t) for argv, t in zip(rig.ran, rig.run_timeouts, strict=False) if "--id" in argv
     ]
     assert dict(upgrades) == {
-        app: 30 * 60 if app == worker.DOCKER_APP else worker.UPGRADE_TIMEOUT
-        for app in MACHINE_APPS
+        app: 30 * 60 if app == worker.DOCKER_APP else worker.UPGRADE_TIMEOUT for app in MACHINE_APPS
     }
     assert worker.upgrade_timeout(worker.DOCKER_APP) > 15.5 * 60
 

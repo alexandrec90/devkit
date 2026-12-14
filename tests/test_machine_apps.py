@@ -537,9 +537,7 @@ def held_nights(count: int, why: str = "4 containers running") -> str:
         (held_nights(5), 5),
         (held_nights(2, "someone is using this PC") + held_nights(3), 0),
         (
-            held_nights(2)
-            + f"=== 2026-12-01 05:05\n  {apps.CURRENT}\n"
-            + held_nights(4),
+            held_nights(2) + f"=== 2026-12-01 05:05\n  {apps.CURRENT}\n" + held_nights(4),
             2,
         ),
     ],
