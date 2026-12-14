@@ -179,6 +179,54 @@ def test_the_short_summary_keeps_every_failed_line_however_long_a_message_is(run
     assert fix_plan.signature_from_logs([capped]) == tuple(ids)
 
 
+# What `pytest --durations=0 --tb=short -q -n 2` printed under `PY_COLORS=1`, as a
+# scheduled job's `FORCE_COLOR` has it run: the test headers and the summary's banner
+# open with an escape sequence, and the durations banner does not (c6e6e061).
+ESC = "\x1b"
+COLOURED = "\n".join(
+    [
+        "================================== FAILURES ===================================",
+        f"{ESC}[31m{ESC}[1m_______________ test_a _______________{ESC}[0m",
+        f"{ESC}[1m{ESC}[31mtest_x.py{ESC}[0m:4: in test_a",
+        f"{ESC}[1m{ESC}[31mE   assert 1 == 2{ESC}[0m",
+        *[f"captured line {i}" for i in range(30)],
+        f"{ESC}[31m{ESC}[1m_______________ test_b _______________{ESC}[0m",
+        f"{ESC}[1m{ESC}[31mE   assert 0{ESC}[0m",
+        "============================== slowest durations ==============================",
+        "0.52s call     test_x.py::test_a",
+        f"{ESC}[36m{ESC}[1m=========================== short test summary info ==={ESC}[0m",
+        f"{ESC}[31mFAILED{ESC}[0m test_x.py::{ESC}[1mtest_a{ESC}[0m - assert 1 == 2",
+        f"{ESC}[31mFAILED{ESC}[0m test_x.py::{ESC}[1mtest_b{ESC}[0m - assert 0",
+        f"{ESC}[31m{ESC}[1m2 failed{ESC}[0m{ESC}[31m in 0.89s{ESC}[0m",
+    ]
+)
+
+
+@pytest.mark.parametrize("runner", ["devkit", "template"])
+def test_a_coloured_run_still_names_every_failing_test(runner, monkeypatch):
+    module = run_tests if runner == "devkit" else template_runner(monkeypatch)
+    capped = module.cap_failure_blocks(module.filter_output(COLOURED), limit=5)
+    assert ESC not in capped
+    assert fix_plan.signature_from_logs([capped]) == ("test_x.py::test_a", "test_x.py::test_b")
+    # Each test's block is capped on its own, so the second keeps its assertion.
+    assert "E   assert 0" in capped
+    assert "0.52s call" not in capped
+
+
+@pytest.mark.parametrize("runner", ["devkit", "template"])
+def test_plain_removes_colour_codes_and_nothing_else(runner, monkeypatch):
+    module = run_tests if runner == "devkit" else template_runner(monkeypatch)
+    assert module.plain(f"{ESC}[31m{ESC}[1mFAILED{ESC}[0m a [x]") == "FAILED a [x]"
+    assert module.plain("no codes = here") == "no codes = here"
+
+
+@pytest.mark.parametrize("runner", ["devkit", "template"])
+def test_a_coloured_run_that_named_nothing_shows_its_tail_plain(runner, monkeypatch):
+    module = run_tests if runner == "devkit" else template_runner(monkeypatch)
+    text = module.unsummarised(f"{ESC}[31mnode down{ESC}[0m\n", 1, ["py", "-m", "pytest"])
+    assert text.splitlines()[-1] == "node down"
+
+
 # --- main ---------------------------------------------------------------------
 
 
