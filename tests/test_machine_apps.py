@@ -5,7 +5,8 @@ The properties that carry the weight, each a way this job could be worse than no
 1. **Docker is never stopped under someone**: only an idle PC with no container running,
    or one whose containers have held it `CONTAINER_NIGHTS` nights, started again after.
 2. **A Docker it stopped is started again**, and one the worker may still be upgrading is not.
-3. **Only the listed apps, only on their major**, which the worker's own lists decide.
+3. **Every app winget lists, new majors too** (the owner's call, 2026-12-14): the per-user
+   ones here, the rest asked of the worker, which reads its own listing.
 4. **Every move leaves a rollback line**, kept across runs.
 
 Nothing here spawns winget or docker, and nothing asks the real worker: every test drives
@@ -34,7 +35,19 @@ LISTING = (
     "uv              astral-sh.uv          0.12.18   0.13.10    winget\r\n"
     "7-Zip           7zip.7zip             22.01     26.06      winget\r\n"
 )
+# What `--scope user` lists of the same machine: the per-user installs alone.
+USER_LISTING = (
+    "Name            Id                    Version   Available\r\n"
+    "----------------------------------------------------------------\r\n"
+    "uv              astral-sh.uv          0.12.18   0.13.10\r\n"
+)
+NOTHING = "No installed package found matching input criteria.\r\n"
 NOW = 1_800_000_000.0
+
+
+def machine_plan(listing: str = LISTING, mine: str = USER_LISTING):
+    """The plan `run_pass` hands the worker: what is not a per-user install."""
+    return worker.plan_apps(listing, leave=tuple(worker.parse_listing(mine)))
 
 
 class Machine:
@@ -45,6 +58,7 @@ class Machine:
         self,
         *,
         listing: str = LISTING,
+        user_listing: str = USER_LISTING,
         listing_code: int = 0,
         engine: bool = True,
         containers: int | None = 0,
@@ -61,6 +75,7 @@ class Machine:
         if pwsh:
             self.on_path["pwsh"] = r"C:\Program Files\PowerShell\7\pwsh.exe"
         self.listing, self.listing_code = listing, listing_code
+        self.user_listing = user_listing
         self.engine, self.containers, self.idle_for = engine, containers, idle
         self.worker_says, self.request, self.codes = worker_says, request, codes or {}
         self.is_online = online
@@ -90,6 +105,8 @@ class Machine:
         if "--id" in argv:
             app = argv[argv.index("--id") + 1]
             return subprocess.CompletedProcess(argv, self.codes.get(app, 0), "", "installer failed")
+        if "--scope" in argv and argv[argv.index("--scope") + 1] == worker.USER_SCOPE:
+            return subprocess.CompletedProcess(argv, self.listing_code, self.user_listing, "")
         return subprocess.CompletedProcess(argv, self.listing_code, self.listing, "")
 
     def ask(self, verb):
@@ -133,7 +150,7 @@ def test_a_dry_run_upgrades_nothing_and_asks_nobody():
     assert not machine.ran("desktop", "stop")
     assert "  would upgrade astral-sh.uv 0.12.18 -> 0.13.10" in report.lines
     assert "  would upgrade Docker.DockerDesktop 4.98.0 -> 4.100.1" in report.lines
-    assert "  held OpenJS.NodeJS.18 18.15.0 -> 19.0.1: a new major version" in report.lines
+    assert "  would upgrade OpenJS.NodeJS.18 18.15.0 -> 19.0.1" in report.lines
     assert not report.failed
 
 
@@ -150,9 +167,57 @@ def test_the_user_apps_are_upgraded_here_and_the_rest_asked_of_the_worker():
     assert not report.failed
 
 
-def test_an_app_outside_the_lists_is_never_touched_or_reported():
-    report = run(Machine())
-    assert not any("7zip" in line for line in report.lines)
+def test_every_app_winget_lists_is_planned_and_split_by_scope():
+    """2026-12-14: 7-Zip, Tailscale, VS Code and the .NET runtimes sat behind on every PC
+    because they were on no list; and a held major (WSL 2 to 3) waited for nobody."""
+    machine = Machine()
+    report = run(machine, yes=False)
+    assert "  would upgrade 7zip.7zip 22.01 -> 26.06" in report.lines
+    plan = machine_plan()
+    assert [app for app, *_ in plan.upgrades] == [
+        "Docker.DockerDesktop",
+        "GitHub.cli",
+        "OpenJS.NodeJS.18",
+        "7zip.7zip",
+    ]
+    assert worker.plan_apps(USER_LISTING).upgrades == (("astral-sh.uv", "0.12.18", "0.13.10"),)
+    run(machine)
+    assert machine.upgraded == ["astral-sh.uv"], "the per-machine apps are the worker's"
+    upgrade = next(call for call in machine.calls if "--id" in call)
+    assert upgrade[upgrade.index("--scope") + 1] == worker.USER_SCOPE
+
+
+def test_both_listings_are_read_and_a_failed_user_listing_leaves_the_rest_to_the_worker():
+    machine = Machine()
+    run(machine)
+    scopes = [
+        call[call.index("--scope") + 1] if "--scope" in call else ""
+        for call in machine.calls
+        if call[1:2] == ["upgrade"] and "--id" not in call
+    ]
+    assert scopes == ["", worker.USER_SCOPE]
+    machine = Machine(user_listing="")
+    report = run(machine)
+    assert report.failed
+    assert "  FAILED: winget's user listing: exit 0" in report.lines
+    assert machine.upgraded == [] and machine.asks == ["upgrade-machine-apps"]
+
+
+def test_the_per_user_stage_stops_starting_upgrades_once_its_budget_is_gone():
+    machine = Machine(
+        user_listing=USER_LISTING + "Signal  OpenWhisperSystems.Signal  8.36.0  8.38.0\r\n"
+    )
+    clock = iter([NOW, NOW, NOW + apps.USER_BUDGET + 1])
+    host = machine.host
+    host.clock = lambda: next(clock, NOW + apps.USER_BUDGET + 1)
+    report = apps.Report()
+    plan = worker.plan_apps(machine.user_listing)
+    apps.upgrade_user_apps(WINGET, plan, report, host)
+    assert machine.upgraded == ["astral-sh.uv"]
+    assert (
+        "  held OpenWhisperSystems.Signal 8.36.0 -> 8.38.0: out of time, left for the next night"
+        in report.lines
+    )
 
 
 def test_an_idle_docker_is_stopped_for_the_worker_and_started_again():
@@ -268,7 +333,7 @@ def test_a_running_uv_holds_its_upgrade_rather_than_failing_it(processes, why):
 
 
 def test_processes_are_listed_only_when_an_upgrade_could_be_blocked():
-    machine = Machine(listing=LISTING.replace("0.13.10", "0.12.18"))
+    machine = Machine(user_listing=USER_LISTING.replace("0.13.10", "0.12.18"))
     run(machine)
     assert worker.PROCESSES not in [tuple(call) for call in machine.calls]
 
@@ -310,10 +375,10 @@ def test_off_windows_it_does_nothing():
 
 
 def test_nothing_behind_asks_nobody_and_says_so():
-    machine = Machine(listing="Name  Id  Version  Available  Source\r\n")
+    machine = Machine(listing="Name  Id  Version  Available  Source\r\n", user_listing=NOTHING)
     report = run(machine)
-    assert machine.asks == []
-    assert report.lines == ["  every listed app is current"]
+    assert machine.asks == [] and machine.upgraded == []
+    assert report.lines == [f"  {apps.CURRENT}"]
 
 
 def test_a_missing_pwsh_is_installed_per_user_from_the_store():
@@ -422,7 +487,7 @@ def test_the_small_pieces_answer_directly(tmp_path):
     )
     done = subprocess.CompletedProcess([], 3, "", "")
     assert apps.last_line(done) == "exit 3"
-    plan = worker.plan_apps(LISTING, worker.USER_APPS)
+    plan = worker.plan_apps(USER_LISTING)
     assert apps.describe_plan(plan, "upgrade") == ["  upgrade astral-sh.uv 0.12.18 -> 0.13.10"]
 
 
@@ -437,23 +502,21 @@ def test_docker_questions_answer_directly():
 def test_the_elevated_stage_and_wait_answer_directly():
     machine = Machine()
     report = apps.Report()
-    plan = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    plan = machine_plan()
     apps.elevated_stage(plan, report, machine.host)
     assert machine.asks == ["upgrade-machine-apps"]
     assert apps.wait_for_worker("2099-01-01T00:00:00", machine.host, wait=60) == []
     report = apps.Report()
-    apps.upgrade_user_apps(
-        WINGET, worker.plan_apps(LISTING, worker.USER_APPS), report, machine.host
-    )
+    apps.upgrade_user_apps(WINGET, worker.plan_apps(USER_LISTING), report, machine.host)
     assert machine.upgraded[-1] == "astral-sh.uv"
 
 
 def test_docker_is_stopped_only_when_the_plan_needs_it_and_nobody_uses_it():
-    machines = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    machines = machine_plan()
     report = apps.Report()
     assert apps.stop_docker(machines, DOCKER, report, Machine().host) == []
     assert report.lines == ["  stopped Docker Desktop for its upgrade"]
-    users = worker.plan_apps(LISTING, worker.USER_APPS)
+    users = worker.plan_apps(USER_LISTING)
     assert apps.stop_docker(users, DOCKER, apps.Report(), Machine().host) is None
     report = apps.Report()
     assert apps.stop_docker(machines, None, report, Machine().host) is None
@@ -475,7 +538,7 @@ def held_nights(count: int, why: str = "4 containers running") -> str:
         (held_nights(2, "someone is using this PC") + held_nights(3), 0),
         (
             held_nights(2)
-            + "=== 2026-12-01 05:05\n  every listed app is current\n"
+            + f"=== 2026-12-01 05:05\n  {apps.CURRENT}\n"
             + held_nights(4),
             2,
         ),
@@ -502,7 +565,7 @@ def test_containers_that_held_docker_for_nights_are_stopped_and_started_again(tm
 
 
 def test_containers_hold_docker_until_the_nights_are_up_and_someone_at_the_pc_always():
-    plan = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    plan = machine_plan()
     report = apps.Report()
     early = apps.CONTAINER_NIGHTS - 1
     assert apps.stop_docker(plan, DOCKER, report, Machine(containers=2).host, early) is None
@@ -521,7 +584,7 @@ def test_containers_that_will_not_start_again_are_a_failure_and_a_left_docker_ke
     apps.start_containers(DOCKER, ["abc"], report, machine.host)
     assert report.failed and report.lines[0].startswith("  containers did not start again")
     silent = Machine(containers=1, worker_says=())
-    plan = worker.plan_apps(LISTING, worker.MACHINE_APPS)
+    plan = machine_plan()
     report = apps.Report()
     apps.elevated_stage(plan, report, silent.host, apps.CONTAINER_NIGHTS)
     assert not silent.ran("start") and report.failed
@@ -572,6 +635,50 @@ def test_container_ids_lists_the_running_ids_and_none_when_docker_does_not_answe
 
     assert apps.container_ids("docker", answering) == ["abc", "def"]
     assert apps.container_ids("docker", refusing) is None
+
+
+BEHIND_RUNS = (
+    "=== 2026-12-14 05:05\n"
+    "  held astral-sh.uv 0.13.14 -> 0.13.15: uv.exe is running\n"
+    "  held Docker and WSL for another night: 4 containers running\n"
+    "  held Docker.DockerDesktop 4.98.0 -> 4.102.0: Docker is running\n"
+    "  held Microsoft.WSL: Docker is running\n"
+    "=== 2026-12-13 05:05\n"
+    "  FAILED (exit 0x7c) Docker.DockerDesktop 4.98.0 -> 4.102.0\n"
+    "  held Microsoft.WSL: out of time, left for the next request\n"
+    "  FAILED: winget's listing: exit 1\n"
+    "=== 2026-12-12 05:05\n"
+    "  held Docker.DockerDesktop 4.98.0 -> 4.102.0: Docker is running\n"
+    "  upgraded GitHub.cli 2.101.0 -> 2.106.0\n"
+)
+
+
+def test_a_run_names_the_apps_it_left_behind_held_or_failed():
+    first = BEHIND_RUNS.split("=== 2026-12-13")[0]
+    assert apps.behind_in(first) == {"astral-sh.uv", "Docker.DockerDesktop", "Microsoft.WSL"}
+    assert apps.behind_in("  upgraded GitHub.cli 1 -> 2\n  FAILED to install x for y\n") == set()
+
+
+def test_nights_behind_counts_each_apps_newest_streak():
+    """The check's reading: an app left behind night after night is the failure the owner
+    named, whatever held it."""
+    assert apps.nights_behind(BEHIND_RUNS) == {
+        "Docker.DockerDesktop": 3,
+        "Microsoft.WSL": 2,
+        "astral-sh.uv": 1,
+    }
+    assert apps.nights_behind("") == {}
+    assert apps.nights_behind(f"=== 2026-12-15 05:05\n  {apps.CURRENT}\n" + BEHIND_RUNS) == {}
+
+
+def test_measure_prints_the_readings_the_check_bounds(tmp_path, capsys):
+    assert apps.measure("")[-2:] == ["nights_behind = 0", "apps_behind = 0"]
+    (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
+    (tmp_path / apps.ARTIFACT).write_text(BEHIND_RUNS, encoding="utf-8")
+    assert apps.main(["--measure"], Machine().host, tmp_path, windows=True) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2:] == ["nights_behind = 3", "apps_behind = 3"]
+    assert "  Docker.DockerDesktop: 3 night(s)" in out
 
 
 def test_read_artifact_is_empty_before_any_run_and_the_last_block_after(tmp_path):

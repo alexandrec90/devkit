@@ -1139,10 +1139,11 @@ python scripts/elevated_request.py upgrade-machine-apps  # see machine-apps.py
 appends and never removes, and it trusts only what it fetches from devkit's origin and
 what Tailscale says; `elevated_worker.py`'s docstring has the trade-off.
 
-`upgrade-machine-apps` runs winget, from its admin-only install folder, for each
-per-machine app in `elevated_worker.MACHINE_APPS` that is behind on its major version,
+`upgrade-machine-apps` runs winget, from its admin-only install folder, for every
+per-machine app its own `--scope machine` listing names as behind, new majors included,
 and `wsl --update`. It holds Docker Desktop and WSL while Docker's engine runs, and runs
-at most once in twelve hours.
+at most once in twelve hours. `machine-apps.py` upgrades the per-user apps itself, and
+`machine-apps.py --measure` says how many nights in a row any app was left behind.
 
 Or `elevated_request.request(verb)` from Python. Either way the only thing crossing to the
 elevated side is the name of an empty file in `C:\ProgramData\devkit\requests\`: the worker

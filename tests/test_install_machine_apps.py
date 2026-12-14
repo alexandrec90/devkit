@@ -55,7 +55,9 @@ def test_the_time_limit_outlasts_the_wait_for_the_worker():
     """Killed while it waits, the run would leave the Docker it stopped stopped."""
     minutes = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("M"))
     docker = 2 * apps.DOCKER_TIMEOUT
-    assert minutes * 60 > apps.WAIT_FOR + docker + apps.worker.LISTING_TIMEOUT
+    listings = 2 * apps.worker.LISTING_TIMEOUT
+    users = apps.USER_BUDGET + apps.worker.UPGRADE_TIMEOUT
+    assert minutes * 60 > apps.WAIT_FOR + docker + listings + users
 
 
 def test_the_slot_follows_the_stop_idle_pass_and_the_global_tools_pass():

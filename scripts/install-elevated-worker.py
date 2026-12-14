@@ -140,8 +140,9 @@ INTERVAL_MINUTES = 5
 # Above the worker's worst run, and not by much: `IgnoreNew` means one wedged run
 # suppresses every fire until this expires. The worst is a Docker upgrade started at the
 # end of `APPS_BUDGET`, with its own 30-minute timeout (`elevated_worker.SLOW_UPGRADES`);
-# 25 minutes held only a 10-minute step, too short for Docker's 600 MB download.
-TIME_LIMIT = "PT45M"
+# 25 minutes held only a 10-minute step, too short for Docker's 600 MB download. 120 since
+# the verb moves every app winget lists, not nine, and its budget grew to an hour.
+TIME_LIMIT = "PT120M"
 
 # Programs named bare by the modules this drives, and what `absolute` makes of them.
 TOOLS = frozenset({"icacls", "schtasks", "whoami"})
