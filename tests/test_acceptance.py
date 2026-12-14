@@ -424,6 +424,23 @@ def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it(
     assert not any(line.startswith(("  stopped", "  checker")) for line in bare)
 
 
+def test_a_check_the_checker_says_mismeasures_sends_its_fixer_at_the_check():
+    """tvshell's dell-wake, 2026-12-14: both numbers passed, the checker said the check
+    could not see the symptom, and "fix the system, never the check" left no one to act."""
+    state = ac.State(
+        ac.FAILED,
+        fails=1,
+        measured={"lines": ["tv_fixes=0 (needs <= 0) ok"], "error": "", "passed": True},
+        verdict={"why": "passed with nothing to test: tv_fixes=0"},
+    )
+    lines = ac.failed_lines("tvshell", speaker(), state, ac.MISMEASURED)
+    assert lines[0] == f"FAILED health::check::tvshell::speaker-levels - {ac.MISMEASURED}"
+    assert "  checker: passed with nothing to test: tv_fixes=0" in lines
+    assert lines[-1] == ac.REWRITE_THE_CHECK
+    assert "Fix the system" not in "\n".join(lines)
+    assert "never loosen or drop" in lines[-1]
+
+
 def test_a_measurement_summary_names_what_stopped_it():
     assert ac.Measurement(True, lines=("a=1 ok", "b=2 ok")).summary() == "a=1 ok; b=2 ok"
     assert ac.Measurement(False, error="step 1 exited 1").summary() == (
