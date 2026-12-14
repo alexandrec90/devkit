@@ -497,6 +497,23 @@ def test_a_login_hold_for_three_days_files_nothing_beside_the_login_row(world):
     assert not world.done(task)
 
 
+def test_a_login_hold_files_nothing_when_memory_is_short_too(world):
+    """91cb9fe2, c1cd95fe, b34340ad, 41b484e4, a594ab1d: the same five tasks, filed again
+    as `held for memory` because the memory refusal was read before the login, though no
+    amount of memory runs a session on a machine whose login is refused."""
+    fl = after_merge_pass.fix_loop
+    login = after_merge_pass.Finding(fl.LOGIN_KIND, "devkit", fl.LOGIN_DETAIL)
+    after_merge_pass.fix_findings.record_all([login], [], world.devkit, code=())
+    world.free_mb = 1000
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    world.run()
+    assert stuck(world) == []
+    assert not world.done(task)
+
+
 def test_a_spool_unwritable_for_three_days_is_filed(world):
     world.spool.mkdir()
     (world.spool / "restart-wsl-service.request").mkdir()
