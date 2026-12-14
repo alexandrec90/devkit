@@ -844,6 +844,37 @@ def test_retire_rejoined_with_no_power_on_step_open_asks_nothing(ctx):
     assert fix_loop.retire_rejoined(ctx, asked) == []
 
 
+def disk_row(host: str) -> str:
+    """A `disk-held` finding as `fix-pass.reclaim_disk` files it, on `host`."""
+    found = fix_findings.Finding(fix_loop.DISK_KIND, "devkit", "disk-held: staging -- x")
+    fields = (*found.fields(), ("host", host))
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, fields)
+
+
+def test_retire_disk_freed_retires_this_pcs_row_once_the_drive_is_above_the_floor(ctx):
+    """The regression (fleet audit 2026-12-14): caedacbe told the person to run cleanmgr
+    on desktop-900mt6f for days after its drive had gone from 7.8 GB to 35 GB free."""
+    mine = disk_row(triage.harness_events.host_name())
+    peers = disk_row("some-other-pc")
+    seed(ctx, mine, peers)
+    below = fix_loop.job_claims.DISK_FLOOR_MB - 1
+    assert fix_loop.retire_disk_freed(ctx, lambda: below) == []
+    assert fix_loop.retire_disk_freed(ctx, lambda: None) == []
+    [line] = fix_loop.retire_disk_freed(ctx, lambda: 35_000)
+    assert line.startswith(f"retired [{triage.item_id(mine)}] -- the drive is above the disk floor")
+    left = triage.open_items(triage.load(ctx.devkit_dir))
+    assert [item.id for item in left] == [triage.item_id(peers)]
+
+
+def test_retire_disk_freed_with_no_row_open_reads_no_disk(ctx):
+    seed(ctx, login_row(NOW))
+
+    def asked() -> int:
+        raise AssertionError("no such row, no disk probe")
+
+    assert fix_loop.retire_disk_freed(ctx, asked) == []
+
+
 def test_retire_trusted_with_nothing_open_reads_nothing(ctx, monkeypatch):
     def asked(_checkout):
         raise AssertionError("no row, no read of the login's own file")
