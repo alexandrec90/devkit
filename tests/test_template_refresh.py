@@ -162,6 +162,24 @@ def test_only_templates_whose_every_substitution_is_a_named_line_are_refreshed()
         assert not target.startswith("templates/")
 
 
+def test_an_untouched_end_to_end_runner_is_refreshed(tmp_path):
+    """dc257698: `--capture=sys` in the `e2e.py` template would have reached no project
+    already generated; offline-ai and pathswitch hold the template untouched."""
+    target = "scripts/e2e.py"
+    source = tmp_path / "devkit"
+    template = source / refresh.REFRESHED[target]
+    template.parent.mkdir(parents=True)
+    git(source, "init", "-q")
+    for text in (OLD, NEW):
+        template.write_text(text, encoding="utf-8", newline="\n")
+        git(source, "add", "-A")
+        git(source, "commit", "-q", "-m", text.strip())
+    root = project(tmp_path, None)
+    (root / target).write_bytes(OLD.encode())
+    assert refresh.refresh_one(root, target, source).endswith(refresh.REFRESHED_LINE)
+    assert (root / target).read_text(encoding="utf-8") == NEW
+
+
 LINT_TARGET = "scripts/lint-all.py"
 LINT_TEMPLATE = refresh.REFRESHED[LINT_TARGET]
 LINT_OLD = 'MYPY_SCOPE = ["{{ app_dir }}", "{{ tests_dir }}"]\nprint("no secrets pass")\n'
