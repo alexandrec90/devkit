@@ -64,6 +64,8 @@ def test_a_hold_for_memory_is_a_wait_the_pass_tracks():
     why = fix_send._no_memory(decision, 100, fix_send.MEMORY_FLOOR_MB)
     assert why.startswith(fix_send.HELD_FOR_MEMORY)
     assert supervise.check_record(f"capped   carameli #1 -- {why}", 0, set()) == []
+    line = f"capped   carameli #1 -- {fix_send.HELD_FOR_GITHUB}"
+    assert supervise.check_record(line, 0, set()) == []
 
 
 def test_every_wait_the_stall_check_calls_tracked_is_tracked_here():

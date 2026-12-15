@@ -1680,6 +1680,49 @@ def test_a_send_that_failed_gives_its_claim_back(world, tmp_path, monkeypatch):
     assert turns[0].given_back == go
 
 
+@pytest.mark.parametrize("action", fix_plan.NO_SESSION)
+def test_an_update_or_rerun_github_could_not_take_is_held_not_filed(
+    world, tmp_path, monkeypatch, action
+):
+    """50dd8937: d2-trader #115's `update-branch` met a spent API quota and was filed as
+    an `update-failed`, so a devkit session was sent at a PR that had merged by then."""
+    send = fix_pass.fix_send
+    turns: list[NoOtherPC] = []
+
+    def record(*args, **kwargs):
+        turns.append(NoOtherPC())
+        return turns[-1]
+
+    def spent(*_args):
+        print("update-branch failed: GraphQL: API rate limit already exceeded for user ID 1.")
+        return fix_pass.EXIT_FAILED
+
+    monkeypatch.setattr(send.fix_claims, "Turn", record)
+    monkeypatch.setattr(send, "dispatch", spent)
+    ctx = _ctx(tmp_path)
+    journal = fix_pass.Journal(tmp_path)
+    go = [fix_plan.Decision(action, "behind", (failure(number=115, behind=True),))]
+    sent, capped, worst = send.send_all(go, ctx, "claude", journal)
+    assert (sent, capped, worst) == ([], [(go[0], send.HELD_FOR_GITHUB)], fix_pass.EXIT_OK)
+    assert journal.findings == []
+    assert turns[0].given_back == go, "the next pass, on any PC, may send it"
+    assert fix_ledger.read_ledger(ctx.ledger_path) == {}
+    assert not fix_pass.fix_stall.tracked(send.HELD_FOR_GITHUB), "one that never clears is filed"
+
+
+def test_a_session_that_failed_to_open_is_filed_whatever_it_said(world, tmp_path, monkeypatch):
+    def slow(*_args):
+        print("provisioning timed out")
+        return fix_pass.EXIT_FAILED
+
+    monkeypatch.setattr(fix_pass.fix_send, "dispatch", slow)
+    journal = fix_pass.Journal(tmp_path)
+    go = [fix_plan.Decision(fix_plan.DISPATCH, "red", (failure(number=1),))]
+    _, capped, worst = fix_pass.fix_send.send_all(go, _ctx(tmp_path), "claude", journal)
+    assert (capped, worst) == ([], fix_pass.EXIT_FAILED)
+    assert [found.kind for found in journal.findings] == ["dispatch-failed"]
+
+
 def test_a_session_the_machine_has_no_memory_for_is_held_for_the_next_pass(world, tmp_path):
     """Round four sent nine fixers at once and Claude Code killed the supervisor for low
     memory. The probe is read once, so each session sent this pass is charged against
