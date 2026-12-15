@@ -70,7 +70,8 @@ MYPY_SCOPE = ["scripts", "tests"]
 # The platform mypy checks for: the PR gate's, which runs on Linux. mypy narrows on
 # `sys.platform`, so a Windows run type-checked the Windows branch and passed code the
 # gate's Linux runner then failed (`Name "winreg" is not defined`, tvshell, 2026-12-08).
-# The same constant is in `templates/core/scripts/lint-all.py.tmpl`.
+# `templates/core/scripts/lint-all.py.tmpl` defaults to the same one, and lets a project
+# declare another in `[tool.mypy] platform`.
 MYPY_PLATFORM = "linux"
 
 # Repo-relative prefixes that are content, not devkit source. `ruff.toml` and

@@ -290,6 +290,8 @@ def test_the_generated_e2e_script_keeps_the_local_e2e_contract(tmp_path, monkeyp
     assert argv[:3] == ["uv", "run", "--frozen"]
     to_pytest = argv[argv.index("pytest") + 1 :]
     assert to_pytest[to_pytest.index("-m") + 1] == "local"
+    # dc257698: under fd capture a process's second `tk.Tk()` failed at random on Windows.
+    assert "--capture=sys" in to_pytest
     # `--ci` is the half the gate's E2E job runs; the rest of the contract is shared.
     assert e2e.split_args([]) == ("local", [])
     assert e2e.split_args(["--ci", "tests/test_b.py"]) == ("ci_e2e", ["tests/test_b.py"])

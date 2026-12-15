@@ -221,8 +221,27 @@ def test_mypy_checks_the_gates_platform_not_the_hosts():
     template = (REPO_ROOT / "templates" / "core" / "scripts" / "lint-all.py.tmpl").read_text(
         encoding="utf-8"
     )
-    assert 'MYPY_PLATFORM = "linux"' in template
+    assert 'MYPY_DEFAULT_PLATFORM = "linux"' in template
     assert '"--platform",\n                MYPY_PLATFORM,' in template
+
+
+@pytest.mark.parametrize(
+    ("text", "platform"),
+    [
+        ('[tool.mypy]\nplatform = "win32"\n', "win32"),
+        ("[tool.mypy]\nwarn_unused_ignores = true\n", "linux"),
+        ("", "linux"),
+        (None, "linux"),
+    ],
+)
+def test_the_templates_mypy_platform_is_the_declared_one_or_the_gates(tmp_path, text, platform):
+    """4a76631a: the template passed a literal `--platform linux`, which beats the
+    project's own `[tool.mypy] platform`, so d2r-tools, which only Windows runs, failed
+    its gate on `ctypes.windll`."""
+    pyproject = tmp_path / "pyproject.toml"
+    if text is not None:
+        pyproject.write_text(text, encoding="utf-8")
+    assert _template_lint_all().mypy_platform(pyproject) == platform
 
 
 # ruff's own spelling of "times" in its `--show-fixes` block.

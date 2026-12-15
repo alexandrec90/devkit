@@ -70,6 +70,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REFRESHED: dict[str, str] = {
     "scripts/run-tests.py": "templates/core/scripts/run-tests.py.tmpl",
     "scripts/lint-all.py": "templates/core/scripts/lint-all.py.tmpl",
+    "scripts/e2e.py": "templates/core/scripts/e2e.py",
 }
 # Project path -> the template devkit no longer ships, whose untouched copy is deleted.
 # In order: `notify.py` is judged after the wrapper that imported it is gone.
