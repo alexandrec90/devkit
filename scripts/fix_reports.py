@@ -372,29 +372,36 @@ def blocked_reason(tree: Path) -> str:
     return f"{head[:room].rstrip()} {tail}".lstrip()
 
 
-# The line a blocked report carries when its fix is another PR's merge, in any repository.
-WAITS_LINE = re.compile(r"^\W*Waits on:\W*(https://github\.com/[\w.-]+/[\w.-]+/pull/\d+)", re.M)
+# The line a blocked report carries when its fix is another PR's merge, in any repository,
+# or another site answering again. A github.com URL that is no PR is neither: it answers
+# whatever became of the issue or run it names, so it would end the wait at once.
+PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+WAITS_LINE = re.compile(
+    rf"^\W*Waits on:\W*({PR_URL.pattern}|https://(?!(?:www\.)?github\.com\b)[^\s`<>()*\"']+)",
+    re.M | re.I,
+)
 
 
 def waits_on(tree: Path) -> str:
-    """The PR the tree's blocked report says its fix waits on, or "" when it names none.
+    """The PR or site the tree's blocked report says its fix waits on; "" for neither.
 
     f7c4e5db: ibkr_trader #116 needed columns only data-lake #66 adds, still open. Its
     fixer stopped correctly and the pass escalated that to the devkit session, which can
     no more merge #66 than the fixer could -- and resolving it sent a fresh fixer at the
     same wall. A wait is not a defect: the pass holds the problem until that PR closes.
+    A site's outage is the same wait, on the URL that must answer (`fix_waits`).
     """
     return _waits_in(tree / BLOCKED_FILE)
 
 
 def _waits_in(report: Path) -> str:
-    """The last PR `report` says it waits on: a filed report is appended to."""
+    """The last PR or site `report` says it waits on: a filed report is appended to."""
     try:
         text = report.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
     found = WAITS_LINE.findall(text)
-    return found[-1] if found else ""
+    return found[-1].rstrip(".,;:") if found else ""
 
 
 def waited_on(tree: Path) -> str:

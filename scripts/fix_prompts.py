@@ -200,7 +200,10 @@ STOP = (
     f"a line {PROMPT_PERSON_STEP} and the exact command to run elevated: the pass then "
     "hands it to a person and sends no further fixer at the same wall. A fix that waits on another open PR, in any repository, is "
     "none of the three and not yours to merge: put a line Waits on: and the full "
-    "github.com URL of that PR in the same file, and the pass holds this until it closes."
+    "github.com URL of that PR in the same file, and the pass holds this until it closes. "
+    "Nor is a failure that is only an outage at a site this repository reads: put Waits on: "
+    "and the https URL that has to answer, and the pass holds this until a GET of it "
+    "returns a body, then re-runs the red run."
 )
 
 # Every prompt's first sentence: the role, declared by the one thing that starts a

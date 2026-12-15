@@ -695,6 +695,9 @@ effort. A problem with no evidence gets one session
 — except a conflict whose head has moved since every earlier resolver was sent
 (`fix_ledger.moved_on`): a resolver pushes only a merge that resolved, so a new conflict
 at a new commit is the base moving again, not a fix that did not take.
+A fixer whose failure is only another site's outage writes `Waits on:` and the URL that has
+to answer: the problem is held, not escalated, until it does, and then the red run is
+re-run (`scripts/fix_waits.py`).
 The one daily cap is on Dependabot's own sessions (`fix_budget.DEPENDABOT_DAILY` per
 rolling day, its runs, alerts and red PRs together); otherwise `/supervise-fix-pass`'s
 spend watch is what catches a pass spending on something that is not moving. A dispatched session found dead frees its entry at once; an

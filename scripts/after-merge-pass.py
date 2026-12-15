@@ -747,8 +747,9 @@ def _let_go(task: Task, result: dict, cycle: Cycle) -> None:
 
 
 def _waits(task: Task, held: after_merge.Handed, result: dict, board: Board, cycle: Cycle) -> bool:
-    """Whether `task`'s stopped session named a PR its work waits on, and that is in hand:
-    held while the PR is open, then offered again with the attempt it did not use given back.
+    """Whether `task`'s stopped session named a PR, or a site that is down, its work waits
+    on, and that is in hand: held while the PR is open or the site silent, then offered
+    again with the attempt it did not use given back.
 
     7231b0c9, 1a419168: sports_betting's re-land of cddef05 needed a devkit release. Three
     sessions in a row each wrote `Waits on:`, which only the fix pass read, so the queue sent
@@ -760,7 +761,7 @@ def _waits(task: Task, held: after_merge.Handed, result: dict, board: Board, cyc
     url = fix_reports.waited_on(Path(tree)) if tree else ""
     if not url or cycle.seams.now() - held.at >= after_merge.UNCLAIMED_SECONDS:
         return False
-    state = fix_send.pr_state(cycle.seams.gh_for(board.path), url)
+    state = fix_send.wait_state(cycle.seams.gh_for(board.path), url)
     if state not in fix_budget.SETTLED:
         _write_result(task, cycle.seams, waits=url)
         said = state.lower() or "its state is unreadable"

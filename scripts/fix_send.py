@@ -11,6 +11,7 @@ Tested through the pass in `tests/test_fix_pass.py`.
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import re
@@ -32,6 +33,7 @@ import fix_ledger
 import fix_loop
 import fix_plan
 import fix_reports
+import fix_waits
 import host_memory
 import job_claims
 import machine_role
@@ -260,6 +262,11 @@ def pr_state(gh, number: int | str) -> str:
         return ""
 
 
+def wait_state(gh, url: str) -> str:
+    """The state of what a `Waits on:` line names, a PR or a site (`fix_waits.state`)."""
+    return fix_waits.state(url, lambda pr: pr_state(gh, pr))
+
+
 def closed_since(failure: fix_plan.Failure, root: Path) -> str:
     """The record line for a PR that closed or merged after the plan read it, or "".
 
@@ -335,6 +342,7 @@ def send_all(
         free_disk_mb=job_claims.free_disk_mb(ctx.root) if ctx.writes else None,
         login_refused=fix_loop.login_refused(items, fix_claims.host_name()),
     )
+    read_wait = functools.cache(lambda url: wait_state(sweep.gh_for(ctx.root), url))
     for decision in go:
         names = ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)
         if why := _held(decision, ctx, closed, items or []):
@@ -342,9 +350,8 @@ def send_all(
             continue
         problem = fix_ledger.problem_key(decision)
         escalated = fix_loop.fix_findings.escalation(problem, items or [])
-        verdict = fix_budget.budget(
-            decision, ledger, ctx.now, escalated, lambda url: pr_state(sweep.gh_for(ctx.root), url)
-        )
+        decision = fix_waits.recovered(decision, ledger, escalated, read_wait)
+        verdict = fix_budget.budget(decision, ledger, ctx.now, escalated, read_wait)
         if verdict.finding and journal is not None:
             since = fix_budget.since_for(decision, escalated)
             journal.add(verdict.finding.at(closed.tree_after(problem, since)))

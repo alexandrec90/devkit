@@ -69,9 +69,11 @@ BACKOFF = (
 TOP_EFFORT = "max"
 
 
-# What a PR a fix waits on reads as once it can no longer change: either way, the next
-# fixer goes. Anything else -- open, or unreadable -- keeps the problem waiting.
-SETTLED = frozenset({"MERGED", "CLOSED"})
+# What a site a fix waits on reads as once it answers (`fix_waits.site_state`).
+ANSWERS = "ANSWERS"
+# What a wait reads as once it is over -- a PR that can no longer change, a site back up:
+# the next fixer goes. Anything else -- open, or unreadable -- keeps the problem waiting.
+SETTLED = frozenset({"MERGED", "CLOSED", ANSWERS})
 
 
 def _unreadable(url: str) -> str:
@@ -97,9 +99,10 @@ def budget(
     so a new conflict at a new commit is the base moving again (devkit #390). The
     devkit session's own exhaustion backs off instead (`BACKOFF`).
 
-    A fixer that found its fix waits on another PR (`fix_ledger.waiting_on`) holds the
-    problem, unescalated, while `pr_state` reads that PR as anything but `SETTLED`: no
-    session can merge it, so neither another fixer nor the devkit session moves it.
+    A fixer that found its fix waits on another PR, or on a site that is down
+    (`fix_ledger.waiting_on`), holds the problem, unescalated, while `pr_state` reads that
+    URL as anything but `SETTLED`: no session can merge the one or mend the other, so
+    neither another fixer nor the devkit session moves it.
     """
     if decision.action in fix_plan.NO_SESSION:
         # Free, so never rationed -- but made once per head (or tip), like everything else.
