@@ -148,6 +148,7 @@ def no_elevated_worker_owed(monkeypatch):
     """This PC's worker is current unless a test says otherwise: the real check asks the
     real scheduler, and on a Windows machine without it files a row every test here counts."""
     monkeypatch.setattr(fix_pass.fix_elevated, "check", lambda ctx, journal: [])
+    monkeypatch.setattr(fix_pass.fix_machine_path, "check", lambda ctx, journal: [])
 
 
 def test_an_owner_step_that_raises_costs_the_other_nothing(monkeypatch, tmp_path):
@@ -156,8 +157,9 @@ def test_an_owner_step_that_raises_costs_the_other_nothing(monkeypatch, tmp_path
 
     monkeypatch.setattr(fix_pass.fix_visibility, "check", raises)
     monkeypatch.setattr(fix_pass.fix_elevated, "check", lambda ctx, journal: ["filed"])
+    monkeypatch.setattr(fix_pass.fix_machine_path, "check", lambda ctx, journal: ["path"])
     journal = fix_pass.pass_journal(tmp_path, time.monotonic() + 60)
-    assert fix_pass.owners_steps(object(), journal) == ["filed"]
+    assert fix_pass.owners_steps(object(), journal) == ["filed", "path"]
 
 
 def test_an_intent_whose_fixer_is_still_busy_waits_for_it(monkeypatch, tmp_path):

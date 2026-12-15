@@ -128,9 +128,9 @@ def check(
     return filed + retire(ctx, machine, {f"{KIND}: {line}" for line in details})
 
 
-def retire(ctx: fix_loop.Context, machine: str, keep: set[str]) -> list[str]:
-    """Resolve this machine's open rows other than `keep`, the ones true now."""
-    marker = f"{KIND}: "
+def retire(ctx: fix_loop.Context, machine: str, keep: set[str], kind: str = KIND) -> list[str]:
+    """Resolve this machine's open `kind` rows other than `keep`, the ones true now."""
+    marker = f"{kind}: "
     triage = fix_findings.triage
     stale = [
         item

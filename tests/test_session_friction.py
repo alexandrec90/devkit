@@ -975,6 +975,41 @@ def test_cmd_s_spelling_of_a_missing_host_probe_is_not_a_toolchain_gap():
     assert classes([call("uv sync", "1"), result(gap, "1")]) == ["environment"]
 
 
+def _cmd_lost(tool: str) -> list[st.Event]:
+    """A session's `cmd /c` that could not find `tool`, in cmd.exe's words."""
+    said = (
+        f"Exit code 1\nPROC quotes: 1\n'{tool}' is not recognized as an internal or external "
+        "command,\r\noperable program or batch file."
+    )
+    rows = [call(f'cmd /c "{tool} --version"', "1"), result(said, "1")]
+    return [e for n, row in enumerate(rows, 1) for e in st.claude_events(row, n)]
+
+
+def test_a_tool_cmd_cannot_find_is_named_in_the_detail():
+    """885c2b14: the detail left the name out, so four unrelated tools were one group and
+    each new one was filed as the last one's fix not holding."""
+    for tool in ("uv", "node"):
+        [(cls, what, _)] = sf.detect(_cmd_lost(tool))
+        assert (cls, what) == ("environment", f"{tool}: command not found")
+
+
+def test_a_tool_hidden_from_cmd_by_an_open_path_quote_is_not_filed(monkeypatch, tmp_path):
+    """885c2b14: the PC had python; its machine PATH had a stray quote, which is
+    `fix_machine_path`'s row. A tool the PC lacks, or a PATH that is whole, is still filed."""
+
+    def kinds(tool: str) -> list[str]:
+        return [row[0] for row in sf.judged(_cmd_lost(tool), str(tmp_path), tmp_path.parent)]
+
+    monkeypatch.setattr(
+        sf.machine_path.shutil, "which", lambda tool: tool if tool == "python" else None
+    )
+    monkeypatch.setattr(sf.machine_path, "machine_path", lambda: 'C:\\WireGuard";C:\\Warp')
+    assert kinds("python") == []
+    assert kinds("uv") == ["environment"]
+    monkeypatch.setattr(sf.machine_path, "machine_path", lambda: "C:\\WireGuard;C:\\Warp")
+    assert kinds("python") == ["environment"]
+
+
 def test_a_powershell_cmdlet_missing_from_another_shell_is_the_wrong_shell():
     """73b98043: `ssh laptop 'Get-ChildItem ...'` landed in the laptop's cmd.exe, which
     has no cmdlets; that is PowerShell sent to the wrong shell, in either shell's words."""
