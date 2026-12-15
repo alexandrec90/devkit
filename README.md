@@ -1359,6 +1359,32 @@ it over, the one with most free memory first; a PC that comes back stands by. No
 moves, so it suits only a collector whose copies can be merged afterwards. A PC on a devkit
 older than this ignores the claim.
 
+#### Shared secrets: each key kept once
+
+A project's `.env` holds two kinds of line: secrets that are the same on every PC (an API
+key, a password) and values only one PC can have (a port, `COMPOSE_PROJECT_NAME`). The
+secrets live once, as `~/.devkit/secrets/<project>.env` on the PC `devkit.secretsHost`
+names in `projects.toml`, outside every repository. Every PC's after-merge pass reads that
+store over SSH and merges it into each checkout's `.env`: a key already there takes the
+store's value, a missing one is appended under a marker comment, a checkout with no `.env`
+gets one, and every other line is left alone. So a shared key is edited in the store,
+never in a PC's `.env`, where the next pass puts the store's value back; a key that should
+differ per PC stays out of the store.
+
+```bash
+python scripts/secrets_sync.py         # what a pull would change here, by key name
+python scripts/secrets_sync.py pull    # merge now rather than at the next pass
+python scripts/secrets_sync.py seed    # on the secrets host: fill the store from every PC
+```
+
+`seed` takes every key whose name says secret (`secrets_sync.is_secret`: `..._KEY`,
+`..._TOKEN`, `..._PASSWORD`, `..._USER` and the like) from every PC's `.env` files, adds
+those the store lacks, takes the newest file's value where PCs disagree and names the key.
+It never changes a key the store holds. Nothing prints a value. A local database's
+credential (`POSTGRES_PASSWORD`, `DB_...`) is the exception both ways: a database accepts
+only the password it was created with, so `seed` leaves one the PCs disagree on per PC,
+and a pull fills one a `.env` lacks but never replaces one it has.
+
 #### Alerts: one topic, the owner's phone and workstation
 
 Every app that alerts a person sends through one function, so every alert reaches the

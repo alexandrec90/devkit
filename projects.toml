@@ -48,6 +48,11 @@ projects = [
 # and sleeps at night (2026-12-14). A `host` in a dashboard's own entry overrides this.
 "devkit.dashboardHost" = "desktop-b9fc8vp"
 
+# The PC that keeps each project's shared secrets, as `~/.devkit/secrets/<project>.env`
+# (scripts/secrets_sync.py). Every PC's after-merge pass merges them into its `.env`
+# files over ssh, so a key is edited there once. On around the clock, like the dashboards.
+"devkit.secretsHost" = "desktop-b9fc8vp"
+
 # Which machine runs each project's nightly local end-to-end tests (`devkit-local-e2e`,
 # `scripts/e2e-pass.py`). Every PC registers the job; at fire time each tests only what
 # `hosts` assigns it, so two PCs never test, record and send fixers at the same red. Same

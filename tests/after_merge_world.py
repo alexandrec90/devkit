@@ -69,6 +69,9 @@ class World:
         self.joined = after_merge_pass.fleet_ssh.Joined()
         # The devkit checkouts the ledger mirror was handed: the real one SSHes to peers.
         self.mirrored: list[Path] = []
+        # The devkit checkouts the secrets sync was handed: the real one SSHes to the
+        # secrets host and writes every checkout's `.env`.
+        self.synced: list[Path] = []
         # What `tailscale status --json` says, and how often it was read: the real one
         # asks this machine's Tailscale. "" is unreadable, so every host is unknown.
         self.tailnet_status = ""
@@ -171,6 +174,10 @@ class World:
         self.mirrored.append(devkit)
         return [f"ledger-mirror: {devkit.name} read"]
 
+    def secrets(self, devkit: Path) -> list[str]:
+        self.synced.append(devkit)
+        return [f"secrets: {devkit.name} synced"]
+
     def tailnet(self) -> str:
         self.tailnet_reads += 1
         return self.tailnet_status
@@ -198,6 +205,7 @@ class World:
             spool=self.spool,
             fleet=self.join,
             mirror=self.mirror,
+            secrets=self.secrets,
             tailnet=self.tailnet,
         )
         return replace(base, **changes)

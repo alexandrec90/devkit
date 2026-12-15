@@ -726,6 +726,7 @@ def test_a_pass_with_no_devkit_checkout_joins_nothing(world):
     world.run()
     assert world.joins == []
     assert world.mirrored == []
+    assert world.synced == []
 
 
 def test_a_pass_mirrors_its_peers_ledgers_from_devkits_checkout(world, capsys):
@@ -735,6 +736,15 @@ def test_a_pass_mirrors_its_peers_ledgers_from_devkits_checkout(world, capsys):
     world.run()
     assert world.mirrored == [world.ws / "devkit"]
     assert "ledger-mirror: devkit read" in capsys.readouterr().out
+
+
+def test_a_pass_merges_the_shared_secrets_from_devkits_checkout(world, capsys):
+    """d2-trader's dashboard moved to desktop-b9fc8vp, which had no `.env` for it
+    (2026-12-14): every pass now merges the secrets host's store here (`secrets_sync.pull`)."""
+    devkit_world(world)
+    world.run()
+    assert world.synced == [world.ws / "devkit"]
+    assert "secrets: devkit synced" in capsys.readouterr().out
 
 
 def test_an_every_machine_task_stays_until_each_counted_host_ran_it(world):
