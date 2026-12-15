@@ -200,6 +200,19 @@ def test_the_scope_rule_leaves_shipping_to_claude_code():
     assert "Shipping is Claude Code's own business" in _flat(SCOPE)
 
 
+def test_every_session_is_told_to_run_an_elevated_command_itself():
+    """Only the supervise skill said so, and a pathswitch session that never loads it ended
+    on "you'll need to run them yourself" over two driver settings (2ccaf551). The rule has
+    to be vendored and unscoped, or the sessions that need it do not see it."""
+    rule = SCOPE.relative_to(ROOT).as_posix()
+    assert rule in devkit_manifest.MANIFEST
+    frontmatter = SCOPE.read_text(encoding="utf-8").split("---", 2)[1]
+    assert not re.search(r"^paths:", frontmatter, re.M), "scoped: not always loaded"
+    text = _flat(SCOPE)
+    assert "Run an elevated command yourself" in text
+    assert "`Start-Process pwsh -Verb RunAs -Wait`" in text
+
+
 def test_a_hold_is_the_persons_call_alone():
     text = _flat(DOC)
     assert "`Hold: yes`" in text
