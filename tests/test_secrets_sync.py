@@ -74,6 +74,21 @@ def test_a_port_a_name_or_a_url_is_not_a_secret(key):
     assert not sync.is_secret(key)
 
 
+@pytest.mark.parametrize(
+    ("key", "database"),
+    [
+        ("POSTGRES_PASSWORD", True),
+        ("db_user", True),
+        ("REDIS_PASSWORD", True),
+        ("API_KEY", False),
+        ("DBT_TOKEN", False),
+        ("APP_DB_PASSWORD", False),
+    ],
+)
+def test_a_database_credential_is_told_by_its_first_part(key, database):
+    assert sync.is_database(key) is database
+
+
 # --- merging into a .env --------------------------------------------------------------------
 
 
@@ -100,8 +115,9 @@ def test_merge_appends_a_missing_key_under_the_marker_once():
 def test_merge_never_changes_a_database_password_a_pc_already_has():
     """A PC offline during `seed` may hold another password, which its database accepts."""
     text = "POSTGRES_PASSWORD=local\n"
-    assert sync.merge(text, {"POSTGRES_PASSWORD": "shared"}) == (text, [])
-    merged, changed = sync.merge("", {"POSTGRES_PASSWORD": "shared"})
+    shared = {"POSTGRES_PASSWORD": "shared"}  # pragma: allowlist secret - a made-up value
+    assert sync.merge(text, shared) == (text, [])
+    merged, changed = sync.merge("", shared)
     assert merged.endswith("POSTGRES_PASSWORD=shared\n") and changed == ["POSTGRES_PASSWORD"]
 
 
@@ -142,7 +158,27 @@ def test_the_store_is_read_from_the_home_one_file_per_project(tmp_path):
     assert sync.read_store(tmp_path / "nowhere") == {}
 
 
+def test_fetch_returns_the_peers_store_or_why_it_was_not_read(ws):
+    root = ws / "devkit"
+    shared = {"d2-trader": {"K": "v"}}
+    assert sync.fetch("pc-b", root, lambda a, t: store_answer(shared), KNOWN) == shared
+    assert sync.fetch("pc-b", root, lambda a, t: (1, ""), KNOWN) == "pc-b not read (exit 1)"
+    refused = sync.fetch("pc-b", root, lambda a, t: store_answer({"../x": {}}), KNOWN)
+    assert refused == "pc-b refused: it named a project '../x'"
+
+
 # --- pulling --------------------------------------------------------------------------------
+
+
+def test_apply_goes_on_past_an_env_it_cannot_read(ws):
+    """One project's broken `.env` is named and left as it was; the next still gets its keys."""
+    (ws / "another" / ".git").mkdir(parents=True)
+    broken = ws / "another" / ".env"
+    broken.write_bytes(b"K=\xff\n")
+    lines = sync.apply(ws, {"another": {"K": "v"}, "d2-trader": {"K": "v"}})
+    assert lines[0].startswith("secrets: another not read: ")
+    assert lines[1:] == ["secrets: d2-trader: created .env with K"]
+    assert broken.read_bytes() == b"K=\xff\n"
 
 
 def test_pull_writes_the_peers_store_into_each_checkout_and_names_keys_only(ws):
@@ -237,8 +273,9 @@ def test_envs_reads_secret_named_keys_of_checkouts_only(ws):
 
 
 def test_proposals_take_the_newest_value_and_never_a_key_the_store_holds():
+    older = {"API_KEY": "old", "TOKEN": "t", "HELD": "x"}  # pragma: allowlist secret - made up
     answers = {
-        "pc-a": {"p": {"mtime": 1.0, "keys": {"API_KEY": "old", "TOKEN": "t", "HELD": "x"}}},
+        "pc-a": {"p": {"mtime": 1.0, "keys": older}},
         "pc-b": {"p": {"mtime": 2.0, "keys": {"API_KEY": VALUE}}},
         "pc-c": "garbage",
     }
@@ -268,6 +305,22 @@ def test_write_store_appends_to_a_project_file(tmp_path):
     ]
     assert (folder / "p.env").read_text(encoding="utf-8") == "OLD=1\nNEW=2\n"
     assert not (folder / "q.env").exists()
+
+
+def test_gather_names_a_pc_that_did_not_answer_and_leaves_it_out(ws):
+    (ws / "d2-trader" / ".env").write_text("API_KEY=k\n", encoding="utf-8")
+    status = {
+        "Self": {"HostName": "pc-a", "OS": "windows", "Online": True},
+        "Peer": {"1": {"HostName": "pc-b", "OS": "windows", "Online": True}},
+    }
+
+    def run(argv, timeout):
+        return (0, json.dumps(status)) if argv[0] == "tailscale" else (255, "timed out")
+
+    answers, lines = sync.gather(ws / "devkit", run, KNOWN)
+    assert set(answers) == {"pc-a"}
+    assert answers["pc-a"]["d2-trader"]["keys"] == {"API_KEY": "k"}
+    assert lines == ["secrets: pc-b not read (exit 255), its .env files left out"]
 
 
 def test_seed_runs_on_the_secrets_host_only(ws):
