@@ -162,6 +162,14 @@ TIMED_OUT = 124
 # fails as before, whatever its error says.
 WENT_AWAY = "this run's failure is the engine's, not the command's -- skipped; the next fire runs"
 
+# A command that cannot import a module Python itself ships ran on an interpreter being
+# replaced under it: `uv python upgrade` re-points the folder every virtual environment
+# resolves through, and 2026-12-15 social-scraper's 05:00 run began in that moment
+# (dd60d3f3: `No module named 'typing'`). The folder is whole again in seconds, so the
+# command is run once more after `INTERPRETER_WAIT`; a second failure is its own.
+MISSING_MODULE = re.compile(r"^ModuleNotFoundError: No module named '([A-Za-z_]\w*)", re.M)
+INTERPRETER_WAIT = 30
+
 # Lines of the command's output the log keeps: the tail, where the error is.
 LOG_LINES = 300
 
@@ -794,6 +802,31 @@ def restarted_under(needs: Sequence[str], checkout: Path, run: Spawner, since: f
     return f"{names} started again at {at} UTC, after the command began"
 
 
+def interpreter_gone(out: str) -> str:
+    """The standard-library module a failed command could not import (`MISSING_MODULE`),
+    or "" when it named none or one a project installs."""
+    missing = (found[1] for found in MISSING_MODULE.finditer(out))
+    return next((name for name in missing if name in sys.stdlib_module_names), "")
+
+
+def run_command(
+    command: Sequence[str], checkout: Path, run: Spawner, until: float, stamp: Mapping[str, str]
+) -> tuple[int, str, list[str]]:
+    """`command`'s `(exit code, output, log lines)`, bounded by `until`: run once more when
+    its interpreter was being replaced (`interpreter_gone`) and `LEAST_COMMAND` is left."""
+    left = int(until - _time.monotonic())
+    code, out = run(resolve(command), checkout, left, {**stamp, **ends_env(left)})
+    module = interpreter_gone(out) if code != 0 else ""
+    if not module:
+        return code, out, []
+    _time.sleep(INTERPRETER_WAIT)
+    left = int(until - _time.monotonic())
+    if left < LEAST_COMMAND:
+        return code, out, []
+    code, out = run(resolve(command), checkout, left, {**stamp, **ends_env(left)})
+    return code, out, [f"ran again: Python's own `{module}` was missing, so it was being replaced"]
+
+
 def fire(
     collector: config.Collector,
     checkout: Path,
@@ -819,7 +852,8 @@ def fire(
     update is Docker's maintenance, the next fire runs on the new engine, and
     `collectors.revive_engine` fails an update that outlasts its `HOLD_LIMIT`. So does a
     failed command whose `needs` the engine lost under it (`restarted_under`), for
-    `WENT_AWAY`'s reason.
+    `WENT_AWAY`'s reason. One whose interpreter was being replaced is run once more
+    (`interpreter_gone`).
     """
     stamp = fired_env(fired or _dt.datetime.now(_dt.UTC))
     began = _time.monotonic()
@@ -845,10 +879,11 @@ def fire(
             cause = f"error: {WSL_STUCK}" if stuck else cause
             return code, [*lines, *failed, *said, *stuck, cause]
         lines.append(f"started: {', '.join(collector.needs)} in {int(_time.monotonic() - began)}s")
-    if (left := int(until - _time.monotonic())) < LEAST_COMMAND:
+    if int(until - _time.monotonic()) < LEAST_COMMAND:
         return TIMED_OUT, [*lines, *too_late(collector, int(_time.monotonic() - began))]
     since = _dt.datetime.now(_dt.UTC).timestamp()
-    code, out = run(resolve(collector.command), checkout, left, {**stamp, **ends_env(left)})
+    code, out, again = run_command(collector.command, checkout, run, until, stamp)
+    lines += again
     output = out.splitlines()
     if len(output) > LOG_LINES:
         output = [f"... {len(output) - LOG_LINES} earlier lines dropped", *output[-LOG_LINES:]]

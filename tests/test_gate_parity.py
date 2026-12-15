@@ -246,6 +246,19 @@ def test_pull_rewrites_an_adopted_gates_dotenv_install_once():
     assert sync.pin_dotenv_install(rewritten) == rewritten, "idempotent"
 
 
+def test_pull_gives_a_one_source_dotenv_install_its_second_source():
+    """6d971d40: GitHub's release host answered 403 to every retry, so a pinned download
+    with nothing behind it reddened a gate. Every adopted gate holds that step."""
+    first, url, unpack = sync.DOTENV_INSTALL_ONE_SOURCE
+    pad = " " * 10
+    old = f"        run: |\n{pad}{first}\n{pad}  {url}\n{pad}{unpack}\n      - name: Lint\n"
+    rewritten = sync.pin_dotenv_install(old)
+    block = "".join(f"{pad}{line}\n" for line in sync.DOTENV_INSTALL)
+    assert rewritten == f"        run: |\n{block}      - name: Lint\n"
+    assert f"cargo install dotenv-linter --version {sync.DOTENV_LINTER_VERSION} --locked" in block
+    assert sync.pin_dotenv_install(rewritten) == rewritten, "idempotent"
+
+
 def test_pull_leaves_a_gate_with_no_old_dotenv_install_alone():
     assert sync.pin_dotenv_install("") == ""
     own = "        run: cargo install dotenv-linter\n"
@@ -262,7 +275,7 @@ def test_wire_gate_runs_writes_the_pinned_install(tmp_path, capsys):
     gate_file.write_text(text, encoding="utf-8")
     sync._wire_gate_runs(tmp_path)
     written = gate_file.read_text(encoding="utf-8")
-    assert "install.sh" not in written and sync.DOTENV_INSTALL[2] in written
+    assert "install.sh" not in written and sync.DOTENV_INSTALL[0] in written
     assert f"dotenv-linter v{sync.DOTENV_LINTER_VERSION}" in capsys.readouterr().out
     # Missing gate: nothing to do, nothing raised.
     sync._wire_gate_runs(tmp_path / "absent")

@@ -26,7 +26,8 @@ CLI is never run elevated -- so it holds both while Docker's engine runs, and th
 what makes the engine not run: when the PC has been idle `IDLE_FOR`, it stops Docker
 Desktop with whatever containers run, asks, waits for the worker's answer, and starts
 Docker again and each container it stopped, by id (`elevated_stage`). Someone at the PC
-holds it, every night; nothing else does.
+holds it, every night; nothing else does. `docker_hold` tells `collectors.py`, which starts
+a Docker it finds down, to leave this one down until then.
 
 **Running containers do not hold it.** They once did, for three nights before the fourth
 stopped them: a project that keeps its database up (no `[docker] auto_stop`) and the
@@ -37,7 +38,9 @@ for an outage that came anyway. The owner chose the first night (2026-12-14): th
 **uv's Pythons move too** (`upgrade_pythons`): `uv python upgrade` installs the new patch
 beside the old and re-points the minor-version junction virtualenvs and `~/.local/bin`
 resolve through, so a running interpreter keeps its files and a rollback is
-`uv python uninstall <new>`.
+`uv python uninstall <new>`. It re-points them even with nothing to install, and an
+interpreter starting in that moment finds no standard library (social-scraper's 05:00 run,
+2026-12-15: `No module named 'typing'`), so only a minor version that is behind is named.
 
 **Being offline is not a failure**, for `global-tools.py`'s reason. Neither is a held app,
 nor a worker that is not installed: `elevated_request` notes that request, and
@@ -69,6 +72,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
+import docker_hold
 import elevated_request
 import elevated_worker as worker
 import harness_events
@@ -97,6 +101,10 @@ HELD_FOR = "held Docker and WSL for another night: "
 # uv's own listing of the Pythons it manages, and its upgrade of every one of them.
 UV_PYTHONS = ("python", "list", "--only-installed", "--managed-python", "--output-format", "json")
 UV_UPGRADE = ("python", "upgrade")
+# The same listing with what uv could download beside what it has: a row with no `path` is
+# not installed. uv lists only each minor version's newest patch there.
+UV_AVAILABLE = ("python", "list", "--managed-python", "--output-format", "json")
+PYTHONS_TIMEOUT = 600
 # What a run with nothing to do says.
 CURRENT = "every app is current"
 # The worker fires every five minutes and a run is bounded by its 120-minute task limit.
@@ -105,6 +113,13 @@ WAIT_FOR = 130 * 60
 USER_BUDGET = 30 * 60
 POLL = 30
 DOCKER_TIMEOUT = 300
+# How long the Docker this job stopped is kept stopped: the worker's answer, and Docker and
+# its containers started again after it.
+HOLD_FOR = WAIT_FOR + 3 * DOCKER_TIMEOUT
+HOLD_WHY = "machine-apps.py stopped it for its upgrade"
+# What Windows says when a per-user app may be updated by an administrator alone. The
+# worker upgrades those it knows by name (`elevated_worker.PACKAGED_APPS`).
+NEEDS_ADMIN = "0x80073d28"
 QUICK_TIMEOUT = 60
 # A user app whose install Windows refuses while its own program runs, by the images that
 # block it. uv is a portable install: winget deletes `uv.exe` and puts the new one in its
@@ -168,16 +183,22 @@ class Host:
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     online: Callable[[], bool] = harness_events.resolves
+    # Where `docker_hold` keeps its file: `logs/` of this checkout, which `collectors.py` reads.
+    logs: Path = REPO_ROOT / "logs"
 
 
 @dataclass
 class Report:
     lines: list[str] = field(default_factory=list)
     failed: bool = False
+    # What failed, with no version in it: the ledger groups a failed run by these words.
+    causes: list[str] = field(default_factory=list)
 
-    def say(self, line: str, failed: bool = False) -> None:
+    def say(self, line: str, failed: bool = False, cause: str = "") -> None:
         self.lines.append(line)
         self.failed = self.failed or failed
+        if failed:
+            self.causes.append(cause or line.strip().removeprefix("FAILED: ").split(":")[0])
 
 
 def rollback(app: str, version: str) -> str:
@@ -280,8 +301,11 @@ def stop_docker(
     if busy or not docker:
         return None
     ids = container_ids(docker, host.run) or []
+    # Before the stop, so no `collectors.py` pass finds Docker down and unexplained.
+    docker_hold.hold(host.logs, HOLD_WHY, host.clock() + HOLD_FOR)
     done = host.run([docker, "desktop", "stop"], DOCKER_TIMEOUT)
     if done.returncode != 0:
+        docker_hold.release(host.logs)
         report.say("  Docker Desktop would not stop, so it and WSL wait for another night")
         return None
     report.say("  stopped Docker Desktop for its upgrade")
@@ -344,6 +368,8 @@ def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
         )
         if done.returncode == 0:
             start_containers(docker, stopped, report, host)
+        # Last, and after a failed start too: reviving that Docker is `collectors.py`'s.
+        docker_hold.release(host.logs)
 
 
 # --- the pass ---------------------------------------------------------------------
@@ -379,9 +405,11 @@ def app_busy(app: str, images: frozenset[str] | None) -> str:
     return f"{', '.join(found)} is running" if found else ""
 
 
-def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: Host) -> None:
+def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: Host) -> list[str]:
     """Upgrade each per-user app of `plan`, bar one whose own program runs, until
-    `USER_BUDGET` has gone."""
+    `USER_BUDGET` has gone. Returns those only an administrator may update, held here for
+    the worker."""
+    refused = []
     blocked = any(app in USER_APP_IMAGES for app, *_ in plan.upgrades)
     images = running_images(host.run) if blocked else frozenset()
     started = host.clock()
@@ -397,8 +425,13 @@ def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: 
         if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
             report.say(f"  upgraded {app} {old} -> {new}")
             report.say(f"    roll back with: {rollback(app, old)}")
+        elif NEEDS_ADMIN in f"{done.stdout}{done.stderr}".lower():
+            report.say(f"  held {app} {old} -> {new}: only an administrator may update it")
+            refused.append(app)
         else:
-            report.say(f"  FAILED {app} {old} -> {new}: {last_line(done)}", failed=True)
+            line = f"  FAILED {app} {old} -> {new}: {last_line(done)}"
+            report.say(line, failed=True, cause=f"{app} did not upgrade")
+    return refused
 
 
 def install_argv(winget: str, app: str, source: str) -> tuple[str, ...]:
@@ -447,9 +480,10 @@ def read_listing(winget: str, report: Report, host: Host, scope: str = "") -> st
     return ""
 
 
-def uv_pythons(uv: str, host: Host) -> set[str] | None:
-    """The versions of the Pythons uv manages, or None when uv's listing cannot be read."""
-    done = host.run([uv, *UV_PYTHONS], QUICK_TIMEOUT)
+def uv_pythons(uv: str, host: Host, listing: Sequence[str] = UV_PYTHONS) -> set[str] | None:
+    """The versions of the Pythons uv manages, or None when uv's listing cannot be read.
+    With `UV_AVAILABLE`, the ones it could install as well."""
+    done = host.run([uv, *listing], QUICK_TIMEOUT)
     if done.returncode != 0:
         return None
     try:
@@ -461,7 +495,10 @@ def uv_pythons(uv: str, host: Host) -> set[str] | None:
     return {
         row["version"]
         for row in rows
-        if isinstance(row, dict) and isinstance(row.get("version"), str)
+        if isinstance(row, dict)
+        and isinstance(row.get("version"), str)
+        # uv lists PyPy and GraalPy here too, under the Python version each speaks.
+        and row.get("implementation", "cpython") == "cpython"
     }
 
 
@@ -471,6 +508,17 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def minor_of(version: str) -> str:
     return ".".join(version.split(".")[:2])
+
+
+def pythons_behind(uv: str, installed: set[str], host: Host) -> list[str] | None:
+    """The minor versions of `installed` uv has a newer patch of, sorted, or None when its
+    listing cannot be read. A version that is not a final release (`3.16.0a2`) is no patch."""
+    listed = uv_pythons(uv, host, UV_AVAILABLE)
+    if listed is None:
+        return None
+    final = {version for version in listed if re.fullmatch(r"\d+(\.\d+)+", version)}
+    moves = python_moves(installed, final | installed)
+    return sorted({minor_of(old) for old, new in moves if version_key(new) > version_key(old)})
 
 
 def python_moves(before: set[str], after: set[str]) -> list[tuple[str, str]]:
@@ -485,8 +533,10 @@ def python_moves(before: set[str], after: set[str]) -> list[tuple[str, str]]:
 
 
 def upgrade_pythons(yes: bool, report: Report, host: Host) -> None:
-    """`uv python upgrade` over every Python uv manages, each move with its rollback. No uv
-    or no uv-managed Python is nothing to do; offline is said and not failed."""
+    """`uv python upgrade` over each uv-managed Python that is behind, and no other: it
+    re-points a current one's junction too, under whatever starts then. Each move is said
+    with its rollback. No uv or no uv-managed Python is nothing to do; offline is said and
+    not failed."""
     uv = host.which("uv")
     if not uv:
         return
@@ -496,10 +546,16 @@ def upgrade_pythons(yes: bool, report: Report, host: Host) -> None:
         return
     if not before:
         return
-    if not yes:
-        report.say(f"  would run uv python upgrade over {', '.join(sorted(before))}")
+    behind = pythons_behind(uv, before, host)
+    if behind is None:
+        report.say("  FAILED: uv's list of newer Pythons could not be read", failed=True)
         return
-    done = host.run([uv, *UV_UPGRADE], worker.UPGRADE_TIMEOUT)
+    if not behind:
+        return
+    if not yes:
+        report.say(f"  would run uv python upgrade {' '.join(behind)}")
+        return
+    done = host.run([uv, *UV_UPGRADE, *behind], PYTHONS_TIMEOUT)
     if done.returncode != 0:
         offline = not host.online()
         report.say(
@@ -537,9 +593,9 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
         install_missing(winget, False, report, host)
         report.say("  dry run -- pass --yes to upgrade")
         return report
-    upgrade_user_apps(winget, users, report, host)
+    refused = upgrade_user_apps(winget, users, report, host)
     install_missing(winget, True, report, host)
-    if machines.upgrades or machines.wsl_behind:
+    if machines.upgrades or machines.wsl_behind or refused:
         elevated_stage(machines, report, host)
     if not report.lines:
         report.say(f"  {CURRENT}")
@@ -553,12 +609,15 @@ BEHIND_LINE = re.compile(r"^\s*(?:held|FAILED(?: \([^)]*\))?) ([A-Za-z0-9][^\s:]
 
 
 def behind_in(run: str) -> set[str]:
-    """The apps a run of the artifact left behind: held or failed, WSL included."""
+    """The apps a run of the artifact left behind: held or failed, WSL included, bar one
+    upgraded later in the same run, as the worker does what the per-user stage may not."""
     found = set()
     for line in run.splitlines():
         match = BEHIND_LINE.match(line)
         if match and worker.ID_SHAPE.match(match[1]):
             found.add(match[1])
+        elif previous := moved(line):
+            found.discard(previous[0])
     return found
 
 
@@ -623,6 +682,10 @@ def main(
     block = "\n".join([f"{RUN_MARKER}{now().strftime('%Y-%m-%d %H:%M')}", *report.lines]) + "\n"
     path = write_artifact(block, root)
     print(f"machine-apps: {'FAILED' if report.failed else 'done'}; see {path}")
+    if report.failed:
+        # What `log-wrap.py` files as the cause. The status line alone filed every failure
+        # of this job, whatever it was, as one recurring group (50679cf8).
+        print(f"error: {', '.join(sorted(set(report.causes)))}")
     return 1 if report.failed else 0
 
 

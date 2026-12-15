@@ -83,13 +83,20 @@ jobs:
         # `.env.example` unchecked while the job still reported green for it. A pinned
         # release, with retries: `install.sh` from `master` made one bare fetch of
         # `latest`, and a transient answer from GitHub's asset host reddened the gate.
+        # crates.io is the second source, for when that host refuses every retry.
         # `sync-devkit.DOTENV_INSTALL` is this step, which `--pull` writes over the old
         # one. The workflow files are actionlint's, which runs from
         # `.pre-commit-config.yaml` in the pre-commit job above.
         run: |
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \
+          if curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \
             https://github.com/dotenv-linter/dotenv-linter/releases/download/v4.0.0/dotenv-linter-linux-x86_64.tar.gz
-          sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter
+          then
+            sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter
+          else
+            echo "::warning::no dotenv-linter release download; building it from crates.io"
+            cargo install dotenv-linter --version 4.0.0 --locked --root "$RUNNER_TEMP/dotenv-linter"
+            sudo install "$RUNNER_TEMP/dotenv-linter/bin/dotenv-linter" /usr/local/bin/dotenv-linter
+          fi
       - name: Lint
         run: uv run python scripts/lint-all.py
       - name: Upload lint artifact

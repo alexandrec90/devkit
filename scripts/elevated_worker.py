@@ -120,10 +120,12 @@ asks for this verb by name.
   every other app and the list is read for ten minutes (`GIT_SAMPLES`, `git_stays_busy`),
   since the scheduled jobs' fetches crowd 05:05 and are seconds long; a night still held
   names the image that held it. Nothing of Git's is ever ended.
+- **An app only an administrator may update is upgraded by literal id** (`PACKAGED_APPS`),
+  since winget lists it as the user's: its installed version is read off the system's own
+  `WindowsApps` folder, never from anything the user can write.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
-  left waits for the next request. Each step has its own timeout (`upgrade_timeout`):
-  Docker's installer is a 600 MB download, longer than any other step. The budget is sized
-  for a whole machine's backlog, not a list of nine.
+  left waits for the next request. Each step may take `UPGRADE_TIMEOUT`, which a slow
+  download needs. The budget is sized for a whole machine's backlog, not a list of nine.
 
 **The trade-off, which this cannot close: winget reads its settings from its package's
 per-user folder, which the user can write.** Adding a source needs an administrator, and
@@ -150,7 +152,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"
@@ -311,15 +313,25 @@ PROCESSES = (TASKLIST, "/FO", "CSV", "/NH")
 WINGET_NO_UPDATE = 0x8A15002B
 WINGET_REBOOT_TO_FINISH = 0x8A150109
 WINGET_FINE = frozenset({0, WINGET_NO_UPDATE, WINGET_REBOOT_TO_FINISH})
+# Windows Installer runs one install at a time, and whose the other one is is not winget's
+# to say: Windows Update's, or the one a timed-out step left behind (2026-12-15: Azure
+# CLI's outlived its winget, and the OLE DB driver after it failed on this code).
+WINGET_INSTALL_BUSY = 0x8A150102
+BUSY_TRIES = 5
+BUSY_WAIT = 60
+# The package's installer must be told a folder, which an unattended run cannot choose.
+# With an installed version of `Unknown` -- Battle.net, which updates itself -- winget lists
+# the app as behind for ever whatever is installed, so nothing is owed and nothing failed.
+WINGET_NEEDS_FOLDER = 0x8A15005F
+UNKNOWN_VERSION = "Unknown"
 APPS_EVERY = 12 * 60 * 60
 LISTING_TIMEOUT = 120
-UPGRADE_TIMEOUT = 600
-# Apps whose upgrade outlasts `UPGRADE_TIMEOUT`. Docker Desktop's installer is 605 MB, and
-# 2026-12-11 winget's Delivery Optimization download of it took 15.5 minutes on this
-# workstation: the 600 s timeout killed winget mid-download on the first night in ten that Docker
-# was idle (`FAILED (exit 0x7c)`, the `TIMED_OUT` sentinel), so Docker could never move. Thirty
-# minutes covers that download and the install after it.
-SLOW_UPGRADES = {DOCKER_APP: 30 * 60}
+# One upgrade, download included. winget downloads through Delivery Optimization, which
+# trickles: Docker's 605 MB took 15.5 minutes on 2026-12-11, and on 2026-12-15 the .NET SDK
+# took 9.3 and VS Code had not finished at 10. Ten minutes was the bound for all but Docker,
+# and it killed winget and not the installer winget had started, so an app was filed as
+# failed while it installed, and its installer blocked the next one (`WINGET_INSTALL_BUSY`).
+UPGRADE_TIMEOUT = 30 * 60
 # No step starts past this. `LISTINGS` listings, one late step and its timeout stay inside
 # the task's time limit (`install-elevated-worker.TIME_LIMIT`), so a run is never killed
 # mid-install. An hour: a whole machine is about twenty apps, most a minute or two, and
@@ -328,6 +340,15 @@ APPS_BUDGET = 60 * 60
 # The listings a request reads: the machine's apps and WSL, each in `unhealthy` and again
 # in `recover`.
 LISTINGS = 4
+# Apps Windows installs per user and lets only an administrator update: an MSIX package
+# with a service in it. The job's own upgrade is refused (0x80073d28), and winget's machine
+# listing names one only once it has been provisioned, so on desktop-b9fc8vp Claude sat at
+# 1.40609 under a 19.9903 that nothing could install. By literal id, with the start and end
+# of its folder's name under `WINDOWS_APPS`, which only the system writes: that folder says
+# which version is here (`packaged_version`), and `install --scope machine` provisions the
+# new one for every user.
+PACKAGED_APPS = {"Anthropic.Claude": ("Claude_", "_x64__pzs8sxrjxfjjc")}
+SHOWN_VERSION = re.compile(r"^\s*Version:\s*(\S+)\s*$", re.M)
 
 
 @dataclass(frozen=True)
@@ -378,6 +399,8 @@ class Machine:
     # The path of winget, "" when there is none. None here is no winget at all, which
     # fails `upgrade-machine-apps` closed.
     winget: Callable[[], str] | None = None
+    # The installed version of a `PACKAGED_APPS` id, "" when it is not installed.
+    packaged: Callable[[str], str] = lambda _app: ""
 
 
 @dataclass(frozen=True)
@@ -674,15 +697,47 @@ def fleet_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
 # --- the third verb: per-machine apps ----------------------------------------------
 
 
+def dotted(version: str) -> tuple[int, ...] | None:
+    """`version` as numbers, trailing zeros dropped so `1.2` is `1.2.0.0`; None when any
+    part of it is not a number."""
+    parts = version.split(".")
+    if not version or not all(part.isdigit() for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def folder_version(name: str, package: str, publisher: str) -> str:
+    """The version in a package folder's name, "" when the folder is not that package's."""
+    if not (name.startswith(package) and name.endswith(publisher)):
+        return ""
+    middle = name[len(package) : -len(publisher)]
+    return middle if dotted(middle) is not None else ""
+
+
 def winget_version(name: str) -> tuple[int, ...] | None:
     """The version in an App Installer package folder's name, or None when it is not one."""
-    if not (name.startswith(WINGET_PACKAGE) and name.endswith(WINGET_PUBLISHER)):
-        return None
-    middle = name[len(WINGET_PACKAGE) : -len(WINGET_PUBLISHER)]
-    parts = middle.split(".")
-    if not middle or not all(part.isdigit() for part in parts):
-        return None
-    return tuple(int(part) for part in parts)
+    version = folder_version(name, WINGET_PACKAGE, WINGET_PUBLISHER)
+    return tuple(int(part) for part in version.split(".")) if version else None
+
+
+def packaged_version(app: str, apps: str = WINDOWS_APPS) -> str:
+    """The newest version of a `PACKAGED_APPS` id with a folder under `apps`, "" when there
+    is none. A folder that is a link does not count, as in `find_winget`."""
+    package, publisher = PACKAGED_APPS[app]
+    try:
+        names = os.listdir(apps)
+    except OSError:
+        return ""
+    found = [
+        version
+        for name in names
+        if (version := folder_version(name, package, publisher))
+        and plain_directory(os.path.join(apps, name))
+    ]
+    return max(found, key=lambda version: dotted(version) or (), default="")
 
 
 def find_winget(apps: str = WINDOWS_APPS) -> str:
@@ -723,9 +778,12 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
     if not ID_SHAPE.match(app) or not VERSION_SHAPE.match(version) or scope not in SCOPES:
         raise ValueError(f"not an upgrade this may run: {app!r} {version!r} {scope!r}")
     scoped = ("--scope", scope) if scope else ()
+    # `upgrade` moves what this account has installed, and a `PACKAGED_APPS` one is another
+    # user's: `install` is what provisions it for everyone.
+    act = "install" if scope == MACHINE_SCOPE and app in PACKAGED_APPS else "upgrade"
     return (
         winget,
-        "upgrade",
+        act,
         "--id",
         app,
         "--exact",
@@ -736,6 +794,31 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
         *WINGET_INSTALL,
         *WINGET_QUIET,
     )
+
+
+def show_argv(winget: str, app: str) -> tuple[str, ...]:
+    """winget's description of one `PACKAGED_APPS` id: the newest version it can install."""
+    if app not in PACKAGED_APPS:
+        raise ValueError(f"not a packaged app: {app!r}")
+    return (winget, "show", "--id", app, "--exact", *WINGET_SOURCE, *WINGET_QUIET)
+
+
+def packaged_behind(
+    machine: Machine, winget: str, listed: Sequence[str]
+) -> tuple[tuple[str, str, str], ...]:
+    """`(app, installed, available)` for each installed `PACKAGED_APPS` id older than
+    winget's newest, bar those already `listed`. One winget will not describe is not here."""
+    found = []
+    for app in PACKAGED_APPS:
+        installed = machine.packaged(app)
+        if app in listed or not installed:
+            continue
+        shown_version = SHOWN_VERSION.search(machine.query(show_argv(winget, app), LISTING_TIMEOUT))
+        available = shown_version[1] if shown_version else ""
+        newest, here = dotted(available), dotted(installed)
+        if newest is not None and here is not None and here < newest:
+            found.append((app, installed, available))
+    return tuple(found)
 
 
 def parse_listing(listing: str) -> dict[str, tuple[str, str]]:
@@ -798,8 +881,9 @@ def plan_apps(
 
 
 def apps_plan(machine: Machine) -> AppsPlan:
-    """Find winget and read its listings: `plan_apps` over the per-machine apps, and WSL
-    from the unscoped listing, where winget lists it. Writes nothing."""
+    """Find winget and read its listings: `plan_apps` over the per-machine apps, WSL from
+    the unscoped listing, where winget lists it, and `packaged_behind` first, ahead of what
+    has to go last. Writes nothing."""
     winget = machine.winget() if machine.winget is not None else ""
     if not winget:
         return AppsPlan(error="no winget under the system's WindowsApps folder")
@@ -807,7 +891,9 @@ def apps_plan(machine: Machine) -> AppsPlan:
     if not listing.strip():
         return AppsPlan(winget, error="winget's listing came back empty")
     everything = machine.query(listing_argv(winget), LISTING_TIMEOUT)
-    return plan_apps(listing, winget, wsl_listing=everything)
+    plan = plan_apps(listing, winget, wsl_listing=everything)
+    packaged = packaged_behind(machine, winget, [app for app, _old, _new in plan.upgrades])
+    return replace(plan, upgrades=packaged + plan.upgrades)
 
 
 def git_holder(machine: Machine) -> str:
@@ -917,19 +1003,28 @@ def out_of_time(machine: Machine, started: float) -> str:
     return ""
 
 
-def upgrade_timeout(app: str) -> int:
-    """How long `app`'s upgrade may run: `SLOW_UPGRADES`, else `UPGRADE_TIMEOUT`."""
-    return SLOW_UPGRADES.get(app, UPGRADE_TIMEOUT)
+def run_upgrade(machine: Machine, argv: Sequence[str]) -> int:
+    """`argv`'s exit code, asked again up to `BUSY_TRIES` times while another install holds
+    Windows Installer (`WINGET_INSTALL_BUSY`)."""
+    code = machine.run(argv, UPGRADE_TIMEOUT)
+    for _again in range(BUSY_TRIES - 1):
+        if code & 0xFFFFFFFF != WINGET_INSTALL_BUSY:
+            break
+        machine.sleep(BUSY_WAIT)
+        code = machine.run(argv, UPGRADE_TIMEOUT)
+    return code
 
 
 def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
     """Run one pinned per-machine upgrade: `(it went fine, the line saying so)`."""
-    timeout = upgrade_timeout(app)
-    code = machine.run(upgrade_argv(winget, app, new, MACHINE_SCOPE), timeout)
+    code = run_upgrade(machine, upgrade_argv(winget, app, new, MACHINE_SCOPE))
     if code == TIMED_OUT:
-        return False, f"FAILED (timed out after {timeout // 60} minutes) {app} {old} -> {new}"
+        minutes = UPGRADE_TIMEOUT // 60
+        return False, f"FAILED (timed out after {minutes} minutes) {app} {old} -> {new}"
     # Masked: Windows hands back a DWORD, which some Pythons read as signed.
     exit_code = code & 0xFFFFFFFF
+    if exit_code == WINGET_NEEDS_FOLDER and old == UNKNOWN_VERSION:
+        return True, f"skipped {app}: its installer must be told a folder, so it updates itself"
     fine = exit_code in WINGET_FINE
     said = "upgraded" if fine else f"FAILED (exit {exit_code:#x})"
     return fine, f"{said} {app} {old} -> {new}"
@@ -1298,7 +1393,10 @@ def main() -> int:
     if os.name != "nt":
         print("elevated_worker: Windows-only; nothing to do here.")
         return 0
-    return guarded(Layout(), Machine(run_step, query_step, git=git_step, winget=find_winget))
+    machine = Machine(
+        run_step, query_step, git=git_step, winget=find_winget, packaged=packaged_version
+    )
+    return guarded(Layout(), machine)
 
 
 if __name__ == "__main__":

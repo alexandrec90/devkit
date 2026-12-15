@@ -138,9 +138,9 @@ ARTIFACT = "C:/ProgramData/devkit/elevated/worker.log"
 
 INTERVAL_MINUTES = 5
 # Above the worker's worst run, and not by much: `IgnoreNew` means one wedged run
-# suppresses every fire until this expires. The worst is a Docker upgrade started at the
-# end of `APPS_BUDGET`, with its own 30-minute timeout (`elevated_worker.SLOW_UPGRADES`);
-# 25 minutes held only a 10-minute step, too short for Docker's 600 MB download. 120 since
+# suppresses every fire until this expires. The worst is an upgrade started at the
+# end of `APPS_BUDGET`, with its own 30 minutes (`elevated_worker.UPGRADE_TIMEOUT`); 25
+# minutes held only a 10-minute step, too short for Docker's 600 MB download. 120 since
 # the verb moves every app winget lists, not nine, and its budget grew to an hour.
 TIME_LIMIT = "PT120M"
 

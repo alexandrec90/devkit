@@ -715,14 +715,23 @@ def test_met_on_demand_reads_a_spanning_run_or_the_last_one_ended():
     assert not health.met_on_demand([], at, every)
 
 
-def test_a_clock_run_still_going_with_no_row_still_overlaps(tmp_path):
+@pytest.mark.parametrize("name", ["devkit-collectors", "devkit-elevated"])
+def test_a_run_that_rightly_outlives_its_interval_is_no_finding(tmp_path, name):
+    """5f801ff5: an image build outlasts the collectors' 15 minutes. d87e993f: upgrading a
+    PC's apps outlasts the worker's five. What is left waits for the next fire."""
+    met = health.Job(**{**collectors_skip().__dict__, "name": name})
+    assert health.problems([met], NOW, root=tmp_path) == []
+    other = health.Job(**{**met.__dict__, "name": "devkit-x"})
+    assert "overlapping" in "".join(health.problems([other], NOW, root=tmp_path))
+
+
+def test_a_clock_run_still_going_with_no_row_is_not_read_as_on_demand(tmp_path):
     """The run before the overrunning one ended before the last clock fire, so the one
     still going may have begun at it: a whole interval ago, which is an overrun."""
     label = health.WRAPPED["devkit-collectors"]
     wrapped_runs(tmp_path, (label, NOW - dt.timedelta(minutes=19), 194.0))
     skipped = collectors_skip()
     assert not health.started_on_demand(skipped, tmp_path)
-    assert "overlapping" in "".join(health.problems([skipped], NOW, root=tmp_path))
     wrapped_runs(tmp_path, (label, NOW + dt.timedelta(minutes=1), 60.0))
     assert not health.started_on_demand(skipped, tmp_path), "a run after the fire"
 

@@ -12,7 +12,8 @@ administrator, which this job only asks for and never registers.
 Docker's stacks are already down when this asks to stop it.
 
 `TIME_LIMIT` is above `machine-apps.WAIT_FOR`, the wait for the worker, plus a Docker
-stop and start, both listings and the per-user stage (`USER_BUDGET` and its last step):
+stop and start, both listings, uv's Pythons and the per-user stage (`USER_BUDGET` and its
+last step, which a slow download may take to `elevated_worker.UPGRADE_TIMEOUT`):
 a run killed while it waits would leave Docker stopped.
 
 Read-only by default -- `--check`, `--yes` and the bare plan, as its siblings. Windows-only
@@ -45,7 +46,7 @@ TASK_NAME = "devkit-machine-apps"
 # Machine maintenance: standing the agent tier down leaves this running.
 GROUP = "maintenance"
 DEFAULT_TIME = "05:00"
-TIME_LIMIT = "PT210M"
+TIME_LIMIT = "PT240M"
 # `machine-apps.ARTIFACT`, checked against it and `schedule_health.ARTIFACTS` by
 # `tests/test_scheduled_jobs.py`.
 ARTIFACT = "logs/machine-apps.log"

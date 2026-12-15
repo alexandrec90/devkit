@@ -87,6 +87,7 @@ import collector_handoff as handoff
 import collector_lease as lease
 import collector_tasks
 import collectors_config as config
+import docker_hold
 import docker_memory
 import machine_clock
 import project_registry
@@ -108,6 +109,17 @@ ARTIFACT = Path("logs/collectors.log")
 # `started_at` is when this job last started or redeployed it (`settling`).
 HEALTH = Path("logs/collectors.health.json")
 CODE_AT, HELD, STARTED_AT = "code_at", "held", "started_at"
+# The commit of each checkout this job's last redeploy built, by the checkout's name. What
+# changed since says whether a newer commit is worth a build: 2026-12-15 an adoption that
+# touched only the paths below rebuilt ibkr_trader's image for 21 minutes (5f801ff5).
+BUILT_FROM = "built_from"
+# Paths no image runs: instructions, CI and devkit's own receipts. Not the rest of what
+# devkit vendors, since an app may import a file from it (`runtime_errors.py`). A sibling's
+# pin is in `.github/`, and moving it moves that sibling's commit, which is diffed itself.
+NEVER_RUN = (".claude/", ".agents/", ".codex/", ".github/")
+NEVER_RUN_FILES = frozenset(
+    {"AGENTS.md", "CLAUDE.md", "DEVKIT_FILES.json", "DEVKIT_VERSION", ".pre-commit-config.yaml"}
+)
 # When a project's health first said a name could not be looked up
 # (`harness_events.says_unresolved`), kept while it goes on saying so. A job fails that
 # way for as long as the machine is offline, and then until its own next run, which for
@@ -118,6 +130,15 @@ CODE_AT, HELD, STARTED_AT = "code_at", "held", "started_at"
 # past it, a container that still cannot resolve is worth a session.
 UNRESOLVED_SINCE = "unresolved_since"
 UNRESOLVED_GRACE = 26 * 60 * 60
+# When each job of a failing verdict was first seen failing, kept while it goes on
+# (`failing_since`); `""` is a verdict that names no job. A project's check is red from
+# one failed run to the next good one, so on a half-hourly job one bad poll is red for half
+# an hour. 2026-12-15 05:02 UTC: ibkr_trader's `social` failed once on a PC that a Windows
+# update had slowed to a crawl, the 05:33 pass filed it, and the next poll had loaded
+# (dcaa302c). `fix_loop.collector_findings` holds a verdict until a job in it has failed
+# for `FAILING_GRACE`: two runs of a half-hourly job, and the pass that reads the second.
+FAILING_SINCE = "failing_since"
+FAILING_GRACE = 75 * 60
 # A failing verdict whose output names a tailnet peer Tailscale shows offline carries the
 # step only a person can take (`tailnet_peers.offline_step`); `fix_loop.collector_findings`
 # puts it on the finding after `PERSON_STEP`, so the group awaits that person (30c7c9d5).
@@ -714,6 +735,11 @@ class Git:
             return "git status failed"
         return "the checkout has uncommitted edits" if out.strip() else ""
 
+    def changed(self, checkout: Path, old: str, new: str) -> list[str] | None:
+        """The paths that differ between two commits; None when git cannot say."""
+        code, out = self.run(checkout, "diff", "--name-only", "--no-renames", old, new, "--")
+        return out.splitlines() if code == 0 else None
+
     def pin(self, checkout: Path, sibling: str) -> str:
         """The ref `checkout`'s own PR gate checks `sibling` out at; "" when it pins none."""
         return worktree_env.pinned_ref(checkout, sibling)
@@ -809,7 +835,9 @@ def check_health(
     report.say(f"{name}: {HEALTH_FAILING} ({summary})")
     report.lines.extend(f"    {line}" for line in out.splitlines()[:40])
     verdict: dict = {"ok": False, "summary": summary, "container": box.id}
-    if jobs := unhealthy_jobs(out):
+    jobs = unhealthy_jobs(out)
+    verdict[FAILING_SINCE] = failing_since(jobs, last or {}, _clock() if clock is None else clock)
+    if jobs:
         verdict["unhealthy"] = jobs
     if harness_events.says_unresolved(out):
         since = (last or {}).get(UNRESOLVED_SINCE)
@@ -819,6 +847,17 @@ def check_health(
     if step := tailnet_peers.offline_step(out):
         verdict[OFFLINE_PEER_STEP] = step
     return verdict
+
+
+def failing_since(jobs: Sequence[str], last: dict, clock: float) -> dict[str, float]:
+    """`FAILING_SINCE` for a verdict naming `jobs`: each one's time in the `last` record
+    while that record had it failing too, else `clock`."""
+    before = last.get(FAILING_SINCE)
+    known = before if isinstance(before, dict) else {}
+    return {
+        job: since if isinstance(since := known.get(job), (int, float)) else clock
+        for job in jobs or [""]
+    }
 
 
 def unhealthy_jobs(out: str) -> list[str]:
@@ -845,17 +884,21 @@ def redeploy(
     """Rebuild `box` onto the checkout's HEAD when its code is older and HEAD is merged
     code -- the newest commit among the checkout and those it `builds_from`, each of
     which must be merged code. A sibling the checkout's PR gate pins is built at that
-    pin, not at its own HEAD (`source_heads`, `deploy_sources`). Returns what to record:
-    `code_at`, `held` when a redeploy was owed and refused, and `deployed` when this
-    pass redeployed (and so must skip the health check)."""
+    pin, not at its own HEAD (`source_heads`, `deploy_sources`). Commits that changed
+    nothing an image runs are not worth a build (`nothing_to_run`). Returns what to record:
+    `code_at`, `built_from`, `held` when a redeploy was owed and refused, and `deployed`
+    when this pass redeployed (and so must skip the health check)."""
     name, service = target.collector.project, target.collector.service
     known = code_at(box, docker, last)
     if known is None:
         return {}
+    built = {BUILT_FROM: last[BUILT_FROM]} if isinstance(last.get(BUILT_FROM), dict) else {}
     sources = source_heads(target, git)
     newest = max(sources, key=lambda source: source.committed, default=None)
     if newest is None or newest.committed <= known:
-        return {CODE_AT: known}
+        return {CODE_AT: known, **built}
+    if built and nothing_to_run(sources, built[BUILT_FROM], git):
+        return {CODE_AT: newest.committed, **built}
     sha = newest.sha if newest.root == target.checkout else f"{newest.root.name}@{newest.sha}"
     # Every checkout the image copies is baked into it, so each must be merged code.
     held = next((why for source in sources if (why := _held(target, source, git))), "")
@@ -863,16 +906,31 @@ def redeploy(
         report.say(
             f"{name}: `{service}` runs code older than {sha} and was not redeployed -- {held}"
         )
-        return {CODE_AT: known, HELD: held}
+        return {CODE_AT: known, **built, HELD: held}
     ok, out = deploy_sources(target, sources, docker, git)
     if not ok:
         report.fail(
             f"{name}: could not redeploy `{service}` onto {sha} -- {first_line(out) or 'no output'}"
         )
         report.lines.extend(f"    {line}" for line in out.splitlines()[-20:])
-        return {CODE_AT: known}
+        return {CODE_AT: known, **built}
     report.say(f"{name}: redeployed `{service}` onto {sha} -- its code was older")
-    return {CODE_AT: newest.committed, "deployed": True}
+    commits = {source.root.name: source.sha for source in sources}
+    return {CODE_AT: newest.committed, BUILT_FROM: commits, "deployed": True}
+
+
+def nothing_to_run(sources: Sequence[Source], built: dict, git: Git) -> bool:
+    """Whether every path changed in `sources` since the commits `built` names is one no
+    image runs (`NEVER_RUN`). False for a checkout with no commit named or a diff git
+    cannot give: what is unknown is built."""
+    for source in sources:
+        old = built.get(source.root.name)
+        changed = git.changed(source.root, old, source.sha) if isinstance(old, str) else None
+        if changed is None:
+            return False
+        if not all(p in NEVER_RUN_FILES or p.startswith(NEVER_RUN) for p in changed):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -1400,10 +1458,14 @@ def reach_engine(
 ) -> list[Container] | None:
     """The engine's containers, once `wait_for_engine` has given it `awake` to start; an
     engine silent past that is `revive_engine`'s where `needed` and `docker.restarts` is
-    set. None when it does not answer, failed where `needed` and said where not."""
+    set. None when it does not answer, failed where `needed` and said where not. One
+    another job is keeping stopped (`docker_hold`) is left to that job, and fails nothing."""
     containers = wait_for_engine(docker, awake)
     why = "docker is not answering -- is Docker Desktop running?"
     if containers is None and needed and docker.restarts is not None:
+        if keeper := docker_hold.held(docker.restarts.parent, _clock()):
+            report.say(f"docker is stopped on purpose, so it is left down: {keeper}")
+            return None
         short = docker.memory_evidence(_clock() - docker_memory.OOM_LOOKBACK)
         if short:
             report.say(f"  {short}")
@@ -2259,6 +2321,8 @@ def fire(
     not come round yet -- does nothing and says so, rather than running a second writer.
     So does one while a `move` holds `PASS_LOCK` for it (`move_holding`): the export is
     dumping its db, and `stop_task` waits only for the run that began before the move.
+    And so does one whose services need a Docker another job is keeping stopped
+    (`docker_hold`): starting them would start Docker under its own upgrade.
     `desktop_logs` is where Docker Desktop's own logs are read for why a silent engine
     stopped (`collector_tasks.stop_reason`); the command line passes this machine's.
     """
@@ -2266,12 +2330,16 @@ def fire(
     collector = next((c for c in collectors if c.project == name and c.scheduled), None)
     assignment = config.load_assignment(base / config.ASSIGNMENT)
     moving = move_holding(base / PASS_LOCK, _clock()).get(name, "")
+    needs = collector is not None and collector.needs
+    keeper = docker_hold.held((base / RESTARTED).parent, _clock()) if needs else ""
     if collector is None:
         code, lines = 2, [f"`{config.SETTING}` declares no scheduled collector `{name}`"]
     elif assignment.get(name) != config.RUN:
         code, lines = 0, ["not assigned `run` on this machine -- nothing run"]
     elif moving:
         code, lines = 0, [f"{moving} is handing it to another machine -- nothing run"]
+    elif keeper:
+        code, lines = 0, [f"its services need Docker, and {keeper} -- nothing run"]
     else:
         checkout = project_registry.projects_root(base) / collector.project
         start = now.astimezone().isoformat(timespec="seconds")

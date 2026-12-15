@@ -493,6 +493,44 @@ def started_db(lines):
     return any(line.startswith("started: db in ") and line.endswith("s") for line in lines)
 
 
+NO_TYPING = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'typing'\n"
+
+
+def test_a_run_whose_interpreter_was_being_replaced_is_run_again(tmp_path, instant):
+    """dd60d3f3: social-scraper's 05:00 run began while `uv python upgrade` re-pointed the
+    folder its interpreter loads the standard library from."""
+    bare = config.Collector("social-scraper", command=("uv", "run", "x"), minutes=30)
+    spawn = FakeSpawn((1, NO_TYPING), (0, "reddit: 40 posts"))
+    code, lines = tasks.fire(bare, checkout(tmp_path), spawn)
+    assert code == 0 and "reddit: 40 posts" in lines
+    assert any("Python's own `typing` was missing" in line for line in lines)
+    assert instant.slept == [tasks.INTERPRETER_WAIT]
+    assert spawn.calls[1][2] == spawn.calls[0][2] - tasks.INTERPRETER_WAIT, "inside the bound"
+    twice = FakeSpawn((1, NO_TYPING), (1, NO_TYPING))
+    assert tasks.fire(bare, tmp_path / "social-scraper", twice)[0] == 1, "once, then it fails"
+
+
+def test_a_run_with_no_time_left_for_another_try_fails_as_it_was(tmp_path, instant):
+    spawn = FakeSpawn((1, NO_TYPING))
+    until = tasks.LEAST_COMMAND + tasks.INTERPRETER_WAIT - 1
+    code, out, lines = tasks.run_command(["x"], checkout(tmp_path), spawn, until, {})
+    assert (code, out, lines) == (1, NO_TYPING, []) and len(spawn.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("out", "module"),
+    [
+        (NO_TYPING, "typing"),
+        ("ModuleNotFoundError: No module named 'xml.etree'\n", "xml"),
+        ("ModuleNotFoundError: No module named 'boto3'\n", ""),
+        ("log: ModuleNotFoundError: No module named 'typing'\n", ""),
+        ("", ""),
+    ],
+)
+def test_only_pythons_own_missing_module_is_the_interpreters(out, module):
+    assert tasks.interpreter_gone(out) == module
+
+
 # The probe after a failed start and every probe of `await_engine`, none answering.
 PROBE_TIMED_OUT = (tasks.TIMED_OUT, "timed out after 30s")
 SILENT_THROUGH_WAIT = [PROBE_TIMED_OUT, *[SILENT] * (tasks.ENGINE_WAIT // tasks.ENGINE_POLL)]
