@@ -180,6 +180,13 @@ HELD_FOR_MEMORY = "held for memory"
 # before the watchdog's stop). A launch provisions a tree and starts a session, 1-2.5
 # minutes each on 2026-10-08, and the pass stopped after its third had no record written.
 HELD_FOR_TIME = "held for time"
+# Why an update or a rerun GitHub could not take this minute (`sweep.transient`) is tried
+# again next pass, not filed: 50dd8937, d2-trader #115's update refused over a spent API
+# quota, went to a devkit session after the PR had merged. Constant, with no error in it,
+# and not in `fix_stall.TRACKED`, so one that never clears is filed as a stale wait.
+HELD_FOR_GITHUB = "held for GitHub: an outage or a rate limit; the next pass asks again"
+# `_send_one`'s code for that, never the pass's own.
+DEFERRED = -1
 
 
 def update_branch(failure: fix_plan.Failure, root: Path) -> int:
@@ -344,7 +351,6 @@ def send_all(
     )
     read_wait = functools.cache(lambda url: wait_state(sweep.gh_for(ctx.root), url))
     for decision in go:
-        names = ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)
         if why := _held(decision, ctx, closed, items or []):
             capped.append((decision, why))
             continue
@@ -361,12 +367,21 @@ def send_all(
         if decision.action not in fix_plan.NO_SESSION:
             room = None if room is None else room - SESSION_MB
         line, code = _send_one(decision, ctx, launch, verdict.effort, journal)
-        sent.append(f"{names} -- {line}{turn.note(decision)}")
+        if code == DEFERRED:
+            turn.failed(decision)
+            capped.append((decision, line))
+            continue
+        sent.append(f"{_names(decision)} -- {line}{turn.note(decision)}")
         worst = max(worst, code)
         if code != EXIT_OK:
             turn.failed(decision)
         ledger = fix_ledger.read_ledger(ctx.ledger_path)
     return sent, capped, worst
+
+
+def _names(decision: fix_plan.Decision) -> str:
+    """Every failure of `decision` as `<project> <name>`: how a record line opens."""
+    return ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)
 
 
 def _kept_back(decision, verdict, room, floor, left, turn: fix_claims.Turn) -> str:
@@ -478,7 +493,10 @@ def _send_one(
     """Dispatch one decision the budget let through; `(record line, exit code)`.
 
     The ledger is written only for a dispatch that opened; one that did not is filed. A
-    PR that closed since the plan is neither: nothing went wrong and nothing is owed.
+    PR that closed since the plan is neither: nothing went wrong and nothing is owed. Nor
+    is an update or a rerun that GitHub failed on its own side (`DEFERRED`). One that
+    opens a session is still filed: what it says covers provisioning a tree too, where
+    "timed out" is as likely this machine's.
     """
     if not ctx.writes:
         would = {fix_plan.UPDATE: "update the branch", fix_plan.RERUN: "re-run the workflow"}
@@ -489,9 +507,10 @@ def _send_one(
     how = agent_models.Launch(launch.agent, launch.model, effort) if effort else launch
     problem = fix_ledger.problem_key(decision)
     code, said = saying(dispatch, decision, ctx.root, how, problem)
+    if code != EXIT_OK and decision.action in fix_plan.NO_SESSION and sweep.transient(said):
+        return HELD_FOR_GITHUB, DEFERRED
     if code != EXIT_OK:
-        names = ", ".join(f"{f.project} {fix_plan.name_of(f)}" for f in decision.failures)
-        detail, kind = f"{names}: {decision.note[:160]}", f"{decision.action}-failed"
+        detail, kind = f"{_names(decision)}: {decision.note[:160]}", f"{decision.action}-failed"
         if fix_reports.untrusted(said):
             if fix_reports.trust(ctx.root / first.project):
                 # The machine's setup, not this problem, and the pass's own to answer.
