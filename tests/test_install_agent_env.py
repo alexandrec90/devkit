@@ -51,7 +51,8 @@ def test_a_missing_key_needs_installing(home, capsys):
 
 def test_every_key_present_is_current_whatever_its_value(home):
     home.write_text(
-        json.dumps({"env": {key: "mine" for key in installer.AGENT_ENV}}), encoding="utf-8"
+        json.dumps({"env": {key: "mine" for key in installer.AGENT_ENV}, "outputStyle": "mine"}),
+        encoding="utf-8",
     )
     assert installer.run_check(home) == 0
 
@@ -110,7 +111,50 @@ def test_a_second_yes_does_not_rewrite_the_file(home, capsys):
 def test_yes_creates_the_file_when_claude_code_has_not_yet(tmp_path):
     path = tmp_path / "settings.json"
     assert installer.main(["--settings", str(path), "--yes"]) == 0
-    assert read(path) == {"env": installer.AGENT_ENV}
+    assert read(path) == {"env": installer.AGENT_ENV, "outputStyle": "devkit"}
+
+
+# --- the output style carrying the file-writes rule -------------------------------------
+
+
+def test_yes_puts_the_file_writes_rule_in_every_sessions_system_prompt(home):
+    """76873694: a session a person started loaded engineering.md's ban and still patched a
+    test through a heredoc, because bypass mode's own prompt recommends one."""
+    assert installer.main(["--settings", str(home), "--yes"]) == 0
+    assert read(home)["outputStyle"] == installer.STYLE_NAME
+    text = (home.parent / "output-styles" / "devkit.md").read_text(encoding="utf-8")
+    assert installer.agent_tabs.FILE_WRITES in text
+    # without it a custom style drops Claude Code's own coding instructions
+    assert "\nkeep-coding-instructions: true\n" in text
+    assert installer.run_check(home) == 0
+
+
+def test_a_missing_or_outdated_style_file_is_owed_and_rewritten(home, capsys):
+    installer.main(["--settings", str(home), "--yes"])
+    style = installer.style_file(home)
+    style.write_text("old", encoding="utf-8")
+    assert installer.run_check(home) == 1
+    assert "output style" in capsys.readouterr().err
+    assert installer.main(["--settings", str(home), "--yes"]) == 0
+    assert style.read_text(encoding="utf-8") == installer.STYLE_TEXT
+    style.unlink()
+    assert installer.style_stale(home, read(home))
+
+
+def test_a_style_the_operator_chose_is_kept(home):
+    home.write_text(json.dumps({"outputStyle": "Explanatory"}), encoding="utf-8")
+    assert installer.main(["--settings", str(home), "--yes"]) == 0
+    assert read(home)["outputStyle"] == "Explanatory"
+    assert not installer.style_file(home).exists()
+    assert installer.run_check(home) == 0
+    assert installer.without_output_style(read(home)) == (read(home), [])
+
+
+def test_uninstall_takes_the_style_out_too(home):
+    installer.main(["--settings", str(home), "--yes"])
+    assert installer.main(["--settings", str(home), "--uninstall", "--yes"]) == 0
+    assert "outputStyle" not in read(home)
+    assert not installer.style_file(home).exists()
 
 
 # --- devkit hooks left in the user tier -------------------------------------------------

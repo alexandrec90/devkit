@@ -25,6 +25,14 @@ task never sent, every attempt "ended without an outcome" (2026-12-01). So a hoo
 command runs a script under a `devkit/scripts/` directory is removed (`devkit_hooks`); an
 operator's own hook is kept.
 
+**And the file-writes rule, as an output style.** Bypass mode's own prompt recommends
+heredocs for file changes, and it won over `engineering.md`'s ban in a session a person
+started with a plain `claude` (76873694). devkit's launchers answer that with
+`--append-system-prompt`; nothing launches a person's session, and an output style is the
+one settings-file way into the system prompt. `output-styles/devkit.md` beside the
+settings carries `agent_tabs.FILE_WRITES` and keeps Claude Code's own coding
+instructions. A style the operator chose is theirs and is kept.
+
 **Exit codes**, matching every other installer: 0 current, 1 needs installing, 2 left
 alone -- no `~/.claude` here (no Claude Code to configure), or a settings file this will
 not rewrite because it cannot read it as a JSON object. Refusing is the point of 2:
@@ -48,10 +56,23 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_tabs
 import project_settings
 
 USER_SETTINGS = Path.home() / ".claude" / "settings.json"
 AGENT_ENV = project_settings.AGENT_ENV
+
+STYLE_KEY = "outputStyle"
+STYLE_NAME = "devkit"
+# Without `keep-coding-instructions` a custom style replaces Claude Code's own section.
+STYLE_TEXT = f"""---
+name: {STYLE_NAME}
+description: Claude Code's defaults, plus devkit's rule on how files are written
+keep-coding-instructions: true
+---
+
+{agent_tabs.FILE_WRITES}
+"""
 
 
 def read_settings(path: Path) -> dict | None:
@@ -120,12 +141,37 @@ def without_devkit_hooks(settings: dict) -> tuple[dict, list[str]]:
     return ({**rest, "hooks": kept_events} if kept_events else rest), removed
 
 
+def style_file(settings_path: Path) -> Path:
+    """Where Claude Code reads devkit's output style: beside the settings that select it."""
+    return settings_path.parent / "output-styles" / f"{STYLE_NAME}.md"
+
+
+def style_stale(settings_path: Path, settings: dict) -> bool:
+    """devkit's style is the one selected, or about to be, and its file is missing or old."""
+    if settings.get(STYLE_KEY, STYLE_NAME) != STYLE_NAME:
+        return False
+    try:
+        return style_file(settings_path).read_text(encoding="utf-8") != STYLE_TEXT
+    except (OSError, UnicodeDecodeError):
+        return True
+
+
 def installed(settings: dict) -> tuple[dict, list[str]]:
-    """`(settings, what changed)`: the missing `AGENT_ENV` keys added and every devkit hook
-    removed -- what `--yes` writes, and what `--check` reports as owed."""
+    """`(settings, what changed)`: the missing `AGENT_ENV` keys added, devkit's output style
+    selected where none is, and every devkit hook removed -- what `--yes` writes."""
     with_env, added = project_settings.with_agent_env(settings)
     cleaned, removed = without_devkit_hooks(with_env)
+    if STYLE_KEY not in cleaned:
+        cleaned = {**cleaned, STYLE_KEY: STYLE_NAME}
+        added = [*added, STYLE_KEY]
     return cleaned, [*added, *(f"hook {command}" for command in removed)]
+
+
+def without_output_style(settings: dict) -> tuple[dict, list[str]]:
+    """`(settings, keys removed)`: the style selection taken out while it names devkit's."""
+    if settings.get(STYLE_KEY) != STYLE_NAME:
+        return settings, []
+    return {key: value for key, value in settings.items() if key != STYLE_KEY}, [STYLE_KEY]
 
 
 def without_agent_env(settings: dict) -> tuple[dict, list[str]]:
@@ -147,7 +193,7 @@ def write_settings(path: Path, settings: object) -> None:
 
 
 def run_check(path: Path) -> int:
-    """`--check`: 0 current, 1 a key missing, 2 no Claude Code here or an unreadable file."""
+    """`--check`: 0 current, 1 something owed, 2 no Claude Code here or an unreadable file."""
     if not path.parent.is_dir():
         print(f"install-agent-env: no {path.parent} -- no Claude Code to configure here")
         return 2
@@ -157,9 +203,17 @@ def run_check(path: Path) -> int:
         return 2
     missing = missing_keys(settings)
     stale = devkit_hooks(settings)
-    if not missing and not stale:
+    style_owed = STYLE_KEY not in settings or style_stale(path, settings)
+    if not missing and not stale and not style_owed:
         print(f"install-agent-env: up to date ({len(AGENT_ENV)} keys in {path})")
         return 0
+    if style_owed:
+        print(
+            f"install-agent-env: the {STYLE_NAME} output style is not installed or is out of "
+            "date. A session a person starts is then told by bypass mode to write files "
+            "through heredocs.",
+            file=sys.stderr,
+        )
     if missing:
         print(
             f"install-agent-env: {', '.join(missing)} missing from {path}. A session started "
@@ -226,10 +280,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     updated: object
     if args.uninstall:
-        updated, keys = without_agent_env(settings)
+        without_env, env_keys = without_agent_env(settings)
+        updated, style_keys = without_output_style(without_env)
+        keys = [*env_keys, *style_keys]
         verb, done = "remove", "removed"
     else:
         updated, keys = installed(settings)
+        if style_stale(path, settings):
+            keys = [*keys, f"output style {style_file(path)}"]
         verb, done = "change", "changed"
     if not keys:
         print(f"install-agent-env: nothing to {verb} in {path}")
@@ -239,6 +297,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\nDry run -- nothing changed. Re-run with --yes.")
         return 0
     try:
+        if args.uninstall:
+            style_file(path).unlink(missing_ok=True)
+        elif style_stale(path, settings):
+            style_file(path).parent.mkdir(exist_ok=True)
+            style_file(path).write_text(STYLE_TEXT, encoding="utf-8", newline="\n")
         write_settings(path, updated)
     except OSError as error:
         print(f"\ninstall-agent-env: REFUSED -- {error}", file=sys.stderr)

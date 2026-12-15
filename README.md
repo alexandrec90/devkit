@@ -1058,7 +1058,9 @@ Three of them register no scheduled job at all and are driven by this pass alone
 `install-agent-env.py` puts `project_settings.AGENT_ENV` in the user-level
 `~/.claude/settings.json`, adding only the keys missing there: a project's own settings
 carry it, but a session started at the workspace root loads no project's settings, and
-its Git Bash then mangles `git show origin/main:<path>`.
+its Git Bash then mangles `git show origin/main:<path>`. It also installs and selects the
+`devkit` output style, unless you chose another: Claude Code's defaults plus the rule that
+files are written with the Write and Edit tools, which bypass mode's own prompt contradicts.
 `install-git-policy.py` is another; `install-wt-profile.py` is the third, and it registers the
 `Agent` Windows Terminal profile that every agent tab is opened under — without it a
 session is drawn as an ordinary shell, and the `+` beside one answers with the default
