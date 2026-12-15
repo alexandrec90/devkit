@@ -60,6 +60,8 @@ class Machine:
 
     # Where the pass keeps its hold on Docker; `own_logs` points it at the test's folder.
     logs = Path("unset")
+    # winget's portables, in the test's folder too.
+    packages = Path("unset")
 
     def __init__(
         self,
@@ -169,6 +171,7 @@ class Machine:
             sleep=self.sleep,
             online=lambda: self.is_online,
             logs=self.logs,
+            packages=self.packages,
         )
 
     def ran(self, *words) -> bool:
@@ -182,6 +185,7 @@ class Machine:
 @pytest.fixture(autouse=True)
 def own_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(Machine, "logs", tmp_path / "hold")
+    monkeypatch.setattr(Machine, "packages", tmp_path / "Packages")
 
 
 def run(machine: Machine, yes: bool = True):
@@ -437,12 +441,38 @@ def test_processes_are_listed_only_when_an_upgrade_could_be_blocked():
     assert worker.PROCESSES not in [tuple(call) for call in machine.calls]
 
 
+@pytest.mark.parametrize(
+    ("running", "held"), [('"Syncthing.exe","1","Console","1","1 K"\r\n', True), (None, False)]
+)
+def test_a_portable_is_held_while_a_program_of_its_package_runs(running, held):
+    """9b3bc281: Syncthing runs all day, and winget deleted the link it is started by
+    before failing on the running program."""
+    listing = USER_LISTING.replace("astral-sh.uv", "Syncthing.Sy")
+    machine = Machine(user_listing=listing, **({"processes": running} if running else {}))
+    folder = machine.packages / "Syncthing.Sy_Microsoft.Winget.Source_8wekyb3d8bbwe" / "v2.1.7"
+    folder.mkdir(parents=True)
+    (folder / "syncthing.exe").write_bytes(b"")
+    report = run(machine)
+    line = "  held Syncthing.Sy 0.12.18 -> 0.13.10: syncthing.exe is running"
+    assert (line in report.lines) is held, report.lines
+    assert ("Syncthing.Sy" in machine.upgraded) is not held
+    assert not report.failed
+
+
+def test_portable_images_are_the_programs_in_the_apps_own_package(tmp_path):
+    for name in ("A.App_src/bin/Tool.EXE", "A.App_src/readme.txt", "A.AppTwo_src/other.exe"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"")
+    assert apps.portable_images("A.App", tmp_path) == frozenset({"tool.exe"})
+    assert apps.portable_images("GitHub.cli", tmp_path / "none") == frozenset()
+    assert "uv.exe" in apps.portable_images("astral-sh.uv", tmp_path)
+
+
 def test_the_busy_questions_answer_directly():
-    assert apps.app_busy("GitHub.cli", None) == ""
-    assert apps.app_busy("astral-sh.uv", frozenset({"python.exe"})) == ""
-    assert apps.app_busy("astral-sh.uv", frozenset({"uv.exe", "uvw.exe"})) == (
-        "uv.exe, uvw.exe is running"
-    )
+    uv = apps.USER_APP_IMAGES["astral-sh.uv"]
+    assert apps.app_busy(frozenset(), None) == ""
+    assert apps.app_busy(uv, frozenset({"python.exe"})) == ""
+    assert apps.app_busy(uv, frozenset({"uv.exe", "uvw.exe"})) == "uv.exe, uvw.exe is running"
     assert apps.running_images(Machine(processes="").run) is None
     assert apps.running_images(Machine().run) == frozenset({"python.exe"})
 
