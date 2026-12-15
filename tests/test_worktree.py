@@ -2487,6 +2487,18 @@ def test_a_shell_install_command_runs_through_a_shell(tmp_path, monkeypatch):
     assert seen == {"command": "make dev", "shell": True}
 
 
+def test_an_install_runs_with_the_path_cmd_can_search(tmp_path, monkeypatch):
+    """One open quote in PATH and no `cmd.exe` child finds anything (14c6ea90)."""
+    seen: list = []
+    monkeypatch.setattr(worktree.sweep, "closed_path", lambda env: {"PATH": "closed"})
+    monkeypatch.setattr(
+        worktree.subprocess, "run", lambda *a, **k: seen.append(k["env"]) or _completed()
+    )
+    steps = (worktree.ProvisionStep("manifest", shell_command="make dev"),)
+    assert worktree.run_provision(tmp_path, steps)[0] is True
+    assert seen == [{"PATH": "closed"}]
+
+
 # --- the lease file is a record, and records go stale -------------------------
 
 

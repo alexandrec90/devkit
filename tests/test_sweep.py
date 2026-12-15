@@ -2748,6 +2748,54 @@ def test_program_missing_reads_the_path_the_command_ran_with():
     assert sweep.program_missing([]) is None
 
 
+OPEN_QUOTE = 'C:\\WireGuard";C:\\Warp'
+
+
+def test_a_quote_left_open_in_path_is_dropped_and_nothing_else_changes():
+    env = {"Path": OPEN_QUOTE, "KEPT": 'say "'}
+    assert sweep.closed_path(env, windows=True) == {
+        "Path": "C:\\WireGuard;C:\\Warp",
+        "KEPT": 'say "',
+    }
+    assert env["Path"] == OPEN_QUOTE, "the caller's own mapping is left alone"
+
+
+@pytest.mark.parametrize("env", [{"PATH": '"C:\\a;b";C:\\c'}, {"PATH": "C:\\a"}, {}])
+def test_a_path_cmd_can_already_search_is_the_callers_own(env):
+    assert sweep.closed_path(env, windows=True) is env
+
+
+def test_off_windows_a_quote_in_path_is_a_character():
+    env = {"PATH": '/opt/a"b'}
+    assert sweep.closed_path(env, windows=False) is env
+
+
+def test_an_inherited_path_is_closed_too(monkeypatch):
+    monkeypatch.setenv("PATH", OPEN_QUOTE)
+    closed = sweep.closed_path(None, windows=True)
+    assert closed is not None and closed["PATH"] == "C:\\WireGuard;C:\\Warp"
+    monkeypatch.setenv("PATH", "C:\\a")
+    assert sweep.closed_path(None, windows=True) is None
+
+
+@pytest.mark.parametrize("timeout", [None, 60])
+@pytest.mark.parametrize("inherited", [True, False])
+def test_a_shell_command_finds_its_program_past_an_open_quote(monkeypatch, timeout, inherited):
+    """Every queued `python ...` on desktop-ml5f3pj failed as "not recognized" (14c6ea90)."""
+    entries = [str(Path(sys.executable).parent), 'WireGuard"', os.environ["PATH"]]
+    broken = os.pathsep.join(entries)
+    if broken.count('"') % 2 == 0:
+        broken += '"'
+    env = {**os.environ, "PATH": broken}
+    if inherited:
+        monkeypatch.setenv("PATH", broken)
+    given = {"shell": True, **({} if inherited else {"env": env})}
+    done = sweep.run_bounded("python --version", timeout, **given)
+    assert done.returncode == 0, done.stderr
+    if timeout:
+        assert sweep.run_to_files("python --version", timeout, **given).returncode == 0
+
+
 def test_a_bounded_run_returns_what_a_finished_command_said():
     done = sweep.run_bounded([sys.executable, "-c", "print('hi')"], 30)
     assert (done.returncode, done.stdout.strip()) == (0, "hi")

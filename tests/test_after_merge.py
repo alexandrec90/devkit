@@ -562,16 +562,29 @@ def test_a_task_that_came_and_went_while_a_host_was_away_is_named():
 # --- the prompts --------------------------------------------------------------------------------
 
 
-def test_the_prompt_says_what_the_task_is_and_finishes_with_ship():
+def test_the_prompt_says_what_the_task_is_and_finishes_with_an_intent():
     prompt = am.task_prompt(task(run="", agent="Rebuild the docs index."))
     assert "Rebuild the docs index." in prompt
-    assert "/ship" in prompt and "no memory" in prompt and PATH in prompt
+    assert "ship intent" in prompt and "no memory" in prompt and PATH in prompt
+
+
+def test_a_task_that_names_its_own_way_to_ship_is_told_which_one_wins():
+    """offline-ai's said "two PRs, each landed with land.py" while the fixer prompt around
+    it said to leave an intent and stop; its session had to guess (6ddfc47e)."""
+    asked = "Write it as two PRs, each landed with python scripts/land.py."
+    for prompt in (
+        am.task_prompt(task(run="", agent=asked)),
+        am.failure_prompt(task(run="make db"), "boom", "x.json"),
+    ):
+        assert "If the task itself says how its work ships" in prompt
+        assert "write the intent all the same" in prompt
+        assert "/ship" not in prompt, "only a person can start /ship"
 
 
 def test_a_failed_command_goes_to_its_agent_with_the_command_and_output():
     prompt = am.failure_prompt(task(run="make db"), "boom at line 3", "logs/after-merge/x.json")
     assert "make db" in prompt and "boom at line 3" in prompt
-    assert "logs/after-merge/x.json" in prompt and "/ship" in prompt
+    assert "logs/after-merge/x.json" in prompt and "ship intent" in prompt
 
 
 def test_the_prompt_for_a_command_says_to_run_it():

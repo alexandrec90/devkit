@@ -81,7 +81,8 @@ def test_a_failed_command_goes_to_an_agent_with_its_command_and_output(world):
     task = world.queue('run = "echo it-broke&& exit 3"\nwhen = "merged"\n')
     world.run()
     [(name, prompt)] = world.launches
-    assert name == "job" and "exit 3" in prompt and "it-broke" in prompt and "/ship" in prompt
+    assert name == "job" and "exit 3" in prompt and "it-broke" in prompt
+    assert "ship intent" in prompt
     assert str(world.devkit) in prompt, "the whole output's path is in the prompt"
     result = world.result(task)
     assert result["exit_code"] == 3 and "it-broke" in result["output"]
@@ -127,7 +128,7 @@ def test_an_agent_task_starts_a_session_told_what_to_do(world):
     world.queue('agent = "Rebuild the index."\nwhen = "merged"\n')
     world.run()
     [(_, prompt)] = world.launches
-    assert "Rebuild the index." in prompt and "/ship" in prompt
+    assert "Rebuild the index." in prompt and "ship intent" in prompt
 
 
 def test_a_checkout_claude_code_does_not_trust_starts_no_session_and_awaits_a_person(
@@ -784,7 +785,7 @@ def test_a_session_is_stamped_as_the_passs_and_told_how_to_finish(world, monkeyp
     assert where == str(tree) and branch == "agent/after-merge-x-1106"
     assert opened["launch"].agent == "claude-bg" and opened["where"] == tree
     assert opened["prompt"].startswith(after_merge_pass.fix_prompts.ROLE)
-    assert "do it" in opened["prompt"] and "/ship" in opened["prompt"]
+    assert "do it" in opened["prompt"] and "ship intent" in opened["prompt"]
     assert "the fix pass commits, pushes" in opened["prompt"]
     assert "\n" not in opened["prompt"]
     stamp = after_merge_pass.fix_reports.read_stamp(tree)

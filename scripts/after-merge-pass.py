@@ -14,7 +14,7 @@
   output is a parseable file under `logs/after-merge/`. Passing, the task is done. A
   failure is handed to an agent on this machine, the command and output in its prompt.
 - `agent` is a background session in a fresh tree of that project, which finishes with
-  `/ship`. Its tree is marked as the pass's own, so its PR merges itself.
+  a ship intent (`after_merge.SHIPPING`). Its tree is marked as the pass's own, so its PR merges itself.
 - `elevated` writes a request into the spool for the elevated worker, whose file name is
   the whole request. With no spool folder the worker is not installed, which is a
   person's step until it is, and past `UNCLAIMED_AFTER_DAYS` an agent is sent too.
