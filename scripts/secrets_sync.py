@@ -63,11 +63,30 @@ PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 # The parts of a key's name, split at `_`, that say it holds a secret.
 SECRET_WORDS = frozenset(
     {
-        "KEY", "KEYS", "APIKEY", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD",
-        "PASSWD", "PASS", "PWD", "CREDENTIAL", "CREDENTIALS", "AUTH", "DSN", "WEBHOOK",
-        "COOKIE", "COOKIES", "USER", "USERNAME", "LOGIN", "ACCOUNT",
+        "KEY",
+        "KEYS",
+        "APIKEY",
+        "TOKEN",
+        "TOKENS",
+        "SECRET",
+        "SECRETS",
+        "PASSWORD",
+        "PASSWD",
+        "PASS",
+        "PWD",
+        "CREDENTIAL",
+        "CREDENTIALS",
+        "AUTH",
+        "DSN",
+        "WEBHOOK",
+        "COOKIE",
+        "COOKIES",
+        "USER",
+        "USERNAME",
+        "LOGIN",
+        "ACCOUNT",
     }
-)  # fmt: skip
+)
 # A part that ends in one of these is a secret too: `ACCESSKEY`, `BOTTOKEN`.
 SECRET_ENDINGS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 # The first part of a local database's credential. A database keeps the password it was
