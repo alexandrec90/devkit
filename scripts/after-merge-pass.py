@@ -86,6 +86,7 @@ import job_claims
 import ledger_mirror
 import machine_role
 import project_registry
+import secrets_sync
 import ship_intent
 import sweep
 import tailnet_peers
@@ -269,6 +270,9 @@ class Seams:
     # Each online peer's own ledger shard copied into `logs/peers/` (`ledger_mirror.pull`).
     # A seam because the real one asks Tailscale and SSHes to every peer.
     mirror: Callable[[Path], list[str]] = ledger_mirror.pull
+    # The shared secrets merged into this PC's `.env` files (`secrets_sync.pull`). A seam
+    # because the real one reads the store over SSH and writes every checkout's `.env`.
+    secrets: Callable[[Path], list[str]] = secrets_sync.pull
     # `tailscale status --json`, read only to word a reroute (`after_merge.unreachable`).
     # A seam because the real one asks this machine's Tailscale.
     tailnet: Callable[[], str] = tailnet_peers.status
@@ -1056,6 +1060,17 @@ def _mirror(boards: dict[str, Board], cycle: Cycle) -> None:
         print(line, flush=True)
 
 
+def _secrets(boards: dict[str, Board], cycle: Cycle) -> None:
+    """The shared secrets on `devkit.secretsHost` merged into each `.env` here
+    (`secrets_sync.pull`), so a key rotated there reaches every PC within a cycle and a
+    PC a dashboard or collector moves to has them. After `_fleet`, whose SSH it uses."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None:
+        return
+    for line in cycle.seams.secrets(devkit.path):
+        print(line, flush=True)
+
+
 def _unread_clock(names: list[str], errors: dict[str, str], since: dict, cycle: Cycle) -> None:
     """A project's fetch failing is a state with a clock like any other."""
     now = cycle.seams.now()
@@ -1093,6 +1108,7 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
     cycle.journal.step("fleet", _fleet, boards, cycle)
     cycle.journal.step("mirror", _mirror, boards, cycle)
+    cycle.journal.step("secrets", _secrets, boards, cycle)
     for board in boards.values():
         cycle.journal.step("queue", _run_board, board, cycle, boards, seen)
         cycle.journal.step("tidy", after_merge_tidy.daily, board, cycle, tidied)

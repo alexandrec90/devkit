@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Each project's shared secrets kept once, on one PC, and merged into every PC's `.env`.
+
+    secrets_sync.py           # what `pull` would change here, by key name
+    secrets_sync.py pull      # merge the shared secrets into this PC's checkouts (the after-merge pass)
+    secrets_sync.py seed      # on the secrets host: take secret-named keys from every PC's .env
+    secrets_sync.py export    # the store as JSON: what a peer reads over SSH
+    secrets_sync.py envs      # this PC's secret-named keys as JSON: what `seed` reads over SSH
+
+A `.env` holds two kinds of line: secrets that are the same on every PC (an API key, a
+password) and values only one PC can have (a port, `COMPOSE_PROJECT_NAME`). Every PC kept
+its own copy of both, so a rotated key was edited four times, and a PC a dashboard moved
+to had no `.env` at all (d2-trader on desktop-b9fc8vp, 2026-12-14).
+
+So the secrets live once, as `~/.devkit/secrets/<project>.env` on the PC that
+`devkit.secretsHost` in `projects.toml` names, which is on around the clock. Every PC's
+after-merge pass reads that store over SSH (`fleet.remote_for`, the reach `fleet.py` has)
+and writes each key into the project's `.env`: a line already there gets the store's
+value, a missing one is appended under `MARKER`, and every other line is left alone. So
+**the store decides a shared key**: edit it there, never in a PC's `.env`, where the next
+pass puts the store's value back. A key that should differ per PC stays out of the store.
+
+`seed` fills the store the first time. It reads every PC's `.env` files, keeps the keys
+whose name says secret (`is_secret`), and adds each the store lacks, taking the newest
+file's value where PCs disagree and naming the key. It never changes a key the store
+holds. Nothing here prints a value: every line names keys only.
+
+Devkit is public and the store is outside every repo, so nothing here is ever committed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import collector_handoff as handoff
+import collectors_config as config
+import fleet
+import project_registry
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = "secrets_sync.py"
+SETTING = "devkit.secretsHost"
+# Under the home, so outside every checkout: it can never be committed.
+STORE = Path(".devkit") / "secrets"
+# What a peer's answer may be read for; a few kilobytes per project.
+TIMEOUT = 60
+# The comment the keys a `.env` lacked are appended under.
+MARKER = "# Shared secrets: kept on the secrets host by devkit's secrets_sync.py; edit them there."
+
+# `KEY=value`, `export KEY=value`, spaces around `=` allowed, as compose and dotenv read it.
+LINE = re.compile(r"^(?P<lead>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=(?P<value>.*)$")
+KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A project's store file is named after its checkout: nothing that could leave the folder.
+PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# The parts of a key's name, split at `_`, that say it holds a secret.
+SECRET_WORDS = frozenset(
+    {
+        "KEY", "KEYS", "APIKEY", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD",
+        "PASSWD", "PASS", "PWD", "CREDENTIAL", "CREDENTIALS", "AUTH", "DSN", "WEBHOOK",
+        "COOKIE", "COOKIES", "USER", "USERNAME", "LOGIN", "ACCOUNT",
+    }
+)  # fmt: skip
+# A part that ends in one of these is a secret too: `ACCESSKEY`, `BOTTOKEN`.
+SECRET_ENDINGS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+# The first part of a local database's credential. A database keeps the password it was
+# created with, so where PCs disagree on one, each PC's value is the one its database
+# accepts: `seed` leaves it per PC rather than lock every other PC out of its own data.
+DATABASE_PARTS = frozenset({"POSTGRES", "PG", "DB", "MYSQL", "MARIADB", "MONGO", "REDIS"})
+
+Runner = Callable[[Sequence[str], int], tuple[int, str]]
+Shared = dict[str, dict[str, str]]
+
+
+def is_secret(key: str) -> bool:
+    """Whether a key's name says it is a secret: what `seed` takes into the store."""
+    parts = [part for part in key.upper().split("_") if part]
+    return any(part in SECRET_WORDS or part.endswith(SECRET_ENDINGS) for part in parts)
+
+
+def is_database(key: str) -> bool:
+    """Whether a key is a local database's credential (`DATABASE_PARTS`)."""
+    return key.upper().split("_")[0] in DATABASE_PARTS
+
+
+def parse(text: str) -> dict[str, str]:
+    """`{key: value}` of a `.env`, the value as written (quotes kept) and trimmed; the
+    last of a repeated key, as compose reads it."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        match = LINE.match(line)
+        if match:
+            found[match["key"]] = match["value"].strip()
+    return found
+
+
+def merge(text: str, shared: Mapping[str, str]) -> tuple[str, list[str]]:
+    """`text` with every key of `shared` at its value, and the keys that changed.
+
+    A key's lines take the value in place, keeping their `export` and line ending; a key
+    the file lacks is appended under `MARKER`. Every other line is left as it was, and so
+    is a local database's credential the file already sets (`is_database`): that
+    database accepts only the password it was created with."""
+    lines = text.splitlines(keepends=True)
+    eol = "\r\n" if "\r\n" in text else "\n"
+    seen: set[str] = set()
+    changed: list[str] = []
+    for i, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        match = LINE.match(body)
+        if not match or match["key"] not in shared:
+            continue
+        key = match["key"]
+        seen.add(key)
+        if match["value"].strip() != shared[key] and not is_database(key):
+            lines[i] = f"{match['lead']}{key}={shared[key]}{line[len(body) :]}"
+            if key not in changed:
+                changed.append(key)
+    missing = [key for key in shared if key not in seen]
+    if missing:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += eol
+        if MARKER not in text:
+            lines.append(MARKER + eol)
+        lines.extend(f"{key}={shared[key]}{eol}" for key in missing)
+        changed.extend(missing)
+    return "".join(lines), changed
+
+
+def valid(answer: Any) -> Shared | str:
+    """The store as a peer sent it, or why it was refused. Every project, key and value is
+    checked, because each lands in a file on this PC."""
+    if not isinstance(answer, dict):
+        return "answered something other than a store"
+    shared: Shared = {}
+    for project, keys in answer.items():
+        if not isinstance(project, str) or not PROJECT.fullmatch(project):
+            return f"named a project {project!r}"
+        if not isinstance(keys, dict):
+            return f"sent {project} as something other than keys"
+        for key, value in keys.items():
+            if not isinstance(key, str) or not KEY.fullmatch(key):
+                return f"named a key {key!r} in {project}"
+            if not isinstance(value, str) or "\n" in value or "\r" in value:
+                return f"sent {project}'s {key} as something other than one line"
+        shared[project] = dict(keys)
+    return shared
+
+
+def read_store(home: Path | None = None) -> Shared:
+    """Every project's store file on this PC, `{project: {key: value}}`."""
+    folder = (home or Path.home()) / STORE
+    shared: Shared = {}
+    if not folder.is_dir():
+        return shared
+    for path in sorted(folder.glob("*.env")):
+        if PROJECT.fullmatch(path.stem):
+            shared[path.stem] = parse(path.read_text(encoding="utf-8"))
+    return shared
+
+
+def secrets_host(root: Path) -> str:
+    """The PC `devkit.secretsHost` names, spelled as `collector_handoff.host_key` spells
+    one; "" when it is unset."""
+    named = project_registry.setting(SETTING, "", repo_root=config.home(root))
+    return handoff.host_key(named) if isinstance(named, str) else ""
+
+
+def answer_of(out: str) -> Any:
+    """The JSON line a peer printed last; None when there is none."""
+    lines = out.strip().splitlines()
+    try:
+        return json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return None
+
+
+def fetch(host: str, root: Path, run: Runner, facts: Any = None) -> Shared | str:
+    """The store on `host`, read here when this PC is it; or why it could not be read."""
+    if host == handoff.this_host():
+        return read_store()
+    facts = fleet.known_here(root) if facts is None else facts
+    code, out = run(fleet.remote_for(host, root, SCRIPT, "export", facts=facts), TIMEOUT)
+    if code != 0:
+        why = "its checkout predates it" if "can't open file" in out else f"exit {code}"
+        return f"{host} not read ({why})"
+    got = valid(answer_of(out))
+    return f"{host} refused: it {got}" if isinstance(got, str) else got
+
+
+def apply(workspace: Path, shared: Shared, write: bool = True) -> list[str]:
+    """Merge each project's keys into its checkout's `.env`; one line per project, keys by
+    name. A project with no checkout on this PC is skipped, and a checkout with no `.env`
+    gets one holding the shared keys alone."""
+    lines: list[str] = []
+    for project, keys in sorted(shared.items()):
+        checkout = workspace / project
+        if not (checkout / ".git").exists():
+            continue
+        env = checkout / ".env"
+        try:
+            text = env.read_text(encoding="utf-8") if env.exists() else ""
+        except (OSError, UnicodeDecodeError) as exc:
+            lines.append(f"secrets: {project} not read: {exc}")
+            continue
+        merged, changed = merge(text, keys)
+        if not changed:
+            continue
+        verb = "would set" if not write else ("set" if text else "created .env with")
+        if write:
+            try:
+                part = checkout / ".env.secrets-part"
+                part.write_text(merged, encoding="utf-8", newline="")
+                os.replace(part, env)
+            except OSError as exc:
+                lines.append(f"secrets: {project} not written: {exc}")
+                continue
+        lines.append(f"secrets: {project}: {verb} {', '.join(changed)}")
+    return lines
+
+
+def pull(root: Path, run: Runner = fleet.spawn, facts: Any = None, write: bool = True) -> list[str]:
+    """The store merged into this PC's checkouts (`apply`); the lines for the log."""
+    host = secrets_host(root)
+    if not host:
+        return []
+    got = fetch(host, root, run, facts)
+    if isinstance(got, str):
+        return [f"secrets: store {got}, every .env left as it was"]
+    lines = apply(config.home(root).parent, got, write)
+    return lines or [f"secrets: every .env here matches the store on {host}"]
+
+
+def envs(workspace: Path) -> dict[str, dict[str, Any]]:
+    """`{project: {"mtime": float, "keys": {key: value}}}` of this PC's secret-named keys:
+    what `seed` reads from each PC."""
+    found: dict[str, dict[str, Any]] = {}
+    for env in sorted(workspace.glob("*/.env")):
+        project = env.parent.name
+        if not PROJECT.fullmatch(project) or not (env.parent / ".git").exists():
+            continue
+        try:
+            keys = parse(env.read_text(encoding="utf-8"))
+            mtime = env.stat().st_mtime
+        except (OSError, UnicodeDecodeError):
+            continue
+        secret = {k: v for k, v in keys.items() if is_secret(k)}
+        if secret:
+            found[project] = {"mtime": mtime, "keys": secret}
+    return found
+
+
+def gather(
+    root: Path, run: Runner = fleet.spawn, facts: Any = None
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Every reachable PC's `envs`, by host; and a line per PC that did not answer."""
+    here = handoff.this_host()
+    facts = fleet.known_here(root) if facts is None else facts
+    online, offline, _said = fleet.workstations(root, run, facts)
+    answers = {here: envs(config.home(root).parent)}
+    lines = [f"secrets: {host} is offline, its .env files not read" for host in offline]
+    for host in online:
+        if host == here:
+            continue
+        code, out = run(fleet.remote_for(host, root, SCRIPT, "envs", facts=facts), TIMEOUT)
+        answer = answer_of(out) if code == 0 else None
+        if not isinstance(answer, dict):
+            lines.append(f"secrets: {host} not read (exit {code}), its .env files left out")
+            continue
+        answers[host] = answer
+    return answers, lines
+
+
+def proposals(answers: Mapping[str, Any], store: Shared) -> tuple[Shared, list[str]]:
+    """The keys to add to each project's store, and a line per key the PCs disagree on.
+
+    A key the store holds is never proposed. Where PCs disagree, the value in the newest
+    `.env` wins, except a local database's credential (`DATABASE_PARTS`), which stays
+    per PC."""
+    candidates: dict[str, dict[str, list[tuple[float, str, str]]]] = {}
+    for host, projects in answers.items():
+        if not isinstance(projects, dict):
+            continue
+        for project, entry in projects.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("keys"), dict):
+                continue
+            mtime = entry.get("mtime")
+            stamp = float(mtime) if isinstance(mtime, (int, float)) else 0.0
+            for key, value in entry["keys"].items():
+                if key in store.get(project, {}):
+                    continue
+                candidates.setdefault(project, {}).setdefault(key, []).append(
+                    (stamp, host, value)
+                )
+    added: Shared = {}
+    lines: list[str] = []
+    for project, keys in sorted(candidates.items()):
+        for key, seen in sorted(keys.items()):
+            seen.sort(reverse=True)
+            hosts = ", ".join(sorted(host for _, host, _ in seen))
+            if len({value for _, _, value in seen}) == 1:
+                added.setdefault(project, {})[key] = seen[0][2]
+            elif is_database(key):
+                lines.append(
+                    f"secrets: {project} {key} differs on {hosts}: left in each .env, since "
+                    "each PC's database keeps the password it was created with"
+                )
+            else:
+                added.setdefault(project, {})[key] = seen[0][2]
+                lines.append(
+                    f"secrets: {project} {key} differs on {hosts}: took {seen[0][1]}'s, the newest .env"
+                )
+    return added, lines
+
+
+def write_store(added: Shared, home: Path | None = None) -> list[str]:
+    """Append each project's new keys to its store file, made if missing."""
+    folder = (home or Path.home()) / STORE
+    folder.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    for project, keys in sorted(added.items()):
+        if not PROJECT.fullmatch(project) or not keys:
+            continue
+        path = folder / f"{project}.env"
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += "".join(
+            f"{key}={value}\n"
+            for key, value in keys.items()
+            if KEY.fullmatch(key) and "\n" not in value
+        )
+        path.write_text(text, encoding="utf-8")
+        lines.append(f"secrets: {project}: store gained {', '.join(keys)}")
+    return lines
+
+
+def seed(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> tuple[int, list[str]]:
+    """Fill the store on this PC from every PC's `.env` (`proposals`). Refused anywhere but
+    the secrets host, which is the only PC whose store is read."""
+    host = secrets_host(root)
+    if host != handoff.this_host():
+        named = host or "nothing: set it in projects.toml"
+        return 1, [f"secrets: seed runs on the secrets host only, and {SETTING} names {named}"]
+    answers, lines = gather(root, run, facts)
+    added, disagreed = proposals(answers, read_store())
+    lines += disagreed
+    lines += write_store(added) or ["secrets: the store already holds every secret-named key"]
+    return 0, lines
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "verb", nargs="?", default="status", choices=("status", "pull", "seed", "export", "envs")
+    )
+    args = parser.parse_args(argv)
+    if args.verb == "export":
+        print(json.dumps(read_store()))
+        return 0
+    if args.verb == "envs":
+        print(json.dumps(envs(config.home(REPO_ROOT).parent)))
+        return 0
+    if args.verb == "seed":
+        code, lines = seed(REPO_ROOT)
+    else:
+        code = 0
+        lines = pull(REPO_ROOT, write=args.verb == "pull")
+        if not secrets_host(REPO_ROOT):
+            lines = [f"secrets: {SETTING} is not set in projects.toml, so nothing is shared"]
+    for line in lines:
+        print(line)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -346,6 +346,7 @@ SHARED_KEYS = (
     "devkit.reapStale",
     "devkit.dashboards",
     "devkit.dashboardHost",
+    "devkit.secretsHost",
 )
 
 

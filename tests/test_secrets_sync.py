@@ -1,0 +1,312 @@
+"""`scripts/secrets_sync.py`: each project's shared secrets kept on one PC and merged into
+every PC's `.env`.
+
+d2-trader's dashboard moved to desktop-b9fc8vp on 2026-12-14 and failed to start: that PC
+had no `.env` for it, and every key lived in a separate hand-kept copy on each PC. Every
+test writes under `tmp_path`, never to a real home or checkout.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from support import load_script
+
+sync = load_script("scripts/secrets_sync.py")
+KNOWN = sync.fleet.fleet_ssh.Known()
+VALUE = "s3cr3t-value-never-printed"
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    """A workspace holding devkit and a d2-trader checkout, on PC `pc-a`, whose home is
+    `tmp_path/home`, with `pc-b` as the secrets host."""
+    workspace = tmp_path / "ws"
+    (workspace / "devkit").mkdir(parents=True)
+    (workspace / "d2-trader" / ".git").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DEVKIT_DIR", str(workspace / "devkit"))
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: "PC-B")
+    # The real argv places the checkout relative to the home, which `tmp_path` need not be in.
+    monkeypatch.setattr(
+        sync.fleet,
+        "remote_for",
+        lambda host, root, script, *args, facts=None: ["ssh", host, "python", script, *args],
+    )
+    return workspace
+
+
+def store_answer(shared: dict) -> tuple[int, str]:
+    return 0, "noise first\n" + json.dumps(shared) + "\n"
+
+
+# --- what counts as a secret ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "OPENAI_API_KEY",
+        "POSTGRES_PASSWORD",
+        "GITHUB_TOKEN",
+        "DISCORD_WEBHOOK_URL",
+        "IBKR_USERNAME",
+        "AWS_SECRET_ACCESS_KEY",
+        "BOTTOKEN",
+        "SENTRY_DSN",
+    ],
+)
+def test_a_key_named_as_a_secret_is_one(key):
+    assert sync.is_secret(key)
+
+
+@pytest.mark.parametrize(
+    "key", ["APP_HOST_PORT", "COMPOSE_PROJECT_NAME", "DATABASE_URL", "PACE_JITTER", "KEYBOARD"]
+)
+def test_a_port_a_name_or_a_url_is_not_a_secret(key):
+    """These differ per PC, so `seed` leaves them in each `.env`. `KEYBOARD` is one word,
+    not a key: only a part ending in KEY counts."""
+    assert not sync.is_secret(key)
+
+
+# --- merging into a .env --------------------------------------------------------------------
+
+
+def test_parse_reads_values_as_written_and_the_last_of_a_repeat_wins():
+    text = "# c\nA=1\nexport B = 'two words'\nA=3\nnot a line\n"
+    assert sync.parse(text) == {"A": "3", "B": "'two words'"}
+
+
+def test_merge_sets_a_key_in_place_and_leaves_every_other_line_alone():
+    text = "APP_HOST_PORT=8010\r\nexport API_KEY=old\r\n# note\r\nOTHER=x\r\n"
+    merged, changed = sync.merge(text, {"API_KEY": "new"})
+    assert merged == "APP_HOST_PORT=8010\r\nexport API_KEY=new\r\n# note\r\nOTHER=x\r\n"
+    assert changed == ["API_KEY"]
+
+
+def test_merge_appends_a_missing_key_under_the_marker_once():
+    merged, changed = sync.merge("PORT=1", {"API_KEY": "k", "TOKEN": "t"})
+    assert merged == f"PORT=1\n{sync.MARKER}\nAPI_KEY=k\nTOKEN=t\n"
+    assert changed == ["API_KEY", "TOKEN"]
+    again, more = sync.merge(merged, {"API_KEY": "k", "TOKEN": "t", "PASS": "p"})
+    assert again.count(sync.MARKER) == 1 and again.endswith("PASS=p\n") and more == ["PASS"]
+
+
+def test_merge_never_changes_a_database_password_a_pc_already_has():
+    """A PC offline during `seed` may hold another password, which its database accepts."""
+    text = "POSTGRES_PASSWORD=local\n"
+    assert sync.merge(text, {"POSTGRES_PASSWORD": "shared"}) == (text, [])
+    merged, changed = sync.merge("", {"POSTGRES_PASSWORD": "shared"})
+    assert merged.endswith("POSTGRES_PASSWORD=shared\n") and changed == ["POSTGRES_PASSWORD"]
+
+
+def test_merge_of_what_is_already_there_changes_nothing():
+    text = "API_KEY = k\n"
+    assert sync.merge(text, {"API_KEY": "k"}) == (text, [])
+
+
+def test_merge_into_no_file_makes_one_of_the_shared_keys():
+    assert sync.merge("", {"API_KEY": "k"}) == (f"{sync.MARKER}\nAPI_KEY=k\n", ["API_KEY"])
+
+
+# --- reading the store ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (["x"], "something other than a store"),
+        ({"../escape": {}}, "named a project"),
+        ({"p": "keys"}, "something other than keys"),
+        ({"p": {"BAD-KEY": "v"}}, "named a key"),
+        ({"p": {"K": "a\nINJECTED=1"}}, "one line"),
+        ({"p": {"K": 3}}, "one line"),
+    ],
+)
+def test_a_store_answer_that_could_write_outside_its_lines_is_refused(answer, why):
+    got = sync.valid(answer)
+    assert isinstance(got, str) and why in got
+
+
+def test_the_store_is_read_from_the_home_one_file_per_project(tmp_path):
+    folder = tmp_path / sync.STORE
+    folder.mkdir(parents=True)
+    (folder / "d2-trader.env").write_text("# c\nAPI_KEY=k\n", encoding="utf-8")
+    (folder / "notes.txt").write_text("ignored", encoding="utf-8")
+    assert sync.read_store(tmp_path) == {"d2-trader": {"API_KEY": "k"}}
+    assert sync.read_store(tmp_path / "nowhere") == {}
+
+
+# --- pulling --------------------------------------------------------------------------------
+
+
+def test_pull_writes_the_peers_store_into_each_checkout_and_names_keys_only(ws):
+    env = ws / "d2-trader" / ".env"
+    env.write_text("APP_HOST_PORT=8010\nAPI_KEY=old\n", encoding="utf-8")
+    calls = []
+
+    def run(argv, timeout):
+        calls.append(argv)
+        return store_answer({"d2-trader": {"API_KEY": VALUE}, "absent": {"K": "v"}})
+
+    lines = sync.pull(ws / "devkit", run, facts=KNOWN)
+    assert calls == [["ssh", "pc-b", "python", "secrets_sync.py", "export"]]
+    assert env.read_text(encoding="utf-8") == f"APP_HOST_PORT=8010\nAPI_KEY={VALUE}\n"
+    assert lines == ["secrets: d2-trader: set API_KEY"], "a project not checked out is skipped"
+    assert VALUE not in " ".join(lines)
+    assert not list((ws / "d2-trader").glob("*part*"))
+
+
+def test_pull_gives_a_checkout_with_no_env_one(ws):
+    """d2-trader on desktop-b9fc8vp, 2026-12-14."""
+    lines = sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "v"}}), KNOWN)
+    assert (ws / "d2-trader" / ".env").read_text(encoding="utf-8") == f"{sync.MARKER}\nK=v\n"
+    assert lines == ["secrets: d2-trader: created .env with K"]
+
+
+def test_a_second_pull_says_everything_matches(ws):
+    def answer(argv, timeout):
+        return store_answer({"d2-trader": {"K": "v"}})
+
+    sync.pull(ws / "devkit", answer, KNOWN)
+    assert sync.pull(ws / "devkit", answer, KNOWN) == [
+        "secrets: every .env here matches the store on pc-b"
+    ]
+
+
+def test_status_reports_without_writing(ws):
+    env = ws / "d2-trader" / ".env"
+    env.write_text("K=old\n", encoding="utf-8")
+    lines = sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "v"}}), KNOWN, write=False)
+    assert lines == ["secrets: d2-trader: would set K"]
+    assert env.read_text(encoding="utf-8") == "K=old\n"
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [
+        ((255, "ssh: connect timed out"), "pc-b not read (exit 255)"),
+        ((2, "python: can't open file 'secrets_sync.py'"), "its checkout predates it"),
+        ((0, "not json"), "pc-b refused"),
+    ],
+)
+def test_a_store_that_cannot_be_read_leaves_every_env_alone(ws, said, why):
+    env = ws / "d2-trader" / ".env"
+    env.write_text("K=mine\n", encoding="utf-8")
+    [line] = sync.pull(ws / "devkit", lambda a, t: said, KNOWN)
+    assert why in line and "every .env left as it was" in line
+    assert env.read_text(encoding="utf-8") == "K=mine\n"
+
+
+def test_the_secrets_host_reads_its_own_store_without_ssh(ws, monkeypatch, tmp_path):
+    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: "pc-a")
+    folder = tmp_path / "home" / sync.STORE
+    folder.mkdir(parents=True)
+    (folder / "d2-trader.env").write_text("K=v\n", encoding="utf-8")
+
+    def no_ssh(argv, timeout):
+        raise AssertionError("the host itself is never asked over ssh")
+
+    assert sync.pull(ws / "devkit", no_ssh, KNOWN) == ["secrets: d2-trader: created .env with K"]
+
+
+def test_with_no_secrets_host_nothing_is_shared(ws, monkeypatch):
+    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: default)
+    assert sync.pull(ws / "devkit", lambda a, t: (0, "{}"), KNOWN) == []
+    assert sync.secrets_host(ws / "devkit") == ""
+
+
+# --- seeding the store ----------------------------------------------------------------------
+
+
+def test_envs_reads_secret_named_keys_of_checkouts_only(ws):
+    (ws / "d2-trader" / ".env").write_text("APP_HOST_PORT=1\nAPI_KEY=k\n", encoding="utf-8")
+    (ws / "loose").mkdir()
+    (ws / "loose" / ".env").write_text("API_KEY=x\n", encoding="utf-8")
+    found = sync.envs(ws)
+    assert set(found) == {"d2-trader"}
+    assert found["d2-trader"]["keys"] == {"API_KEY": "k"}
+    assert isinstance(found["d2-trader"]["mtime"], float)
+
+
+def test_proposals_take_the_newest_value_and_never_a_key_the_store_holds():
+    answers = {
+        "pc-a": {"p": {"mtime": 1.0, "keys": {"API_KEY": "old", "TOKEN": "t", "HELD": "x"}}},
+        "pc-b": {"p": {"mtime": 2.0, "keys": {"API_KEY": VALUE}}},
+        "pc-c": "garbage",
+    }
+    added, lines = sync.proposals(answers, {"p": {"HELD": "kept"}})
+    assert added == {"p": {"API_KEY": VALUE, "TOKEN": "t"}}
+    assert lines == ["secrets: p API_KEY differs on pc-a, pc-b: took pc-b's, the newest .env"]
+    assert VALUE not in lines[0]
+
+
+def test_a_database_password_the_pcs_disagree_on_stays_per_pc():
+    """Each PC's database accepts only the password it was created with."""
+    answers = {
+        "pc-a": {"p": {"mtime": 1.0, "keys": {"POSTGRES_PASSWORD": "a", "POSTGRES_USER": "u"}}},
+        "pc-b": {"p": {"mtime": 2.0, "keys": {"POSTGRES_PASSWORD": "b", "POSTGRES_USER": "u"}}},
+    }
+    added, [line] = sync.proposals(answers, {})
+    assert added == {"p": {"POSTGRES_USER": "u"}}, "agreed on, so shared"
+    assert "POSTGRES_PASSWORD differs on pc-a, pc-b: left in each .env" in line
+
+
+def test_write_store_appends_to_a_project_file(tmp_path):
+    folder = tmp_path / sync.STORE
+    folder.mkdir(parents=True)
+    (folder / "p.env").write_text("OLD=1", encoding="utf-8")
+    assert sync.write_store({"p": {"NEW": "2"}, "q": {}}, tmp_path) == ["secrets: p: store gained NEW"]
+    assert (folder / "p.env").read_text(encoding="utf-8") == "OLD=1\nNEW=2\n"
+    assert not (folder / "q.env").exists()
+
+
+def test_seed_runs_on_the_secrets_host_only(ws):
+    code, [line] = sync.seed(ws / "devkit", lambda a, t: (1, ""), KNOWN)
+    assert code == 1 and "secrets host only" in line and "pc-b" in line
+
+
+def test_seed_on_the_host_gathers_every_pc_into_its_store(ws, monkeypatch, tmp_path):
+    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: "pc-a")
+    (ws / "d2-trader" / ".env").write_text("API_KEY=here\nAPP_HOST_PORT=1\n", encoding="utf-8")
+    status = {
+        "Self": {"HostName": "pc-a", "OS": "windows", "Online": True},
+        "Peer": {
+            "1": {"HostName": "pc-b", "OS": "windows", "Online": True},
+            "2": {"HostName": "pc-c", "OS": "windows", "Online": False},
+        },
+    }
+    far = {"d2-trader": {"mtime": 0.0, "keys": {"TOKEN": "t"}}}
+
+    def run(argv, timeout):
+        if argv[0] == "tailscale":
+            return 0, json.dumps(status)
+        assert argv[-1] == "envs"
+        return 0, json.dumps(far)
+
+    code, lines = sync.seed(ws / "devkit", run, KNOWN)
+    assert code == 0
+    assert "secrets: pc-c is offline, its .env files not read" in lines
+    assert "secrets: d2-trader: store gained API_KEY, TOKEN" in lines
+    stored = (tmp_path / "home" / sync.STORE / "d2-trader.env").read_text(encoding="utf-8")
+    assert stored == "API_KEY=here\nTOKEN=t\n"
+
+
+# --- the command line -----------------------------------------------------------------------
+
+
+def test_export_prints_the_store_as_one_json_line(ws, monkeypatch, capsys):
+    monkeypatch.setattr(sync, "read_store", lambda: {"p": {"K": "v"}})
+    assert sync.main(["export"]) == 0
+    assert sync.answer_of(capsys.readouterr().out) == {"p": {"K": "v"}}
+
+
+def test_status_with_no_host_says_nothing_is_shared(ws, monkeypatch, capsys):
+    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: default)
+    assert sync.main([]) == 0
+    assert "devkit.secretsHost is not set" in capsys.readouterr().out
