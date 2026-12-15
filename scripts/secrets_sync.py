@@ -296,9 +296,7 @@ def proposals(answers: Mapping[str, Any], store: Shared) -> tuple[Shared, list[s
             for key, value in entry["keys"].items():
                 if key in store.get(project, {}):
                     continue
-                candidates.setdefault(project, {}).setdefault(key, []).append(
-                    (stamp, host, value)
-                )
+                candidates.setdefault(project, {}).setdefault(key, []).append((stamp, host, value))
     added: Shared = {}
     lines: list[str] = []
     for project, keys in sorted(candidates.items()):

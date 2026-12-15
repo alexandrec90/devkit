@@ -182,7 +182,9 @@ def test_a_second_pull_says_everything_matches(ws):
 def test_status_reports_without_writing(ws):
     env = ws / "d2-trader" / ".env"
     env.write_text("K=old\n", encoding="utf-8")
-    lines = sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "v"}}), KNOWN, write=False)
+    lines = sync.pull(
+        ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "v"}}), KNOWN, write=False
+    )
     assert lines == ["secrets: d2-trader: would set K"]
     assert env.read_text(encoding="utf-8") == "K=old\n"
 
@@ -261,7 +263,9 @@ def test_write_store_appends_to_a_project_file(tmp_path):
     folder = tmp_path / sync.STORE
     folder.mkdir(parents=True)
     (folder / "p.env").write_text("OLD=1", encoding="utf-8")
-    assert sync.write_store({"p": {"NEW": "2"}, "q": {}}, tmp_path) == ["secrets: p: store gained NEW"]
+    assert sync.write_store({"p": {"NEW": "2"}, "q": {}}, tmp_path) == [
+        "secrets: p: store gained NEW"
+    ]
     assert (folder / "p.env").read_text(encoding="utf-8") == "OLD=1\nNEW=2\n"
     assert not (folder / "q.env").exists()
 
