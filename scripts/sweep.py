@@ -235,6 +235,24 @@ def program_missing(argv: list[str], env: Mapping[str, str] | None = None) -> Pr
     return ProgramMissing(program) if shutil.which(program, path=path) is None else None
 
 
+def closed_path(
+    env: Mapping[str, str] | None, windows: bool = sys.platform == "win32"
+) -> Mapping[str, str] | None:
+    """`env` with a PATH `cmd.exe` can search; `env` itself when it already is one.
+
+    One double quote left open anywhere in PATH and `cmd.exe` finds no program on it at
+    all, the entries before the quote included, while Python and PowerShell go on finding
+    every one. An installer left `...\\WireGuard";` in desktop-ml5f3pj's machine PATH, and
+    each queued `python ...` there failed as "'python' is not recognized" (14c6ea90).
+    Balanced quotes are legal, and off Windows a quote is a character like any other.
+    """
+    source = os.environ if env is None else env
+    name = next((key for key in source if key.upper() == "PATH"), None)
+    if not windows or name is None or source[name].count('"') % 2 == 0:
+        return env
+    return {**source, name: source[name].replace('"', "")}
+
+
 def run_bounded(
     argv: list[str], timeout: float | None, **kwargs
 ) -> subprocess.CompletedProcess[str]:
@@ -256,6 +274,7 @@ def run_bounded(
         said = "not started: past the caller's deadline"
         return subprocess.CompletedProcess(argv, TIMED_OUT, "", said)
     kwargs = {"encoding": "utf-8", "errors": "replace", **kwargs}
+    kwargs["env"] = closed_path(kwargs.get("env"))
     # ORed like `run_windowless`'s: a caller's own flags (a priority class) are kept.
     flags = kwargs.pop("creationflags", 0)
     try:
@@ -301,6 +320,7 @@ def run_to_files(
     a success a failure. `kwargs` go to `Popen`; a process still running at `timeout` is
     ended with its tree, returncode `TIMED_OUT`.
     """
+    kwargs["env"] = closed_path(kwargs.get("env"))
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(
             argv,

@@ -3042,7 +3042,8 @@ def run_provision(
     """
     notes: list[str] = []
     worktree_env.mark_provisioned(path, False)
-    base_env = install_env(path)
+    closed = sweep.closed_path(install_env(path))
+    base_env = None if closed is None else dict(closed)
     for step in steps:
         if step.skip_if and (path / step.skip_if).is_file():
             notes.append(f"already provisioned: {step.label}")

@@ -636,6 +636,19 @@ def missed(
 # --- what a session is told -------------------------------------------------------------------
 
 
+# How a queued session finishes. `fix_prompts.FINISH` follows it and says to leave an intent
+# and stop, while a task may name a road of its own: offline-ai's asked for two PRs through
+# `scripts/land.py`, and its session had to guess which to obey (6ddfc47e). The task's words
+# win, because one tree's intent is one PR, and the intent still ends it: it is what
+# `_outcome` reads. Not `/ship`, which only a person can start.
+SHIPPING = (
+    "When it is done, finish with the ship intent described below. If the task itself says "
+    "how its work ships -- several PRs, or python scripts/land.py -- do that first, as it "
+    "says, whatever is said below about the fix pass opening the PR, and then write the "
+    "intent all the same, naming the PRs that landed. "
+)
+
+
 def task_prompt(task: Task) -> str:
     """What a session sent at `task` is told. It has no memory of the session that queued
     this, and nothing else to go on."""
@@ -643,9 +656,10 @@ def task_prompt(task: Task) -> str:
         f"This is an after-merge task from {task.project}, queued in {task.path} by a session "
         "you have no memory of, for a session to carry out once its condition held. "
         f"The task: {what_it_asks(task)} "
-        "When it is done, finish with /ship. If it turns out to need nothing changed, ship "
-        "the same way, saying what you found: the task counts as finished only once you "
-        "have. Leave the task file alone: the queue removes it once it is done."
+        f"{SHIPPING}"
+        "If it turns out to need nothing changed, write the intent saying what you found: "
+        "the task counts as finished only once you have. "
+        "Leave the task file alone: the queue removes it once it is done."
     )
 
 
@@ -655,7 +669,8 @@ def failure_prompt(task: Task, output: str, artifact: str) -> str:
         f"This is an after-merge task from {task.project}, queued in {task.path} by a session "
         f"you have no memory of. Its command failed on this machine: {task.run} -- "
         f"the last of its output, whole in {artifact}: {output} -- "
-        "Find out why, make it work, run it to completion, and finish with /ship. If what "
-        "was wrong was in this repository, that fix is what you ship. Leave the task file "
-        "alone: the queue removes it once it is done."
+        "Find out why, make it work, and run it to completion. "
+        f"{SHIPPING}"
+        "If what was wrong was in this repository, that fix is what you ship. "
+        "Leave the task file alone: the queue removes it once it is done."
     )
