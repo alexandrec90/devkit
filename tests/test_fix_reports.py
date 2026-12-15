@@ -197,6 +197,23 @@ def test_waits_on_reads_the_pr_a_blocked_report_names_on_its_own_line(tmp_path):
     assert fix_reports.waits_on(tmp_path) == "", "a URL, so gh can read it from anywhere"
 
 
+def test_waits_on_reads_the_site_an_outage_is_at_but_no_other_github_page(tmp_path):
+    """9266f124: d2runewizard.com was down, and its correct report was escalated."""
+    (tmp_path / "logs").mkdir()
+    report = tmp_path / fix_reports.BLOCKED_FILE
+    site = "https://d2runewizard.com/api/trackers/terror-zone"
+    for line in (f"Waits on: {site}", f"**Waits on:** `{site}`.", f"- Waits on: <{site}>"):
+        report.write_text(f"# Blocked\n\n{line}\n\nAn outage.\n", encoding="utf-8")
+        assert fix_reports.waits_on(tmp_path) == site, line
+    for line in (
+        "Waits on: https://github.com/o/r/issues/5",  # answers whatever became of it
+        "Waits on: http://plain.example/x",
+        f"{site} is down.",
+    ):
+        report.write_text(line + "\n", encoding="utf-8")
+        assert fix_reports.waits_on(tmp_path) == "", line
+
+
 def test_waited_on_reads_a_report_the_pass_has_filed_away_and_the_last_one_in_it(tmp_path):
     (tmp_path / "logs").mkdir()
     url = "https://github.com/alexandrec90/devkit/pull/"

@@ -401,7 +401,8 @@ def rerun_workflow(failure: fix_plan.Failure, root: Path) -> int:
 
 
 def rerun_lost_jobs(gh, failure: fix_plan.Failure) -> int:
-    """`gh run rerun --failed` on each of `lost_runs`: the jobs no runner took, again."""
+    """`gh run rerun --failed` on each of `lost_runs`: the jobs no runner took, or a site's
+    outage failed (`fix_waits.recovered`), again."""
     name = f"{failure.project} {fix_plan.name_of(failure)}"
     for run_id in failure.lost_runs:
         done = gh("run", "rerun", run_id, "--failed")
@@ -411,7 +412,7 @@ def rerun_lost_jobs(gh, failure: fix_plan.Failure) -> int:
                 f"  {name}: run rerun {run_id} failed: {why[-1] if why else '?'}", file=sys.stderr
             )
             return EXIT_FAILED
-    print(f"  {name}: no runner took its red jobs; re-ran them in {', '.join(failure.lost_runs)}")
+    print(f"  {name}: no code failed its red jobs; re-ran them in {', '.join(failure.lost_runs)}")
     return EXIT_OK
 
 

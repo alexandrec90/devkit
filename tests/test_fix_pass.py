@@ -1545,7 +1545,7 @@ def test_a_gate_no_runner_took_has_its_failed_jobs_re_run_and_no_session(
         ("roguelike", ("run", "rerun", "7", "--failed")),
         ("roguelike", ("run", "rerun", "8", "--failed")),
     ]
-    assert "roguelike #52: no runner took its red jobs; re-ran them in 7, 8" in (
+    assert "roguelike #52: no code failed its red jobs; re-ran them in 7, 8" in (
         capsys.readouterr().out
     )
     refused = failure(project="roguelike", number=52, lost_runs=("9",))
@@ -1730,6 +1730,35 @@ def test_a_fixer_is_held_to_one_floor_however_many_already_run(world, tmp_path):
     third = [fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=3),))]
     sent, [(_, why)], _ = send.send_all(third, ctx, "claude")
     assert sent == [] and why.startswith(send.HELD_FOR_MEMORY)
+
+
+def test_a_red_waiting_on_a_site_is_held_then_re_run_with_no_session(world, tmp_path, monkeypatch):
+    """9266f124: the pass had no hold for another site's outage, only an escalation."""
+    send = fix_pass.fix_send
+    site = "https://tracker.example/api"
+    ctx = _ctx(tmp_path)
+    red = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=1, run_id="9"),))
+    key = fix_ledger.decision_key(red)
+    earlier = NOW - _dt.timedelta(hours=1)
+    fix_ledger.record(ctx.ledger_path, key, "n", earlier, problem=fix_ledger.problem_key(red))
+    fix_ledger.mark_waiting(ctx.ledger_path, key, site)
+    monkeypatch.setattr(send, "wait_state", lambda gh, url: send.fix_waits.NO_ANSWER)
+    sent, [(_, why)], _ = send.send_all([red], ctx, "claude")
+    assert sent == [] and why == f"waits on {site}: no answer"
+    monkeypatch.setattr(send, "wait_state", lambda gh, url: send.fix_budget.ANSWERS)
+    assert send.send_all([red], ctx, "claude")[0] == ["carameli #1 -- rerun"]
+
+
+def test_wait_state_asks_gh_of_a_pr_and_the_site_itself_of_anything_else(monkeypatch):
+    send = fix_pass.fix_send
+
+    def gh(*args):
+        assert args[:2] == ("pr", "view")
+        return subprocess.CompletedProcess(args, 0, '{"state": "MERGED"}', "")
+
+    assert send.wait_state(gh, "https://github.com/o/r/pull/66") == "MERGED"
+    monkeypatch.setattr(send.fix_waits, "site_state", lambda url, opener: f"asked {url}")
+    assert send.wait_state(gh, "https://tracker.example/api") == "asked https://tracker.example/api"
 
 
 def test_no_session_is_launched_once_the_pass_is_out_of_time(world, tmp_path):
