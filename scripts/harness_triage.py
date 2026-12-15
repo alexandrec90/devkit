@@ -932,9 +932,10 @@ def load(root: Path | None = None, peers: bool = False) -> list[Item]:
     """Every event on every shard in reach, oldest first; empty when there is none.
 
     The mirrored peers' shards add what `peer_items` says: their verdicts always, and
-    with `peers` the rows of a peer that drains nothing. Only the readers that send or
-    show work ask for those -- the backlog the pass sends at, the triage CLI, a person's
-    steps -- never a close step judging a row by this machine's own evidence.
+    with `peers` the rows of a peer that drains nothing. The readers that send or show
+    work ask for those -- the backlog the pass sends at, the triage CLI, a person's steps
+    -- and so does a step asking which fix a group has (`fix_loop._history`), never one
+    judging a row by this machine's own evidence.
 
     Reading the union is what makes a pooled ledger work as one backlog rather than as
     two that happen to share a directory. Two consequences are load-bearing:

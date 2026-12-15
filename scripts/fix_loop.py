@@ -649,7 +649,7 @@ def job_findings(
         jobs = schedule_health.query(also=frozenset(owners))
     artifacts = {**schedule_health.ARTIFACTS, **tasks}
     by_name = {job.name: job for job in jobs}
-    items = triage.load(ctx.devkit_dir)
+    items = _history(ctx)
     found: list[Finding] = []
     local_now = ctx.now.astimezone().replace(tzinfo=None)  # the scheduler speaks local time
     deliberate = schedule_health.stood_down()
@@ -854,7 +854,7 @@ def collector_findings(
         if health is None:
             home = collectors.config.home(ctx.devkit_dir)
             health = collectors.load_health(home / collectors.HEALTH)
-    items = triage.load(ctx.devkit_dir) if health else []
+    items = _history(ctx) if health else []
     found: list[Finding] = []
     for name, level, detail in rows:
         if level == collectors.OK or detail == collectors.NOT_ANSWERING:
@@ -963,6 +963,17 @@ def _ran_before_fix(
     return ran is not None and now is not None and ran < made <= now
 
 
+def _history(ctx: Context) -> list[triage.Item]:
+    """The ledger as a step that asks which fix a group has must read it: with the rows
+    of each peer that drains nothing, as the backlog reads them (`fix_backlog`).
+
+    A resolution names a row, and only that row says which group it fixed. b4ca7009 and
+    9b3bc281 ran code from before #1073, whose resolutions named the same two failures
+    on peers: read without those rows, the fix belonged to no group, nothing retired the
+    two, and the backlog, which does read them, sent a session at a fix that held."""
+    return triage.load(ctx.devkit_dir, peers=True)
+
+
 def _standing_fix(group: tuple, items: list[triage.Item]) -> triage.Item | None:
     """The latest standing resolution of `group`, by when it was made; None if none is."""
     ids = {item.id for item in items if item.signature == group}
@@ -1002,7 +1013,7 @@ def _predates_fix(
     resolution and still lacked the fix. The row's stamp is the run's end, so a
     fast-forward during the run reads as the newer code: this can only under-retire.
     """
-    items = triage.load(ctx.devkit_dir)
+    items = _history(ctx)
     if lookup is None:
         lookup = fix_verify.gh_lookup(
             ctx.root, ctx.projects, sweep.gh_for, fix_verify.elsewhere(ctx.devkit_dir)
@@ -1132,7 +1143,7 @@ def _carries(row: dict, since: _dt.datetime) -> bool:
 
 
 def _verify(ctx: Context) -> list[str]:
-    items = triage.load(ctx.devkit_dir)
+    items = _history(ctx)
     remote = fix_verify.elsewhere(ctx.devkit_dir)
     lookup = fix_verify.gh_lookup(ctx.root, ctx.projects, sweep.gh_for, remote)
     mentions = fix_verify.gh_mentions(ctx.root, ctx.projects, sweep.gh_for, remote)

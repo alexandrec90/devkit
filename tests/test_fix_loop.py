@@ -25,6 +25,7 @@ NOW = _dt.datetime(2026, 9, 26, 12, 0, tzinfo=_dt.UTC)
 KEY = "pr:carameli:412:abc:d:dispatch"
 UPSTREAM_KEY = "upstream:2:deadbeef"
 REAL_DEVKIT_FIXES = fix_loop.devkit_fixes  # `ctx` stubs it for every other test
+REAL_VERIFY = fix_loop.fix_verify.verify  # and this
 
 
 @pytest.fixture
@@ -1735,6 +1736,48 @@ def test_a_wrapped_run_whose_fix_has_not_merged_asks_git_nothing(ctx):
     asked: list[str] = []
     assert fix_loop._predates_fix(ctx, _git_at(0, 0, asked), _merged_at(None)) == []
     assert asked == []
+
+
+def _fixed_on_a_peer(ctx, detail: tuple[str, str]) -> str:
+    """Mirror a silent peer's finding, which its shard alone holds; returns this PC's
+    ledger line resolving it against `agent/x` an hour before NOW."""
+    row = triage.harness_events.event_line(
+        (NOW - _dt.timedelta(hours=2)).isoformat(),
+        fix_findings.FINDING,
+        (("project", "devkit"), detail),
+    )
+    where = ctx.devkit_dir / triage.PEERS_DIR
+    where.mkdir(parents=True)
+    (where / "harness-events-pc-b.log").write_text(row + "\n", encoding="utf-8")
+    (where / triage.DRAINS).write_text('{"harness-events-pc-b.log": false}', encoding="utf-8")
+    fixed = (NOW - _dt.timedelta(hours=1)).isoformat()
+    return f"{fixed}\tevent=triage-resolved\tref={triage.item_id(row)}\tpr=agent/x\tnote=fixed"
+
+
+def test_a_row_from_before_a_fix_recorded_on_a_peers_row_is_retired(ctx, monkeypatch):
+    """b4ca7009, 9b3bc281: #1073's resolutions named the peers' rows of the same two
+    groups, so this PC's rows, filed by code from before that merge, read as a fix that
+    did not hold and a session was sent at them."""
+    detail = ("detail", "scheduled-job: devkit-elevated: a run was still going")
+    fixed = _fixed_on_a_peer(ctx, detail)
+    filed = (NOW - _dt.timedelta(minutes=50)).isoformat()
+    fields = (("project", "devkit"), detail)
+    stale = triage.harness_events.event_line(filed, fix_findings.FINDING, fields)
+    seed(ctx, fixed, stale)
+    merged = _merged_at((NOW - _dt.timedelta(minutes=40)).timestamp())
+    monkeypatch.setattr(fix_loop.fix_verify, "verify", REAL_VERIFY)
+    monkeypatch.setattr(fix_loop.fix_verify, "gh_lookup", lambda *a, **k: merged)
+    [line] = fix_loop._verify(ctx)
+    assert line.startswith(f"retired [{triage.item_id(stale)}]"), line
+    assert triage.open_items(triage.load(ctx.devkit_dir, peers=True)) == []
+
+
+def test_history_links_a_fix_made_on_a_peers_row_to_its_group(ctx):
+    seed(ctx, _fixed_on_a_peer(ctx, ("detail", "x")))
+    items = fix_loop._history(ctx)
+    [group] = {item.signature for item in items if item.event == fix_findings.FINDING}
+    fix = fix_loop._standing_fix(group, items)
+    assert fix is not None and fix.fields["pr"] == "agent/x"
 
 
 def test_a_wrapped_failure_never_resolved_asks_nothing(ctx):

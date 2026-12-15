@@ -127,7 +127,11 @@ QUICK_TIMEOUT = 60
 # (exit 0x8a150003) -- a failed night every night some session has a `uv run` up. Held
 # instead, as the worker holds Git (`elevated_worker.GIT_IMAGES`): the upgrade lands on
 # the first night none of these runs.
+# Any other portable is blocked by whatever its own package folder holds
+# (`portable_images`).
 USER_APP_IMAGES = {"astral-sh.uv": frozenset({"uv.exe", "uvx.exe", "uvw.exe"})}
+# Where winget keeps each per-user portable, as `<package id>_<source>`.
+PACKAGES = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
 # A command a development session stands on that Windows does not ship and no project
 # provisions, with the per-user package that puts it on PATH: installed here when missing,
 # then upgraded by the Store like any Store app. PowerShell 7: every agent-terminal tab
@@ -185,6 +189,7 @@ class Host:
     online: Callable[[], bool] = harness_events.resolves
     # Where `docker_hold` keeps its file: `logs/` of this checkout, which `collectors.py` reads.
     logs: Path = REPO_ROOT / "logs"
+    packages: Path = PACKAGES
 
 
 @dataclass
@@ -393,10 +398,27 @@ def running_images(run: Runner) -> frozenset[str] | None:
     )
 
 
-def app_busy(app: str, images: frozenset[str] | None) -> str:
-    """Why `app` may not be upgraded now, or "" when it may. Not knowing what runs reads as
-    busy for an app that `USER_APP_IMAGES` names: a held night costs less than a failed one."""
-    own = USER_APP_IMAGES.get(app, frozenset())
+def portable_images(app: str, packages: Path) -> frozenset[str]:
+    """The lower-cased names of the programs whose running blocks an upgrade of `app`:
+    those `USER_APP_IMAGES` names and, for a winget portable, every one in its package
+    folder; none for an app with an installer of its own.
+
+    9b3bc281: Syncthing runs all day, so on 2026-12-15 its upgrade failed as uv's had. By
+    then winget had deleted the link it is started by, and the next restart would have
+    found no program: held by name, each portable had to break once first."""
+    found = {
+        path.name.lower()
+        for folder in packages.glob(f"{app}_*")
+        for path in folder.rglob("*")
+        if path.suffix.lower() == ".exe"
+    }
+    return USER_APP_IMAGES.get(app, frozenset()) | found
+
+
+def app_busy(own: frozenset[str], images: frozenset[str] | None) -> str:
+    """Why an app blocked by `own` (`portable_images`) may not be upgraded now, or "" when
+    it may. Not knowing what runs reads as busy for an app that anything blocks: a held
+    night costs less than a failed one."""
     if not own:
         return ""
     if images is None:
@@ -410,11 +432,11 @@ def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: 
     `USER_BUDGET` has gone. Returns those only an administrator may update, held here for
     the worker."""
     refused = []
-    blocked = any(app in USER_APP_IMAGES for app, *_ in plan.upgrades)
-    images = running_images(host.run) if blocked else frozenset()
+    own = {app: portable_images(app, host.packages) for app, *_ in plan.upgrades}
+    images = running_images(host.run) if any(own.values()) else frozenset()
     started = host.clock()
     for app, old, new in plan.upgrades:
-        busy = app_busy(app, images)
+        busy = app_busy(own[app], images)
         if not busy and host.clock() - started > USER_BUDGET:
             busy = "out of time, left for the next night"
         if busy:
