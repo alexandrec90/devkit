@@ -39,6 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import after_merge
 import fix_findings
+import machine_path
 import project_settings
 import session_transcripts as st
 import sweep
@@ -986,8 +987,8 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
                 or (projectless and MISSING_MODULE_MATCH.match(found.group()))
             ):
                 continue
-            missing = _missing_command(text, found)
-            if not_owed(missing or _cmd_missing(text, found), command):
+            missing = _missing_command(text, found) or _cmd_missing(text, found)
+            if not_owed(missing, command):
                 continue
             if missing:
                 return cls, f"{missing}: command not found"
@@ -1005,14 +1006,17 @@ def _missing_command(text: str, found: re.Match[str]) -> str:
 
 # cmd.exe's spelling of a missing command: `'wmic' is not recognized as an internal ...`.
 CMD_MISSING = re.compile(r"'([\w.+-]+)' $")
+CMD_WORDS = "is not recognized as an internal or external command"
 
 
 def _cmd_missing(text: str, found: re.Match[str]) -> str:
     """The command cmd.exe's "is not recognized" at `found` names, or "" for none.
 
-    Only for telling a host probe from a toolchain gap: `wmic` gone from a Windows 11
-    laptop, asked over `ssh` by a session surveying it, was filed as an environment
-    defect (fc17e901) because only the Bash spelling was read for its name."""
+    It tells a host probe from a toolchain gap: `wmic` gone from a Windows 11 laptop,
+    asked over `ssh` by a session surveying it, was filed as an environment defect
+    (fc17e901) because only the Bash spelling was read for its name. And it names the
+    tool in the detail: without it every tool cmd.exe ever missed was one group, so a new
+    gap read as the last one's fix failing, four times over (885c2b14)."""
     if not found.group().lower().startswith("is not recognized"):
         return ""
     named = CMD_MISSING.search(text[text.rfind("\n", 0, found.start()) + 1 : found.start()])
@@ -1756,9 +1760,13 @@ def _environment_excused(
     provisioner serves (308378fa, a scratch scan wanting `boto3`, which `imported_by_tree`
     then found in a project under that root). Or a throwaway program on the machine's
     interpreter in a tree that has not built its `.venv` yet (27c0d85a): a test run is not
-    throwaway, so one failing that way there is still filed."""
+    throwaway, so one failing that way there is still filed. Or a tool this PC has and
+    cmd.exe cannot see past a quote left open in PATH (885c2b14), which
+    `fix_machine_path.py` files once, as the administrator's step it is."""
     if row[0] != "environment":
         return False
+    if CMD_WORDS in row[2].text and machine_path.hides(row[1].partition(":")[0]):
+        return True
     if has_own_venv(cwd) and BARE_INTERPRETER.search(row[2].command):
         return True
     command = row[2].command

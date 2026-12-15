@@ -24,8 +24,9 @@ which survives this file crashing). Two rules hold it together:
    what Dependabot cannot do (`fix_dependabot.py`: failing update jobs, alerts no PR
    answers -- under its own daily cap), plan it (`fix_plan.py`) and classify it
    (`fix_cycle.py`). A gate refused over the account's billing, a private repo that
-   runs Actions (`fix_visibility.py`), and a request waiting on a PC with no elevated
-   worker (`fix_elevated.py`), are each filed as its owner's step.
+   runs Actions (`fix_visibility.py`), a request waiting on a PC with no elevated
+   worker (`fix_elevated.py`), and a quote left open in the machine PATH
+   (`fix_machine_path.py`), are each filed as its owner's step.
 5. **Harness first**: while anything harness-shaped is red, one devkit session gets
    all of it, and only one at a time. A project fixer is held behind it, out loud and
    with the reason, only where the harness could explain that project's red
@@ -81,6 +82,7 @@ import fix_elevated
 import fix_issues
 import fix_ledger
 import fix_loop
+import fix_machine_path
 import fix_migrate
 import fix_plan
 import fix_release
@@ -602,11 +604,13 @@ def _switched_off() -> int:
 
 
 def owners_steps(ctx: fix_loop.Context, journal: Journal) -> list[str]:
-    """What this pass files for an owner alone. Two steps, so one raising costs the other
-    nothing."""
+    """What this pass files for an owner alone. A step each, so one raising costs the
+    others nothing."""
     step = journal.step
     visibility = step("visibility", fix_visibility.check, ctx, journal, default=[])
-    return visibility + step("elevated", fix_elevated.check, ctx, journal, default=[])
+    elevated = step("elevated", fix_elevated.check, ctx, journal, default=[])
+    path = step("machine-path", fix_machine_path.check, ctx, journal, default=[])
+    return visibility + elevated + path
 
 
 def run(
