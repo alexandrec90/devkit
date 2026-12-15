@@ -667,6 +667,141 @@ def test_the_fixer_and_the_checker_are_told_what_an_owner_switch_is_for(tmp_path
     assert "owner_switch" in said and "never loosen the check" in said
 
 
+# --- waiting for the owner's case -----------------------------------------------------------
+
+# tvshell's desk-media (c06c9924): a pass needs the owner to leave a video playing with
+# nobody at the PC, and a `min` on those minutes failed the fix on an evening they used it.
+WAITS = r"""
+request = "I don't want monitors to turn off when there's any media playing on them"
+case = "idle_video_minutes"
+run = ['{python} "{checkout}/checks/desk_media.py" report']
+
+[measure.standby_under_media]
+max = 0
+
+[measure.idle_video_minutes]
+min = 3
+"""
+NOT_YET = "standby_under_media = 0\nidle_video_minutes = 1\n"
+HELD_ON = "standby_under_media = 0\nidle_video_minutes = 4\n"
+WENT_DARK = "standby_under_media = 2\nidle_video_minutes = 1\n"
+
+
+def waits(text: str = WAITS) -> ac.Check:
+    check = ac.parse("desk-media", text)
+    assert not check.problems, check.problems
+    return check
+
+
+def _waiting(world: World) -> ac.State:
+    world.runner.out = NOT_YET
+    world.tend(waits())
+    world.checker_says(waits(), NOT_YET, measures=True, why="It counts real idle video.")
+    return world.tend(waits())[0]
+
+
+def test_a_case_names_a_measure_with_a_least_count():
+    assert waits().case == "idle_video_minutes"
+    assert speaker().case == ""
+    for named in ("standby_under_media", "unmeasured"):
+        bad = ac.parse(
+            "desk-media", WAITS.replace('case = "idle_video_minutes"', f"case = '{named}'")
+        )
+        assert any(p.startswith(f"case {named!r} ") for p in bad.problems), bad.problems
+    under = ac.parse("desk-media", WAITS + 'case = "idle_video_minutes"\n')
+    assert any("`case` is a top-level key" in p for p in under.problems)
+
+
+def test_only_a_case_short_of_its_count_waits_and_every_other_miss_is_a_fail():
+    def judged(out: str, error: str = "") -> tuple[bool, bool]:
+        result = ac.judge(waits(), ac.readings(out), error)
+        return result.passed, result.waiting
+
+    assert judged(NOT_YET) == (False, True)
+    assert judged(HELD_ON) == (True, False)
+    assert judged(WENT_DARK) == (False, False), "the symptom seen is a fail, waited for or not"
+    assert judged("standby_under_media = 0\n") == (False, False), "an unread case is no wait"
+    assert judged("idle_video_minutes = 1\n") == (False, False)
+    assert judged(NOT_YET, "step 1 exited 1") == (False, False)
+    lines = ac.judge(waits(), ac.readings(NOT_YET)).lines
+    assert "idle_video_minutes=1 (needs >= 3) not yet" in lines
+
+
+def test_a_case_that_has_not_happened_is_shown_waiting_and_counts_no_fail(tmp_path):
+    world = World(tmp_path)
+    state = _waiting(world)
+    assert (state.status, state.fails) == (ac.WAITING, 0)
+    [(title, message)] = world.told
+    assert title == "tvshell: fix waits for its case (desk-media)"
+    assert "idle_video_minutes=1 (needs >= 3) not yet" in message
+    for _ in range(6):
+        world.clock.advance(hours=2)
+        state, lines = world.tend(waits(), tip=LATER_TIP)
+        assert (state.status, state.fails) == (ac.WAITING, 0)
+        [line] = lines
+        assert line.startswith("acceptance tvshell/desk-media: waiting for its case")
+    assert (len(world.launched), len(world.told)) == (1, 1), "one checker, one notice"
+
+
+def test_a_waiting_check_closes_by_itself_once_the_case_happens(tmp_path):
+    world = World(tmp_path)
+    _waiting(world)
+    world.runner.out = HELD_ON
+    state, lines = world.tend(waits())
+    assert (state.status, lines, len(world.launched)) == (ac.PASSED, [], 1)
+    assert "passed its check" in world.told[-1][0]
+    assert "It counts real idle video." in world.told[-1][1]
+    world.runner.out = NOT_YET
+    state, lines = world.tend(waits())
+    assert (state.status, lines) == (ac.PASSED, []), "no new case is no regression"
+    world.runner.out = WENT_DARK
+    assert world.tend(waits())[1][0].startswith("FAILED health::check::tvshell::desk-media")
+
+
+def test_the_symptom_seen_while_waiting_is_a_fail_for_the_fixer(tmp_path):
+    world = World(tmp_path)
+    _waiting(world)
+    world.runner.out = WENT_DARK
+    state, lines = world.tend(waits(), tip=LATER_TIP)
+    assert (state.status, state.fails, state.tip) == (ac.FAILED, 1, LATER_TIP)
+    assert lines[0].startswith("FAILED health::check::tvshell::desk-media - the measured numbers")
+    world.tend(waits(), tip=LATER_TIP)
+    assert len(world.launched) == 1, "no checker until a fix moves the tip"
+
+
+def test_a_case_never_seen_is_a_fail_at_the_check_after_its_deadline(tmp_path):
+    world = World(tmp_path)
+    _waiting(world)
+    world.clock.at += ac.CASE_DEADLINE
+    state, lines = world.tend(waits())
+    assert (state.status, state.fails, state.why) == (ac.FAILED, 1, ac.CASE_NEVER_SEEN)
+    assert lines[-1] == ac.FIND_THE_CASE
+
+
+def test_a_checker_that_refuses_the_check_fails_it_though_its_case_has_not_happened(tmp_path):
+    world = World(tmp_path)
+    world.tend(waits())
+    world.checker_says(waits(), NOT_YET, measures=False, why="It cannot see a muted video.")
+    state, _lines = world.tend(waits())
+    assert (state.status, state.why) == (ac.FAILED, ac.MISMEASURED)
+
+
+def test_the_fixer_and_the_checker_are_told_what_a_case_is_for():
+    assert "`case`" in ac.REWRITE_THE_CHECK
+    prompt = " ".join(ac.brief("tvshell", waits(), TIP).split())
+    assert "WAITING is not a fail" in prompt and "could never happen" in prompt
+
+
+def test_cmd_measure_says_waiting_and_exits_on_neither_pass_nor_fail(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, waits()))
+    monkeypatch.setattr(ac, "record_measured", lambda *_a: None)
+    waiting = ac.judge(waits(), ac.readings(NOT_YET))
+    monkeypatch.setattr(ac, "measure", lambda *_a: waiting)
+    args = ac.build_parser().parse_args(["measure", "tvshell", "desk-media"])
+    assert ac.cmd_measure(args) == 3
+    assert "WAITING: " in capsys.readouterr().out
+
+
 def test_state_round_trips_and_an_unknown_status_reads_as_pending(tmp_path):
     state = ac.State(status=ac.PASSED, fails=1, measured={"passed": True, "lines": ["a=1"]})
     ac.save_state("p", "c", state, tmp_path)

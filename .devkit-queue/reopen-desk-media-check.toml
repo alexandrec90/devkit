@@ -1,0 +1,6 @@
+# tvshell's desk-media check was failed for a case that had not happened yet (c06c9924),
+# before acceptance.py could wait for one. Those fails were the harness's, so its count
+# starts again, and the next health run on this PC sends a checker at it.
+when = "merged"
+on = "desktop-ml5f3pj"
+run = "python scripts/acceptance.py reopen tvshell desk-media"

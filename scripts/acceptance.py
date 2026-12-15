@@ -37,7 +37,16 @@ work was also the one judging it. So the judging moves out of that session:
    owner can switch off on purpose (tvshell's speaker leveller, from a tray icon) names
    that switch in `owner_switch`: while it prints `on = 0` the check is neither measured
    nor red (`switched_off`), and a switch that cannot be read never quiets it.
-5. **The owner sees the numbers.** A pass or a reported fail goes to the owner as the
+5. **A case that has not happened yet is waited for, never failed.** Some symptoms show
+   only when the owner does something (tvshell's desk-media: a video left playing with
+   nobody at the PC), and a plain `min` on the count of that failed the fix of an owner
+   who was using the PC (c06c9924). Such a check names that count in `case`. While it is
+   the only bound missed, a check whose checker said it measures the request is
+   `waiting`: shown, counted as no fail, and measured by this module on every health run
+   until the case happens and the numbers pass or fail by themselves. A symptom seen in
+   the meantime is a fail at once, and so is a case not seen by `CASE_DEADLINE`, since a
+   wait must end: the check may be unable to see it.
+6. **The owner sees the numbers.** A pass, a wait's start or a reported fail goes to the owner as the
    checker's verdict and the measured values (`owner_message`), never as the fixer's
    summary.
 
@@ -91,6 +100,8 @@ ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 MAX_FAILS = 2
 # How long a checker has to record its verdict before its silence is read as a fail.
 CHECKER_DEADLINE = _dt.timedelta(hours=2)
+# How long a check may wait for the owner's case before its absence is read as a fail.
+CASE_DEADLINE = _dt.timedelta(days=14)
 # Each command's bound when the check names none, and the most it may name.
 DEFAULT_TIMEOUT = 300.0
 MAX_TIMEOUT = 1800.0
@@ -101,7 +112,8 @@ CHECKING = "checking"  # a checker was started and has not yet said
 FAILED = "failed"  # the checker failed it; a fixer has it
 PASSED = "passed"  # closed; re-measured on every health run
 REPORTED = "reported"  # failed `MAX_FAILS` times; the owner has it
-STATUSES = (PENDING, CHECKING, FAILED, PASSED, REPORTED)
+WAITING = "waiting"  # the checker said yes; the owner's case has not happened yet
+STATUSES = (PENDING, CHECKING, FAILED, PASSED, REPORTED, WAITING)
 
 # One measurement as a command prints it: `name = value`, a unit after it allowed.
 READING = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*=\s*([-+]?\d+(?:\.\d+)?)\s*[A-Za-z%/]*\s*$")
@@ -116,7 +128,7 @@ COMPARISONS = {
 # device GUID) are left alone, which `str.format` would not do.
 PLACES = ("checkout", "work", "python", "home")
 # The keys a check file says outside its `[measure.<name>]` tables.
-TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout", "owner_switch")
+TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout", "owner_switch", "case")
 # What an `owner_switch` command prints: `on = 1` while what the check measures is
 # switched on, `on = 0` when the owner turned it off on purpose (tvshell's tray leveller).
 SWITCH_READING = "on"
@@ -131,8 +143,20 @@ REWRITE_THE_CHECK = (
     "  The fault is the check, not the system: make the check measure what the owner asked, "
     "as the checker's reasons say -- measure the symptom on what the owner actually uses, "
     "and where it passed with nothing to test, require something to test (a `min` on the "
-    "count of what it saw). Keep or tighten every existing bound, never loosen or drop one: "
+    "count of what it saw). Where only the owner's own use makes that happen, also name that "
+    "measure in a top-level `case`: the check then waits for it instead of failing. Keep or "
+    "tighten every existing bound, never loosen or drop one: "
     "a new checker judges the edited check, and an edit that loosens it fails again."
+)
+MISSED = "the measured numbers miss the pass condition"
+# A wait that outlived `CASE_DEADLINE`: nothing says the system is wrong, so its fixer is
+# sent at what decides whether the case was seen.
+CASE_NEVER_SEEN = f"the case the check waits for was not seen in {CASE_DEADLINE.days} days"
+FIND_THE_CASE = (
+    "  Find out whether the case happened and the check missed it: read what its commands "
+    "read, over those days. If it did, fix what records or counts it. If it did not, make "
+    "the check see the case where the owner does meet it. Keep or tighten every existing "
+    "bound: a new checker judges an edited check."
 )
 
 Runner = Callable[..., object]
@@ -180,6 +204,7 @@ class Check:
     on: str = ""
     timeout: float = DEFAULT_TIMEOUT
     owner_switch: tuple[str, ...] = ()
+    case: str = ""
     digest: str = ""
     text: str = ""
     problems: tuple[str, ...] = ()
@@ -238,6 +263,15 @@ def _timeout(timeout: object, problems: list[str]) -> float:
     return min(float(timeout), MAX_TIMEOUT)
 
 
+def _case(named: str, bounds: Iterable[Bound], problems: list[str]) -> str:
+    """The measure that counts the owner's case. It must have a least count and nothing
+    else: under a `max`, falling short would not mean the case has yet to happen."""
+    kinds = {kind for bound in bounds if bound.name == named for kind, _limit in bound.limits}
+    if named and (not kinds or kinds - {"min", "above"}):
+        problems.append(f"case {named!r} is not a [measure.<name>] bounded by min or above alone")
+    return named
+
+
 def parse(ident: str, text: str) -> Check:
     """`text` as the check `ident`. Total: what is wrong is listed in `problems`."""
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
@@ -257,13 +291,15 @@ def parse(ident: str, text: str) -> Check:
     request, symptom, asked, on = words("request"), words("symptom"), words("asked"), words("on")
     if not request:
         problems.append("no request: the owner's words are what the checker judges against")
+    bounds = _bounds(data.get("measure", {}), problems)
     return Check(
         id=ident,
         request=request,
         symptom=symptom,
         asked=asked,
         run=_commands(data.get("run", []), problems),
-        bounds=_bounds(data.get("measure", {}), problems),
+        bounds=bounds,
+        case=_case(words("case"), bounds, problems),
         on=on,
         timeout=_timeout(data.get("timeout", DEFAULT_TIMEOUT), problems),
         owner_switch=(
@@ -316,6 +352,11 @@ class Measurement:
     error: str = ""
     at: str = ""
     output: str = ""
+    # Nothing missed but the count of the owner's case (`Check.case`). Never with `passed`.
+    waiting: bool = False
+
+    def verdict(self) -> str:
+        return "PASS" if self.passed else "WAITING" if self.waiting else "FAIL"
 
     def summary(self) -> str:
         said = "; ".join(self.lines) or "nothing measured"
@@ -334,20 +375,23 @@ def readings(output: str) -> dict[str, float]:
 
 def judge(check: Check, values: Mapping[str, float], error: str = "", at: str = "") -> Measurement:
     """`values` against every bound of `check`. A value not measured fails its bound, and
-    so does any run that stopped on an error: a missing number is never a pass."""
-    lines, passed = [], not error
+    so does any run that stopped on an error: a missing number is never a pass. Only the
+    count of the owner's case, measured and short, is `not yet` rather than a miss."""
+    lines, missed, short = [], bool(error) or not check.bounds, False
     for bound in check.bounds:
         if bound.name not in values:
             lines.append(f"{bound.name} not measured (needs {bound.said()})")
-            passed = False
+            missed = True
             continue
         value = values[bound.name]
-        ok = bound.holds(value)
-        passed = passed and ok
-        lines.append(f"{bound.name}={value:g} (needs {bound.said()}) {'ok' if ok else 'FAIL'}")
-    if not check.bounds:
-        passed = False
-    return Measurement(passed, dict(values), tuple(lines), error, at)
+        said = "ok"
+        if not bound.holds(value):
+            not_yet = bound.name == check.case
+            short, missed = short or not_yet, missed or not not_yet
+            said = "not yet" if not_yet else "FAIL"
+        lines.append(f"{bound.name}={value:g} (needs {bound.said()}) {said}")
+    passed, waiting = not missed and not short, short and not missed
+    return Measurement(passed, dict(values), tuple(lines), error, at, waiting=waiting)
 
 
 def expand(command: str, places: Mapping[str, str]) -> str:
@@ -521,6 +565,11 @@ The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
    An owner_switch, where the check has one, must read a switch the owner works
    themselves (a tray icon, a setting they change) and print on = 0 only while it is
    off: one that could stay off whatever the owner does quiets the check, and is a no.
+   WAITING is not a fail: the check names in `case` a count of something only the
+   owner's use brings about, and it is short so far. Judge the check as it stands: yes if
+   the numbers would show the symptom once that happens, and the count rises whenever it
+   does. A count of something that could never happen is a no.
+   After a yes the check is measured by itself until the case comes.
 3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<one or two sentences>"
 
 "Could not verify" and "should work" are fails, never passes: record what you measured
@@ -591,6 +640,9 @@ def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
     if state.status == PASSED:
         title = f"{project}: fix passed its check ({check.id})"
         head = "Passed."
+    elif state.status == WAITING:
+        title = f"{project}: fix waits for its case ({check.id})"
+        head = "Not proven yet: it is measured by itself until this has happened."
     else:
         title = f"{project}: fix failed its check {state.fails} times ({check.id})"
         head = f"Failed {state.fails} times; no more fixers will be sent until you reopen it."
@@ -614,8 +666,8 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
         detail.append(f"  stopped: {state.measured['error']}")
     if state.verdict.get("why"):
         detail.append(f"  checker: {state.verdict['why']}")
-    if why == MISMEASURED:
-        detail.append(REWRITE_THE_CHECK)
+    if why in (MISMEASURED, CASE_NEVER_SEEN):
+        detail.append(REWRITE_THE_CHECK if why == MISMEASURED else FIND_THE_CASE)
         return detail
     detail.append(
         "  Fix the system so this check passes; never loosen the check. A new checker "
@@ -662,15 +714,30 @@ def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[S
         why = "the checker recorded no verdict"
     elif not measured:
         why = "the checker recorded no measurement"
-    elif not measured.get("passed"):
-        why = "the measured numbers miss the pass condition"
+    elif not measured.get("passed") and not measured.get("waiting"):
+        why = MISSED
     elif not verdict.get("measures_request"):
         why = MISMEASURED
     else:
-        state = replace(state, status=PASSED, why="")
-        seams.notify(*owner_message(project, check, state))
-        print(f"acceptance {project}/{check.id}: PASSED -- {measured.get('lines')}", flush=True)
-        return state, []
+        return _close(project, check, state, PASSED if measured.get("passed") else WAITING, seams)
+    return _fail(project, check, state, why, seams)
+
+
+def _close(
+    project: str, check: Check, state: State, status: str, seams: Seams
+) -> tuple[State, list[str]]:
+    """`check` passed, or began its wait for the owner's case; the owner is told either."""
+    state = replace(state, status=status, why="")
+    seams.notify(*owner_message(project, check, state))
+    lines = state.measured.get("lines")
+    print(f"acceptance {project}/{check.id}: {status.upper()} -- {lines}", flush=True)
+    return state, []
+
+
+def _fail(
+    project: str, check: Check, state: State, why: str, seams: Seams
+) -> tuple[State, list[str]]:
+    """One more fail of `check`: a red for its fixer, or the owner's at `MAX_FAILS`."""
     state = replace(state, fails=state.fails + 1, why=why)
     if state.fails >= MAX_FAILS:
         state = replace(state, status=REPORTED)
@@ -679,6 +746,29 @@ def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[S
         return state, []
     state = replace(state, status=FAILED)
     return state, failed_lines(project, check, state, why)
+
+
+def _remeasure(
+    project: str, check: Check, state: State, tip: str, result: Measurement, seams: Seams
+) -> tuple[State, list[str]]:
+    """Read `result`, this module's own measurement of a check its checker said yes to:
+    one that passed, and is now an end-to-end test, or one waiting for the owner's case."""
+    state = replace(state, measured=asdict(result))
+    if state.status == PASSED:
+        if result.passed or result.waiting:
+            return state, []
+        return state, failed_lines(project, check, state, "a passed check fails again")
+    if result.passed:
+        return _close(project, check, state, PASSED, seams)
+    # A fail goes to a fixer at this tip, so the next checker waits for one past it.
+    if not result.waiting:
+        return _fail(project, check, replace(state, tip=tip), MISSED, seams)
+    since = _time(state.concluded)
+    if since is not None and seams.now() - since >= CASE_DEADLINE:
+        return _fail(project, check, replace(state, tip=tip), CASE_NEVER_SEEN, seams)
+    said = f"acceptance {project}/{check.id}: waiting for its case -- {result.summary()}"
+    print(said, flush=True)
+    return state, [said]
 
 
 def tend(
@@ -697,7 +787,6 @@ def tend(
         # New, or edited since it was judged: an edit may have loosened it, so a pass
         # under the old text does not carry over. The fail count does.
         state = replace(state, status=PENDING, digest=check.digest, tip="", dispatched="")
-    lines: list[str] = []
     work = check_dir(project, check.id, seams.root) / WORK_DIR
     if state.status != CHECKING and switched_off(check, checkout, work, seams.runner):
         # The owner turned off what this check measures, on purpose: nothing for a fixer
@@ -713,13 +802,10 @@ def tend(
         return _dispatch(project, check, state, tip, seams), []
     if state.status == CHECKING:
         return _conclude(project, check, state, seams)
-    # PASSED: measured again, by this module alone, as the end-to-end test it now is.
+    # PASSED or WAITING: measured again, by this module alone.
     result = measure(check, checkout, work, seams.runner, seams.now)
     record_measured(project, check.id, result, seams.root)
-    state = replace(state, measured=asdict(result))
-    if not result.passed:
-        lines = failed_lines(project, check, state, "a passed check fails again")
-    return state, lines
+    return _remeasure(project, check, state, tip, result, seams)
 
 
 def tend_project(
@@ -763,8 +849,8 @@ def cmd_measure(args: argparse.Namespace) -> int:
     result = measure(check, checkout, work)
     record_measured(args.project, args.id, result)
     print(result.output)
-    print(f"\n{'PASS' if result.passed else 'FAIL'}: {result.summary()}")
-    return 0 if result.passed else 1
+    print(f"\n{result.verdict()}: {result.summary()}")
+    return {"PASS": 0, "WAITING": 3}.get(result.verdict(), 1)
 
 
 def cmd_verdict(args: argparse.Namespace) -> int:
