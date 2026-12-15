@@ -147,9 +147,17 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # `devkit-after-merge` drains every queue on a five-minute cadence, and a drain that runs
 # a task outlives a fire: one run in 231 did, 418 s from 22:45 on 2026-11-30, and was filed
 # as overlapping (85b5acb7). Every task is a claim ref the next fire reads again.
+# `devkit-collectors` redeploys a collector whose checkout moved, and an image built from
+# nothing outlives its 15 minutes: 21 minutes for ibkr_trader's on 2026-12-15 (5f801ff5),
+# the seventh overlap filed and the only one left that `started_on_demand` cannot excuse.
+# A pass that hangs says so itself: it fails on its own bounds, or its time limit ends it.
+# `devkit-elevated` looks for a request every five minutes, and upgrading a PC's apps is
+# one request that takes an hour (d87e993f); whatever is left in the spool waits for it.
 OVERLAP_EXPECTED = frozenset(
     {
         "devkit-after-merge",
+        "devkit-collectors",
+        "devkit-elevated",
         "devkit-ship",
         "devkit-medium-tier",
         "devkit-dashboards",

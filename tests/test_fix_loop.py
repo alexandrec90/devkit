@@ -1886,6 +1886,23 @@ def test_a_verdict_failing_on_name_lookups_is_held_for_a_grace(ctx):
     assert len(fix_loop.collector_findings(ctx, [row], lasting)) == 1
 
 
+def test_a_job_that_failed_once_is_held_until_it_has_failed_for_a_grace(ctx):
+    """dcaa302c: ibkr_trader's `social` job failed one poll on a PC mid-update, and the
+    next loaded; it was filed in between."""
+    row = ("collector: ibkr_trader", fix_loop.collectors.WARN, _IBKR_HEALTH)
+    now = ctx.now.timestamp()
+    old = now - fix_loop.collectors.FAILING_GRACE - 1
+
+    def found(since):
+        health = {"ibkr_trader": {"ok": False, fix_loop.collectors.FAILING_SINCE: since}}
+        return fix_loop.collector_findings(ctx, [row], health)
+
+    assert found({"social": now - 600}) == []
+    assert len(found({"social": old})) == 1
+    assert len(found({"reddit": now - 600, "social": old})) == 1, "one lasting job is enough"
+    assert len(found({})) == len(found(None)) == 1, "a record from before the times is filed"
+
+
 def test_a_verdict_naming_an_offline_tailnet_peer_awaits_a_person(ctx):
     """30c7c9d5: ibkr_trader's `social` job failed on desktop-b9fc8vp being off, and each
     retirement of its group drew the next fixer. The verdict's step rides on the detail,

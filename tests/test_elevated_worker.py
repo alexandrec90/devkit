@@ -1436,6 +1436,9 @@ DOCKER_UP = '"com.docker.backend.exe","4242","Console","1","80,000 K"\r\n'
 DOCKER_DOWN = "INFO: No tasks are running which match the specified criteria.\r\n"
 
 
+CLAUDE = "Anthropic.Claude"
+
+
 class AppsRig(Rig):
     """A machine whose winget lists `listing` for its per-machine apps and `everything`
     unscoped (by default the same), and whose Docker is up or down."""
@@ -1455,6 +1458,12 @@ class AppsRig(Rig):
         self.docker = docker
         self.processes = '"explorer.exe","1","Console","1","1 K"\r\n'
         self.codes: dict[str, int] = {}
+        # Codes an app's next runs answer with, before `codes` has its say.
+        self.then: dict[str, list[int]] = {}
+        # `PACKAGED_APPS` as installed here, and the newest `winget show` names.
+        self.packaged: dict[str, str] = {}
+        self.shown = ""
+        self.slept: list[float] = []
         self.step = 0.0
         self.run_timeouts: list[int] = []
 
@@ -1464,10 +1473,14 @@ class AppsRig(Rig):
         self.run_timeouts.append(timeout)
         self.clock += self.step
         app = argv[argv.index("--id") + 1] if "--id" in argv else ""
+        if self.then.get(app):
+            return self.then[app].pop(0)
         return self.codes.get(app, 0)
 
     def query(self, argv, timeout):
         self.timeouts.append(timeout)
+        if tuple(argv) == worker.show_argv(WINGET, CLAUDE):
+            return self.shown
         if tuple(argv) == worker.DOCKER_RUNNING:
             return self.docker
         if tuple(argv) == worker.PROCESSES:
@@ -1480,7 +1493,12 @@ class AppsRig(Rig):
     @property
     def machine(self):
         return worker.Machine(
-            self.run, self.query, lambda: self.clock, lambda _s: None, winget=lambda: WINGET
+            self.run,
+            self.query,
+            lambda: self.clock,
+            self.slept.append,
+            winget=lambda: WINGET,
+            packaged=lambda app: self.packaged.get(app, ""),
         )
 
     @property
@@ -1660,12 +1678,14 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     installer = load_script("scripts/install-elevated-worker.py")
     minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
     assert minutes is not None
-    longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT, *worker.SLOW_UPGRADES.values())
-    assert longest == worker.SLOW_UPGRADES[worker.DOCKER_APP]
-    listings = worker.LISTINGS * worker.LISTING_TIMEOUT
-    # Git's watch for a quiet moment starts inside the budget and may end past it.
+    longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT)
+    # Each packaged app is described once for each time the listings are read.
+    listings = (worker.LISTINGS + 2 * len(worker.PACKAGED_APPS)) * worker.LISTING_TIMEOUT
+    # Git's watch for a quiet moment starts inside the budget and may end past it, and so
+    # may the waits for another install to finish, whose refused runs take seconds.
     git_wait = worker.GIT_SAMPLES * worker.GIT_POLL
-    assert listings + worker.APPS_BUDGET + git_wait + longest < int(minutes[1]) * 60
+    busy = (worker.BUSY_TRIES - 1) * worker.BUSY_WAIT
+    assert listings + worker.APPS_BUDGET + git_wait + busy + longest < int(minutes[1]) * 60
 
 
 def test_a_request_reads_the_listings_it_counts(tmp_path):
@@ -1679,19 +1699,117 @@ def test_a_request_reads_the_listings_it_counts(tmp_path):
     assert len(listings) == worker.LISTINGS
 
 
-def test_docker_gets_the_time_its_download_takes_and_the_rest_the_default(tmp_path):
-    """2026-12-11: Docker's 605 MB installer took 15.5 minutes to download, and the
-    10-minute timeout killed winget mid-download (`FAILED (exit 0x7c)`)."""
+def test_every_app_gets_the_time_a_slow_download_takes(tmp_path):
+    """2026-12-11: Docker's 605 MB installer took 15.5 minutes to download. 2026-12-15 the
+    .NET SDK took 9.3 and was killed 41 s into its install, which went on without winget
+    and blocked the next one (50679cf8): ten minutes is enough for no app."""
     rig = AppsRig(tmp_path)
     rig.ask(APPS)
     assert rig.fire() == 0
     upgrades = [
         (argv[3], t) for argv, t in zip(rig.ran, rig.run_timeouts, strict=False) if "--id" in argv
     ]
-    assert dict(upgrades) == {
-        app: 30 * 60 if app == worker.DOCKER_APP else worker.UPGRADE_TIMEOUT for app in MACHINE_APPS
-    }
-    assert worker.upgrade_timeout(worker.DOCKER_APP) > 15.5 * 60
+    assert dict(upgrades) == dict.fromkeys(MACHINE_APPS, worker.UPGRADE_TIMEOUT)
+    assert worker.UPGRADE_TIMEOUT > 15.5 * 60
+
+
+def test_an_install_already_running_is_waited_for_and_then_tried_again(tmp_path):
+    """The OLE DB driver failed 0x8a150102 behind Azure CLI's orphaned installer."""
+    rig = AppsRig(tmp_path)
+    rig.then["GitHub.cli"] = [worker.WINGET_INSTALL_BUSY, worker.WINGET_INSTALL_BUSY - (1 << 32)]
+    fine, line = worker.upgrade_app(rig.machine, WINGET, "GitHub.cli", "2.101.0", "2.106.0")
+    assert fine and line == "upgraded GitHub.cli 2.101.0 -> 2.106.0"
+    assert rig.slept == [worker.BUSY_WAIT] * 2
+
+
+def test_an_install_that_never_ends_is_a_failure_after_the_last_try(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.codes["GitHub.cli"] = worker.WINGET_INSTALL_BUSY
+    argv = worker.upgrade_argv(WINGET, "GitHub.cli", "2.106.0", worker.MACHINE_SCOPE)
+    assert worker.run_upgrade(rig.machine, argv) == worker.WINGET_INSTALL_BUSY
+    assert len(rig.ran) == worker.BUSY_TRIES
+    fine, line = worker.upgrade_app(rig.machine, WINGET, "GitHub.cli", "2.101.0", "2.106.0")
+    assert not fine and line.startswith("FAILED (exit 0x8a150102)")
+
+
+@pytest.mark.parametrize(("installed", "fine"), [("Unknown", True), ("1.2", False)])
+def test_an_app_that_needs_a_folder_is_skipped_only_when_its_version_is_unknown(
+    tmp_path, installed, fine
+):
+    """Battle.net updates itself and reads as `Unknown`, so winget lists it every night."""
+    rig = AppsRig(tmp_path)
+    app = "Blizzard.BattleNet"
+    rig.codes[app] = worker.WINGET_NEEDS_FOLDER
+    went, line = worker.upgrade_app(rig.machine, WINGET, app, installed, "1.18.10")
+    assert went is fine
+    assert line.startswith("skipped Blizzard.BattleNet:" if fine else "FAILED (exit 0x8a15005f)")
+
+
+# --- apps only an administrator may update, which winget lists as the user's --------
+
+
+def test_a_packaged_app_behind_is_installed_for_the_whole_machine(tmp_path):
+    """desktop-b9fc8vp, 2026-12-15: Claude at 1.40609.1 under an available 19.9903.1. The
+    user's own upgrade was refused 0x80073d28, and no machine listing named it."""
+    rig = AppsRig(tmp_path, listing="Name  Id  Version  Available  Source\r\n")
+    rig.packaged[CLAUDE] = "1.40609.1.0"
+    rig.shown = "Found Claude [Anthropic.Claude]\r\nVersion: 19.9903.1\r\nPublisher: x\r\n"
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    [argv] = rig.ran
+    assert argv[1] == "install" and argv[argv.index("--version") + 1] == "19.9903.1"
+    assert argv[argv.index("--scope") + 1] == worker.MACHINE_SCOPE
+    assert "upgraded Anthropic.Claude 1.40609.1.0 -> 19.9903.1" in rig.log
+
+
+@pytest.mark.parametrize(
+    ("installed", "shown"),
+    [
+        ("19.9903.1.0", "Version: 19.9903.1\r\n"),
+        ("20.1.0.0", "Version: 19.9903.1\r\n"),
+        ("", "Version: 19.9903.1\r\n"),
+        ("1.0.0.0", ""),
+        ("1.0.0.0", "Version: latest;calc\r\n"),
+    ],
+)
+def test_a_packaged_app_current_absent_or_not_described_is_left(tmp_path, installed, shown):
+    rig = AppsRig(tmp_path)
+    rig.packaged[CLAUDE], rig.shown = installed, shown
+    assert worker.packaged_behind(rig.machine, WINGET, []) == ()
+
+
+def test_a_packaged_app_the_listing_names_is_planned_once(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.packaged[CLAUDE], rig.shown = "1.0.0.0", "Version: 2.0\r\n"
+    assert worker.packaged_behind(rig.machine, WINGET, [CLAUDE]) == ()
+    assert worker.packaged_behind(rig.machine, WINGET, []) == ((CLAUDE, "1.0.0.0", "2.0"),)
+
+
+def test_only_a_packaged_app_is_described_or_installed_by_name():
+    with pytest.raises(ValueError, match="not a packaged app"):
+        worker.show_argv(WINGET, "GitHub.cli")
+    assert worker.upgrade_argv(WINGET, "GitHub.cli", "2.1", worker.MACHINE_SCOPE)[1] == "upgrade"
+    assert worker.upgrade_argv(WINGET, CLAUDE, "2.1", worker.USER_SCOPE)[1] == "upgrade"
+
+
+def test_the_packaged_version_is_the_newest_folder_the_system_wrote(tmp_path):
+    for name in (
+        "Claude_1.40609.1.0_x64__pzs8sxrjxfjjc",
+        "Claude_1.9.0.0_x64__pzs8sxrjxfjjc",
+        "Claude_99.0.0.0_x64__someoneelse",
+        "Claude_x_x64__pzs8sxrjxfjjc",
+    ):
+        (tmp_path / name).mkdir()
+    (tmp_path / "Claude_50.0.0.0_x64__pzs8sxrjxfjjc").touch()
+    assert worker.packaged_version(CLAUDE, str(tmp_path)) == "1.40609.1.0"
+    assert worker.packaged_version(CLAUDE, str(tmp_path / "missing")) == ""
+
+
+def test_versions_compare_as_numbers_with_trailing_zeros_dropped():
+    assert worker.dotted("19.9903.1.0") == worker.dotted("19.9903.1") == (19, 9903, 1)
+    assert worker.dotted("") is None and worker.dotted("1.x") is None
+    assert worker.folder_version("A_1.2_z", "A_", "_z") == "1.2"
+    assert worker.folder_version("B_1.2_z", "A_", "_z") == ""
 
 
 def test_a_timed_out_upgrade_says_it_timed_out_not_an_exit_code(tmp_path):

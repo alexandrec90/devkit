@@ -56,7 +56,7 @@ def test_the_time_limit_outlasts_the_wait_for_the_worker():
     minutes = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("M"))
     docker = 2 * apps.DOCKER_TIMEOUT
     listings = 2 * apps.worker.LISTING_TIMEOUT
-    users = apps.USER_BUDGET + apps.worker.UPGRADE_TIMEOUT
+    users = apps.PYTHONS_TIMEOUT + apps.USER_BUDGET + apps.worker.UPGRADE_TIMEOUT
     assert minutes * 60 > apps.WAIT_FOR + docker + listings + users
 
 

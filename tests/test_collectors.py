@@ -431,7 +431,11 @@ def test_a_collector_older_than_its_merged_checkout_is_redeployed_and_not_judged
     assert ("deploy", "ibkr_trader", "app") in docker.calls
     assert not any(call[0] == "health" for call in docker.calls), "the container is seconds old"
     assert health["ibkr_trader"][collectors.CODE_AT] == 2000.0
-    assert set(health["ibkr_trader"]) == {collectors.CODE_AT, collectors.STARTED_AT}
+    assert set(health["ibkr_trader"]) == {
+        collectors.CODE_AT,
+        collectors.BUILT_FROM,
+        collectors.STARTED_AT,
+    }
     assert report.failures == 0 and any("redeployed `app` onto c8c7b02" in l for l in report.lines)
     containers = [ours(tmp_path, cid="c2")]
     assert collectors.row(target(tmp_path), containers, health)[0] == collectors.OK
@@ -638,7 +642,76 @@ def test_code_at_is_the_later_of_the_build_and_the_last_redeploy(built, last, ex
 def test_redeploy_records_the_commit_it_deployed_onto(tmp_path):
     docker, report = FakeDocker(built=1000.0), collectors.Report()
     got = collectors.redeploy(target(tmp_path), ours(tmp_path), docker, FakeGit(), report, {})
-    assert got == {collectors.CODE_AT: 2000.0, "deployed": True}
+    assert got == deployed(2000.0, ibkr_trader="c8c7b02")
+
+
+def deployed(at, **commits):
+    """`redeploy`'s record of a build at `at` from each checkout's commit."""
+    built = {name.replace("data_lake", "data-lake"): sha for name, sha in commits.items()}
+    return {collectors.CODE_AT: at, collectors.BUILT_FROM: built, "deployed": True}
+
+
+ADOPTION = [
+    ".claude/rules/local-e2e.md",
+    ".github/workflows/pr-gate.yml",
+    ".pre-commit-config.yaml",
+    "DEVKIT_FILES.json",
+    "DEVKIT_VERSION",
+]
+
+
+@pytest.mark.parametrize(
+    ("changed", "builds"),
+    [
+        (ADOPTION, False),
+        ([*ADOPTION, "scripts/hooks/runtime_errors.py"], True),
+        (["src/app.py"], True),
+        (["docs/.github/x.py"], True),
+        (None, True),
+    ],
+)
+def test_a_merge_no_image_runs_is_not_worth_a_build(tmp_path, changed, builds):
+    """5f801ff5: a devkit adoption that touched only ADOPTION rebuilt ibkr_trader's image
+    for 21 minutes, past the next fire. A file an app may import is built, and so is a
+    diff git cannot give."""
+    docker, git, report = FakeDocker(built=1000.0), FakeGit(), collectors.Report()
+    asked = []
+    git.changed = lambda root, old, new: asked.append((old, new)) or changed
+    last = {collectors.CODE_AT: 1500.0, collectors.BUILT_FROM: {"ibkr_trader": "aaa"}}
+    got = collectors.redeploy(target(tmp_path), ours(tmp_path), docker, git, report, last)
+    assert asked == [("aaa", "c8c7b02")]
+    assert any(call[0] == "deploy" for call in docker.calls) is builds
+    if not builds:
+        kept = {"ibkr_trader": "aaa"}
+        assert got == {collectors.CODE_AT: 2000.0, collectors.BUILT_FROM: kept}
+
+
+def test_a_pin_moved_in_the_gate_is_built_though_the_gate_itself_is_not_run(tmp_path):
+    """data-lake's pin is a line of ibkr_trader's workflow, which no image runs."""
+    paths = {"ibkr_trader": [".github/workflows/pr-gate.yml"], "data-lake": ["lake/models.py"]}
+    git = FakeGit()
+    git.changed = lambda root, _old, _new: paths[root.name]
+    sources = [
+        collectors.Source(tmp_path / "ibkr_trader", "new", 2.0),
+        collectors.Source(tmp_path / "data-lake", "new", 1.0, "new", "v2"),
+    ]
+    built = {"ibkr_trader": "old", "data-lake": "old"}
+    assert not collectors.nothing_to_run(sources, built, git)
+    assert collectors.nothing_to_run(sources[:1], built, git)
+    assert not collectors.nothing_to_run(sources[:1], {}, git), "no commit to compare with"
+
+
+def test_git_names_the_paths_between_two_commits(tmp_path):
+    asked = []
+
+    class Told(collectors.Git):
+        def run(self, checkout, *args):
+            asked.append(args)
+            return (0, "a.py\nb c.md\n") if "good" in args else (128, "fatal: bad object")
+
+    assert Told().changed(tmp_path, "good", "new") == ["a.py", "b c.md"]
+    assert Told().changed(tmp_path, "gone", "new") is None
+    assert asked[0] == ("diff", "--name-only", "--no-renames", "good", "new", "--")
 
 
 def test_redeploy_with_a_checkout_git_cannot_read_records_only_the_build(tmp_path):
@@ -701,7 +774,7 @@ def test_a_merge_in_a_checkout_the_image_copies_redeploys_it(tmp_path):
     got = collectors.redeploy(
         built_from(tmp_path, "data-lake"), ours(tmp_path), docker, git, report, {}
     )
-    assert got == {collectors.CODE_AT: 2500.0, "deployed": True}
+    assert got == deployed(2500.0, ibkr_trader="aaa", data_lake="bbb")
     assert any("onto data-lake@bbb" in line for line in report.lines)
     unlisted = collectors.redeploy(target(tmp_path), ours(tmp_path), docker, git, report, {})
     assert unlisted == {collectors.CODE_AT: 2000.0}, "not built from it, not redeployed for it"
@@ -727,7 +800,7 @@ def test_a_checkout_built_from_that_git_cannot_read_is_left_out(tmp_path):
     git = SiblingGit({"ibkr_trader": ("aaa", 2500.0)})
     docker, report = FakeDocker(built=2000.0), collectors.Report()
     got = collectors.redeploy(built_from(tmp_path, "gone"), ours(tmp_path), docker, git, report, {})
-    assert got == {collectors.CODE_AT: 2500.0, "deployed": True}
+    assert got == deployed(2500.0, ibkr_trader="aaa")
     assert "held gone" not in git.calls
 
 
@@ -792,7 +865,7 @@ def test_a_redeploy_with_a_pinned_sibling_builds_a_context_staged_at_the_pin(tmp
     got = collectors.redeploy(
         compose(built_from(tmp_path, "data-lake")), ours(tmp_path), docker, git, report, {}
     )
-    assert got == {collectors.CODE_AT: 2500.0, "deployed": True}
+    assert got == deployed(2500.0, ibkr_trader="bbb", data_lake="c0aa963")
     assert git.exported == [("ibkr_trader", "HEAD"), ("data-lake", PIN)]
     assert "held data-lake " + PIN in git.calls, "the pin, not the checkout, must be merged"
     names = [name for name, _text in docker.deployed_files]
@@ -1060,6 +1133,19 @@ def test_reach_engine_fails_a_silent_engine_only_where_it_is_needed(tmp_path):
     assert report.failures == 0 and "nothing here can be running" in report.lines[-1]
     assert collectors.reach_engine(FakeDocker(None), report, None, True) is None
     assert report.failures == 1
+
+
+def test_a_docker_another_job_is_keeping_stopped_is_left_stopped(tmp_path, instant):
+    """0b86b5c0, desktop-b9fc8vp 2026-12-15: machine-apps stopped Docker at 05:15 for its
+    upgrade, this pass restarted it at 05:17, and the worker found it running at 05:20."""
+    docker, report = Wedged(tmp_path / "restarts.json"), collectors.Report()
+    until = collectors._clock() + 3600
+    collectors.docker_hold.hold(tmp_path, "machine-apps.py stopped it for its upgrade", until)
+    assert collectors.reach_engine(docker, report, None, True) is None
+    assert report.failures == 0 and "machine-apps.py" in report.lines[-1]
+    assert not any(call[0] == "restart_desktop" for call in docker.calls)
+    collectors.docker_hold.release(tmp_path)
+    assert collectors.reach_engine(docker, report, None, True) == [], "revived once it ends"
 
 
 def test_a_scheduled_collector_is_never_kept_up_as_a_container(tmp_path):
@@ -2656,8 +2742,29 @@ def test_check_health_keeps_the_projects_words_in_the_log(tmp_path):
     record = collectors.check_health(
         target(tmp_path), ours(tmp_path), FakeDocker(health=(1, "a\nb")), report
     )
+    assert record is not None and set(record.pop(collectors.FAILING_SINCE)) == {""}
     assert record == {"ok": False, "summary": "exit 1: a", "container": "c1"}
     assert "    a" in report.lines and "    b" in report.lines
+
+
+def test_each_failing_job_keeps_the_time_it_was_first_seen_failing(tmp_path):
+    """dcaa302c: one failed poll read exactly like a job down all day."""
+
+    def verdict(jobs, last, clock):
+        docker = FakeDocker(health=(1, f"unhealthy: {jobs}\n"))
+        record = collectors.check_health(
+            target(tmp_path), ours(tmp_path), docker, collectors.Report(), last, clock
+        )
+        assert record is not None
+        return record
+
+    first = verdict("social", {}, 1000.0)
+    assert first[collectors.FAILING_SINCE] == {"social": 1000.0}
+    later = verdict("reddit, social", first, 5000.0)
+    assert later[collectors.FAILING_SINCE] == {"reddit": 5000.0, "social": 1000.0}
+    assert verdict("reddit", later, 9000.0)[collectors.FAILING_SINCE] == {"reddit": 5000.0}
+    assert collectors.failing_since(["a"], {collectors.FAILING_SINCE: "junk"}, 7.0) == {"a": 7.0}
+    assert collectors.failing_since([], {"ok": True}, 7.0) == {"": 7.0}
 
 
 def test_a_verdict_failing_on_name_lookups_says_since_when(tmp_path):
@@ -2989,6 +3096,26 @@ def test_fire_on_a_machine_not_assigned_runs_nothing(tmp_path, monkeypatch):
         raise AssertionError("ran on a machine set to stop it")
 
     assert collectors.main(["fire", "social-scraper"], spawner=spawner) == 0
+
+
+def test_a_fire_never_starts_a_docker_another_job_is_keeping_stopped(tmp_path, monkeypatch):
+    """Its `compose up` would start Docker under the upgrade, or fail on the lack of it."""
+    monkeypatch.setitem(SCHEDULED["social-scraper"], "needs", ["db"])
+    root = scraper_home(tmp_path, monkeypatch, {"social-scraper": RUN})
+    ran = []
+
+    def spawner(argv, cwd, timeout, env=None):
+        ran.append(list(argv))
+        return 0, ""
+
+    until = collectors._clock() + 3600
+    collectors.docker_hold.hold(root / "logs", "machine-apps.py stopped it", until)
+    assert collectors.main(["fire", "social-scraper"], spawner=spawner) == 0
+    log = (root / "logs" / "collector-social-scraper.log").read_text(encoding="utf-8")
+    assert ran == [] and "machine-apps.py stopped it -- nothing run" in log
+    collectors.docker_hold.release(root / "logs")
+    assert collectors.main(["fire", "social-scraper"], spawner=spawner) == 0
+    assert ran
 
 
 def test_fire_names_an_undeclared_collector(tmp_path, monkeypatch):

@@ -838,8 +838,9 @@ def collector_findings(
     """A finding per collector row (`collectors.status_rows`) that is not OK, against the
     collector's own project, citing `collectors.py`'s log, which holds the health output.
     Bar a failing health verdict taken from code older than its group's fix
-    (`_verdict_predates_fix`) or one failing on name lookups lately
-    (`_unresolved_lately`), and bar a silent engine (`collectors.NOT_ANSWERING`).
+    (`_verdict_predates_fix`), one failing on name lookups lately
+    (`_unresolved_lately`) or one that has only just begun (`_failing_lately`), and bar a
+    silent engine (`collectors.NOT_ANSWERING`).
     `health` is the verdicts the rows were drawn from.
 
     A silent engine is the machine's, not a project's, and `collectors.py maintain` --
@@ -869,7 +870,7 @@ def collector_findings(
             command=f"{name}: {detail}"[:300],
         )
         stale = _verdict_predates_fix(finding, items, verdict, ctx.now)
-        held = stale or _unresolved_lately(verdict, ctx.now)
+        held = stale or _unresolved_lately(verdict, ctx.now) or _failing_lately(verdict, ctx.now)
         if not (state.startswith(collectors.HEALTH_FAILING) and held):
             found.append(finding)
     return found
@@ -893,6 +894,19 @@ def _unresolved_lately(verdict: dict, now: _dt.datetime) -> bool:
     a job's wait for its own next run after it, not a project's defect."""
     since = verdict.get(collectors.UNRESOLVED_SINCE)
     return isinstance(since, (int, float)) and now.timestamp() - since < collectors.UNRESOLVED_GRACE
+
+
+def _failing_lately(verdict: dict, now: _dt.datetime) -> bool:
+    """Whether every job a verdict names has failed for less than
+    `collectors.FAILING_GRACE` (`collectors.FAILING_SINCE`): one bad run, which the next
+    may clear, is not a defect to send a session at. A record with no times is filed."""
+    since = verdict.get(collectors.FAILING_SINCE)
+    if not isinstance(since, dict) or not since:
+        return False
+    return all(
+        isinstance(at, (int, float)) and now.timestamp() - at < collectors.FAILING_GRACE
+        for at in since.values()
+    )
 
 
 # The row a wrapped job's own `log-wrap.py --always` files for a failed run

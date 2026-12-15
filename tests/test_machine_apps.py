@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 from support import load_script
@@ -57,6 +58,9 @@ class Machine:
     """The fake world: what winget lists, whether Docker is up and busy, and a worker that
     answers into its log when asked."""
 
+    # Where the pass keeps its hold on Docker; `own_logs` points it at the test's folder.
+    logs = Path("unset")
+
     def __init__(
         self,
         *,
@@ -84,6 +88,11 @@ class Machine:
             self.on_path["uv"] = UV
         self.pythons = list(pythons or ())
         self.pythons_after = list(pythons_after if pythons_after is not None else self.pythons)
+        # What else uv lists as installable, beside `pythons_after`.
+        self.uv_offers: list[str] = []
+        self.said: dict[str, str] = {}
+        # What `docker_hold` said while Docker was being stopped, and while the worker ran.
+        self.holds: list[str] = []
         self.listing, self.listing_code = listing, listing_code
         self.user_listing = user_listing
         self.engine, self.containers, self.idle_for = engine, containers, idle
@@ -104,7 +113,10 @@ class Machine:
             code = 1 if self.processes is None else 0
             return subprocess.CompletedProcess(argv, code, self.processes or "", "")
         if argv[:3] == [UV, "python", "list"]:
-            rows = [{"key": f"cpython-{v}", "version": v} for v in self.pythons]
+            known = [*self.pythons]
+            if tuple(argv[1:]) == apps.UV_AVAILABLE:
+                known += [*self.pythons_after, *self.uv_offers]
+            rows = [{"key": f"cpython-{v}", "version": v} for v in known]
             code = self.codes.get("uv-list", 0)
             return subprocess.CompletedProcess(argv, code, json.dumps(rows), "")
         if argv[:3] == [UV, "python", "upgrade"]:
@@ -117,19 +129,27 @@ class Machine:
                 return subprocess.CompletedProcess(argv, 1, "", "error during connect")
             return subprocess.CompletedProcess(argv, 0, "abc\n" * self.containers, "")
         if argv[1:3] == ["desktop", "stop"]:
+            self.holds.append(self.held())
             self.engine = False
             return subprocess.CompletedProcess(argv, self.codes.get("stop", 0), "", "")
         if argv[1:3] == ["desktop", "start"]:
             return subprocess.CompletedProcess(argv, self.codes.get("start", 0), "", "nope")
         if "--id" in argv:
             app = argv[argv.index("--id") + 1]
-            return subprocess.CompletedProcess(argv, self.codes.get(app, 0), "", "installer failed")
+            out = self.said.get(app, "")
+            return subprocess.CompletedProcess(
+                argv, self.codes.get(app, 0), out, "installer failed"
+            )
         if "--scope" in argv and argv[argv.index("--scope") + 1] == worker.USER_SCOPE:
             return subprocess.CompletedProcess(argv, self.listing_code, self.user_listing, "")
         return subprocess.CompletedProcess(argv, self.listing_code, self.listing, "")
 
+    def held(self) -> str:
+        return apps.docker_hold.held(self.logs, self.clock)
+
     def ask(self, verb):
         self.asks.append(verb)
+        self.holds.append(self.held())
         stamp = apps.stamp(self.clock + 300)
         self.log += "".join(f"{stamp}Z {verb}: {line}\n" for line in self.worker_says)
         return self.request
@@ -148,6 +168,7 @@ class Machine:
             clock=lambda: self.clock,
             sleep=self.sleep,
             online=lambda: self.is_online,
+            logs=self.logs,
         )
 
     def ran(self, *words) -> bool:
@@ -156,6 +177,11 @@ class Machine:
     @property
     def upgraded(self) -> list[str]:
         return [call[call.index("--id") + 1] for call in self.calls if "--id" in call]
+
+
+@pytest.fixture(autouse=True)
+def own_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(Machine, "logs", tmp_path / "hold")
 
 
 def run(machine: Machine, yes: bool = True):
@@ -251,6 +277,46 @@ def test_an_idle_docker_is_stopped_for_the_worker_and_started_again():
         "    roll back with: winget install --id GitHub.cli --exact --version 2.101.0 --force"
         in report.lines
     )
+
+
+def test_docker_is_held_from_before_its_stop_until_it_is_started_again():
+    """0b86b5c0, desktop-b9fc8vp: stopped at 05:15, revived by the collectors pass at
+    05:17, and held by the worker at 05:20 as running."""
+    machine = Machine()
+    run(machine)
+    assert machine.holds == [apps.HOLD_WHY, apps.HOLD_WHY], "at the stop, and at the worker"
+    assert machine.held() == "", "released once Docker is back"
+
+
+@pytest.mark.parametrize("codes", [{"stop": 1}, {"start": 1}])
+def test_a_docker_that_would_not_stop_or_start_is_left_to_the_collectors_pass(codes):
+    machine = Machine(codes=codes)
+    run(machine)
+    assert machine.held() == ""
+
+
+def test_an_unanswered_worker_keeps_the_hold_which_ends_by_itself():
+    machine = Machine(worker_says=())
+    run(machine)
+    assert machine.held() == apps.HOLD_WHY
+    machine.clock = NOW + apps.HOLD_FOR
+    assert machine.held() == ""
+
+
+def test_an_app_only_an_administrator_may_update_is_the_workers_not_a_failure():
+    """Claude on both PCs, 2026-12-15: an MSIX with a service in it, refused 0x80073d28."""
+    machine = Machine(listing=USER_LISTING, codes={"astral-sh.uv": 1})
+    machine.said["astral-sh.uv"] = "Installer failed with exit code: 0x80073D28\n"
+    report = run(machine)
+    line = "held astral-sh.uv 0.12.18 -> 0.13.10: only an administrator may update it"
+    assert f"  {line}" in report.lines and not report.failed
+    assert machine.asks == ["upgrade-machine-apps"], "asked though nothing else is behind"
+
+
+def test_an_app_the_worker_upgraded_after_the_hold_is_not_behind():
+    held = "  held Anthropic.Claude 1.4 -> 19.9: only an administrator may update it\n"
+    assert apps.behind_in(held) == {"Anthropic.Claude"}
+    assert apps.behind_in(held + "  upgraded Anthropic.Claude 1.4.0 -> 19.9\n") == set()
 
 
 def test_only_the_worker_lines_of_this_request_are_reported():
@@ -502,9 +568,15 @@ def test_the_artifact_keeps_earlier_runs_newest_first(tmp_path):
     assert text.index("2026-11-30 06:00") < text.index("2026-11-30 05:00")
 
 
-def test_a_failed_run_exits_one(tmp_path):
-    machine = Machine(codes={"astral-sh.uv": 1})
+def test_a_failed_run_exits_one_and_says_what_failed(tmp_path, capsys):
+    """50679cf8: `machine-apps: FAILED; see ...` alone filed every cause as one group, and
+    named none. `log-wrap` reads the `error:` line, which carries no version."""
+    codes = {"astral-sh.uv": 1, "uv-upgrade": 2}
+    machine = Machine(codes=codes, pythons_after=("3.14.8",))
     assert apps.main(["--yes"], machine.host, tmp_path, windows=True) == 1
+    said = capsys.readouterr().out.splitlines()[-1]
+    assert said == "error: astral-sh.uv did not upgrade, uv python upgrade"
+    assert load_script("scripts/log-wrap.py").cause_said(said) == said
 
 
 def test_the_small_pieces_answer_directly(tmp_path):
@@ -588,10 +660,26 @@ def test_uv_with_nothing_newer_says_nothing():
 
 
 def test_a_dry_run_says_it_would_upgrade_uvs_pythons_and_does_not():
-    machine = Machine(pythons=("3.14.7", "3.12.14"))
+    machine = Machine(pythons=("3.14.7", "3.12.14"), pythons_after=("3.14.8", "3.12.15"))
     report = run(machine, yes=False)
-    assert "  would run uv python upgrade over 3.12.14, 3.14.7" in report.lines
+    assert "  would run uv python upgrade 3.12 3.14" in report.lines
     assert not machine.ran("python", "upgrade")
+
+
+def test_a_python_already_at_its_newest_patch_is_never_touched():
+    """dd60d3f3: `uv python upgrade` re-pointed 3.12's folder with nothing to install, and
+    social-scraper, starting that second, had no standard library."""
+    machine = Machine(pythons=("3.12.16", "3.14.10"), pythons_after=("3.12.16", "3.14.11"))
+    machine.uv_offers = ["3.12.15", "3.14.12a1", "3.15.3"]
+    assert apps.pythons_behind(UV, {"3.12.16", "3.14.10"}, machine.host) == ["3.14"]
+    run(machine)
+    [upgrade] = [call for call in machine.calls if call[1:3] == ["python", "upgrade"]]
+    assert upgrade[3:] == ["3.14"]
+    current = Machine()
+    run(current)
+    assert not current.ran("python", "upgrade")
+    unread = Machine(codes={"uv-list": 1})
+    assert apps.pythons_behind(UV, {"3.14.7"}, unread.host) is None
 
 
 @pytest.mark.parametrize("pythons", [None, ()])
@@ -603,7 +691,7 @@ def test_no_uv_or_no_uv_python_is_nothing_to_do(pythons):
 
 @pytest.mark.parametrize(("online", "failed"), [(False, False), (True, True)])
 def test_a_failed_uv_upgrade_fails_unless_offline_and_winget_still_runs(online, failed):
-    machine = Machine(codes={"uv-upgrade": 2}, online=online)
+    machine = Machine(codes={"uv-upgrade": 2}, online=online, pythons_after=("3.14.8",))
     report = run(machine)
     word = "offline" if not online else "FAILED"
     assert f"  {word}: uv python upgrade: error: failed to fetch" in report.lines
@@ -753,7 +841,7 @@ def test_upgrade_pythons_says_each_move_with_its_rollback_and_a_dry_run_moves_no
     dry = Machine(pythons=("3.14.7",), pythons_after=("3.14.8",))
     quiet = apps.Report()
     apps.upgrade_pythons(False, quiet, dry.host)
-    assert quiet.lines == ["  would run uv python upgrade over 3.14.7"]
+    assert quiet.lines == ["  would run uv python upgrade 3.14"]
     assert not dry.ran("python", "upgrade")
     nothing = apps.Report()
     apps.upgrade_pythons(True, nothing, Machine(pythons=None).host)
