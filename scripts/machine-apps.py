@@ -111,6 +111,16 @@ CURRENT = "every app is current"
 WAIT_FOR = 130 * 60
 # No per-user upgrade starts past this; what is left waits for the next night.
 USER_BUDGET = 30 * 60
+# When the whole pass must be over, from its start: inside the task's own limit
+# (`install-machine-apps.TIME_LIMIT`). A user app that outlasts `worker.UPGRADE_TIMEOUT` is
+# tried again as the last step with all that is left of it (`finish_slow_apps`): Ollama's
+# installer is 2 GB, over half an hour at desktop-b9fc8vp's 1 MB/s, so on 2026-12-15 and
+# 16 it was killed midway and begun again from nothing the next night (beebcac6). Last, so
+# it delays neither Docker nor another app, and winget itself gives up on a download that
+# stops moving.
+PASS_BUDGET = 230 * 60
+# What `run_command` says of a step it stopped.
+TIMED_OUT = "timed out after"
 POLL = 30
 DOCKER_TIMEOUT = 300
 # How long the Docker this job stopped is kept stopped: the worker's answer, and Docker and
@@ -161,7 +171,7 @@ def run_command(
             creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(list(argv), 1, "", f"timed out after {timeout}s")
+        return subprocess.CompletedProcess(list(argv), 1, "", f"{TIMED_OUT} {timeout}s")
     except OSError as exc:
         return subprocess.CompletedProcess(list(argv), 1, "", str(exc))
 
@@ -427,11 +437,50 @@ def app_busy(own: frozenset[str], images: frozenset[str] | None) -> str:
     return f"{', '.join(found)} is running" if found else ""
 
 
-def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: Host) -> list[str]:
+def report_upgrade(
+    upgrade: tuple[str, str, str],
+    done: subprocess.CompletedProcess[str],
+    report: Report,
+) -> bool:
+    """Say how one per-user upgrade ended. True when only an administrator may do it."""
+    app, old, new = upgrade
+    if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
+        report.say(f"  upgraded {app} {old} -> {new}")
+        report.say(f"    roll back with: {rollback(app, old)}")
+    elif NEEDS_ADMIN in f"{done.stdout}{done.stderr}".lower():
+        report.say(f"  held {app} {old} -> {new}: only an administrator may update it")
+        return True
+    else:
+        line = f"  FAILED {app} {old} -> {new}: {last_line(done)}"
+        report.say(line, failed=True, cause=f"{app} did not upgrade")
+    return False
+
+
+def finish_slow_apps(
+    winget: str, slow: Sequence[tuple[str, str, str]], deadline: float, report: Report, host: Host
+) -> None:
+    """Try each upgrade that outlasted `worker.UPGRADE_TIMEOUT` once more, with what is left
+    before `deadline`. With no more than that timeout left, it would only end the same
+    way, so it is a failure unstarted."""
+    for upgrade in slow:
+        left = int(deadline - host.clock())
+        if left > worker.UPGRADE_TIMEOUT:
+            argv = worker.upgrade_argv(winget, upgrade[0], upgrade[2], worker.USER_SCOPE)
+            done = host.run(argv, left)
+        else:
+            said = f"{TIMED_OUT} {worker.UPGRADE_TIMEOUT}s, and no time was left to try again"
+            done = subprocess.CompletedProcess([], 1, "", said)
+        report_upgrade(upgrade, done, report)
+
+
+def upgrade_user_apps(
+    winget: str, plan: worker.AppsPlan, report: Report, host: Host
+) -> tuple[list[str], list[tuple[str, str, str]]]:
     """Upgrade each per-user app of `plan`, bar one whose own program runs, until
     `USER_BUDGET` has gone. Returns those only an administrator may update, held here for
-    the worker."""
+    the worker, and the upgrades that ran out of time, for `finish_slow_apps`."""
     refused = []
+    slow = []
     own = {app: portable_images(app, host.packages) for app, *_ in plan.upgrades}
     images = running_images(host.run) if any(own.values()) else frozenset()
     started = host.clock()
@@ -444,16 +493,12 @@ def upgrade_user_apps(winget: str, plan: worker.AppsPlan, report: Report, host: 
             continue
         argv = worker.upgrade_argv(winget, app, new, worker.USER_SCOPE)
         done = host.run(argv, worker.UPGRADE_TIMEOUT)
-        if (done.returncode & 0xFFFFFFFF) in worker.WINGET_FINE:
-            report.say(f"  upgraded {app} {old} -> {new}")
-            report.say(f"    roll back with: {rollback(app, old)}")
-        elif NEEDS_ADMIN in f"{done.stdout}{done.stderr}".lower():
-            report.say(f"  held {app} {old} -> {new}: only an administrator may update it")
+        if done.returncode and done.stderr.startswith(TIMED_OUT):
+            report.say(f"  slow {app} {old} -> {new}: {done.stderr}, tried again last")
+            slow.append((app, old, new))
+        elif report_upgrade((app, old, new), done, report):
             refused.append(app)
-        else:
-            line = f"  FAILED {app} {old} -> {new}: {last_line(done)}"
-            report.say(line, failed=True, cause=f"{app} did not upgrade")
-    return refused
+    return refused, slow
 
 
 def install_argv(winget: str, app: str, source: str) -> tuple[str, ...]:
@@ -596,6 +641,7 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
     if not windows:
         report.say("  Windows-only; nothing to do here")
         return report
+    deadline = host.clock() + PASS_BUDGET
     upgrade_pythons(yes, report, host)
     winget = host.which("winget")
     if not winget:
@@ -615,10 +661,11 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
         install_missing(winget, False, report, host)
         report.say("  dry run -- pass --yes to upgrade")
         return report
-    refused = upgrade_user_apps(winget, users, report, host)
+    refused, slow = upgrade_user_apps(winget, users, report, host)
     install_missing(winget, True, report, host)
     if machines.upgrades or machines.wsl_behind or refused:
         elevated_stage(machines, report, host)
+    finish_slow_apps(winget, slow, deadline, report, host)
     if not report.lines:
         report.say(f"  {CURRENT}")
     return report
@@ -705,6 +752,11 @@ def main(
     path = write_artifact(block, root)
     print(f"machine-apps: {'FAILED' if report.failed else 'done'}; see {path}")
     if report.failed:
+        # The reasons too, since `log-wrap.py`'s copy of this output is all another PC
+        # mirrors: "timed out after 1800s" was in the artifact alone (beebcac6). Behind a
+        # bar, or a `FAILED <app> <version>` line would be read as the cause.
+        for line in report.lines:
+            print(f"|{line}")
         # What `log-wrap.py` files as the cause. The status line alone filed every failure
         # of this job, whatever it was, as one recurring group (50679cf8).
         print(f"error: {', '.join(sorted(set(report.causes)))}")
