@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """This PC's machine PATH, and whether a quote left open in it hides a tool from `cmd.exe`.
 
-With a double quote open, `cmd.exe` finds no program on PATH at all, while Python, Git Bash
-and PowerShell go on finding every one. `sweep.closed_path` shields devkit's own commands;
+With a double quote open, `cmd.exe` finds no program on PATH at all and `gh` finds no git
+listed after it, while Python, Git Bash and PowerShell go on finding every one.
+`sweep.closed_path` shields devkit's own commands and `log-wrap.py` every job it runs;
 nothing shields a session's. `fix_machine_path.py` files the quote as a person's step, and
 `session_friction.py` asks `hides` so as not to file each command that met it. Apart from
 the first because `fix_loop` imports the second, which the first's own imports would close

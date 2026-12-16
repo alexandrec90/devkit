@@ -244,6 +244,8 @@ def closed_path(
     all, the entries before the quote included, while Python and PowerShell go on finding
     every one. An installer left `...\\WireGuard";` in desktop-ml5f3pj's machine PATH, and
     each queued `python ...` there failed as "'python' is not recognized" (14c6ea90).
+    `gh` misses a git listed after the quote the same way (aaf27352), so `log-wrap.py`
+    repeats this rule for every job it runs.
     Balanced quotes are legal, and off Windows a quote is a character like any other.
     """
     source = os.environ if env is None else env

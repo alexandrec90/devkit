@@ -1018,6 +1018,20 @@ def test_the_pipelines_runner_hands_env_to_the_child(monkeypatch):
     assert calls[0]["env"] == {"SKIP": "x"}
 
 
+def test_the_pipelines_runner_closes_a_quote_left_open_in_path(monkeypatch):
+    """aaf27352: a release run by hand has no `log-wrap.py` above it to close the quote,
+    and with it open `gh` cannot find the git it needs to open the PR."""
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        rp.subprocess, "run", lambda *a, **kw: calls.append(kw) or subprocess.CompletedProcess(a, 0)
+    )
+    monkeypatch.setattr(rp.sweep, "closed_path", lambda env: {"PATH": "closed"})
+
+    rp._run(["gh", "pr", "create"])
+
+    assert calls[0]["env"] == {"PATH": "closed"}
+
+
 def test_a_prepare_that_pushed_keeps_the_branch_the_pr_is_opened_from(tmp_path):
     """The other half of the same `finally`: `gh pr create --head` resolves the local
     ref, so a successful run must not clean it up."""
