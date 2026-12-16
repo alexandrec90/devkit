@@ -78,7 +78,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -87,6 +87,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))  # the vendored tier
 import gate_evidence
 import harness_events
+import job_claims
 import precommit_store
 import release
 import sweep
@@ -633,6 +634,10 @@ def never_had_a_pr(devkit: Path, branch: str) -> bool:
     return _gh_json(history, devkit) == []
 
 
+# How `resume_refusal` starts when the branch had a PR before this run touched it.
+HAD_A_PR = "its PR is "
+
+
 def resume_refusal(devkit: Path, version: str, state: str) -> str:
     """Why origin's branch for `version` must be prepared afresh; `""` to resume it.
 
@@ -642,7 +647,7 @@ def resume_refusal(devkit: Path, version: str, state: str) -> str:
     a normal run, whose branch is not on origin yet, costs no second `gh` call.
     """
     if state:
-        return f"its PR is {state}"
+        return f"{HAD_A_PR}{state}"
     why = release.unresumable(devkit, version, _run)
     if why or never_had_a_pr(devkit, release.branch_for(version)):
         return why
@@ -653,8 +658,9 @@ def resume_refusal(devkit: Path, version: str, state: str) -> str:
 ANOTHER_RUN = -1
 
 
-def lost_the_push_race(devkit: Path, branch: str, refusal: str) -> bool:
-    """Whether a failed `prepare` lost to another run cutting the same release.
+def lost_the_push_race(devkit: Path, version: str, refusal: str, failure: str) -> bool:
+    """Whether a `prepare` that failed saying `failure` lost to another run cutting the
+    same release.
 
     `refusal` is `resume_refusal`'s answer from before the prepare: only a branch origin
     did not hold then, and holds now, was pushed by somebody else in between. On
@@ -668,10 +674,22 @@ def lost_the_push_race(devkit: Path, branch: str, refusal: str) -> bool:
     release/v0.11.113 seconds before this PC asked, so `resume_refusal` saw a branch
     with no PR yet and refused to resume it; this run's push was then rejected as
     non-fast-forward while the laptop's #947 carried the release (3a78acfa).
+
+    And `gh` naming no PR is not "no other run". On 2026-12-16 release/v0.11.138 was
+    refused the same way eight seconds after #1087 opened, and this still filed a failure
+    (d4b76da0). So with no PR named and none known before, git answers: a push origin
+    rejected, over a branch that is exactly the bump `prepare` makes, met another run's
+    push. If that run has died, the next one resumes its branch (`resume_refusal`).
     """
+    branch = release.branch_for(version)
     if refusal == release.NOT_ON_ORIGIN:
         return bool(release.pushed_to_origin(devkit, branch, _run))
-    return open_release_pr(devkit, branch) > 0
+    _, state = release_pr(devkit, branch)
+    if state == "OPEN":
+        return True
+    if state or refusal.startswith(HAD_A_PR) or not job_claims.REJECTED.search(failure):
+        return False
+    return not release.unresumable(devkit, version, _run)
 
 
 def prepare_outcome(number: int, failure: str) -> int:
@@ -735,7 +753,7 @@ def prepare_pr(devkit: Path, version: str, base: str = release.MAIN) -> tuple[in
     else:
         _say(f"preparing {branch} from {base}")
         ok, detail = release.prepare(devkit, version, _run, _say, base)
-        if not ok and lost_the_push_race(devkit, branch, refusal):
+        if not ok and lost_the_push_race(devkit, version, refusal, detail):
             return ANOTHER_RUN, f"another run pushed {branch} while this one prepared it"
         if not ok:
             return 0, f"prepare failed: {detail}"
@@ -1067,6 +1085,34 @@ def run_pipeline(
     )
 
 
+def claimed(devkit: Path, version: str, host: str, cut: Callable[[], int]) -> int:
+    """`cut()`'s exit code, run only where `host` holds `version`'s claim; 0 when another
+    PC holds it.
+
+    Every PC's fix pass and nightly job starts this pipeline off the same `green`, within
+    seconds of each other, and a release has no PR to see until one has pushed. Reading
+    the loser's failure afterwards missed twice (3a78acfa, d4b76da0), so the second run
+    never starts. A claim that cannot be made fails open: `lost_the_push_race` is behind
+    it, and a release held for a push problem strands every consumer. A run that did not
+    finish gives its claim back, so the next one, on any PC, need not wait out the TTL.
+    """
+    git = sweep.git_for(devkit)
+    claim_id = f"release-{version}"
+    attempt = job_claims.claim(git, claim_id, job_claims.RELEASE, host)
+    if attempt.outcome == job_claims.LOST:
+        _say(f"{attempt.holder or 'another PC'} is already cutting {version}; leaving it to that")
+        return 0
+    if not attempt.won:
+        _say(f"could not claim {version} ({attempt.said}); cutting it unclaimed")
+    code = 2
+    try:
+        code = cut()
+    finally:
+        if attempt.won and code != 0:
+            job_claims.release(git, claim_id, host)
+    return code
+
+
 def read_text(path: Path) -> str:
     """`path`'s text, or "" when it cannot be read."""
     try:
@@ -1244,7 +1290,12 @@ def main(argv: list[str] | None = None) -> int:
     if healed:
         print(f"release-pipeline: {healed}")
     # `--root` is handed to the adoption pass as given; None leaves it to resolve its own.
-    return run_pipeline(args.devkit, version, args.adopt, args.root, projects)
+    return claimed(
+        args.devkit,
+        version,
+        harness_events.host_name(),
+        lambda: run_pipeline(args.devkit, version, args.adopt, args.root, projects),
+    )
 
 
 if __name__ == "__main__":

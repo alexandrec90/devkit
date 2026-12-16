@@ -1546,8 +1546,8 @@ def test_lost_the_push_race_asks_origin_only_about_a_branch_it_did_not_hold(monk
     monkeypatch.setattr(rp.release, "pushed_to_origin", lambda _d, b, _r: asked.append(b) or True)
     monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (0, ""))
 
-    assert rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", rp.release.NOT_ON_ORIGIN)
-    assert not rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", "its PR is CLOSED")
+    assert rp.lost_the_push_race(Path("devkit"), "v0.0.2", rp.release.NOT_ON_ORIGIN, REJECTED)
+    assert not rp.lost_the_push_race(Path("devkit"), "v0.0.2", "its PR is CLOSED", REJECTED)
     assert asked == ["release/v0.0.2"]
 
 
@@ -1570,9 +1570,100 @@ def test_a_branch_refused_mid_race_yields_once_the_other_run_opens_its_pr(monkey
 
 def test_lost_the_push_race_reads_a_pr_open_now_as_another_runs(monkeypatch):
     monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (947, "OPEN"))
-    assert rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", "its PR is CLOSED")
+    assert rp.lost_the_push_race(Path("devkit"), "v0.0.2", "its PR is CLOSED", REJECTED)
     monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (946, "CLOSED"))
-    assert not rp.lost_the_push_race(Path("devkit"), "release/v0.0.2", "its PR is CLOSED")
+    assert not rp.lost_the_push_race(Path("devkit"), "v0.0.2", "its PR is CLOSED", REJECTED)
+
+
+NO_HISTORY = "gh cannot show that it never had a PR"
+
+
+def test_a_rejected_push_yields_to_a_plain_bump_though_gh_names_no_pr(monkeypatch):
+    """d4b76da0, 2026-12-16: #1087 was eight seconds old when this PC's push of
+    release/v0.11.138 was rejected, `gh` still named no PR, and a failure was filed for a
+    release that went out. Origin holding exactly the bump is the other run's push."""
+    _rejected_push(monkeypatch, NO_HISTORY, True)
+    answers = iter([NO_HISTORY, ""])  # `unresumable` before the prepare, then after it
+    monkeypatch.setattr(rp.release, "unresumable", lambda *_a: next(answers))
+
+    number, why = rp.prepare_pr(Path("devkit"), "v0.0.2")
+
+    assert number == rp.ANOTHER_RUN
+    assert "another run pushed release/v0.0.2" in why
+
+
+@pytest.mark.parametrize(
+    ("refusal", "failure", "unresumable"),
+    [
+        ("its PR is CLOSED", REJECTED, ""),  # closing it was somebody's decision
+        (NO_HISTORY, "`git commit`: a hook failed", ""),  # nothing was rejected
+        (NO_HISTORY, REJECTED, "release/v0.0.2 is 2 commit(s) ahead"),  # not a bump
+    ],
+)
+def test_with_no_pr_named_anything_but_a_rejected_bump_stays_a_failure(
+    monkeypatch, refusal, failure, unresumable
+):
+    monkeypatch.setattr(rp, "release_pr", lambda _d, _b: (0, ""))
+    monkeypatch.setattr(rp.release, "unresumable", lambda *_a: unresumable)
+    assert not rp.lost_the_push_race(Path("devkit"), "v0.0.2", refusal, failure)
+
+
+def _two_pcs(root):
+    """Two checkouts of one bare origin, as two machines cutting one release."""
+    origin = root / "origin.git"
+    made = [["git", "init", "-q", "--bare", str(origin)]]
+    for name in ("pc-a", "pc-b"):
+        made.append(["git", "init", "-q", str(root / name)])
+        made.append(["git", "-C", str(root / name), "remote", "add", "origin", str(origin)])
+    for command in made:
+        subprocess.run(command, capture_output=True, text=True, check=True)
+    return root / "pc-a", root / "pc-b"
+
+
+def test_only_one_pc_cuts_a_version(tmp_path, capsys):
+    """Both PCs' fix passes start the pipeline off one `green` within seconds; the second
+    never reaches the push, and its job does not fail."""
+    a, b = _two_pcs(tmp_path)
+    ran: list[str] = []
+
+    def cut_on_b() -> int:
+        ran.append("b")
+        return 0
+
+    def cut_on_a() -> int:
+        ran.append("a")
+        assert rp.claimed(b, "v0.0.2", "pc-b", cut_on_b) == 0
+        return 0
+
+    assert rp.claimed(a, "v0.0.2", "pc-a", cut_on_a) == 0
+    assert ran == ["a"]
+    assert "pc-a is already cutting v0.0.2" in capsys.readouterr().out
+    assert rp.claimed(b, "v0.0.3", "pc-b", cut_on_b) == 0
+    assert ran == ["a", "b"], "another version is another claim"
+
+
+def test_a_release_that_failed_gives_its_claim_back(tmp_path):
+    a, b = _two_pcs(tmp_path)
+    assert rp.claimed(a, "v0.0.2", "pc-a", lambda: 2) == 2
+
+    def dies() -> int:
+        raise OSError("boom")
+
+    with pytest.raises(OSError, match="boom"):
+        rp.claimed(a, "v0.0.2", "pc-a", dies)
+    assert rp.claimed(b, "v0.0.2", "pc-b", lambda: 1) == 1, "pc-b had its turn"
+
+
+def test_a_claim_that_cannot_be_made_does_not_hold_the_release(tmp_path, capsys):
+    a, _ = _two_pcs(tmp_path)
+    gone = str(tmp_path / "gone.git")
+    subprocess.run(["git", "-C", str(a), "remote", "set-url", "origin", gone], check=True)
+    assert rp.claimed(a, "v0.0.2", "pc-a", lambda: 0) == 0
+    assert "could not claim v0.0.2" in capsys.readouterr().out
+
+
+def test_main_cuts_a_release_only_through_its_claim():
+    assert "return claimed(" in inspect.getsource(rp.main)
 
 
 def test_a_release_pr_names_the_machine_and_job_that_started_it():
