@@ -11,7 +11,8 @@ dispatch ledger's send counts -- and trip without asking why the pass thinks it 
 - **a green, `automerge`-labelled PR unmerged past `GREEN_UNMERGED_AFTER`**: the gate is
   minutes, so one still open is a merge that is not happening;
 - **a default branch red past `RED_MAIN_AFTER`**, dated from the first red run of its
-  unbroken red streak;
+  unbroken red streak, less a wait on a site that is down (`clock_start`): that one is
+  another company's outage, and no session can end it;
 - **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling.
 
 One outcome the pass moves itself before tripping on it: a green, labelled PR unmerged
@@ -42,6 +43,8 @@ import broken_pr_menu as menu
 import fix_findings
 import fix_ledger
 import fix_plan
+import fix_reports
+import fix_stall
 import gate_evidence
 import sweep
 
@@ -168,11 +171,49 @@ def red_since(runs: Iterable[object]) -> str:
     return since
 
 
+def _branch_sends(project: str, ledger: dict) -> list[tuple[_dt.datetime, str]]:
+    """`(when, the site it waits on or "")` for each send at `project`'s default branch,
+    oldest first. A wait on a PR reads as "": somebody can merge a PR."""
+    sent = []
+    for key, entry in ledger.items():
+        if str(key).split(":")[:2] != [fix_plan.BRANCH, project] or not isinstance(entry, dict):
+            continue
+        when = _when(entry.get("when"))
+        if when is None:
+            continue
+        url = str(entry.get("waits") or "")
+        sent.append((when, "" if fix_reports.PR_URL.fullmatch(url) else url))
+    return sorted(sent)
+
+
+def clock_start(project: str, since: str, ledger: dict, now: _dt.datetime) -> _dt.datetime | None:
+    """When the red that began at `since` started being somebody's to move; None while the
+    newest send at it waits on a site that is down, for up to `fix_stall.STALL_AFTER`.
+
+    1afa04c9: d2-trader's main was red on d2runewizard.com's outage alone, its fixer had
+    said so, and the tripwire sent a devkit session no better able to mend that site. The
+    first send after the wait (the re-run once the site answers, or a fixer at a new red)
+    starts the clock again, or the site's return would trip before that re-run ends.
+    """
+    start = _when(since)
+    if start is None:
+        return None
+    sent = [(when, site) for when, site in _branch_sends(project, ledger) if when >= start]
+    waits = [when for when, site in sent if site]
+    if not waits:
+        return start
+    later = [when for when, _site in sent if when > waits[-1]]
+    if later:
+        return later[0]
+    return None if now - waits[-1] < fix_stall.STALL_AFTER else start
+
+
 def red_main_trip(
-    project: str, base: str, runs: Iterable[object], now: _dt.datetime
+    project: str, base: str, runs: Iterable[object], now: _dt.datetime, ledger: dict
 ) -> list[fix_findings.Finding]:
-    since = red_since(runs)
-    if not since or not _older(since, now, RED_MAIN_AFTER):
+    """The finding for a default branch red past `RED_MAIN_AFTER` by `clock_start`."""
+    start = clock_start(project, red_since(runs), ledger, now)
+    if start is None or now - start < RED_MAIN_AFTER:
         return []
     detail = f"{project} {base} red past {_hours(RED_MAIN_AFTER)}h -- {ASK}"
     return [fix_findings.Finding(KIND, project, detail)]
@@ -219,7 +260,7 @@ def _base(project_dir: Path) -> str:
 
 
 def _read(
-    project_dir: Path, now: _dt.datetime, gh_for: Callable
+    project_dir: Path, now: _dt.datetime, gh_for: Callable, ledger: dict
 ) -> tuple[list[fix_findings.Finding], bool] | None:
     gh = gh_for(project_dir)
     rows = gate_evidence.gh_json(
@@ -231,14 +272,14 @@ def _read(
     found = pr_trips(name, rows, now)
     base = _base(project_dir)
     runs = gate_evidence.default_branch_runs(gh, base, limit=RUN_LIMIT)
-    return found + red_main_trip(name, base, runs, now), wants_sweep(rows, now)
+    return found + red_main_trip(name, base, runs, now, ledger), wants_sweep(rows, now)
 
 
 def read_project(
     project_dir: Path, now: _dt.datetime, gh_for: Callable = sweep.gh_for
 ) -> list[fix_findings.Finding] | None:
     """Every GitHub tripwire for one project; None when `gh` could not list its PRs."""
-    read = _read(project_dir, now, gh_for)
+    read = _read(project_dir, now, gh_for, {})
     return None if read is None else read[0]
 
 
@@ -268,18 +309,19 @@ def tripped(
 ) -> Trips:
     """Every tripwire across the workspace, devkit included; the projects read."""
     trips = Trips()
+    ledger = fix_ledger.read_ledger(ledger_path)
     for name in sorted({*projects, "devkit"}):
         project_dir = root / name
         if not project_dir.is_dir():
             continue
-        read = _read(project_dir, now, gh_for)
+        read = _read(project_dir, now, gh_for, ledger)
         if read is None:
             continue
         trips.read.add(name)
         trips.findings += read[0]
         if read[1]:
             trips.sweep.append(project_dir)
-    trips.findings += spiral_trips(fix_ledger.read_ledger(ledger_path), now)
+    trips.findings += spiral_trips(ledger, now)
     trips.read.add(SPIRAL)
     return trips
 

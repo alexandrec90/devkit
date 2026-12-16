@@ -117,9 +117,51 @@ def test_red_since_is_the_first_red_run_of_the_unbroken_streak():
 
 def test_a_default_branch_red_past_six_hours_trips_once():
     runs = [run("failure", 1), run("failure", 7)]
-    [found] = tw.red_main_trip("data-lake", "main", runs, NOW)
+    [found] = tw.red_main_trip("data-lake", "main", runs, NOW, {})
     assert found.detail.startswith("data-lake main red past 6h -- ")
-    assert tw.red_main_trip("data-lake", "main", [run("failure", 5)], NOW) == []
+    assert tw.red_main_trip("data-lake", "main", [run("failure", 5)], NOW, {}) == []
+    assert tw.red_main_trip("data-lake", "main", [run("success", 9)], NOW, {}) == []
+
+
+SITE = "https://d2runewizard.com/api/trackers/terror-zone"
+
+
+def sent(hours, waits="", project="d2-trader", sha="s1", action="dispatch"):
+    entry = {"when": ago(hours), "sent": 1}
+    return {f"branch:{project}:0:{sha}:dig:{action}": entry | ({"waits": waits} if waits else {})}
+
+
+def trips_on(ledger, red_for=7.0):
+    return bool(tw.red_main_trip("d2-trader", "main", [run("failure", red_for)], NOW, ledger))
+
+
+def test_a_red_main_waiting_on_a_site_that_is_down_does_not_trip():
+    """1afa04c9: d2-trader's main, red only on d2runewizard.com's outage, sent a session."""
+    first = sent(4, sha="s0")
+    assert not trips_on(first | sent(2, SITE))
+    assert trips_on(first), "a send that waits on nothing holds nothing"
+    assert trips_on(sent(2, "https://github.com/o/r/pull/5")), "somebody can merge a PR"
+    assert trips_on(sent(2, SITE, project="d2r-tools")), "another project's wait"
+    assert trips_on(sent(9, SITE)), "a wait from before this red began"
+    assert trips_on({"branch:d2-trader:0:s1:dig:dispatch": "junk"} | {"k": {"when": "?"}})
+
+
+def test_a_wait_on_a_site_holds_the_tripwire_for_a_day_at_most():
+    assert not trips_on(sent(23, SITE), red_for=30)
+    assert trips_on(sent(25, SITE), red_for=30)
+
+
+def test_the_first_send_after_a_site_wait_restarts_the_clock():
+    """The site is back and the red run is re-running: that is not a stall yet."""
+    waited = sent(20, SITE)
+    assert not trips_on(waited | sent(1, action="rerun"), red_for=30)
+    again = waited | sent(7, action="rerun") | sent(1, sha="s2")
+    assert trips_on(again, red_for=30), "later sends do not push it back for ever"
+
+
+def test_clock_start_is_the_red_itself_when_nothing_waits():
+    assert tw.clock_start("d2-trader", ago(7), {}, NOW) == NOW - _dt.timedelta(hours=7)
+    assert tw.clock_start("d2-trader", "", {}, NOW) is None
 
 
 # --- spiralling fixers ------------------------------------------------------------------
@@ -268,6 +310,18 @@ def test_cleared_retires_only_what_this_pass_could_judge_and_no_longer_trips():
     )
     other = Row("roguelike", "stalled: blocking since x: roguelike adoption -- y")
     assert tw.cleared(trips, [kept, moved, unread, spiral, other]) == [moved, spiral]
+
+
+def test_tripped_reads_the_wait_a_fixer_recorded(tmp_path, monkeypatch):
+    (tmp_path / "d2-trader").mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    path = tmp_path / "dispatch.json"
+    key = "branch:d2-trader:0:s1:dig:dispatch"
+    fix_ledger.record(path, key, "n", NOW, problem="branch:d2-trader:0:dig:dispatch")
+    answers = gh_answering([], [run("failure", 9)])
+    assert tw.tripped(tmp_path, ["d2-trader"], path, NOW, answers).findings
+    assert fix_ledger.mark_waiting(path, key, SITE)
+    assert tw.tripped(tmp_path, ["d2-trader"], path, NOW, answers).findings == []
 
 
 def test_ledger_round_trip_counts_sends_under_one_problem(tmp_path):
