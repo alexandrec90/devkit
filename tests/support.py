@@ -58,36 +58,8 @@ ELEVATED_EXEMPTION: dict[str, str] = {
 # variable set still wins: `monkeypatch.setenv` runs long after this line.
 os.environ.pop("DEVKIT_HOOKS_OFF", None)
 
-# Git's repo scoping, cleared for the same reason and with far worse consequences if it
-# is not. A hook inherits `GIT_DIR` and `GIT_INDEX_FILE`, so a suite run from inside one
-# -- which is exactly what `devkit-push-gate` does on every push -- hands every test that
-# builds a repo in `tmp_path` and shells out to `git -C <tmp>` the PUSHING repo instead.
-# That is not a failed assertion: on the push this was written for, the fixtures committed
-# into this worktree, moved its branch through four of their own commits and left HEAD
-# detached. `run_push_gate.gate_env` is the fix at the source; this is the suite refusing
-# to act on the variables at all, because any other runner can inherit them too.
-for _leaked in (
-    "GIT_DIR",
-    "GIT_COMMON_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_INDEX_VERSION",
-    "GIT_PREFIX",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_QUARANTINE_PATH",
-    "GIT_NAMESPACE",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-):
-    os.environ.pop(_leaked, None)
+# Git's repo scoping is cleared by `git_scope_plugin.py`, not here: a module that never
+# imports this one needs it as much.
 
 # `scripts/` for the importable devkit modules; `scripts/hooks/` so a test can load
 # the vendored harness_config that generated manifests must satisfy.

@@ -785,6 +785,16 @@ def launcher_lines(root: Path | None = None) -> list[str]:
     return [f"{name}: {gap.line}" for name, gap in gaps if gap]
 
 
+def placeholder_email(email: str) -> bool:
+    """Whether `email` is one only a test fixture uses: a domain with no dot, or one RFC
+    2606 reserves. Such an identity in a real checkout has no symptom -- commits still
+    succeed, under the wrong author (93327ada)."""
+    _, at, domain = email.lower().rpartition("@")
+    reserved = domain.endswith((".invalid", ".test", ".example"))
+    example = domain in ("example.com", "example.org", "example.net")
+    return bool(at) and ("." not in domain or reserved or example)
+
+
 def toolchain_lines(
     which=shutil.which, git=None, codex=None, terminal=None, launchers=None
 ) -> list[str]:
@@ -821,6 +831,13 @@ def toolchain_lines(
             f"git identity unset ({', '.join(unset)}) -- every commit fails with "
             f"'Author identity unknown', `sweep.py --ship` included "
             f"(fix: git config --global {unset[0]} ...)"
+        )
+    email = run("config", "--get", "user.email")
+    if placeholder_email(email):
+        lines.append(
+            f"git identity in the devkit checkout is a test's ({email}) -- a fixture's `git "
+            f"config` reached it, and every commit made there carries it (fix: git config "
+            f"--local --unset-all user.email, and user.name the same way)"
         )
     reporters = (
         codex or codex_context.report_lines,
