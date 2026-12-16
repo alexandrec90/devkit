@@ -461,6 +461,46 @@ def test_a_wait_is_remembered_per_problem_newest_first_and_is_not_a_block(tmp_pa
     assert fix_ledger.waiting_on(first, ledger, resolved) == ""
 
 
+def test_a_wait_holds_what_is_left_of_the_red_it_was_said_of_and_nothing_else(tmp_path):
+    """da24a9f9: a fixer mended one of two tests and waited on a site for the other, and
+    the one left was a new problem to the pass, so a second fixer went at the outage."""
+
+    def sent_at(*ids: str, action: str = fix_plan.DISPATCH, **fields) -> fix_plan.Decision:
+        return fix_plan.Decision(action, "n", (failure(signature=ids, **fields),))
+
+    path = tmp_path / "dispatch.json"
+    both = sent_at("t.py::a", "t.py::b")
+    key = fix_ledger.decision_key(both)
+    fix_ledger.record_sent(path, both, NOW)
+    left = sent_at("t.py::b", sha="next")
+    assert fix_ledger.waiting_on(left, fix_ledger.read_ledger(path)) == ""
+    fix_ledger.mark_waiting(path, key, "u/1")
+    ledger = fix_ledger.read_ledger(path)
+    when = NOW.isoformat(timespec="seconds")
+    assert fix_ledger.last_wait(left, ledger) == (when, "u/1")
+    for other in (
+        sent_at("t.py::b", "t.py::new"),
+        sent_at("t.py::b", number=7),
+        sent_at("t.py::b", project="tvshell"),
+        sent_at("t.py::b", action=fix_plan.RESOLVE),
+        sent_at(),
+    ):
+        assert fix_ledger.last_wait(other, ledger) == ("", ""), other
+    resolved = (NOW + _dt.timedelta(hours=2)).isoformat(timespec="seconds")
+    assert fix_ledger.waiting_on(left, ledger, resolved) == ""
+
+
+def test_a_group_records_no_signature_of_its_own(tmp_path):
+    group = fix_plan.Decision(fix_plan.UPSTREAM, "n", (failure(), failure(project="tvshell")))
+    assert fix_ledger.sent_signature(group) == ()
+    path = tmp_path / "dispatch.json"
+    fix_ledger.record_sent(path, group, NOW, "dependabot")
+    entry = fix_ledger.read_ledger(path)[fix_ledger.decision_key(group)]
+    assert "signature" not in entry
+    assert entry["problem"] == fix_ledger.problem_key(group)
+    assert entry["source"] == "dependabot"
+
+
 def test_a_blocked_dispatch_is_remembered_with_its_reason_until_its_escalation_resolves(tmp_path):
     path = tmp_path / "dispatch.json"
     decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),))
