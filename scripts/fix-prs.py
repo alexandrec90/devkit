@@ -454,7 +454,7 @@ def run_plan(
         else:
             code = dispatch_fresh(decision, root, launch, runner, key)
         if code == EXIT_OK:
-            fix_ledger.record(ledger_path, key, decision.note)
+            fix_ledger.record_sent(ledger_path, decision)
         worst = max(worst, code)
     return worst
 

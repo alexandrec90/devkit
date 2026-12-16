@@ -208,6 +208,22 @@ def record(
     _write(path, ledger)
 
 
+def record_sent(
+    path: Path, decision: fix_plan.Decision, now: _dt.datetime | None = None, source: str = ""
+) -> None:
+    """`record` for a decision that was dispatched, with the failing ids it was sent at.
+
+    In words, because the key holds only their digest, which cannot say that a later red
+    is part of this one (`last_wait`).
+    """
+    key = decision_key(decision)
+    record(path, key, decision.note, now, problem_key(decision), source)
+    if ids := sent_signature(decision):
+        ledger = read_ledger(path)
+        ledger[key]["signature"] = list(ids)
+        _write(path, ledger)
+
+
 # How many send times a sourced entry keeps: more than one key can be sent in any day.
 AT_KEEP = 8
 
@@ -339,20 +355,50 @@ def blocked_reason(decision: fix_plan.Decision, ledger: dict[str, dict], since: 
     return ""
 
 
-def waiting_on(decision: fix_plan.Decision, ledger: dict[str, dict], since: str = "") -> str:
-    """The PR the newest session sent at this decision's problem, after `since`, said its
-    fix waits on; "" when none said so. Newest, because a later session's word is what
-    the problem looks like now."""
+def sent_signature(decision: fix_plan.Decision) -> tuple[str, ...]:
+    """What `record_sent` keeps of the failing ids a session is sent at; () for a group."""
+    return decision.failures[0].signature if len(decision.failures) == 1 else ()
+
+
+def _part_of(decision: fix_plan.Decision, key: str, entry: dict) -> bool:
+    """Whether what is red now is some of what `entry`'s session was sent at: the same
+    target and action, and no failing id that session did not have."""
+    now = sent_signature(decision)
+    sent = entry.get("signature")
+    if not now or not isinstance(sent, list) or not set(now) <= set(sent):
+        return False
+    mine, other = problem_key(decision).split(":"), problem_of(key, entry).split(":")
+    return (mine[:3], mine[-1]) == (other[:3], other[-1])
+
+
+def last_wait(
+    decision: fix_plan.Decision, ledger: dict[str, dict], since: str = ""
+) -> tuple[str, str]:
+    """`(when it was sent, what its fix waits on)` for the newest session that said so,
+    after `since`, of those sent at this decision's problem or at a red it is part of;
+    two "" when none did. Newest, because a later session's word is what the problem
+    looks like now.
+
+    Part of, because a fixer fixes what it can and waits on the rest: d2-trader's
+    `fix-pr-gate-1215-2` had two red tests, fixed one and waited on a site for the other,
+    and that one alone was a new `problem_key` -- so the next pass sent a second fixer at
+    the same outage (da24a9f9). A red that gained an id is new work, and is not held.
+    """
     problem = problem_key(decision)
-    waits = sorted(
+    waits = (
         (str(entry.get("when", "")), str(entry["waits"]))
         for key, entry in ledger.items()
         if isinstance(entry, dict)
         and entry.get("waits")
-        and problem_of(key, entry) == problem
+        and (problem_of(key, entry) == problem or _part_of(decision, key, entry))
         and _since(entry, since)
     )
-    return waits[-1][1] if waits else ""
+    return max(waits, default=("", ""))
+
+
+def waiting_on(decision: fix_plan.Decision, ledger: dict[str, dict], since: str = "") -> str:
+    """The PR or site this decision's fix waits on (`last_wait`); "" for neither."""
+    return last_wait(decision, ledger, since)[1]
 
 
 def attempts(decision: fix_plan.Decision, ledger: dict[str, dict], since: str = "") -> int:

@@ -1792,6 +1792,24 @@ def test_a_red_waiting_on_a_site_is_held_then_re_run_with_no_session(world, tmp_
     assert send.send_all([red], ctx, "claude")[0] == ["carameli #1 -- rerun"]
 
 
+def test_a_wait_outlives_its_own_fixer_shrinking_the_red(world, tmp_path, monkeypatch):
+    """da24a9f9, end to end: the send keeps the ids the later, smaller red is read against."""
+    send = fix_pass.fix_send
+    site = "https://tracker.example/api"
+    ctx = _ctx(tmp_path)
+    ids = ("tests/t.py::a", "tests/t.py::b")
+    both = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=1, signature=ids),))
+    assert send.send_all([both], ctx, "claude")[0] == ["carameli #1 -- dispatch"]
+    fix_ledger.mark_waiting(ctx.ledger_path, fix_ledger.decision_key(both), site)
+    left = failure(number=1, signature=ids[1:], sha="next", run_id="9")
+    red = fix_plan.Decision(fix_plan.DISPATCH, "n", (left,))
+    monkeypatch.setattr(send, "wait_state", lambda gh, url: send.fix_waits.NO_ANSWER)
+    sent, [(_, why)], _ = send.send_all([red], ctx, "claude")
+    assert sent == [] and why == f"waits on {site}: no answer"
+    monkeypatch.setattr(send, "wait_state", lambda gh, url: send.fix_budget.ANSWERS)
+    assert send.send_all([red], ctx, "claude")[0] == ["carameli #1 -- rerun"]
+
+
 def test_wait_state_asks_gh_of_a_pr_and_the_site_itself_of_anything_else(monkeypatch):
     send = fix_pass.fix_send
 

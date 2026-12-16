@@ -531,15 +531,7 @@ def _send_one(
         if kind == fix_loop.UNTRUSTED_KIND:
             return f"refused, its checkout untrusted ({kind} filed)", EXIT_FAILED
         return f"FAILED to {decision.action}", EXIT_FAILED
-    key = fix_ledger.decision_key(decision)
-    fix_ledger.record(
-        ctx.ledger_path,
-        key,
-        decision.note,
-        ctx.now,
-        problem=problem,
-        source=fix_budget.source(decision),
-    )
+    fix_ledger.record_sent(ctx.ledger_path, decision, ctx.now, fix_budget.source(decision))
     return decision.action + (f" at effort {effort}" if effort else ""), EXIT_OK
 
 

@@ -70,12 +70,13 @@ def recovered(
     first = decision.failures[0]
     if decision.action != fix_plan.DISPATCH or not first.run_id or escalated.open:
         return decision
-    url = fix_ledger.waiting_on(decision, ledger, fix_budget.since_for(decision, escalated))
+    since = fix_budget.since_for(decision, escalated)
+    waited, url = fix_ledger.last_wait(decision, ledger, since)
     if not url or fix_reports.PR_URL.fullmatch(url):
         return decision
     note = f"{fix_plan.describe(first)}; {url} answers again: re-running its failed jobs"
     again = fix_plan.Decision(fix_plan.RERUN, note, (replace(first, lost_runs=(first.run_id,)),))
-    waited, rerun = (fix_ledger.last_sent(each, ledger) for each in (decision, again))
+    rerun = fix_ledger.last_sent(again, ledger)
     if rerun and fix_findings.after(waited, rerun):
         return decision
     return again if read(url) == fix_budget.ANSWERS else decision
