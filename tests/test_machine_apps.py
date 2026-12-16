@@ -416,6 +416,66 @@ def test_a_failed_user_upgrade_is_a_failure_and_the_rest_still_runs():
     assert "  FAILED astral-sh.uv 0.12.18 -> 0.13.10: installer failed" in report.lines
 
 
+def slow_machine(needs: int) -> tuple[Machine, list[int]]:
+    """A machine whose uv upgrade takes `needs` seconds, and the bound each try was given."""
+    bounds: list[int] = []
+
+    class Slow(Machine):
+        def run(self, argv, timeout):
+            done = super().run(argv, timeout)
+            if "--id" not in argv:
+                return done
+            bounds.append(timeout)
+            self.clock += min(needs, timeout)
+            if needs <= timeout:
+                return done
+            return subprocess.CompletedProcess(argv, 1, "", f"{apps.TIMED_OUT} {timeout}s")
+
+    return Slow(), bounds
+
+
+def test_an_upgrade_too_slow_for_its_turn_is_finished_last_with_the_time_left():
+    """beebcac6: Ollama's 2 GB took longer than half an hour to download, so every night
+    killed it midway and the next began again from nothing."""
+    machine, bounds = slow_machine(70 * 60)
+    report = run(machine)
+    assert not report.failed, report.lines
+    assert machine.upgraded == ["astral-sh.uv", "astral-sh.uv"]
+    assert bounds[0] == worker.UPGRADE_TIMEOUT < 70 * 60 < bounds[1] < apps.PASS_BUDGET
+    done = report.lines.index("  upgraded astral-sh.uv 0.12.18 -> 0.13.10")
+    assert done > report.lines.index("  started Docker Desktop again"), "Docker never waits"
+    assert "astral-sh.uv" not in apps.behind_in("\n".join(report.lines))
+
+
+def test_an_upgrade_slower_than_the_whole_pass_is_a_failure():
+    machine, bounds = slow_machine(10**6)
+    report = run(machine)
+    assert report.failed and report.causes == ["astral-sh.uv did not upgrade"]
+    assert sum(bounds) <= apps.PASS_BUDGET
+    assert "astral-sh.uv" in apps.behind_in("\n".join(report.lines))
+
+
+def test_a_slow_upgrade_with_no_time_left_fails_without_a_second_try():
+    machine, report = Machine(), apps.Report()
+    slow = [("A.App", "1", "2")]
+    apps.finish_slow_apps(WINGET, slow, NOW + worker.UPGRADE_TIMEOUT, report, machine.host)
+    assert machine.upgraded == [] and report.failed
+    assert "no time was left to try again" in report.lines[0]
+
+
+def test_report_upgrade_says_how_each_one_ended():
+    def ended(code, said=""):
+        report = apps.Report()
+        done = subprocess.CompletedProcess([], code, "", said)
+        return apps.report_upgrade(("A.App", "1", "2"), done, report), report
+
+    assert ended(0)[0] is False and not ended(0)[1].failed
+    refused, report = ended(1, f"exit code: {apps.NEEDS_ADMIN}")
+    assert refused and not report.failed
+    refused, report = ended(1, "boom")
+    assert not refused and report.lines == ["  FAILED A.App 1 -> 2: boom"]
+
+
 @pytest.mark.parametrize(
     ("processes", "why"),
     [
@@ -604,9 +664,11 @@ def test_a_failed_run_exits_one_and_says_what_failed(tmp_path, capsys):
     codes = {"astral-sh.uv": 1, "uv-upgrade": 2}
     machine = Machine(codes=codes, pythons_after=("3.14.8",))
     assert apps.main(["--yes"], machine.host, tmp_path, windows=True) == 1
-    said = capsys.readouterr().out.splitlines()[-1]
+    out = capsys.readouterr().out
+    said = out.splitlines()[-1]
     assert said == "error: astral-sh.uv did not upgrade, uv python upgrade"
-    assert load_script("scripts/log-wrap.py").cause_said(said) == said
+    assert "|  FAILED astral-sh.uv 0.12.18 -> 0.13.10: installer failed" in out.splitlines()
+    assert load_script("scripts/log-wrap.py").cause_said(out) == said
 
 
 def test_the_small_pieces_answer_directly(tmp_path):

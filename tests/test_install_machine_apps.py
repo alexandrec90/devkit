@@ -58,6 +58,8 @@ def test_the_time_limit_outlasts_the_wait_for_the_worker():
     listings = 2 * apps.worker.LISTING_TIMEOUT
     users = apps.PYTHONS_TIMEOUT + apps.USER_BUDGET + apps.worker.UPGRADE_TIMEOUT
     assert minutes * 60 > apps.WAIT_FOR + docker + listings + users
+    # The slow apps' second try is cut to this, so it ends before the scheduler ends it.
+    assert minutes * 60 > apps.PASS_BUDGET
 
 
 def test_the_slot_follows_the_stop_idle_pass_and_the_global_tools_pass():
