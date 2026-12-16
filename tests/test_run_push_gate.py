@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from support import REPO_ROOT, load_script
 
 gate = load_script("scripts/precommit/run_push_gate.py")
@@ -478,14 +479,17 @@ def test_the_scrub_covers_every_name_git_calls_repo_local():
     assert not missing, f"git calls these repo-local and the gate does not scrub them: {missing}"
 
 
-def test_the_suites_own_bootstrap_drops_the_same_variables():
-    """Two layers, because the gate is not the only thing that can run this suite from
-    inside a git hook. `tests/support.py` clears the same set at import; if the two lists
-    diverge, the one nobody is looking at is the one that lets a fixture write to the
-    real repository."""
-    bootstrap = (REPO_ROOT / "tests" / "support.py").read_text(encoding="utf-8")
+@pytest.mark.parametrize(
+    "bootstrap", ["tests/git_scope_plugin.py", "scripts/hooks/tests/conftest.py"]
+)
+def test_each_suites_own_bootstrap_drops_the_same_variables(bootstrap):
+    """Two layers, because the gate is not the only thing that can run a suite from
+    inside a git hook. Each suite clears the same set at import; if the lists diverge,
+    the one nobody is looking at is the one that lets a fixture write to the real
+    repository."""
+    text = (REPO_ROOT / bootstrap).read_text(encoding="utf-8")
     for name in gate.LEAKED_GIT_VARS:
-        assert f'"{name}"' in bootstrap, f"tests/support.py does not clear {name}"
+        assert f'"{name}"' in text, f"{bootstrap} does not clear {name}"
 
 
 def test_a_terminal_push_with_none_of_them_set_is_unchanged():

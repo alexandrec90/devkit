@@ -686,6 +686,20 @@ def test_an_unset_git_identity_is_reported_with_the_key_that_is_missing():
     assert "Author identity unknown" in lines[0]
 
 
+@pytest.mark.parametrize("email", ["t@example.invalid", "t@example.com", "t@e.test", "t@t"])
+def test_a_tests_identity_left_in_the_checkout_is_reported(email):
+    """93327ada: a fixture's `git config` reached the real checkout, the leak was fixed the
+    same day, and the key it had written authored commits as `t` for three months."""
+    (line,) = toolchain(git=lambda *a: email if a[-1] == "user.email" else "t")
+    assert email in line and "git config --local --unset-all user.email" in line
+
+
+def test_an_ordinary_address_is_not_taken_for_a_tests():
+    for email in ("me@gmail.com", "1+me@users.noreply.github.com", "me@contest.io"):
+        assert not ws.placeholder_email(email)
+    assert not ws.placeholder_email(""), "unset is the line above's to report"
+
+
 def test_no_vs_code_extension_is_a_prerequisite_any_more():
     """VS Code is retired, and the tasks whose pickers needed its extensions with it, so
     a machine without them is not a finding."""
