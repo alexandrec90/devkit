@@ -454,6 +454,9 @@ def _run(
     `NO_WINDOW` alone would trade that flicker for a silent artifact, so the two travel
     together: the flag, and `inherited_streams()` for the steps that stream (`gh run
     watch` and the upgrade hand-off). Capturing calls need neither, and pass neither.
+
+    The PATH goes through `sweep.closed_path`: with a quote left open in it, `gh` finds no
+    git, and every answer about a PR reads as "there is none" (aaf27352).
     """
     streams: dict[str, Any] = {} if capture else inherited_streams()
     return subprocess.run(
@@ -463,7 +466,7 @@ def _run(
         text=True,
         check=False,
         creationflags=NO_WINDOW,
-        env=env,
+        env=sweep.closed_path(env),
         **streams,
     )
 
