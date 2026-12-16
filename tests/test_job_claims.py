@@ -226,7 +226,7 @@ def test_a_holder_asking_again_keeps_its_claim_with_a_fresh_stamp(pcs):
 
 
 def test_each_kind_of_job_has_a_ttl_and_a_fixers_is_when_the_ledger_looks_again():
-    for kind in (jc.RUN, jc.AGENT, jc.ELEVATED, jc.TIDY, jc.FIX, jc.HARNESS):
+    for kind in (jc.RUN, jc.AGENT, jc.ELEVATED, jc.TIDY, jc.FIX, jc.HARNESS, jc.RELEASE):
         assert jc.ttl_of(kind) == jc.TTL[kind]
     assert jc.ttl_of("unknown") == jc.DEFAULT_TTL
     assert jc.TTL[jc.FIX] == fix_ledger.RESEND_AFTER

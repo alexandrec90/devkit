@@ -111,6 +111,7 @@ TIER = "tier"  # one medium-tier run of one project at one commit (`tier-pass.py
 E2E = "e2e"  # one local end-to-end run of one project at one commit (`e2e-pass.py`)
 AUDIT = "audit"  # the day's fleet audit, on one PC (`fleet-audit.py`)
 REVERT = "revert"  # one commit's one revert off a red default branch (`fix_revert.py`)
+RELEASE = "release"  # one version's release, start to tag (`release-pipeline.py`)
 TTL: dict[str, _dt.timedelta] = {
     # Past `after-merge-pass.RUN_TIMEOUT` and its fast-forward, or a live run is broken.
     RUN: _dt.timedelta(hours=2),
@@ -134,6 +135,9 @@ TTL: dict[str, _dt.timedelta] = {
     # Once the ship task pushes the winner's branch, `fix_revert.reverted_before` answers
     # for good; a claim still bare after this is a winner that died before its push.
     REVERT: _dt.timedelta(hours=6),
+    # Past the prepare PR's gate and the tag run, minutes each. Once the tag lands the
+    # next release is another version, so only a killed run's claim ever waits this out.
+    RELEASE: _dt.timedelta(hours=1, minutes=30),
 }
 DEFAULT_TTL = _dt.timedelta(hours=1)
 
