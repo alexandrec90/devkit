@@ -7,8 +7,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from support import load_script
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_findings
@@ -169,7 +171,41 @@ def test_a_missing_program_back_on_path_by_filing_time_is_not_filed(tmp_path):
     gone = fix_findings.crash_finding("drift", sweep.ProgramMissing("git"), "")
     other = finding()
     assert fix_findings.present([gone, other], which=lambda _: "C:/Git/cmd/git.exe") == [other]
-    assert fix_findings.present([gone, other], which=lambda _: None) == [gone, other]
+    slept: list[float] = []
+    still = fix_findings.present([gone, other], which=lambda _: None, sleep=slept.append)
+    assert still == [gone, other], "missing past the wait is filed"
+    assert 0 < sum(slept) <= fix_findings.PATH_WAIT
+
+
+def test_filing_waits_out_the_upgrade_that_took_the_program(tmp_path, monkeypatch):
+    """c9c7e5b6: winget's four-second upgrade of `gh` crashed a step, and the finding was
+    filed a second before the installer finished, so the single look found it missing."""
+    slept: list[float] = []
+    monkeypatch.setattr(fix_findings, "time", SimpleNamespace(sleep=slept.append))
+    monkeypatch.setattr(
+        fix_findings, "shutil", SimpleNamespace(which=lambda _: "gh.exe" if slept else None)
+    )
+    gone = fix_findings.crash_finding("revert", sweep.ProgramMissing("gh"), "")
+    other = finding()
+    assert fix_findings.record_all([gone, other], [], tmp_path, code=()) == [other]
+    assert slept == [fix_findings.PATH_POLL]
+
+
+def test_filing_waits_for_nothing_when_no_program_is_missing():
+    other = finding()
+    waited = fix_findings.present(
+        [other], which=lambda _: None, sleep=lambda _: pytest.fail("waited")
+    )
+    assert waited == [other]
+
+
+def test_the_wait_for_a_program_fits_what_each_pass_keeps_back():
+    """Past it the pass is ended before it files anything at all."""
+    fix_pass = load_script("scripts/fix-pass.py")
+    ship_pass = load_script("scripts/ship-pass.py")
+    assert fix_findings.PATH_WAIT < fix_pass.SEND_RESERVE_SECONDS
+    ship_limit = 60 * int(load_script("scripts/install-ship-schedule.py").TIME_LIMIT[2:-1])
+    assert fix_findings.PATH_WAIT < ship_limit - ship_pass.WINDOW_SECONDS
 
 
 def test_an_interrupt_is_not_swallowed_as_a_finding(tmp_path):
