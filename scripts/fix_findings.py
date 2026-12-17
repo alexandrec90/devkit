@@ -318,13 +318,35 @@ def crash_finding(name: str, exc: BaseException, where: str) -> Finding:
     return Finding("pass-step-crashed", "devkit", detail, evidence=where)
 
 
+# How long filing waits for a missing program to come back, as `log-wrap.PATH_WAIT` does
+# for a whole job. Inside what each pass keeps back past its own deadline to file in
+# (`fix-pass.SEND_RESERVE_SECONDS`, the ship task's limit), which a test holds it to.
+PATH_WAIT = 180
+PATH_POLL = 5
+
+
 def present(
-    findings: list[Finding], which: Callable[[str], str | None] = shutil.which
+    findings: list[Finding],
+    which: Callable[[str], str | None] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> list[Finding]:
     """`findings` bar each `PROGRAM_MISSING` whose program resolves again: an install or
     upgrade took it off PATH for minutes, the next pass runs those steps again, and a
-    session sent at it would find nothing missing. One still missing is filed."""
-    return [f for f in findings if f.kind != PROGRAM_MISSING or which(f.command) is None]
+    session sent at it would find nothing missing. One still missing is filed.
+
+    Looked for until `PATH_WAIT` is up, not once: a step that crashes late in the pass is
+    filed inside the same upgrade, as `gh` was a second before its installer finished
+    (c9c7e5b6). A program already on the ledger is never waited for: `fresh` ran first."""
+    look = which or shutil.which
+
+    def still_out(finding: Finding) -> bool:
+        return finding.kind == PROGRAM_MISSING and look(finding.command) is None
+
+    for _poll in range(PATH_WAIT // PATH_POLL):
+        if not any(still_out(f) for f in findings):
+            break
+        (sleep or time.sleep)(PATH_POLL)
+    return [f for f in findings if f.kind != PROGRAM_MISSING or still_out(f)]
 
 
 @dataclass
