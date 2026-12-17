@@ -609,8 +609,9 @@ WORKERS_CACHED_SECONDS = 60.0
 Workers = dict[str, float] | None
 
 
-# What a worker's beat subject adds when its own fix pass is on `dispatch`: only such a
-# worker can send a fixer, so only it is waited for by a fix-pass send (`live_workers`).
+# What a worker's beat subject adds when its own fix pass is on `dispatch` and its Claude
+# Code login works (`after-merge-pass._heartbeat`): only such a worker can send a fixer,
+# so only it is waited for by a fix-pass send (`live_workers`).
 DISPATCHES = "dispatches fixers"
 
 

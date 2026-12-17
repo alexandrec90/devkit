@@ -507,6 +507,22 @@ def test_a_worker_beat_says_whether_its_own_fix_pass_dispatches(world):
     assert jc.DISPATCHES in subject, "a switched pass restamps the beat on the next fire"
 
 
+def test_a_worker_whose_login_is_refused_does_not_say_it_dispatches(world):
+    """Both workers' logins were refused, so every fixer they sent died at its first
+    reply, and the workstation still held each red half an hour for them (4a252280)."""
+    world.add_project("devkit")
+    ref = jc.worker_ref("pc-b")
+    world.host = "pc-b"
+    for refused in (True, False):
+        world.run(
+            role=lambda _root: "worker",
+            dispatches=lambda _root: True,
+            login_refused=lambda _devkit, refused=refused: refused,
+        )
+        subject = out(world.remote("devkit"), "log", "-1", "--format=%s", ref)
+        assert (jc.DISPATCHES in subject) is not refused
+
+
 def test_each_cycle_adopts_settings_left_in_the_retired_workspace_file_first(world, capsys):
     """desktop-b9fc8vp came back after #901 with its settings only there (2026-12-11)."""
     asked = []

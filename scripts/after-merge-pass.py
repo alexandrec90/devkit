@@ -1012,7 +1012,8 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
     from long enough away that the tidy stopped counting it is told what it missed, which
     happens once, since this refresh is what ends the absence. A `worker` says here too
     that it is alive (`job_claims.worker_beat`), which is what a workstation waits on, and
-    whether its own fix pass dispatches, without which a fix-pass send does not wait."""
+    whether its own fix pass dispatches with a login that works, without which a fix-pass
+    send does not wait."""
     devkit = boards.get(DEVKIT)
     if devkit is None:
         return  # no list to read: `removable` keeps what every machine owes
@@ -1020,9 +1021,11 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
     now, host = seams.now(), seams.host
     cycle.devkit_refs = tuple(devkit.refs)
     if cycle.role == machine_role.WORKER:
-        job_claims.worker_beat(
-            cycle.git(devkit), devkit.refs, host, now, dispatches=seams.dispatches(seams.root)
+        # A refused login kills every session this PC sends at its first reply (4a252280).
+        dispatches = seams.dispatches(seams.root) and not seams.login_refused(
+            cycle.journal.devkit_dir
         )
+        job_claims.worker_beat(cycle.git(devkit), devkit.refs, host, now, dispatches=dispatches)
     last_seen = job_claims.heartbeat(cycle.git(devkit), devkit.refs, host, now)
     cycle.hosts = job_claims.live_hosts(devkit.refs, now) | {host}
     unseen = job_claims.HOST_UNSEEN_AFTER.total_seconds()

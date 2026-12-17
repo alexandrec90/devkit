@@ -424,7 +424,7 @@ def test_an_adoption_that_left_no_artifact_stops(capsys):
 
 def test_a_clean_adoption_releases(capsys):
     assert rp.adoption_outcome("v0.11.62", "--all", 0, "") == 0
-    assert "up for adoption everywhere" in capsys.readouterr().out
+    assert "up for adoption in every checkout on this PC" in capsys.readouterr().out
 
 
 def test_the_pipeline_clears_the_adoption_artifact_before_reading_it():
