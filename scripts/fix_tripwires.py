@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broken_pr_menu as menu
+import fix_budget
 import fix_findings
 import fix_ledger
 import fix_plan
@@ -66,6 +67,8 @@ GREEN = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL"})
 SPIRAL = "<spiral>"  # stands in `Trips.read` for the dispatch ledger, always readable
 # What every tripwire asks of the session it sends, after saying what tripped.
 ASK = "get it moving now, then fix what in devkit let it sit unnoticed"
+# What it asks instead once a site has been down past `fix_stall.SITE_STALL_AFTER`.
+SITE_ASK = "treat the source as gone: replace it in the project, or retire what reads it"
 
 
 @dataclass
@@ -186,7 +189,26 @@ def _branch_sends(project: str, ledger: dict) -> list[tuple[_dt.datetime, str]]:
     return sorted(sent)
 
 
-def clock_start(project: str, since: str, ledger: dict, now: _dt.datetime) -> _dt.datetime | None:
+def last_hold(name: str, since: str, history: Iterable[dict]) -> tuple[_dt.datetime, str] | None:
+    """`(when, the site)` of the newest pass in `history` that held the wait `name`
+    because a site was down, in the red that began at `since`; None when none did."""
+    newest, start = None, _when(since)
+    for row in history:
+        waiting = row.get("waiting")
+        site = fix_budget.site_held(waiting.get(name, "")) if isinstance(waiting, dict) else ""
+        when = _when(row.get("when"))
+        if site and when and (newest is None or when > newest[0]):
+            newest = (when, site)
+    return newest if newest and start and newest[0] >= start else None
+
+
+def clock_start(
+    project: str,
+    since: str,
+    ledger: dict,
+    now: _dt.datetime,
+    held: _dt.datetime | None = None,
+) -> _dt.datetime | None:
     """When the red that began at `since` started being somebody's to move; None while the
     newest send at it waits on a site that is down, for up to `fix_stall.STALL_AFTER`.
 
@@ -194,28 +216,51 @@ def clock_start(project: str, since: str, ledger: dict, now: _dt.datetime) -> _d
     said so, and the tripwire sent a devkit session no better able to mend that site. The
     first send after the wait (the re-run once the site answers, or a fixer at a new red)
     starts the clock again, or the site's return would trip before that re-run ends.
+
+    `held` is the last pass that asked the site and still held the red on it
+    (`last_hold`). It moves the clock up to that pass until the wait is
+    `fix_stall.SITE_STALL_AFTER` old: with the day alone, the same outage tripped again on
+    its second day (eec9c73c). A site that is back, and a re-run that never came, leaves
+    no newer hold, so it still trips.
     """
     start = _when(since)
     if start is None:
         return None
-    sent = [(when, site) for when, site in _branch_sends(project, ledger) if when >= start]
-    waits = [when for when, site in sent if site]
+    sent = _branch_sends(project, ledger)
+    # A hold in this red proves the wait is this red's, even when the first red run has
+    # left `RUN_LIMIT` and `since` reads later than the send.
+    waits = [when for when, site in sent if site and (held or when >= start)]
     if not waits:
         return start
     later = [when for when, _site in sent if when > waits[-1]]
-    if later:
-        return later[0]
-    return None if now - waits[-1] < fix_stall.STALL_AFTER else start
+    waited = now - waits[-1]
+    if not later and waited < fix_stall.STALL_AFTER:
+        return None
+    clock = later[0] if later else start
+    return max(clock, held) if held and waited < fix_stall.SITE_STALL_AFTER else clock
 
 
 def red_main_trip(
-    project: str, base: str, runs: Iterable[object], now: _dt.datetime, ledger: dict
+    project: str,
+    base: str,
+    runs: Iterable[object],
+    now: _dt.datetime,
+    ledger: dict,
+    history: Iterable[dict] = (),
 ) -> list[fix_findings.Finding]:
-    """The finding for a default branch red past `RED_MAIN_AFTER` by `clock_start`."""
-    start = clock_start(project, red_since(runs), ledger, now)
+    """The finding for a default branch red past `RED_MAIN_AFTER` by `clock_start`; one
+    still held on a site names it, since what is left then is a decision."""
+    since = red_since(runs)
+    hold = last_hold(f"{project} origin/{base}", since, history)
+    start = clock_start(project, since, ledger, now, hold[0] if hold else None)
     if start is None or now - start < RED_MAIN_AFTER:
         return []
     detail = f"{project} {base} red past {_hours(RED_MAIN_AFTER)}h -- {ASK}"
+    if hold and now - hold[0] < RED_MAIN_AFTER:
+        detail = (
+            f"{project} {base} red on {hold[1]}, down past "
+            f"{_hours(fix_stall.SITE_STALL_AFTER)}h -- {SITE_ASK}"
+        )
     return [fix_findings.Finding(KIND, project, detail)]
 
 
@@ -260,7 +305,11 @@ def _base(project_dir: Path) -> str:
 
 
 def _read(
-    project_dir: Path, now: _dt.datetime, gh_for: Callable, ledger: dict
+    project_dir: Path,
+    now: _dt.datetime,
+    gh_for: Callable,
+    ledger: dict,
+    history: Iterable[dict] = (),
 ) -> tuple[list[fix_findings.Finding], bool] | None:
     gh = gh_for(project_dir)
     rows = gate_evidence.gh_json(
@@ -272,7 +321,8 @@ def _read(
     found = pr_trips(name, rows, now)
     base = _base(project_dir)
     runs = gate_evidence.default_branch_runs(gh, base, limit=RUN_LIMIT)
-    return found + red_main_trip(name, base, runs, now, ledger), wants_sweep(rows, now)
+    found += red_main_trip(name, base, runs, now, ledger, history)
+    return found, wants_sweep(rows, now)
 
 
 def read_project(
@@ -306,15 +356,18 @@ def tripped(
     ledger_path: Path,
     now: _dt.datetime,
     gh_for: Callable = sweep.gh_for,
+    history: Iterable[dict] = (),
 ) -> Trips:
-    """Every tripwire across the workspace, devkit included; the projects read."""
+    """Every tripwire across the workspace, devkit included; the projects read.
+    `history` is the pass's own (`fix_stall.read_history`), for `last_hold`."""
     trips = Trips()
+    history = list(history)
     ledger = fix_ledger.read_ledger(ledger_path)
     for name in sorted({*projects, "devkit"}):
         project_dir = root / name
         if not project_dir.is_dir():
             continue
-        read = _read(project_dir, now, gh_for, ledger)
+        read = _read(project_dir, now, gh_for, ledger, history)
         if read is None:
             continue
         trips.read.add(name)

@@ -306,7 +306,8 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
     for expected in (
         "acceptance check",
         "never edit the check file",
-        "scripts/acceptance.py measure",
+        # f3c2b614: without the tree it measured origin's check in the main checkout.
+        "scripts/acceptance.py measure PROJECT ID --checkout TREE",
         "the next checker gives that",
         # 6977cdae: a red because the owner switched it off had no way out but a no-change
         # intent while the check stayed red.

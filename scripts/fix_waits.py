@@ -6,8 +6,8 @@ A fixer whose failure is another site's outage had no way to say so but "blocked
 live-site test went red, and its correct report was escalated to a devkit session that
 could no more mend that site than the fixer could. So the line takes the URL that has to
 answer again, the pass holds the problem while it does not, and once it does the red run
-is re-run (`recovered`), since nothing in the repository was wrong. An outage past a day
-is filed as any other stale wait is (`fix_stall.STALL_AFTER`).
+is re-run (`recovered`), since nothing in the repository was wrong. An outage past
+three days is filed as a stale wait (`fix_stall.SITE_STALL_AFTER`).
 
 Stdlib plus this repo's modules. Tested in `tests/test_fix_waits.py`.
 """

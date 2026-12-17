@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import acceptance as ac
 
@@ -490,6 +492,31 @@ def test_cmd_measure_records_the_numbers_itself_and_exits_on_the_verdict(
     broken = ac.parse("speaker-levels", 'request = "x"\n')
     monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, broken))
     assert ac.cmd_measure(args) == 2 and len(recorded) == 2
+
+
+def test_cmd_measure_of_a_tree_runs_its_own_check_there_and_records_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    """f3c2b614: a fixer told to measure its change got origin's check, run in the
+    project's main checkout, and ran its edited check's command by hand instead."""
+    tree = tmp_path / "tree"
+    (tree / "checks").mkdir(parents=True)
+    (tree / "checks" / "speaker-levels.toml").write_text(SPEAKER, encoding="utf-8")
+    monkeypatch.setattr(ac, "check_on_origin", lambda *_a: pytest.fail("read origin"))
+    monkeypatch.setattr(ac, "record_measured", lambda *_a: pytest.fail("recorded"))
+    ran: list[tuple] = []
+
+    def measured(check, checkout, work):
+        ran.append((check.id, checkout, work.name))
+        return ac.Measurement(True, lines=("a=1 ok",))
+
+    monkeypatch.setattr(ac, "measure", measured)
+    command = ["measure", "tvshell", "speaker-levels", "--checkout", str(tree)]
+    assert ac.cmd_measure(ac.build_parser().parse_args(command)) == 0
+    assert ran == [("speaker-levels", tree.resolve(), ac.TREE_WORK_DIR)]
+    assert "PASS: a=1 ok" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match=r"missing\.toml"):
+        ac.check_in_tree(tree, "missing")
 
 
 def test_cmd_verdict_records_the_judgement_and_refuses_one_with_no_reason(monkeypatch):

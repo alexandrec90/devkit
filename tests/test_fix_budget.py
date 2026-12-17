@@ -425,6 +425,19 @@ def test_dependabot_sessions_stop_at_the_daily_cap_and_nothing_else_does(tmp_pat
     assert go(fix_budget.budget(_dependabot("social-scraper"), ledger, tomorrow))
 
 
+def test_site_held_reads_a_site_back_off_the_hold_budget_writes(tmp_path):
+    held = decision(fix_plan.DISPATCH, failure())
+    path, key = tmp_path / "dispatch.json", fix_ledger.decision_key(held)
+    site = "https://d2runewizard.com/api/x"
+    for url, expected in ((site, site), ("https://github.com/o/r/pull/5", "")):
+        problem = fix_ledger.problem_key(held)
+        fix_ledger.record(path, key, "n", NOW, problem=problem)
+        assert fix_ledger.mark_waiting(path, key, url)
+        why = fix_budget.budget(held, fix_ledger.read_ledger(path), NOW).why
+        assert url in why and fix_budget.site_held(why) == expected
+    assert fix_budget.site_held("held for a worker") == fix_budget.site_held(None) == ""
+
+
 def test_only_a_dependabot_session_is_recorded_under_its_source():
     assert fix_budget.source(_dependabot()) == fix_plan.DEPENDABOT
     assert fix_budget.source(decision(fix_plan.DISPATCH, failure())) == ""

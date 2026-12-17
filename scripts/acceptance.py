@@ -93,6 +93,8 @@ BRIEF_FILE = "brief.md"
 # fixer's to read.
 SESSION_DIR = "session"
 WORK_DIR = "work"
+# A fixer's `measure --checkout`, apart from the checker's: each run empties its folder.
+TREE_WORK_DIR = "work-tree"
 
 # A check id is its file's stem: a slug, so it is a path segment and a finding id at once.
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -840,14 +842,32 @@ def check_on_origin(project: str, ident: str, root: Path = REPO_ROOT) -> tuple[P
     raise SystemExit(f"acceptance: {project} has no {CHECKS_DIR}/{ident}.toml on origin/{base}")
 
 
+def check_in_tree(tree: Path, ident: str) -> tuple[Path, Check]:
+    """The check as the files in `tree` have it, committed or not, and that tree."""
+    path = tree.resolve() / CHECKS_DIR / f"{ident}.toml"
+    try:
+        return tree.resolve(), parse(ident, path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SystemExit(f"acceptance: cannot read {path}: {exc}") from exc
+
+
 def cmd_measure(args: argparse.Namespace) -> int:
-    checkout, check = check_on_origin(args.project, args.id)
+    """The checker's measurement, or with `--checkout` a fixer's, of its own worktree.
+
+    A fixer's is printed and never recorded: `measured.json` is what a verdict closes a
+    request on, and a tree nobody merged is not what the owner is running (f3c2b614).
+    """
+    if args.checkout:
+        checkout, check = check_in_tree(Path(args.checkout), args.id)
+    else:
+        checkout, check = check_on_origin(args.project, args.id)
     if check.problems:
         print(f"the check cannot run: {'; '.join(check.problems)}")
         return 2
-    work = check_dir(args.project, args.id) / WORK_DIR
+    work = check_dir(args.project, args.id) / (TREE_WORK_DIR if args.checkout else WORK_DIR)
     result = measure(check, checkout, work)
-    record_measured(args.project, args.id, result)
+    if not args.checkout:
+        record_measured(args.project, args.id, result)
     print(result.output)
     print(f"\n{result.verdict()}: {result.summary()}")
     return {"PASS": 0, "WAITING": 3}.get(result.verdict(), 1)
@@ -893,6 +913,12 @@ def build_parser() -> argparse.ArgumentParser:
         verb = sub.add_parser(name, help=helped)
         verb.add_argument("project")
         verb.add_argument("id")
+        if name == "measure":
+            verb.add_argument(
+                "--checkout",
+                metavar="TREE",
+                help="measure this worktree and its own copy of the check, recording nothing",
+            )
         if name == "verdict":
             verb.add_argument("--measures", choices=("yes", "no"), required=True)
             verb.add_argument("--why", required=True)

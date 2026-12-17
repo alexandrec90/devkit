@@ -8,7 +8,8 @@ with a sensible sentence beside it, because the record is rewritten every half h
 nobody reads the one before. `fix-pass.history.jsonl` keeps the waits by name
 (`fix_cycle.history_line`), so how long each has lasted is a question with an answer.
 
-A wait that has lasted `STALL_AFTER` (`stall_after`: two nights for the nightly tier) is filed: a local tier that is not re-running, a
+A wait that has lasted `STALL_AFTER` (`stall_after`: two nights for the nightly tier, three
+days for a site that is down) is filed: a local tier that is not re-running, a
 release pipeline that is not releasing, a sweep that is not closing. What the pass is
 already tracking elsewhere -- an escalation the devkit session has, a back-off, a
 session in flight, a hold behind the red harness or an open adoption -- is not filed
@@ -47,6 +48,12 @@ STALL_AFTER = _dt.timedelta(hours=24)
 # that day's run started and not yet idle (09f80e67). Two nights with no re-test is a tier
 # that is not re-running.
 NIGHTLY_STALL_AFTER = _dt.timedelta(hours=48)
+# A hold on a site that is down waits on another company, so a session sent at it at a day
+# only writes the same wait again: d2runewizard.com's outage of 2026-12-15 cost one a day
+# (1afa04c9, eec9c73c). Past this the outage is the site's normal state, and there is
+# something to decide: replace the source, or retire what reads it. It has to fit in
+# `fix-pass.HISTORY_KEEP`, about five days of passes, or no wait could reach it.
+SITE_STALL_AFTER = _dt.timedelta(hours=72)
 KIND = "stalled"
 FIELDS = ("waiting", "skipped")
 # What the exempt holds wait on. An adoption's gate takes minutes and its merge is the
@@ -184,9 +191,12 @@ def blocker_streaks(history: list[dict]) -> dict[str, tuple[str, str]]:
     return found
 
 
-def stall_after(name: str) -> _dt.timedelta:
-    """How long the wait `name` may last before it is a stall: `NIGHTLY_STALL_AFTER` for
-    one on the nightly local tier, `STALL_AFTER` for every other."""
+def stall_after(name: str, why: object = "") -> _dt.timedelta:
+    """How long the wait `name` may last before it is a stall: `SITE_STALL_AFTER` where
+    `why` is a site that is down, `NIGHTLY_STALL_AFTER` for one on the nightly local tier,
+    `STALL_AFTER` for every other."""
+    if fix_budget.site_held(why):
+        return SITE_STALL_AFTER
     nightly = name.endswith(f"({fix_plan.LOCAL_E2E_NAME})")
     return NIGHTLY_STALL_AFTER if nightly else STALL_AFTER
 
@@ -199,7 +209,7 @@ def stalled(
     found = []
     for field in FIELDS:
         for name, (since, why) in sorted(streaks(history, field).items()):
-            if tracked(why) or not _older(since, now, after or stall_after(name)):
+            if tracked(why) or not _older(since, now, after or stall_after(name, why)):
                 continue
             project = name.split(" ", 1)[0]
             detail = f"{field} since {since[:16]}: {name} -- {why}"

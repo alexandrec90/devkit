@@ -192,6 +192,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         ctx.projects,
         ctx.ledger_path,
         ctx.now,
+        history=history,
         default=None,
     )
     if trips is not None:
