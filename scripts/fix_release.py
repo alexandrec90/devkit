@@ -74,8 +74,9 @@ STARTED_COOLDOWN = _dt.timedelta(minutes=45)
 ADOPT_LABEL = "Fix pass: Adopt Release"
 ADOPT_RECORD = Path("logs") / "fix-pass-adopt-release.log"
 ADOPT_STARTED = Path("logs") / "fix-pass-adopt.started"
-# How long a tag is the pipeline's own to adopt, and how long between retries: a project
-# whose adoption someone closed is behind for good, and is asked again no oftener.
+# How long a tag is the pipeline's own to adopt, and how long between retries of one tag: a
+# project whose adoption someone closed is behind for good, and is asked again no oftener.
+# The stamp names its tag, so one release's retry never holds back the next one's.
 ADOPT_AFTER = _dt.timedelta(hours=1)
 ADOPT_COOLDOWN = _dt.timedelta(hours=6)
 PINNED_REF = re.compile(r"^\s*ref:\s*(v\d+\.\d+\.\d+)\s*$", re.M)
@@ -327,8 +328,9 @@ def start_release(devkit: Path, root: Path) -> str:
     return spawn(devkit, release_argv(devkit, root, sweep.console_python()), STARTED)
 
 
-def spawn(devkit: Path, argv: list[str], stamp_file: Path) -> str:
-    """`argv` started detached, and `stamp_file` written; "" on success, else why not."""
+def spawn(devkit: Path, argv: list[str], stamp_file: Path, said: str = "") -> str:
+    """`argv` started detached, and `said` written to `stamp_file`; "" on success, else
+    why not."""
     try:
         subprocess.Popen(
             argv,
@@ -342,8 +344,18 @@ def spawn(devkit: Path, argv: list[str], stamp_file: Path) -> str:
         return str(exc)
     stamp = devkit / stamp_file
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text("", encoding="utf-8")
+    stamp.write_text(said, encoding="utf-8")
     return ""
+
+
+def adoption_tried(devkit: Path, tag: str) -> _dt.datetime | None:
+    """When this PC last started `tag`'s adoptions, or None if its last start was for
+    another tag."""
+    try:
+        said = (devkit / ADOPT_STARTED).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    return last_started(devkit, ADOPT_STARTED) if said.strip() == tag else None
 
 
 def unadopted(root: Path, projects: list[str], tag: str) -> list[str]:
@@ -371,13 +383,15 @@ def retry_adoptions(root: Path, tag: str, dispatching: bool, now: _dt.datetime) 
     """Open the adoptions a release's own pass did not: a line for the record, or "".
 
     On 2026-11-25 GitHub answered 500 to six of them, and the next thing to try was the
-    03:00 job (8a1e0b41).
+    03:00 job (8a1e0b41). It is also what reaches the projects the PC that cut the release
+    has no checkout of: on 2026-12-16 that was nine, and the cooldown, then shared by every
+    tag, held v0.11.141 from them for five hours behind v0.11.140's retry (4a252280).
     """
     devkit = root / fix_cycle.DEVKIT
     made = tagged_at(devkit, tag)
     if made is None or now - made < ADOPT_AFTER:
         return ""
-    last = last_started(devkit, ADOPT_STARTED)
+    last = adoption_tried(devkit, tag)
     if last and now - last < ADOPT_COOLDOWN:
         return ""
     try:
@@ -390,7 +404,7 @@ def retry_adoptions(root: Path, tag: str, dispatching: bool, now: _dt.datetime) 
     what = f"{tag} has no adoption PR in {', '.join(behind)}"
     if not dispatching:
         return f"would open the adoptions -- {what}"
-    if failed := spawn(devkit, adopt_argv(devkit, sweep.console_python()), ADOPT_STARTED):
+    if failed := spawn(devkit, adopt_argv(devkit, sweep.console_python()), ADOPT_STARTED, tag):
         return f"FAILED to start the adoptions -- {failed}"
     return f"opening the adoptions -- {what}; record at {ADOPT_RECORD.as_posix()}"
 

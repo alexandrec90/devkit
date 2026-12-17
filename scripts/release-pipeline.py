@@ -1121,6 +1121,11 @@ def read_text(path: Path) -> str:
         return ""
 
 
+# Not "everywhere": a project this PC has no checkout of is adopted by a PC that has one
+# (`fix_release.retry_adoptions`).
+ADOPTED_HERE = "up for adoption in every checkout on this PC"
+
+
 def adoption_outcome(version: str, scope: str, code: int, artifact: str) -> int:
     """The exit code of a release run whose adoption pass exited `code`.
 
@@ -1135,13 +1140,13 @@ def adoption_outcome(version: str, scope: str, code: int, artifact: str) -> int:
     """
     if code in (0, 1) and upgrade_module().owes_only_a_release(artifact):
         _say(
-            f"{version} released and up for adoption everywhere. Main moved on while it "
+            f"{version} released and {ADOPTED_HERE}. Main moved on while it "
             "was cut, so it carries vendored changes no tag delivers yet (logs/upgrade.log "
             "names them); the next `--if-needed` run releases them."
         )
         return 0
     if code == 0:
-        _say(f"{version} released and up for adoption everywhere.")
+        _say(f"{version} released and {ADOPTED_HERE}.")
         return 0
     if upgrade_module().waits_only_on_github(artifact):
         # A GitHub outage past every retry (8a1e0b41): the daily upgrade job adopts what

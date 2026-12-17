@@ -506,6 +506,26 @@ def test_a_release_a_project_never_got_a_pr_for_is_adopted_again(behind):
     assert len(behind["spawned"]) == 1, "asked again only after the cooldown"
 
 
+@pytest.mark.parametrize("stamped", ["v0.11.24", ""])
+def test_the_last_releases_retry_never_holds_back_this_ones(behind, stamped):
+    """2026-12-16: v0.11.140's retry at 21:00 kept v0.11.141, tagged 22:24, from nine
+    projects until 03:08, and pathswitch's main red on the test it fixed (4a252280)."""
+    devkit = behind["root"] / "devkit"
+    stamp = devkit / fix_release.ADOPT_STARTED
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(stamped, encoding="utf-8")
+    recent = (NOW - _dt.timedelta(hours=2)).timestamp()
+    os.utime(stamp, (recent, recent))
+    line = fix_release.retry_adoptions(behind["root"], "v0.11.25", True, NOW)
+    assert line.startswith("opening the adoptions")
+    assert fix_release.adoption_tried(devkit, "v0.11.25") is not None
+    assert fix_release.adoption_tried(devkit, "v0.11.26") is None
+
+
+def test_no_stamp_is_no_adoption_tried(tmp_path):
+    assert fix_release.adoption_tried(tmp_path, "v0.11.25") is None
+
+
 def test_an_open_adoption_a_fresh_tag_and_a_dry_run_start_nothing(behind):
     root = behind["root"]
     made = fix_release.tagged_at(root / "devkit", "v0.11.25")
