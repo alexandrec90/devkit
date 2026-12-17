@@ -559,6 +559,16 @@ TODO_EXCUSED = re.compile(
 TODO_REPORTED = re.compile(
     r"\b(?:had said|said|says|quoted|quotes|named|names|told|claimed|asked|stated)\b|[\"“]"
 )
+# Restarting the program the person has open, left to their moment: no session may close it
+# under them, and it is over the next time they do. c6f24ddb: "Restart D2R when it suits
+# you", a game in play, and the line's "until you restart" was filed as a job. Only a bare
+# restart on such a line is excused: "run X when it suits you" is still one forgotten.
+AT_THEIR_MOMENT = re.compile(
+    r"\b(?:re-?start|re-?open) [^.\n]{1,40}? when(?:ever)? "
+    r"(?:it suits you|it's convenient|you like|you're (?:done|ready|finished))\b",
+    re.I,
+)
+BARE_RESTART = re.compile(r"\byou re-?start(?: it)?\W*$", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 FENCE = "```"
 
@@ -579,8 +589,9 @@ def left_to_do(text: str) -> str:
         if line.strip().startswith(FENCE):
             fenced = not fenced
             continue
+        theirs = AT_THEIR_MOMENT.search(line) is not None
         for sentence in () if fenced else SENTENCE_END.split(line):
-            if _hands_over(sentence):
+            if _hands_over(sentence) and not (theirs and BARE_RESTART.search(sentence)):
                 return sentence.strip()
     return ""
 

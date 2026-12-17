@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "hooks"))
 
@@ -152,6 +154,42 @@ def test_gits_own_updater_is_a_vendors_task_not_a_persons():
     """a7f49a45: Git for Windows' installer registers its updater with no Author."""
     machine = _csv(("\\Git for Windows Updater", "N/A"), ("\\RDP Jiggler", "N/A"))
     assert project_tasks.unowned(machine, []) == ["RDP Jiggler"]
+
+
+EDGE_HELPER = (
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\PlatformExperiencesHelper"
+    r"\platform_experiences_helper.exe"
+)
+
+
+def test_a_task_running_only_an_installed_program_is_not_asked_about():
+    """b3186f30, 941ed96f, 4e316065: Edge's own tasks, registered with no Author."""
+    stdout = io.StringIO()
+    rows = csv.writer(stdout)
+    rows.writerow(["TaskName", "Author", "Task To Run"])
+    rows.writerow(["\\PlatformExperiencesHelper_Daily", "N/A", EDGE_HELPER])
+    rows.writerow(["\\PlatformExperiencesHelper_Metrics", "N/A", f"{EDGE_HELPER} --edge-upload"])
+    rows.writerow(["\\Mine", "N/A", r"C:\Program Files\PowerShell\7\pwsh.exe -File C:\me\x.ps1"])
+    assert project_tasks.unowned(stdout.getvalue(), []) == ["Mine"]
+
+
+@pytest.mark.parametrize(
+    ("action", "installed"),
+    [
+        (EDGE_HELPER, True),
+        (f'"{EDGE_HELPER}" --edge-upload-metrics', True),
+        (f"{EDGE_HELPER} ; {EDGE_HELPER} /ua", True),
+        (f"{EDGE_HELPER} ; C:\\me\\x.exe", False),
+        (r"C:\Program Files\PowerShell\7\pwsh.exe -Command C:\me\x.exe", False),
+        (r"C:\Program Files\PowerShell\7\pwsh.exe -Command Restart-Service", False),
+        (r"C:\Program Files\Python\python.exe tools\x.exe", False),
+        (r"C:\ProgramData\netlog\netlog.exe", False),
+        ("COM handler", False),
+        ("", False),
+    ],
+)
+def test_runs_only_installed_needs_a_program_and_bare_flags(action, installed):
+    assert project_tasks.runs_only_installed(action) is installed
 
 
 def _machine_file(root: Path, values: object) -> None:

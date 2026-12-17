@@ -202,6 +202,22 @@ def last_hold(name: str, since: str, history: Iterable[dict]) -> tuple[_dt.datet
     return newest if newest and start and newest[0] >= start else None
 
 
+def hold_now(
+    name: str, since: str, history: Iterable[dict], now: _dt.datetime
+) -> tuple[_dt.datetime, str] | None:
+    """`last_hold`, dated `now` when no later pass has let it go.
+
+    The tripwires run before the pass asks the site, so the first pass after a PC slept
+    read a hold as old as the sleep: 5d2ba582 sent a session at 11:42 at an outage held at
+    23:40 and held again by that same pass. Hours with no pass say nothing of the site."""
+    rows = list(history)
+    hold = last_hold(name, since, rows)
+    if hold is None:
+        return None
+    later = [when for row in rows if (when := _when(row.get("when"))) and when > hold[0]]
+    return hold if later else (max(now, hold[0]), hold[1])
+
+
 def clock_start(
     project: str,
     since: str,
@@ -218,7 +234,7 @@ def clock_start(
     starts the clock again, or the site's return would trip before that re-run ends.
 
     `held` is the last pass that asked the site and still held the red on it
-    (`last_hold`). It moves the clock up to that pass until the wait is
+    (`hold_now`). It moves the clock up to that pass until the wait is
     `fix_stall.SITE_STALL_AFTER` old: with the day alone, the same outage tripped again on
     its second day (eec9c73c). A site that is back, and a re-run that never came, leaves
     no newer hold, so it still trips.
@@ -251,7 +267,7 @@ def red_main_trip(
     """The finding for a default branch red past `RED_MAIN_AFTER` by `clock_start`; one
     still held on a site names it, since what is left then is a decision."""
     since = red_since(runs)
-    hold = last_hold(f"{project} origin/{base}", since, history)
+    hold = hold_now(f"{project} origin/{base}", since, history, now)
     start = clock_start(project, since, ledger, now, hold[0] if hold else None)
     if start is None or now - start < RED_MAIN_AFTER:
         return []

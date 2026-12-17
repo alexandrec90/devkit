@@ -24,7 +24,7 @@ devkit's. Vendors' tasks carry their author (`NVIDIA Corporation`, `Microsoft
 Corporation`), devkit's carry `devkit`, and Windows' own live in subfolders, so none of
 them is asked about. Its fixer gives the task an owner: claims it in the project whose
 code it runs, or moves its script into one first. Two kinds are not asked about either: a
-vendor's task registered with no author (`VENDOR_TASKS`), and one the PC's machine file
+vendor's task registered with no author (`VENDOR_TASKS`, `runs_only_installed`), and one the PC's machine file
 lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo.
 
     project_tasks.py            # every claimed task and its project, then the unowned
@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import subprocess
 import sys
 import tomllib
@@ -128,6 +129,22 @@ def hand_made(stdout: str) -> list[str]:
 # `machine-apps.py` keeps Git current besides.
 VENDOR_TASKS = frozenset({"Git for Windows Updater"})
 
+# A task whose whole action is an installed program and bare flags: no script, inline
+# command or document, so no project's code and nothing to claim. Edge registers its three
+# `PlatformExperiencesHelper_*` tasks with no `Author` (b3186f30, 941ed96f, 4e316065).
+# Program Files takes an administrator to write, so a person's own script is not there.
+INSTALLED_PROGRAM = re.compile(
+    r'"?[a-z]:\\Program Files(?: \(x86\))?\\(?:(?!\.exe)[^":])+\.exe"?(?:\s+[-/]{1,2}[\w-]+)*\s*',
+    re.I,
+)
+
+
+def runs_only_installed(action: str) -> bool:
+    """Every command in `action` (joined with ` ; `, as `actions` does) is an installed
+    program given nothing but flags."""
+    return all(INSTALLED_PROGRAM.fullmatch(each) for each in action.split(" ; "))
+
+
 # The machine file's list of a PC's own tasks: ones its person made for that PC alone,
 # whose scripts have no place in any repository -- every repository here is public. On
 # desktop-b9fc8vp, `RDP Jiggler` keeps a work VM's session open and names it, and
@@ -152,12 +169,15 @@ def personal(root: Path | None = None) -> frozenset[str]:
 
 def unowned(stdout: str, claimed: Iterable[str]) -> list[str]:
     """The hand-made tasks in `stdout` that are not devkit's or a vendor's
-    (`VENDOR_TASKS`) and that no project claims."""
+    (`VENDOR_TASKS`, `runs_only_installed`) and that no project claims."""
     taken = frozenset(claimed) | VENDOR_TASKS
+    runs = actions(stdout)
     return [
         name
         for name in hand_made(stdout)
-        if not name.startswith(schedule_health.PREFIX) and name not in taken
+        if not name.startswith(schedule_health.PREFIX)
+        and name not in taken
+        and not runs_only_installed(runs.get(name, ""))
     ]
 
 

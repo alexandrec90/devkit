@@ -174,7 +174,8 @@ def test_an_outage_the_pass_still_holds_does_not_trip_on_its_second_day():
     being mid-run, so one line without the hold does not end it."""
     ledger = sent(25, SITE)
     assert trip_held(ledger, [*held_at(8, 2, 1), {"when": ago(0.2), "waiting": {}}]) == []
-    assert trip_held(ledger, held_at(8, 7)), "the site is back and nothing re-ran the red"
+    back = [*held_at(8, 7), {"when": ago(6.5), "waiting": {}}]
+    assert trip_held(ledger, back), "the site is back and nothing re-ran the red"
     assert trip_held(ledger, held_at(1, why="waits on https://github.com/o/r/pull/5: open"))
     assert trip_held(ledger, held_at(1, name="d2-trader origin/main (local e2e)"))
     again = ledger | sent(20, action="rerun")
@@ -191,6 +192,22 @@ def test_a_hold_counts_when_the_first_red_run_has_left_the_listing():
     """`RUN_LIMIT` runs of a busy `main` date the red from after the send that waits."""
     assert trip_held(sent(25, SITE), held_at(1), red_for=20) == []
     assert trip_held(sent(25, SITE), held_at(22), red_for=20), "held only in an earlier red"
+
+
+def test_the_first_pass_after_the_pc_slept_does_not_trip_on_a_held_outage():
+    """5d2ba582: no pass ran for twelve hours, and the first one read its own last hold as
+    the site having come back."""
+    assert trip_held(sent(45, SITE), held_at(13, 12)) == []
+    [found] = trip_held(sent(80, SITE), held_at(13, 12), red_for=90)
+    assert tw.SITE_ASK in found.detail, "three days is still the end of it"
+
+
+def test_hold_now_is_the_old_hold_once_a_later_pass_let_it_go():
+    name = "d2-trader origin/main"
+    assert tw.hold_now(name, ago(30), held_at(12), NOW) == (NOW, SITE)
+    let_go = [*held_at(12), {"when": ago(11), "waiting": {}}]
+    assert tw.hold_now(name, ago(30), let_go, NOW) == (NOW - _dt.timedelta(hours=12), SITE)
+    assert tw.hold_now(name, ago(30), [], NOW) is None
 
 
 def test_last_hold_is_the_newest_and_skips_lines_it_cannot_read():
