@@ -2289,6 +2289,15 @@ NOT_TO_DOS = (
 )
 
 
+def test_restarting_the_program_in_use_at_the_persons_moment_is_no_job():
+    """c6f24ddb: the game they were playing, which no session may close under them."""
+    job = "A drop could still kick you out until you restart."
+    assert sf.left_to_do(f"**Restart D2R when it suits you.** It stayed open. {job}") == ""
+    assert sf.left_to_do(job) == job, "with no such line it may be a service's restart"
+    other = "The old build stays until you rebuild it."
+    assert sf.left_to_do(f"Restart D2R when it suits you. {other}") == other
+
+
 @pytest.mark.parametrize("ending", TO_DOS)
 def test_a_session_ending_on_a_job_for_the_person_is_filed(ending):
     """Nothing may depend on the operator remembering, and they forget: the job goes to a

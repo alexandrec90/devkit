@@ -1034,7 +1034,8 @@ tasks = ["SeaweedFS data-lake pool"]
 The fix pass judges every claimed task with devkit's own jobs and files a failure against
 the claiming project, so that project's fixer gets it. A hand-made task in the scheduler's
 root folder that no project claims is filed too, as `scheduled-job-unowned` against devkit,
-so a new task cannot go unwatched just because nobody registered it.
+so a new task cannot go unwatched just because nobody registered it. One that only starts a
+program under Program Files, with no script or argument but flags, is a vendor's and is not.
 `python scripts/project_tasks.py` prints every claimed task, its project, and what is
 unowned on this machine.
 
