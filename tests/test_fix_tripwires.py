@@ -159,6 +159,49 @@ def test_the_first_send_after_a_site_wait_restarts_the_clock():
     assert trips_on(again, red_for=30), "later sends do not push it back for ever"
 
 
+def held_at(*hours, why=f"waits on {SITE}: no answer", name="d2-trader origin/main"):
+    """History lines of passes that held `name` that many hours ago."""
+    return [{"when": ago(h), "waiting": {name: why}} for h in hours]
+
+
+def trip_held(ledger, history, red_for=30.0):
+    return tw.red_main_trip("d2-trader", "main", [run("failure", red_for)], NOW, ledger, history)
+
+
+def test_an_outage_the_pass_still_holds_does_not_trip_on_its_second_day():
+    """eec9c73c: the day's cap ran out with the site still down, and the tripwire sent
+    another devkit session at it. The 01:00 pass of that night held nothing, the gate
+    being mid-run, so one line without the hold does not end it."""
+    ledger = sent(25, SITE)
+    assert trip_held(ledger, [*held_at(8, 2, 1), {"when": ago(0.2), "waiting": {}}]) == []
+    assert trip_held(ledger, held_at(8, 7)), "the site is back and nothing re-ran the red"
+    assert trip_held(ledger, held_at(1, why="waits on https://github.com/o/r/pull/5: open"))
+    assert trip_held(ledger, held_at(1, name="d2-trader origin/main (local e2e)"))
+    again = ledger | sent(20, action="rerun")
+    assert trip_held(again, held_at(1)) == [], "down again after a re-run, and held again"
+
+
+def test_an_outage_past_three_days_trips_once_as_a_source_to_replace():
+    [found] = trip_held(sent(73, SITE), held_at(2, 1), red_for=80)
+    assert found.detail.startswith(f"d2-trader main red on {SITE}, down past 72h -- ")
+    assert tw.SITE_ASK in found.detail and tw.ASK not in found.detail
+
+
+def test_a_hold_counts_when_the_first_red_run_has_left_the_listing():
+    """`RUN_LIMIT` runs of a busy `main` date the red from after the send that waits."""
+    assert trip_held(sent(25, SITE), held_at(1), red_for=20) == []
+    assert trip_held(sent(25, SITE), held_at(22), red_for=20), "held only in an earlier red"
+
+
+def test_last_hold_is_the_newest_and_skips_lines_it_cannot_read():
+    history = [*held_at(3, 1), {"when": ago(0)}, {"when": "?", "waiting": {"x": "y"}}]
+    newest = (NOW - _dt.timedelta(hours=1), SITE)
+    assert tw.last_hold("d2-trader origin/main", ago(9), history) == newest
+    assert tw.last_hold("d2-trader origin/main", ago(0.5), history) is None, "an earlier red's"
+    assert tw.last_hold("d2-trader origin/main", "", history) is None
+    assert tw.last_hold("d2-trader origin/main", ago(9), []) is None
+
+
 def test_clock_start_is_the_red_itself_when_nothing_waits():
     assert tw.clock_start("d2-trader", ago(7), {}, NOW) == NOW - _dt.timedelta(hours=7)
     assert tw.clock_start("d2-trader", "", {}, NOW) is None
@@ -322,6 +365,12 @@ def test_tripped_reads_the_wait_a_fixer_recorded(tmp_path, monkeypatch):
     assert tw.tripped(tmp_path, ["d2-trader"], path, NOW, answers).findings
     assert fix_ledger.mark_waiting(path, key, SITE)
     assert tw.tripped(tmp_path, ["d2-trader"], path, NOW, answers).findings == []
+    later = NOW + _dt.timedelta(hours=30)
+    assert tw.tripped(tmp_path, ["d2-trader"], path, later, answers).findings
+    holds = [
+        {"when": later.isoformat(), "waiting": {"d2-trader origin/main": f"waits on {SITE}: x"}}
+    ]
+    assert not tw.tripped(tmp_path, ["d2-trader"], path, later, answers, history=holds).findings
 
 
 def test_ledger_round_trip_counts_sends_under_one_problem(tmp_path):

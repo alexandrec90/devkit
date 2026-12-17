@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_findings
 import fix_ledger
 import fix_plan
+import fix_reports
 
 DEVKIT = "devkit"
 
@@ -74,6 +75,17 @@ ANSWERS = "ANSWERS"
 # What a wait reads as once it is over -- a PR that can no longer change, a site back up:
 # the next fixer goes. Anything else -- open, or unreadable -- keeps the problem waiting.
 SETTLED = frozenset({"MERGED", "CLOSED", ANSWERS})
+# How `budget`'s hold on a wait opens, with the URL after it: `site_held` reads it back.
+WAITS_ON = "waits on "
+
+
+def site_held(why: object) -> str:
+    """The site a recorded hold's reason says it waits on, or "": a PR is no site."""
+    text = str(why)
+    if not text.startswith(WAITS_ON):
+        return ""
+    url = text.removeprefix(WAITS_ON).partition(": ")[0]
+    return "" if fix_reports.PR_URL.fullmatch(url) else url
 
 
 def _unreadable(url: str) -> str:
@@ -114,7 +126,7 @@ def budget(
     if (url := fix_ledger.waiting_on(decision, ledger, since)) and (
         state := pr_state(url)
     ) not in SETTLED:
-        return Budget(False, f"waits on {url}: {state.lower() or 'its state is unreadable'}")
+        return Budget(False, f"{WAITS_ON}{url}: {state.lower() or 'its state is unreadable'}")
     if reason := fix_ledger.blocked_reason(decision, ledger, since):
         return _escalate(decision, "fixer-blocked", f"a fixer reported it blocked: {reason}")
     if why := _in_flight(decision, ledger, now, since):

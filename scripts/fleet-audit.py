@@ -50,6 +50,7 @@ import collector_handoff as handoff
 import devkit_project
 import fix_cycle
 import fix_ledger
+import fix_stall
 import fix_tripwires
 import fleet
 import harness_triage as triage
@@ -266,7 +267,8 @@ def github_state(root: Path, projects: Iterable[str], now: _dt.datetime) -> dict
     project's open PRs, oldest first."""
     workspace = projects_root.projects_root(root)
     ledger = worktree.boxes_root(workspace) / fix_ledger.LEDGER_NAME
-    trips = fix_tripwires.tripped(workspace, list(projects), ledger, now)
+    history = fix_stall.read_history(workspace / "devkit" / HISTORY)
+    trips = fix_tripwires.tripped(workspace, list(projects), ledger, now, history=history)
     open_prs: dict[str, list[str]] = {}
     for name in sorted({*projects, "devkit"}):
         project_dir = workspace / name

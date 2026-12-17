@@ -73,6 +73,16 @@ def test_a_hold_for_the_nightly_run_is_given_a_second_night():
     assert len(fix_stall.stalled([line(30, {medium: "x"}), line(0, {medium: "x"})], NOW)) == 1
 
 
+def test_a_wait_on_a_site_that_is_down_is_given_three_days():
+    """eec9c73c: no session can mend another company's site, and one a day was sent."""
+    down = {"d2-trader origin/main": "waits on https://d2runewizard.com/api/x: no answer"}
+    assert fix_stall.stalled([line(30, down), line(0, down)], NOW) == []
+    [found] = fix_stall.stalled([line(73, down), line(0, down)], NOW)
+    assert found.project == "d2-trader" and "d2runewizard.com" in found.detail
+    merge = {"d2-trader origin/main": "waits on https://github.com/o/r/pull/5: open"}
+    assert len(fix_stall.stalled([line(30, merge), line(0, merge)], NOW)) == 1
+
+
 def test_a_long_skip_is_a_release_or_a_sweep_that_is_not_happening():
     skip = {"devkit #410": "red by construction: a release PR fails the newest-tag test"}
     [found] = fix_stall.stalled([line(48, skipped=skip), line(0, skipped=skip)], NOW)
