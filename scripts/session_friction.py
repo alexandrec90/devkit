@@ -923,7 +923,9 @@ def _fires(cls: str, pattern: re.Pattern[str], command: str) -> bool:
     """Whether the command class `cls` is what `command` did, less what each excuses."""
     if cls == "heredoc-write" and not damageable_heredoc(command):
         return False
-    if cls == "no-verify" and (scratch_only(command) or taken_back(command) or claims_only(command)):
+    if cls == "no-verify" and (
+        scratch_only(command) or taken_back(command) or claims_only(command)
+    ):
         return False
     if cls == "hand-provision":
         return bool(pattern.search(command_position(command))) and not in_scratch(command)
@@ -2095,9 +2097,7 @@ def _project_session(cwd: str, workspace_root: Path) -> bool:
         return False
 
 
-def _tally(
-    found: ProjectTestRuns, events: list[Event], rows: list[tuple[str, str, Event]]
-) -> None:
+def _tally(found: ProjectTestRuns, events: list[Event], rows: list[tuple[str, str, Event]]) -> None:
     """Add one session's events and judged rows to `found`."""
     if any(event.kind == "call" and runs_tests(event.command) for event in events):
         found.sessions_tested += 1

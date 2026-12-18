@@ -2754,6 +2754,7 @@ def test_a_uv_run_outside_every_project_is_the_sessions_directory_not_the_enviro
         "C:\\Users\\a\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\"
         "python.exe: No module named alembic\r\nrev exit=1"
     )
+
     def found(said: str) -> list[str]:
         return classes([call(command, "1"), result(said, "1")], besides=NOT_PROVISIONING)
 
