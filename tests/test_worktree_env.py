@@ -599,11 +599,16 @@ def test_a_sync_that_hangs_or_cannot_start_is_named_not_waited_for(tmp_path):
     line = wt_env.provision(tree, checkout, runner=_Run(raising=hang), environ={}, uv="uv")
     assert "did not finish" in line and "by hand" in line
     assert "last said" not in line, "nothing said, nothing quoted"
+    # de16c769: on 2026-12-18 a sync on desktop-b9fc8vp said nothing in 600 s while every
+    # job on that PC ran five to twenty times its usual length. uv names a held lock at
+    # once at this level (checked on 0.13.16), so silence rules a lock out, and says so.
+    assert wt_env.SILENT_SYNC in line
     waited = subprocess.TimeoutExpired(
         cmd="uv", timeout=1, stderr="Resolved 31 packages\nWaiting to acquire lock for `cache`\n"
     )
     line = wt_env.provision(tree, checkout, runner=_Run(raising=waited), environ={}, uv="uv")
     assert "(it last said: Waiting to acquire lock for `cache`)" in line, line
+    assert wt_env.SILENT_SYNC not in line
     gone = _Run(raising=FileNotFoundError("uv"))
     assert "could not run" in wt_env.provision(tree, checkout, runner=gone, environ={}, uv="uv")
 
