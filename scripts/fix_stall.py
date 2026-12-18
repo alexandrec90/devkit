@@ -143,7 +143,12 @@ def streaks(history: list[dict], field: str) -> dict[str, tuple[str, str]]:
 
     A pass that carried it for a `TRACKED` reason breaks the run: the loop owned the
     wait then, so a day of Dependabot cap ending in half an hour behind a red harness
-    is half an hour of harness hold, not a day of it."""
+    is half an hour of harness hold, not a day of it.
+
+    The latest why is the newest one that is not an `interruption`: a pass whose code
+    moved under it held d2-trader's wait on d2runewizard.com, three days' leeway as a site
+    outage, for one pass, and the stall was judged on that pass's reason at one day, its
+    shas in the detail (9c71ef10)."""
     if not history:
         return {}
     newest = history[-1].get(field)
@@ -152,13 +157,22 @@ def streaks(history: list[dict], field: str) -> dict[str, tuple[str, str]]:
     found: dict[str, tuple[str, str]] = {}
     for name, why in newest.items():
         since = str(history[-1].get("when", ""))
+        latest = str(why)
         for row in reversed(history[:-1]):
             carried = row.get(field)
             if not isinstance(carried, dict) or name not in carried or tracked(carried[name]):
                 break
             since = str(row.get("when", since))
-        found[name] = (since, str(why))
+            if interruption(latest) and not interruption(carried[name]):
+                latest = str(carried[name])
+        found[name] = (since, latest)
     return found
+
+
+def interruption(why: object) -> bool:
+    """Whether a wait's reason is one pass declining to decide (`fix_cycle.CODE_MOVED`),
+    which the watchdog's rerun decides at once: it says nothing of what the wait is on."""
+    return str(why).startswith(fix_cycle.CODE_MOVED)
 
 
 def blockers(row: dict) -> dict[str, str]:

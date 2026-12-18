@@ -168,7 +168,7 @@ def hold_if_moved(
         return go, held, ""
     return (
         [],
-        [*held, *((d, f"devkit's scripts/ moved {moved} mid-pass; rerun") for d in go)],
+        [*held, *((d, f"{fix_cycle.CODE_MOVED} {moved} mid-pass; rerun") for d in go)],
         moved,
     )
 

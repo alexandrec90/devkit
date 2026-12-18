@@ -83,6 +83,27 @@ def test_a_wait_on_a_site_that_is_down_is_given_three_days():
     assert len(fix_stall.stalled([line(30, merge), line(0, merge)], NOW)) == 1
 
 
+def test_a_pass_whose_code_moved_is_judged_by_the_wait_before_it():
+    """9c71ef10: one pass's `CODE_MOVED` hold on a day-long site wait filed it at a day,
+    its shas in the detail, though the site wait's own leeway is three days."""
+    name = "d2-trader origin/main"
+    down = {name: "waits on https://d2runewizard.com/api/x: no answer"}
+    moved = {name: f"{fix_cycle.CODE_MOVED} 58667e477..fe08d0f57 mid-pass; rerun"}
+    history = [line(30, down), line(10, moved), line(1, down), line(0, moved)]
+    assert fix_stall.streaks(history, "waiting") == {name: (history[0]["when"], down[name])}
+    assert fix_stall.stalled(history, NOW) == []
+    [found] = fix_stall.stalled([line(73, down), line(0, moved)], NOW)
+    assert "d2runewizard.com" in found.detail and "58667e477" not in found.detail
+    # A run of nothing but moved passes has nothing else to name.
+    assert fix_stall.streaks([line(2, moved), line(0, moved)], "waiting")[name][1] == moved[name]
+
+
+def test_only_a_moved_code_hold_is_an_interruption():
+    assert fix_stall.interruption(f"{fix_cycle.CODE_MOVED} a..b mid-pass; rerun")
+    assert not fix_stall.interruption("waits on https://d2runewizard.com/api/x: no answer")
+    assert not fix_stall.interruption(None)
+
+
 def test_a_long_skip_is_a_release_or_a_sweep_that_is_not_happening():
     skip = {"devkit #410": "red by construction: a release PR fails the newest-tag test"}
     [found] = fix_stall.stalled([line(48, skipped=skip), line(0, skipped=skip)], NOW)
