@@ -358,6 +358,53 @@ def test_a_vendored_workflow_uses_no_action_a_consumer_may_lack():
     )
 
 
+# A Windows PC's generated name: `DESKTOP-` and seven characters, at least one a digit
+# (so `desktop-release`, an artifact name, is not one).
+_PC_NAME = re.compile(r"(?i)\bdesktop-(?=[a-z]*\d)[a-z0-9]{7}\b")
+
+
+def _vendored_paths(sync_devkit) -> list[str]:
+    """Every file devkit ships into a consumer, gated tiers at devkit's own prefixes."""
+    gated = [
+        sync_devkit.DEFAULT_GATE_PREFIX.get(gate, "") + path
+        for gate, paths in sync_devkit.GATED_MANIFEST.items()
+        for path in paths
+    ]
+    return sorted(set(sync_devkit.MANIFEST) | set(gated))
+
+
+def test_no_vendored_file_names_a_pc():
+    """A vendored file lands byte-identical in every consumer, public ones included, and
+    the consumer cannot edit it without failing the drift gate.
+
+    1275784e: offline-ai moved every hostname out of its public repo, and three comments
+    in `harness_events.py` and `test_log_wrap.py` still named one of the fleet's PCs.
+    Name the machine's role in a vendored file, never its hostname.
+    """
+    sync_devkit = load_script("scripts/sync-devkit.py")
+    paths = [p for p in _vendored_paths(sync_devkit) if (REPO_ROOT / p).is_file()]
+    assert len(paths) > 50, "the vendored set was not read: the scan would be vacuous"
+    named = [
+        f"{path}:{number}: {match.group(0)}"
+        for path in paths
+        for number, line in enumerate(
+            (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace").splitlines(),
+            start=1,
+        )
+        if (match := _PC_NAME.search(line))
+    ]
+    assert not named, (
+        "a vendored file names a PC, which every consumer then publishes:\n  " + "\n  ".join(named)
+    )
+
+
+def test_the_pc_name_pattern_tells_a_hostname_from_an_artifact_name():
+    assert _PC_NAME.search("on DESKTOP-B9FC8VP the job")
+    assert _PC_NAME.search("desktop-ml5f3pj's DNS")
+    assert not _PC_NAME.search("name: desktop-release")
+    assert not _PC_NAME.search("name: desktop-failures")
+
+
 # `vendored` near the composite action is allowed only as a denial; anything else is
 # the v0.7.0 claim outliving the commit that stopped making it true. `un-vendored` and
 # `vendoring` are the history, which stays sayable.
