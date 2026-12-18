@@ -352,8 +352,10 @@ def launch_background(
     env = dict(os.environ)
     if hooks_off:
         env[harness_switch.HOOKS_OFF_ENV] = harness_switch.HOOKS_OFF_VALUE
-    # A background session is the pass's, and nobody is there to bootstrap its tree.
-    tree_provision.provision(tree, runner)
+    # A background session is the pass's, and nobody is there to bootstrap its tree. Its
+    # own bounded runner, not `runner`: that one is unbounded, and no deadline of the
+    # pass's reached it (565bf960).
+    tree_provision.provision(tree)
     for _attempt in range(LAUNCH_ATTEMPTS):
         done = runner(
             argv,

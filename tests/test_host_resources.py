@@ -132,7 +132,34 @@ def test_a_live_sample_has_a_stamp_and_at_least_one_disk():
     taken = res.sample(NOW)
     assert taken["at"] == "2026-12-17T12:00:00+00:00"
     assert taken["disks"] and all(d["total_mb"] >= d["free_mb"] >= 0 for d in taken["disks"])
+    assert 0.0 <= taken.get("cpu_busy_pct", 0.0) <= 100.0
     json.dumps(taken)
+
+
+def test_cpu_busy_is_the_share_of_ticks_not_idle_between_two_reads():
+    """de16c769: a PC whose jobs ran twenty times their length for 25 minutes left samples
+    of memory and disk alone, which could not say whether the CPU was why."""
+    reads = iter([(100, 1000), (130, 1200)])
+    waited = []
+    assert res.cpu_busy_pct(lambda: next(reads), waited.append) == 85.0
+    assert waited == [res.CPU_INTERVAL]
+    assert res.cpu_busy_pct(lambda: None, lambda _s: None) is None
+    same = iter([(1, 10), (1, 10)])
+    assert res.cpu_busy_pct(lambda: next(same), lambda _s: None) is None  # no ticks passed
+    assert res.cpu_times() is None or len(res.cpu_times()) == 2
+    win = res.windows_cpu_times()  # None off Windows; on it, idle is part of the total
+    assert win is None or 0 <= win[0] <= win[1]
+
+
+def test_proc_stat_counts_io_wait_as_idle_and_a_body_with_no_cpu_line_as_nothing():
+    body = "cpu  10 0 20 60 10 0 0 0 0 0\ncpu0 5 0 10 30 5 0 0 0 0 0\n"
+    assert res.proc_stat_cpu_times(body) == (70, 100)
+    assert res.proc_stat_cpu_times("intr 1 2 3\n") is None
+
+
+def test_a_sample_leaves_out_a_cpu_reading_it_could_not_take():
+    assert "cpu_busy_pct" not in res.sample(NOW, busy=lambda: None)
+    assert res.sample(NOW, busy=lambda: 42.5)["cpu_busy_pct"] == 42.5
 
 
 # --- the samples file -----------------------------------------------------------------

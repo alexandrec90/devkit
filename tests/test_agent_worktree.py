@@ -492,7 +492,9 @@ def test_a_tree_the_hook_left_unprovisioned_is_provisioned_before_the_agent_open
         agent_worktree.agent_tabs, "open_agent", lambda *a, **k: order.append("open") or 0
     )
     monkeypatch.setattr(
-        agent_worktree.tree_provision, "provision", lambda tree, runner: order.append("provision")
+        agent_worktree.tree_provision,
+        "provision",
+        lambda tree, runner=None: order.append("provision"),
     )
     run = FakeRun()
     agent_worktree.create("devkit", workspace, "cold", "main", NONE, run)
@@ -504,7 +506,7 @@ def test_a_tree_the_hook_provisioned_is_not_provisioned_twice(workspace, monkeyp
     monkeypatch.setattr(
         agent_worktree.tree_provision,
         "provision",
-        lambda tree, runner: pytest.fail("the hook already provisioned this tree"),
+        lambda tree, runner=None: pytest.fail("the hook already provisioned this tree"),
     )
 
     class HookRun(FakeRun):
@@ -529,7 +531,9 @@ def test_a_tree_the_hook_gave_only_a_venv_still_gets_its_node_modules(
     monkeypatch.setattr(agent_worktree.agent_tabs, "open_agent", lambda *a, **k: 0)
     provisioned: list[Path] = []
     monkeypatch.setattr(
-        agent_worktree.tree_provision, "provision", lambda tree, runner: provisioned.append(tree)
+        agent_worktree.tree_provision,
+        "provision",
+        lambda tree, runner=None: provisioned.append(tree),
     )
 
     class VenvOnlyRun(FakeRun):

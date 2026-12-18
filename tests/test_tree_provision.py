@@ -78,15 +78,55 @@ def test_a_tree_whose_own_dependencies_do_not_resolve_is_not_the_harness_s_frict
     assert not (tmp_path / "logs" / "friction.md").exists()
 
 
+def test_provisioning_ends_by_the_passs_deadline(monkeypatch, tmp_path):
+    """565bf960: on 2026-12-18 the pass's send step ran `worktree.py provision` through
+    `run_windowless`, which no `sweep.until` reaches, while a stalled `uv sync` sat out
+    its own 600 s; the watchdog stopped the pass at 25 minutes and the session it was
+    opening never started (a545333b). The default runner is now `run_bounded`, held to
+    its own ceiling and to the caller's deadline."""
+    seen = []
+
+    def bounded(argv, timeout, **kwargs):
+        seen.append((argv, timeout, kwargs))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(tree_provision.sweep, "run_bounded", bounded)
+    assert tree_provision.provision(tmp_path) is True
+    argv, timeout, kwargs = seen[0]
+    assert argv == tree_provision.argv(tmp_path)
+    assert timeout == tree_provision.PROVISION_BOUND
+    assert "capture_output" not in kwargs and "check" not in kwargs
+
+    # A real child, past an already-spent deadline, is not started at all.
+    monkeypatch.undo()
+    with tree_provision.sweep.until(0.0):
+        assert tree_provision.provision(tmp_path) is False
+    assert not (tmp_path / "logs" / "friction.md").exists()  # the pass's clock, not the tree
+
+
+def test_a_provision_the_ceiling_ended_is_the_trees_friction(tmp_path):
+    """A timed-out provision with time left on the pass is the tree's problem, said."""
+
+    def bounded(argv, **_kwargs):
+        said = "timed out after 1200s; ended it and its children"
+        return subprocess.CompletedProcess(argv, tree_provision.sweep.TIMED_OUT, "", said)
+
+    assert tree_provision.provision(tmp_path, bounded) is False
+    friction = (tmp_path / "logs" / "friction.md").read_text(encoding="utf-8")
+    assert "timed out after 1200s" in friction
+
+
 def test_a_background_session_is_opened_only_in_a_provisioned_tree(monkeypatch, tmp_path):
     """`agent_tabs.launch_background` is the one place the pass opens a session, so it
-    provisions first -- with the same runner, before the session's own spawn."""
+    provisions first, before the session's own spawn -- through the bounded runner, not
+    the launch's unbounded one, so the pass's deadline reaches it (565bf960)."""
     spawned = []
 
     def runner(argv, **_kwargs):
         spawned.append(argv)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
+    monkeypatch.setattr(tree_provision.sweep, "run_bounded", runner)
     monkeypatch.setattr(agent_tabs.shutil, "which", lambda _cli: "claude")
     monkeypatch.setattr(agent_tabs, "is_elevated", lambda: False)
     launch = agent_tabs.agent_models.Launch("claude-bg")

@@ -12,6 +12,7 @@ older than `KEEP_HOURS`. The dashboard never samples: its worker reads that file
 | --- | --- | --- |
 | memory in use | `GlobalMemoryStatusEx`: total less available physical | `/proc/meminfo`: `MemTotal` less `MemAvailable` |
 | commit in use | the commit limit less what is free of it, past which an allocation fails | `Committed_AS` of `CommitLimit` |
+| CPU busy | `GetSystemTimes` over `CPU_INTERVAL` | `/proc/stat`'s `cpu` line over the same |
 | disks | every fixed drive (`GetLogicalDrives`, `GetDriveTypeW`) | `/` |
 
 **A colour only for what stops work.** A disk under `DISK_FLOOR_MB` free is red: it is
@@ -38,6 +39,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -149,10 +151,76 @@ def disks(roots: Iterable[str], usage: Callable[[str], Any] = shutil.disk_usage)
     return found
 
 
-def sample(now: _dt.datetime | None = None) -> Sample:
-    """One reading of this PC: its memory, if readable, and its fixed disks."""
+class _FileTime(ctypes.Structure):
+    _fields_ = (("low", ctypes.c_uint32), ("high", ctypes.c_uint32))
+
+    def ticks(self) -> int:
+        return self.high << 32 | self.low
+
+
+def windows_cpu_times() -> tuple[int, int] | None:
+    """`(idle, total)` ticks since boot from `GetSystemTimes`, whose kernel time
+    includes the idle time."""
+    if sys.platform != "win32":
+        return None
+    idle, kernel, user = _FileTime(), _FileTime(), _FileTime()
+    if not ctypes.windll.kernel32.GetSystemTimes(
+        ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+    ):
+        return None
+    return idle.ticks(), kernel.ticks() + user.ticks()
+
+
+def proc_stat_cpu_times(text: str) -> tuple[int, int] | None:
+    """`(idle, total)` jiffies from a `/proc/stat` body's `cpu` line; waiting on I/O
+    counts as idle, as `top` counts it."""
+    for line in text.splitlines():
+        fields = line.split()
+        if fields[:1] == ["cpu"] and len(fields) >= 6:
+            ticks = [int(value) for value in fields[1:9]]
+            return ticks[3] + ticks[4], sum(ticks)
+    return None
+
+
+def cpu_times() -> tuple[int, int] | None:
+    try:
+        if sys.platform == "win32":
+            return windows_cpu_times()
+        return proc_stat_cpu_times(Path("/proc/stat").read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+# Long enough to average a burst, short enough that the job stays a blink.
+CPU_INTERVAL = 1.0
+
+
+def cpu_busy_pct(
+    read: Callable[[], tuple[int, int] | None] = cpu_times,
+    wait: Callable[[float], object] = time.sleep,
+) -> float | None:
+    """Percent of all cores busy over `CPU_INTERVAL`; `None` when it cannot be read.
+
+    de16c769: on 2026-12-18 every job on desktop-b9fc8vp ran five to twenty times its
+    length for 25 minutes with memory and disk unremarkable, and the samples, holding
+    only those two, could not say whether the CPU was why."""
+    before = read()
+    wait(CPU_INTERVAL)
+    after = read()
+    if before is None or after is None or after[1] <= before[1]:
+        return None
+    idle, total = after[0] - before[0], after[1] - before[1]
+    return round(100.0 * (total - idle) / total, 1)
+
+
+def sample(
+    now: _dt.datetime | None = None, busy: Callable[[], float | None] = cpu_busy_pct
+) -> Sample:
+    """One reading of this PC: its CPU and memory, where readable, and its fixed disks."""
     now = now or _dt.datetime.now(_dt.UTC)
-    return {"at": _iso(now), **(memory() or {}), "disks": disks(fixed_drives())}
+    cpu = busy()
+    found: Sample = {"at": _iso(now), **({"cpu_busy_pct": cpu} if cpu is not None else {})}
+    return {**found, **(memory() or {}), "disks": disks(fixed_drives())}
 
 
 # --- the samples file -----------------------------------------------------------------
