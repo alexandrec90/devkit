@@ -986,6 +986,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-notify` | `scripts/install-notify.py` | at logon, resident, on every PC; follows the alert topic only on the workstation | `logs/notify-listen.log` |
 | `devkit-elevated` | `scripts/install-elevated-worker.py` | every 5 min, elevated; installed once per PC by an administrator, never by a job | `C:\ProgramData\devkit\elevated\worker.log` |
 | `devkit-after-merge` | `scripts/install-after-merge-schedule.py` | every 5 min, on every PC | `logs/scheduled-after-merge.log`, each task under `logs/after-merge/` |
+| `devkit-resources` | `scripts/install-resource-sampler.py` | every 5 min, on every PC; one memory and disk sample, a week kept, which the dashboard's Resources tab sums into peaks and averages (`scripts/host_resources.py`) | `logs/scheduled-resources.log`, the samples in `logs/resources.jsonl` |
 
 #### What happens after a merge, with nobody remembering
 
