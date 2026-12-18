@@ -227,7 +227,9 @@ def _low(values: list[float]) -> dict | None:
 
 def _numbers(samples: Iterable[Sample], key: str) -> list[float]:
     return [
-        s[key] for s in samples if isinstance(s.get(key), int | float) and not isinstance(s.get(key), bool)
+        s[key]
+        for s in samples
+        if isinstance(s.get(key), int | float) and not isinstance(s.get(key), bool)
     ]
 
 
@@ -265,7 +267,10 @@ def memory_level(latest: Sample) -> tuple[str, str]:
         return OK, ""
     free = total - used
     if free < host_memory.FLOOR_MB:
-        return WARN, f"memory: {free / 1024:.1f} GB free, under the {host_memory.FLOOR_MB} MB a job leaves"
+        return (
+            WARN,
+            f"memory: {free / 1024:.1f} GB free, under the {host_memory.FLOOR_MB} MB a job leaves",
+        )
     return OK, ""
 
 

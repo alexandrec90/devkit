@@ -122,7 +122,9 @@ def test_record_starts_the_file_and_its_folder(tmp_path):
 
 def test_read_skips_broken_lines_and_sorts_by_time(tmp_path):
     path = write(tmp_path, [sample(1), sample(10)])
-    path.write_text(path.read_text(encoding="utf-8") + "{half\n[]\n" + '{"at": "never"}\n', encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8") + "{half\n[]\n" + '{"at": "never"}\n', encoding="utf-8"
+    )
     assert [s["at"] for s in res.read(path)] == [at(10), at(1)]
     assert res.read(tmp_path / "missing.jsonl") == []
 
@@ -157,7 +159,9 @@ def test_an_empty_window_says_so_rather_than_zero():
 def test_no_samples_is_grey_not_amber(tmp_path):
     """Whether the sampler runs is the scheduler's verdict, on the jobs tab."""
     got = res.view(tmp_path, NOW)
-    assert got["state"] == res.IDLE and got["latest"] is None and "devkit-resources" in got["detail"]
+    assert (
+        got["state"] == res.IDLE and got["latest"] is None and "devkit-resources" in got["detail"]
+    )
 
 
 def test_a_healthy_pc_is_green_with_every_window(tmp_path):
@@ -176,7 +180,9 @@ def test_a_disk_below_the_heavy_job_floor_is_red(tmp_path):
 
 
 def test_a_disk_under_a_tenth_free_is_amber():
-    assert res.disk_level({"path": "D:\\", "total_mb": 2000 * GB, "free_mb": 150 * GB})[0] == res.WARN
+    assert (
+        res.disk_level({"path": "D:\\", "total_mb": 2000 * GB, "free_mb": 150 * GB})[0] == res.WARN
+    )
     assert res.disk_level({"path": "D:\\", "total_mb": 2000 * GB, "free_mb": 250 * GB})[0] == res.OK
 
 
