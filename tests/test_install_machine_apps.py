@@ -39,13 +39,17 @@ def fake_checkout(root: Path) -> Path:
 def test_the_registered_command_carries_yes_and_names_the_runner():
     """Without `--yes` the job fires nightly and upgrades nothing, which looks like coverage."""
     schedule = installer.schedule_for(root=ROOT)
-    assert schedule.command[-1] == "--yes"
+    assert schedule.command[-2:] == ["--yes", "--when-due"]
     assert schedule.script.endswith("machine-apps.py")
 
 
 def test_the_task_is_a_laptop_proof_daily_run_from_the_checkout():
     xml = installer.task_document(installer.schedule_for(root=ROOT), ROOT)
     assert "<CalendarTrigger>" in xml
+    # A PC shut down at night catches up at boot, with someone at it: the repeating
+    # fire is what finds it idle later (2026-12-18, Docker held four days).
+    assert f"<Interval>PT{installer.RETRY_MINUTES}M</Interval>" in xml
+    assert "<Duration>" not in xml
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
     assert f"<WorkingDirectory>{ROOT}</WorkingDirectory>" in xml
     assert f"<ExecutionTimeLimit>{installer.TIME_LIMIT}</ExecutionTimeLimit>" in xml
@@ -75,7 +79,14 @@ def test_a_start_time_is_hh_mm(at, valid):
 
 def test_the_crontab_line_is_the_same_command_at_the_same_time():
     line = installer.crontab_line(installer.schedule_for("05:00", ROOT))
-    assert line.startswith("0 5 * * * ") and line.endswith("--yes")
+    assert line.startswith("0 5 * * * ") and line.endswith("--yes --when-due")
+
+
+def test_the_pass_day_starts_at_the_registered_hour_and_a_retry_beats_the_idle_wait():
+    """`due` reads the day from `DAY_STARTS`; a fire rarer than `IDLE_FOR` could miss a
+    half-hour away entirely."""
+    assert installer.DEFAULT_TIME == f"{apps.DAY_STARTS:02d}:00"
+    assert installer.RETRY_MINUTES * 60 < apps.IDLE_FOR
 
 
 def test_the_interpreter_belongs_to_the_named_checkout_when_it_has_one(tmp_path):
