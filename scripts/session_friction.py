@@ -115,6 +115,17 @@ SETTLE = re.compile(
     re.M,
 )
 SETTLE_MAX = 30  # seconds: longer than a run takes to attach is a wait, not a settle
+# The same ask, of anything: `sleep 15; ssh host "read the file a task just wrote"` is
+# one bounded wait for something the call before started, then one read. 5c0a088a
+# recurred 23 times on one long person's session doing that against a remote PC, each
+# fix retiring one line of it while the next such line fired (`settle_read`).
+ONE_WAIT = re.compile(r"\A\s*sleep\s+(?P<seconds>\d+)\s*(?:&&|;)(?P<read>.*)\Z", re.S)
+# Only a read of what no notice reaches: another host, a service, a URL. A sleep before
+# `tail` of the session's own output is waiting on what its completion notice would say.
+OUTSIDE_READ = re.compile(
+    r"\A(?:ssh|curl|wget|gh|docker|tailscale|ping|Invoke-WebRequest|Invoke-RestMethod|"
+    r"Test-NetConnection)\b"
+)
 # Claude Code taking a foreground call out of the foreground, which it does at 180 s
 # whatever the call's `timeout` said. A top-level session is told when it ends and can
 # stop; a subagent that stops has returned, so the rule has it run the job in the
@@ -939,6 +950,25 @@ def settles(command: str) -> bool:
     return found is not None and int(found["seconds"]) <= SETTLE_MAX
 
 
+def settle_read(command: str) -> str | None:
+    """What `command` reads once after one short sleep, or None when it is not that shape.
+
+    The shape is `ONE_WAIT`: the call opens with one sleep of at most `SETTLE_MAX`
+    seconds and goes on to a single `OUTSIDE_READ` with no loop and no second sleep. A session
+    is excused one of these for each distinct read. Asking once is not a poll; asking the
+    same thing again is (`fixer.md`, the *second* identical poll).
+    """
+    found = ONE_WAIT.match(command)
+    if found is None or int(found["seconds"]) > SETTLE_MAX:
+        return None
+    read = found["read"].strip()
+    if not OUTSIDE_READ.match(read) or _loops(command):
+        return None
+    if re.search(r"\b(?:sleep|Start-Sleep|until|while)\b", read):
+        return None
+    return read
+
+
 def _loops(command: str) -> list[tuple[int, int, int, str]]:
     """Each shell loop in `command` as `(start, body, end, keyword)`, nested ones included.
 
@@ -1186,6 +1216,7 @@ class _Session:
     rejected: tuple[str, str] | None = None
     started: dict[str, str] = field(default_factory=dict)  # call id -> when it was made
     settled: bool = False  # it spent the one `SETTLE` a session is excused
+    read_once: set[str] = field(default_factory=set)  # each `settle_read` it was excused
     starved: bool = False  # Claude Code killed a background task of it for memory
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
@@ -1268,8 +1299,13 @@ class _Session:
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
+        read = settle_read(event.command)
         if not self.settled and settles(event.command):
             self.settled = True
+            self.read_once.add(read or "")
+            return True
+        if read is not None and read not in self.read_once:
+            self.read_once.add(read)
             return True
         return False
 
