@@ -83,6 +83,39 @@ def test_drive_bits_are_letters_from_a():
     assert res.drives_from_mask(0) == []
 
 
+def test_off_windows_the_fixed_drives_are_root_and_windows_memory_is_none(monkeypatch):
+    monkeypatch.setattr(res.sys, "platform", "linux")
+    assert res.fixed_drives() == ["/"]
+    assert res.windows_memory() is None
+
+
+def test_this_pcs_own_drives_and_memory_read_whatever_platform_it_is():
+    drives = res.fixed_drives()
+    assert drives and all(isinstance(root, str) for root in drives)
+    found = res.windows_memory()
+    if res.sys.platform == "win32":
+        assert found is not None and found["mem_total_mb"] >= found["mem_used_mb"] >= 0
+    else:
+        assert found is None
+
+
+def test_memory_reads_meminfo_off_windows_and_nothing_when_it_cannot(monkeypatch, tmp_path):
+    monkeypatch.setattr(res.sys, "platform", "linux")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal: 2048 kB\nMemAvailable: 1024 kB\n", encoding="utf-8")
+    monkeypatch.setattr(res, "MEMINFO", meminfo)
+    assert res.memory() == {"mem_total_mb": 2, "mem_used_mb": 1}
+    monkeypatch.setattr(res, "MEMINFO", tmp_path / "missing")
+    assert res.memory() is None
+
+
+def test_parse_at_reads_a_stamp_as_utc_and_junk_as_nothing():
+    assert res.parse_at("2026-12-17T12:00:00") == NOW
+    assert res.parse_at("2026-12-17T12:00:00+00:00") == NOW
+    assert res.parse_at("never") is None
+    assert res.parse_at(None) is None
+
+
 def test_a_disk_that_will_not_answer_is_left_out():
     def usage(root):
         if root == "Z:\\":
