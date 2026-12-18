@@ -1139,6 +1139,9 @@ def test_an_unattended_run_waits_for_the_upgrade_that_took_its_program(
     """e22aeb74: Ship crashed a second after it started, while Git's installer still ran,
     so a single look found `git` missing and filed it. A clicked run holds no terminal."""
     ledger = _ledger(tmp_path, monkeypatch)
+    # A runner whose DNS is slow: `FileNotFoundError` once read as a failed lookup there.
+    events = load_module("scripts/hooks/harness_events.py")
+    monkeypatch.setattr(events, "resolves", lambda **_: False)
     slept = []
     # The wrapper's own `time`, never the shared module's `sleep`: `subprocess` polls a child
     # through that one on POSIX, so a slow `git` in `head_stamp` was counted as this wait.
