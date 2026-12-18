@@ -127,6 +127,10 @@ BRANCH_SHAPED = (fix_plan.UPDATE, fix_plan.RERUN, fix_plan.RESOLVE)
 # the red harness, or that project's open adoption. `fix_stall.TRACKED` names both.
 HELD_FOR_HARNESS = "held until the harness is clean"
 HELD_FOR_ADOPTION = "held until the newest release is adopted in"
+# How `fix_send.hold_if_moved` opens a hold on every decision of a pass whose own code moved
+# under it. It says nothing about what the decision waits on, so `fix_stall` judges a wait
+# by the reason before it.
+CODE_MOVED = "devkit's scripts/ moved"
 
 
 @dataclass(frozen=True)
