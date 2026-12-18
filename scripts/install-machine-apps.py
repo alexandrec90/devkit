@@ -11,6 +11,13 @@ administrator, which this job only asks for and never registers.
 (`rc_config`), and an hour and a half after `devkit-docker-stop-idle`, so most nights
 Docker's stacks are already down when this asks to stop it.
 
+**And every `RETRY_MINUTES` all day.** A PC shut down at night runs the 05:00 fire when
+it boots, with someone at it, so Docker was held every day there (2026-12-15 to -18 on
+the owner's desk, 4.98.0 under 4.103.0). Each fire is cheap: `--when-due`
+(`machine-apps.due`) reads the artifact and the idle clock and exits before any winget
+call unless the day's pass has not run, or it held Docker for someone who has since been
+away `IDLE_FOR`. `RETRY_MINUTES` is under `IDLE_FOR` so a half-hour away is caught.
+
 `TIME_LIMIT` is above `machine-apps.WAIT_FOR`, the wait for the worker, plus a Docker
 stop and start, both listings, uv's Pythons and the per-user stage (`USER_BUDGET` and its
 last step, which a slow download may take to `elevated_worker.UPGRADE_TIMEOUT`):
@@ -46,6 +53,8 @@ TASK_NAME = "devkit-machine-apps"
 # Machine maintenance: standing the agent tier down leaves this running.
 GROUP = "maintenance"
 DEFAULT_TIME = "05:00"
+# How often the pass looks again for a moment to do what the day's pass held for someone.
+RETRY_MINUTES = 15
 TIME_LIMIT = "PT240M"
 # `machine-apps.ARTIFACT`, checked against it and `schedule_health.ARTIFACTS` by
 # `tests/test_scheduled_jobs.py`.
@@ -104,8 +113,9 @@ class Schedule:
 
     @property
     def command(self) -> list[str]:
-        """`--yes` is the whole point: without it the pass reports and upgrades nothing."""
-        return [self.python, self.script, "--yes"]
+        """`--yes` is the whole point: without it the pass reports and upgrades nothing.
+        `--when-due` makes the `RETRY_MINUTES` fires cheap (`machine-apps.due`)."""
+        return [self.python, self.script, "--yes", "--when-due"]
 
 
 def schedule_for(at: str = DEFAULT_TIME, root: Path = REPO_ROOT) -> Schedule:
@@ -130,7 +140,8 @@ def task_document(schedule: Schedule, root: Path = REPO_ROOT) -> str:
     return devkit_schtasks.task_xml(
         program,
         devkit_schtasks.logged(LABEL, program, subprocess.list2cmdline(arguments), root),
-        devkit_schtasks.daily_trigger(schedule.at),
+        devkit_schtasks.daily_trigger(schedule.at)
+        + devkit_schtasks.repeating_trigger(RETRY_MINUTES),
         time_limit=TIME_LIMIT,
         working_dir=str(root),
         enabled=TASK_NAME not in harness_state.stood_down(),
@@ -144,13 +155,14 @@ def crontab_line(schedule: Schedule) -> str:
 
 def render_plan(schedule: Schedule, windows: bool = WINDOWS) -> str:
     lines = [
-        f"schedule: {schedule.name} -- daily at {schedule.at}",
+        f"schedule: {schedule.name} -- daily from {schedule.at}, looking every"
+        f" {RETRY_MINUTES} minutes for an idle moment to do what the PC's use held",
         f"  runs: {subprocess.list2cmdline(schedule.command)}",
         "",
-        "Each listed development app winget reports behind on its major version is upgraded:",
-        "uv here, the per-machine ones (Docker Desktop, Git, gh, Node, the VC++ runtimes) and",
-        "WSL by the elevated worker. Docker is stopped for its upgrade only when the PC is idle",
-        f"and no container runs, and started again after. Each move is in {ARTIFACT}.",
+        "Every app winget reports behind is upgraded, new majors too: the per-user ones and",
+        "uv's Pythons here, the per-machine ones and WSL by the elevated worker. Docker is",
+        "stopped for its upgrade, containers and all, only when the PC is idle, and started",
+        f"again after. Each move is in {ARTIFACT}.",
     ]
     if not windows:
         lines += [

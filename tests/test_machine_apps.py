@@ -912,6 +912,95 @@ def test_measure_prints_the_readings_the_check_bounds(tmp_path, capsys):
     assert "  Docker.DockerDesktop: 3 night(s)" in out
 
 
+def test_a_retry_the_same_day_is_not_another_night():
+    """An idle retry (`due`) writes a second run for the day; the check counts days."""
+    retried = (
+        "=== 2026-12-15 13:30\n"
+        "  held Docker.DockerDesktop 4.98.0 -> 4.103.0: Docker is running\n"
+        "=== 2026-12-15 09:10\n"
+        "  held Docker.DockerDesktop 4.98.0 -> 4.103.0: Docker is running\n"
+    )
+    assert apps.nights_behind(retried + BEHIND_RUNS)["Docker.DockerDesktop"] == 4
+    # Before 05:00 is still the day before's pass.
+    early = "=== 2026-12-15 03:00\n  held Docker.DockerDesktop 1 -> 2: Docker is running\n"
+    assert apps.nights_behind(early + BEHIND_RUNS)["Docker.DockerDesktop"] == 3
+
+
+SHUT_DOWN_AT_NIGHT = (
+    "=== 2026-12-18 12:48\n"
+    f"  {apps.HELD_FOR}someone is using this PC\n"
+    "  held Docker.DockerDesktop 4.98.0 -> 4.103.0: Docker is running\n"
+    "=== 2026-12-17 12:05\n"
+    f"  {apps.HELD_FOR}someone is using this PC\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("previous", "moment", "idle", "runs"),
+    [
+        # The owner's desk: the catch-up held Docker at boot; a half-hour away lets it go.
+        (SHUT_DOWN_AT_NIGHT, (2026, 12, 18, 15, 0), apps.IDLE_FOR, True),
+        (SHUT_DOWN_AT_NIGHT, (2026, 12, 18, 15, 0), apps.IDLE_FOR - 1, False),
+        (SHUT_DOWN_AT_NIGHT, (2026, 12, 18, 15, 0), None, False),
+        # A new day is due whoever is at the PC.
+        (SHUT_DOWN_AT_NIGHT, (2026, 12, 19, 5, 0), 0.0, True),
+        # 04:45 is still the 18th's pass day, already run.
+        (SHUT_DOWN_AT_NIGHT, (2026, 12, 19, 4, 45), 0.0, False),
+        ("", (2026, 12, 19, 9, 0), 0.0, True),
+        # Run today, nothing held for use: every other fire leaves it.
+        (f"=== 2026-12-18 05:00\n  {apps.CURRENT}\n", (2026, 12, 18, 15, 0), 9999.0, False),
+        # The day's pass ran earlier, so a Docker hold in yesterday's run is not retried.
+        (
+            f"=== 2026-12-18 05:00\n  {apps.CURRENT}\n"
+            + SHUT_DOWN_AT_NIGHT[SHUT_DOWN_AT_NIGHT.index("=== 2026-12-17") :],
+            (2026, 12, 18, 15, 0),
+            9999.0,
+            False,
+        ),
+    ],
+)
+def test_a_fire_runs_the_pass_once_a_day_and_again_only_for_docker_held_for_use(
+    previous, moment, idle, runs
+):
+    assert bool(apps.due(previous, _dt.datetime(*moment), idle)) is runs
+
+
+def test_a_fire_that_is_not_due_writes_nothing_and_touches_nothing(tmp_path, capsys):
+    """A no-op fire written as a run would count toward `nights_behind`, and run winget."""
+    (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
+    (tmp_path / apps.ARTIFACT).write_text(SHUT_DOWN_AT_NIGHT, encoding="utf-8")
+    machine = Machine(idle=60.0)
+    at = lambda: _dt.datetime(2026, 12, 18, 15, 0)  # noqa: E731 - a one-line clock
+    assert apps.main(["--yes", "--when-due"], machine.host, tmp_path, at, windows=True) == 0
+    assert (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8") == SHUT_DOWN_AT_NIGHT
+    assert machine.calls == []
+    assert capsys.readouterr().out.strip() == "machine-apps: not due"
+
+
+def test_an_idle_retry_stops_docker_for_its_upgrade(tmp_path):
+    (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
+    (tmp_path / apps.ARTIFACT).write_text(SHUT_DOWN_AT_NIGHT, encoding="utf-8")
+    machine = Machine()
+    at = lambda: _dt.datetime(2026, 12, 18, 15, 0)  # noqa: E731 - a one-line clock
+    assert apps.main(["--yes", "--when-due"], machine.host, tmp_path, at, windows=True) == 0
+    text = (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8")
+    assert text.startswith("=== 2026-12-18 15:00")
+    assert apps.HELD_FOR_USE not in apps.last_run(text)[1]
+    assert apps.due(text, at(), 9999.0) == ""
+
+
+def test_day_start_is_five_today_or_five_yesterday():
+    assert apps.day_start(_dt.datetime(2026, 12, 18, 5, 0)) == _dt.datetime(2026, 12, 18, 5)
+    assert apps.day_start(_dt.datetime(2026, 12, 18, 4, 59)) == _dt.datetime(2026, 12, 17, 5)
+
+
+def test_last_run_is_the_newest_block_and_none_before_any():
+    when, body = apps.last_run(SHUT_DOWN_AT_NIGHT)
+    assert when == _dt.datetime(2026, 12, 18, 12, 48)
+    assert "4.103.0" in body and "2026-12-17" not in body
+    assert apps.last_run("") is None
+
+
 def test_read_artifact_is_empty_before_any_run_and_the_last_block_after(tmp_path):
     assert apps.read_artifact(tmp_path) == ""
     apps.write_artifact("block one\n", tmp_path)
