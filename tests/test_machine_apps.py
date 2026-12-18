@@ -970,7 +970,7 @@ def test_a_fire_that_is_not_due_writes_nothing_and_touches_nothing(tmp_path, cap
     (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
     (tmp_path / apps.ARTIFACT).write_text(SHUT_DOWN_AT_NIGHT, encoding="utf-8")
     machine = Machine(idle=60.0)
-    at = lambda: _dt.datetime(2026, 12, 18, 15, 0)  # noqa: E731 - a one-line clock
+    at = lambda: _dt.datetime(2026, 12, 18, 15, 0)
     assert apps.main(["--yes", "--when-due"], machine.host, tmp_path, at, windows=True) == 0
     assert (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8") == SHUT_DOWN_AT_NIGHT
     assert machine.calls == []
@@ -981,7 +981,7 @@ def test_an_idle_retry_stops_docker_for_its_upgrade(tmp_path):
     (tmp_path / apps.ARTIFACT).parent.mkdir(parents=True)
     (tmp_path / apps.ARTIFACT).write_text(SHUT_DOWN_AT_NIGHT, encoding="utf-8")
     machine = Machine()
-    at = lambda: _dt.datetime(2026, 12, 18, 15, 0)  # noqa: E731 - a one-line clock
+    at = lambda: _dt.datetime(2026, 12, 18, 15, 0)
     assert apps.main(["--yes", "--when-due"], machine.host, tmp_path, at, windows=True) == 0
     text = (tmp_path / apps.ARTIFACT).read_text(encoding="utf-8")
     assert text.startswith("=== 2026-12-18 15:00")

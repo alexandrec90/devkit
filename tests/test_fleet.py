@@ -148,6 +148,36 @@ def test_remote_script_follows_the_checkout_a_peer_published(here: Path):
     assert argv[len(fleet.SSH) :] == [FAR, "python", "src/devkit/scripts/fleet.py", "probe"]
 
 
+PULL = ["-c", "http.https://github.com/.proactiveAuth=none", "pull", "--ff-only"]
+
+
+def test_pull_argv_fetches_anonymously_where_the_peer_keeps_devkit(here: Path):
+    """2026-12-18: a bare `git pull` over SSH on desktop-b9fc8vp died in `remote helper
+    'https' aborted session`, the global `proactiveAuth=basic` asking a credential store an
+    SSH login does not have."""
+    argv = fleet.pull_argv(FAR, here)
+    assert argv[: len(fleet.SSH)] == list(fleet.SSH)
+    assert argv[len(fleet.SSH) :] == [FAR, "git", "-C", "vs-code/devkit", *PULL]
+    record = fleet.fleet_ssh.Record(FAR, "alexa", "ssh-ed25519 AAAA", devkit="src/devkit")
+    facts = fleet.fleet_ssh.Known(records={FAR: record})
+    published = fleet.pull_argv(FAR, here, facts)
+    assert published[len(fleet.SSH) :] == ["-l", "alexa", FAR, "git", "-C", "src/devkit", *PULL]
+
+
+def test_main_pull_runs_the_pull_and_returns_its_exit(here: Path, monkeypatch: pytest.MonkeyPatch):
+    ran: list[list[str]] = []
+    monkeypatch.setattr(fleet, "REPO_ROOT", here)
+    monkeypatch.setattr(fleet, "known_here", lambda root: fleet.fleet_ssh.Known())
+
+    def inherit(argv: Sequence[str]) -> int:
+        ran.append(list(argv))
+        return 3
+
+    monkeypatch.setattr(fleet, "inherit", inherit)
+    assert fleet.main(["pull", FAR]) == 3
+    assert ran == [fleet.pull_argv(FAR, here)]
+
+
 def test_remote_for_passes_the_login_a_peer_published(here: Path):
     """The fleet audit of 2026-12-11: a hand-written `Host desktop-900mt6f` with `User
     administrator` above devkit's block won ssh's first match, so the audit read
