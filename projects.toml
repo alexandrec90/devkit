@@ -28,6 +28,7 @@ projects = [
     "pathswitch",
     "offline-ai",
     "d2r-tools",
+    "book-scout",
 ]
 
 # Settings every PC shares, keyed by their full name, quoted ("devkit.collectors"). Read
