@@ -23,8 +23,7 @@ that has no test, write the test in the same commit even if the logic didn't cha
 
 - **New unit of logic:** the happy path, the error cases, and the edge cases.
 - **Bug fix:** write the regression test first, against the behaviour the bug breaks. One
-  that has never failed is asserting the wrong thing; CI or a fixer watches it fail, not
-  a project session.
+  that has never failed is asserting the wrong thing, so run it once before the fix.
 - **Coverage floors are ratchets:** never lower it merely to make a change pass. The
   other end of the same rule is the one that slips quietly, because raising a ceiling —
   a timeout, a retry count, a size or complexity limit, a baseline of known gaps — reads
@@ -34,8 +33,9 @@ that has no test, write the test in the same commit even if the logic didn't cha
   you found.
 - A skipped or `xfail` test carries a linked issue or a one-line reason in the marker.
 
-A project session runs no tests and provisions nothing to run them — see
-`.claude/rules/session-scope.md`. CI and the scheduled jobs run them.
+A project session runs the tests for its change through `scripts/run-tests.py` alone and
+provisions nothing by hand — see `.claude/rules/session-scope.md`. CI and the scheduled
+jobs run the rest.
 
 Instruction files — `CLAUDE.md`, `.claude/rules/*`, `.claude/skills/*` — are under this
 same mandate. See `.claude/rules/authoring.md`.

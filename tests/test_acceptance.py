@@ -829,6 +829,34 @@ def test_cmd_measure_says_waiting_and_exits_on_neither_pass_nor_fail(tmp_path, m
     assert "WAITING: " in capsys.readouterr().out
 
 
+def test_every_check_devkit_commits_parses_clean():
+    """A broken check file shows only at the next health run on its PC, as a red nobody
+    asked for; parsing it here puts the mistake on the change that made it."""
+    checks = sorted((Path(__file__).resolve().parents[1] / ac.CHECKS_DIR).glob("*.toml"))
+    assert checks, "devkit commits at least one check"
+    for path in checks:
+        check = ac.parse(path.stem, path.read_text(encoding="utf-8"))
+        assert not check.problems, (path.name, check.problems)
+        assert check.run and check.bounds, path.name
+
+
+def test_the_session_test_runs_check_waits_on_sessions_and_holds_both_wastes_at_zero():
+    """The owner let project sessions test again (2026-12-17) on condition it is supervised.
+    The check's case is sessions that tested; the two wastes it watches allow none."""
+    path = Path(__file__).resolve().parents[1] / ac.CHECKS_DIR / "session-test-runs.toml"
+    check = ac.parse("session-test-runs", path.read_text(encoding="utf-8"))
+    assert check.case == "sessions_tested"
+    names = {bound.name for bound in check.bounds}
+    assert names == {"sessions_tested", "hand_provisions", "broken_test_runs"}
+    readings = "sessions_tested = 4\nhand_provisions = 0\nbroken_test_runs = 0\n"
+    assert ac.judge(check, ac.readings(readings)).passed
+    for waste in ("hand_provisions = 1", "broken_test_runs = 1"):
+        failed = ac.judge(check, ac.readings(f"{readings}{waste}\n"))
+        assert not failed.passed and not failed.waiting, waste
+    assert ac.judge(check, ac.readings(readings.replace("= 4", "= 1"))).waiting
+    assert "--measure" in check.run[0] and "session_friction.py" in check.run[0]
+
+
 def test_state_round_trips_and_an_unknown_status_reads_as_pending(tmp_path):
     state = ac.State(status=ac.PASSED, fails=1, measured={"passed": True, "lines": ["a=1"]})
     ac.save_state("p", "c", state, tmp_path)
