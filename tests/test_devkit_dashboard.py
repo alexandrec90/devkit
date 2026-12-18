@@ -1014,6 +1014,58 @@ def test_a_pc_that_runs_no_pass_is_not_amber_for_it():
     assert dash.machine_level(snap) == dash.OK
 
 
+def resources(state, detail=""):
+    return {"state": state, "detail": detail, "latest": {"at": "x"}, "windows": {}}
+
+
+def test_resources_are_one_row_per_pc_worst_first_and_an_old_peer_is_told_to_pull():
+    merged = dash.merge_resources(
+        [
+            ("pc-a", resources(dash.OK)),
+            ("pc-b", resources(dash.FAIL, "C:\\ has 2.0 GB free")),
+            ("pc-c", None),
+            ("pc-d", {"error": "OSError: denied"}),
+        ]
+    )
+    rows = merged["hosts"]
+    assert [r["host"] for r in rows] == ["pc-b", "pc-a", "pc-c", "pc-d"]
+    assert rows[2]["state"] == "idle" and "pull" in rows[2]["detail"]
+    assert rows[3]["detail"] == "OSError: denied"
+    assert merged["windows_hours"] == list(dash.host_resources.WINDOWS_HOURS)
+
+
+def test_a_full_disk_colours_its_pc_and_the_page_once():
+    mine = machine("pc-a", resources=resources(dash.OK))
+    peer = machine("pc-b", resources=resources(dash.FAIL, "C:\\ full"))
+    merged = dash.merge_machines(mine, {"pc-b": {"snapshot": peer}})
+    rows = {m["host"]: m["state"] for m in merged["machines"]}
+    assert rows == {"pc-a": dash.OK, "pc-b": dash.FAIL}
+    assert "state" not in merged["resources"], "the merged section is coloured through machines"
+    assert dash.overall(merged) == dash.FAIL
+
+
+def test_no_samples_yet_leaves_a_pc_green():
+    """Grey is no verdict: whether the sampler runs is the jobs tab's to say."""
+    snap = machine("pc-a", resources=dash.host_resources.view(Path("/nowhere"), NOW))
+    assert snap["resources"]["state"] == "idle"
+    assert dash.machine_level(snap) == dash.OK
+
+
+def test_each_pc_answers_with_its_resources(tmp_path, monkeypatch):
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    taken = {"at": NOW.isoformat(), "mem_total_mb": 1, "mem_used_mb": 0, "disks": []}
+    dash.host_resources.record(tmp_path, NOW, probe=lambda: taken)
+    snap = dash.machine_snapshot(tmp_path, NOW, skip=dash.SLOW)
+    assert "resources" in dash.MACHINE_SECTIONS
+    assert snap["resources"]["latest"] == taken
+
+
+def test_the_resources_tab_is_drawn_with_a_window_picker():
+    text = dash.PAGE.read_text(encoding="utf-8")
+    assert 'data-view="resources"' in text and "renderResources(s)" in text
+    assert 'id="resource-tabs"' in text and "windows_hours" in text
+
+
 class Peers:
     """`fleet.spawn` as `Fleet` calls it: tailscale, then one ssh per peer."""
 
