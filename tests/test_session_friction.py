@@ -555,6 +555,35 @@ def test_one_settle_before_reading_a_fresh_runs_is_the_ask_again_not_a_poll():
     assert not sf.settles("gh run list; sleep 20"), "the sleep must come before the read"
 
 
+REMOTE_READ = (
+    'sleep 15; ssh -o ConnectTimeout=15 alexa@desktop-900mt6f "powershell -NoProfile -Command '
+    '\\"Get-Content C:\\Windows\\Temp\\ts-unatt.txt\\"" 2>&1 | grep -v -e WARNING'
+)
+
+
+def test_one_wait_then_one_read_of_another_host_is_asking_once_not_a_poll():
+    """5c0a088a: a person's session started a task on another PC, then `sleep 15; ssh ...`
+    read what it wrote, once. Filed 23 times over one long transcript, each fix retiring a
+    line while the next fired. The same read asked again is still the poll."""
+    restart = 'sleep 25; ssh alexa@desktop-900mt6f "tailscale status --self"'
+    assert classes([call(REMOTE_READ, "1"), call(restart, "2")]) == []
+    assert classes([call(REMOTE_READ, "1"), call(REMOTE_READ, "2")]) == ["poll"]
+
+
+def test_settle_read_is_one_short_sleep_then_one_outside_read():
+    assert sf.settle_read(REMOTE_READ) is not None
+    assert sf.settle_read("sleep 20 && curl -s http://localhost:8080/health") == (
+        "curl -s http://localhost:8080/health"
+    )
+    assert sf.settle_read("sleep 31; ssh h true") is None, "past SETTLE_MAX it is a wait"
+    assert sf.settle_read("sleep 20; tail -5 logs/run.out") is None, "its own notice says that"
+    assert sf.settle_read("ssh h true; sleep 20") is None, "the sleep comes first"
+    assert sf.settle_read("sleep 10; ssh h 'sleep 5; cat x'") is None, "a second wait"
+    loop = "sleep 20; for i in $(seq 1 9); do ssh h true; done"
+    assert sf.settle_read(loop) is None, "a loop"
+    assert sf.settle_read("echo hi") is None
+
+
 def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     """The supervisor's `until [ -f done ]; do sleep 60; done` on a detached run, and a
     fixer's one `sleep 25; claude agents` probe, both run in the background: one call and

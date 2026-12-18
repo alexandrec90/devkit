@@ -415,11 +415,42 @@ def test_a_stale_pass_is_not_rerun_past_the_fires_budget_or_off_its_branch(watch
 
 def test_a_checkout_that_cannot_be_kept_current_is_filed(watched, monkeypatch):
     monkeypatch.setattr(
-        watchdog, "self_update", lambda root: (False, "the checkout is on agent/x, not main")
+        watchdog, "self_update", lambda root: (False, "main has diverged from origin/green")
     )
     assert watchdog.watch(watched["argv"], NOW) == 0
     [found] = findings(watched["devkit"])
-    assert found.detail == "pass-stale: the checkout is on agent/x, not main"
+    assert found.detail == "pass-stale: main has diverged from origin/green"
+
+
+BUSY_BRANCH = f"{watchdog.BUSY}is on machine-apps-retry-when-idle, not main"
+
+
+def test_a_checkout_busy_with_a_session_for_one_fire_files_nothing(watched, monkeypatch):
+    """55b2de76: a person's session switched the main checkout to its own branch, and the
+    next fire filed it four minutes later. A session at work there is not a stale pass."""
+    outcomes = iter([(False, BUSY_BRANCH), (False, f"{watchdog.BUSY}has uncommitted changes")])
+    monkeypatch.setattr(watchdog, "self_update", lambda root: next(outcomes))
+    for _ in range(2):
+        assert watchdog.watch(watched["argv"], NOW) == 0
+    assert findings(watched["devkit"]) == []
+
+
+def test_a_checkout_left_busy_fire_after_fire_is_filed(watched, monkeypatch):
+    monkeypatch.setattr(watchdog, "self_update", lambda root: (False, BUSY_BRANCH))
+    for _ in range(watchdog.BUSY_FIRES):
+        assert watchdog.watch(watched["argv"], NOW) == 0
+    [found] = findings(watched["devkit"])
+    assert found.detail == f"pass-stale: {BUSY_BRANCH}"
+    assert watchdog.BUSY_FIRES * 30 >= 2 * 60, "minutes of half-hourly fires before it files"
+
+
+def test_a_busy_streak_restarts_once_the_checkout_is_current():
+    state: dict = {}
+    for _ in range(watchdog.BUSY_FIRES - 1):
+        assert not watchdog.worth_filing(state, False, BUSY_BRANCH)
+    assert not watchdog.worth_filing(state, True, "current")
+    assert watchdog.BUSY_STREAK not in state
+    assert not watchdog.worth_filing(state, False, BUSY_BRANCH), "the count restarted"
 
 
 FETCH_DOWN = "could not fetch origin/main -- timed out after 120s; ended it and its children"
