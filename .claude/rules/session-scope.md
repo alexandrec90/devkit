@@ -14,9 +14,8 @@ An unattended session, or a task for later, goes as
 
 **Run the tests for your change through the project's runner, and only through it.**
 `python scripts/run-tests.py` bare runs the tests for what changed;
-`python scripts/run-tests.py <test file>...` runs the files you name. A fresh
-`claude --worktree` tree has no `.venv`, and the runner builds one on its first run,
-saying so on stderr. That can take a minute or two, so let it finish. Never `pytest`,
+`python scripts/run-tests.py <test file>...` runs the files you name. In a bare
+tree it first builds the `.venv`, which can take a minute or two. Never `pytest`,
 `uv run pytest` or another checkout's `.venv` directly: those skip that step, or half-do
 it.
 

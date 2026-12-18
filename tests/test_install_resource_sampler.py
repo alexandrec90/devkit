@@ -33,6 +33,19 @@ def test_the_task_runs_the_sampler_under_the_ledger_wrapper_from_this_checkout()
     assert arguments.endswith(f'"{REPO_ROOT / "scripts" / "host_resources.py"}" record')
 
 
+def test_runner_script_is_the_sampler_in_the_given_checkout(tmp_path):
+    assert installer.runner_script(tmp_path) == tmp_path / "scripts" / "host_resources.py"
+    assert installer.runner_script().is_file()
+
+
+def test_build_parser_defaults_to_a_dry_install_at_the_samplers_interval():
+    args = installer.build_parser().parse_args([])
+    assert args.install and not args.apply and not args.check
+    assert args.name == installer.TASK_NAME
+    assert args.minutes == installer.DEFAULT_INTERVAL_MINUTES
+    assert installer.build_parser().parse_args(["--check", "--yes"]).apply
+
+
 def test_it_fires_at_the_samplers_own_interval_for_ever():
     assert installer.DEFAULT_INTERVAL_MINUTES == host_resources.EVERY_MINUTES == 5
     document = installer.task_document(PYTHON, "x", installer.DEFAULT_INTERVAL_MINUTES, REPO_ROOT)

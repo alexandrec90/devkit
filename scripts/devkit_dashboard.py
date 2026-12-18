@@ -1137,29 +1137,39 @@ def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> lis
 def overall(state: dict) -> str:
     """The page's colour: the worst job, the fixers, red for a person's step, and
     attention for a robo QA report or a change flagged in the trail."""
-    levels = [OK]
-    jobs = state.get("jobs")
-    if isinstance(jobs, list):
-        levels += [job["state"] for job in jobs]
-    passes = state.get("passes")
-    if isinstance(passes, dict) and "state" in passes:
-        levels.append(passes["state"])
-        levels += [FAIL] if passes.get("person") else []
+    levels = [OK, *_job_levels(state), *_pass_levels(state), *_machine_levels(state)]
     qa = state.get("qa")
     if isinstance(qa, dict) and qa.get("reports"):
         levels.append(WARN)
+    changes = state.get("changes")
+    if isinstance(changes, dict) and changes.get("attention"):
+        levels.append(WARN)
+    return max(levels, key=lambda level: RANK[level])
+
+
+def _job_levels(state: dict) -> list[str]:
+    jobs = state.get("jobs")
+    return [job["state"] for job in jobs] if isinstance(jobs, list) else []
+
+
+def _pass_levels(state: dict) -> list[str]:
+    passes = state.get("passes")
+    if not isinstance(passes, dict) or "state" not in passes:
+        return []
+    return [passes["state"], FAIL] if passes.get("person") else [passes["state"]]
+
+
+def _machine_levels(state: dict) -> list[str]:
     # One PC's own (`machine_level`); the page's merged section is coloured through
     # `machines` instead, so a full disk counts once.
+    levels = []
     resources = state.get("resources")
     if isinstance(resources, dict) and resources.get("state") in RANK:
         levels.append(resources["state"])
     machines = state.get("machines")
     if isinstance(machines, list):
         levels += [m["state"] for m in machines if isinstance(m, dict) and m.get("state") in RANK]
-    changes = state.get("changes")
-    if isinstance(changes, dict) and changes.get("attention"):
-        levels.append(WARN)
-    return max(levels, key=lambda level: RANK[level])
+    return levels
 
 
 # The sections that can take seconds: the scheduler query, a first read of every new
