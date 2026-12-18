@@ -1770,6 +1770,45 @@ def test_a_fetch_github_closed_without_answering_is_asked_again():
     assert paused == [sweep.NETWORK_PAUSE]
 
 
+UNREACHABLE = (
+    "fatal: unable to access 'https://github.com/alexandrec90/data-lake.git/': "
+    "Failed to connect to github.com port 443 after 22354 ms: Could not connect to server"
+)
+
+
+def test_a_fetch_that_could_not_connect_is_asked_again():
+    """12a10e2f, 2a325343: two PCs' reconciles, five minutes apart, each failed a fetch
+    curl could not connect for, and neither asked again."""
+    paused: list[float] = []
+    git = RacedGit("fetch", UNREACHABLE)
+    plan = sweep.Plan(steps=(("fetch", "--prune", "origin"),), anchor="")
+    assert sweep.apply_plan("proj", Path("."), plan, git=git, pause=paused.append).ok
+    assert paused == [sweep.NETWORK_PAUSE]
+
+
+def _failed(error: str) -> sweep.Applied:
+    plan = sweep.Plan(steps=(("fetch", "--prune", "origin"),), anchor="")
+    return sweep.Applied("proj", plan, failed="git fetch --prune origin", error=error)
+
+
+def test_a_checkout_origin_never_answered_is_the_next_passs_not_a_failure():
+    """12a10e2f recurred after being retired as an outage: a fetch still unreachable
+    after every retry is retried by the next pass, so the run is not red over it."""
+    ok = sweep.Applied("other", sweep.Plan(steps=(), anchor=""), ran=["git fetch"])
+    assert sweep.unreached(_failed(UNREACHABLE)) and not sweep.unreached(ok)
+    assert sweep.applied_code([ok, _failed(UNREACHABLE)]) == 0
+    report = sweep.render_applied([ok, _failed(UNREACHABLE)])
+    assert "next pass" in report and "needs a human" not in report
+
+
+def test_a_refusal_beside_an_unreachable_origin_still_fails_the_run():
+    refused = _failed("fatal: Not possible to fast-forward, aborting.")
+    assert sweep.applied_code([refused, _failed(UNREACHABLE)]) == 2
+    assert sweep.applied_code([refused]) == 2
+    assert "needs a human" in sweep.render_applied([refused, _failed(UNREACHABLE)])
+    assert sweep.applied_code([]) == 0
+
+
 def test_a_network_that_stays_down_fails_after_every_retry():
     paused: list[float] = []
     calls: list[tuple[str, ...]] = []
@@ -2043,6 +2082,13 @@ def test_a_failed_pr_creation_is_reported_not_swallowed():
             True,
         ),
         ("HTTP 403: You have exceeded a secondary rate limit.", True),
+        # 8959f00a, 12a10e2f: curl 7, how git words a connection that never opened.
+        (
+            "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to "
+            "github.com:443 after 21074 ms: Could not connect to server",
+            True,
+        ),
+        ("curl: (7) Failed to connect to github.com port 443: Couldn't connect to server", True),
     ],
 )
 def test_transient_tells_githubs_failure_from_a_refusal(said, transient):

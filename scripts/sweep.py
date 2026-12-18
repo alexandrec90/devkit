@@ -1788,6 +1788,9 @@ _TRANSIENT = re.compile(
     r"|timeout|timed out|error connecting|connection (?:was )?reset|could not resolve host"
     r"|failed to receive handshake|SSL/TLS connection failed"
     r"|empty reply from server|recv failure"
+    # curl 7, a connection that never opened: 8959f00a's push and 12a10e2f's and
+    # 2a325343's reconcile fetches, two PCs in one five-minute outage, none asked again.
+    r"|failed to connect to|could(?: not|n't) connect to server"
     r"|something went wrong while executing your query|fatal error in commit_refs"
     r"|rate limit (?:already )?exceeded|secondary rate limit",
     re.I,
@@ -2152,7 +2155,7 @@ def render_applied(results: list[Applied]) -> str:
     """What actually happened, including the failures. Failures never abort the
     sweep: one repo that will not fast-forward should not stop the other four."""
     lines: list[str] = []
-    failures = [r for r in results if r.failed]
+    failures = [r for r in results if r.failed and not unreached(r)]
     for result in results:
         if result.failed:
             lines.append(f"  {result.name}: FAILED at `{result.failed}`")
@@ -2169,7 +2172,26 @@ def render_applied(results: list[Applied]) -> str:
             f"\n{len(failures)} checkout(s) failed. Nothing was forced -- git refused, "
             f"which means the state needs a human. Fix and re-run."
         )
+    if waiting := [r for r in results if unreached(r)]:
+        lines.append(
+            f"\n{len(waiting)} checkout(s) could not reach origin after every retry; "
+            f"the next pass tries again."
+        )
     return "\n".join(lines)
+
+
+def unreached(result: Applied) -> bool:
+    """Whether `result` failed only because GitHub or the network did not answer, after
+    `run_step`'s retries: the next scheduled pass retries it, so it is not a refusal."""
+    return bool(result.failed) and transient(result.error)
+
+
+def applied_code(results: list[Applied]) -> int:
+    """`run_mode`'s exit code for what `--yes` did: 2 when a step failed on something
+    other than the network (`unreached`), else 0. 12a10e2f was retired as an outage and
+    filed again by the next one: a run red over an origin nobody could reach sends a
+    fixer at nothing."""
+    return 2 if any(r.failed and not unreached(r) for r in results) else 0
 
 
 def run_mode(
@@ -2184,7 +2206,7 @@ def run_mode(
     """Plan (and optionally apply) `--branch` or `--sync` across the swept checkouts.
 
     Returns the report and the exit code: 0 clean, 1 something still needs action,
-    2 a step failed.
+    2 a step failed other than on the network (`applied_code`).
     """
     planned: list[tuple[Result, Plan]] = []
     for result in results:
@@ -2228,7 +2250,7 @@ def run_mode(
     detail = render_applied(ran)
     if detail:
         report = f"{report}\n\nResults:\n{detail}"
-    return report, 2 if any(r.failed for r in ran) else 0
+    return report, applied_code(ran)
 
 
 def _selection_flags(parser: argparse.ArgumentParser) -> None:
