@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_worktrees as aw
+import harness_events
 from e2e_results import CONTRACT as E2E_CONTRACT
 from e2e_results import DEPLOY_CONTRACT, HEALTH_CONTRACT, MEDIUM_CONTRACT, is_missing
 from fix_plan import (
@@ -189,6 +190,16 @@ LEDGER_STEPS = (
 # devkit #387's stopped with the fix one worktree away. So the exit names the only
 # blockers that justify it and the obstacles that do not, and asks for the evidence.
 # No quotes or backticks, for the same reason as above.
+
+
+def hop_back(host: str) -> str:
+    """The SSH route to an elevated shell on this PC, naming it as a peer does. No fleet
+    block lists its own host, so ssh back here left a fixer guessing at the name, and one
+    spelled a raw tailnet address (friction 6a6b5049). Every peer's block
+    (`fleet_ssh.render_block`) names it by `harness_events.host_name`."""
+    return f"ssh to the peer, then ssh {host}, the name every peer gives this PC"
+
+
 STOP = (
     "Stopping without a fix is for three blockers only: a refusal by the harness or a "
     "tool (quote the exact command), a step only the owner can take -- a sign-in in a "
@@ -196,7 +207,7 @@ STOP = (
     "repository public; never a decision, which is yours -- or a fix that must land "
     "outside this repository. An admin right is not one of them: the SSH login to every PC is "
     "an administrator login, so run an elevated command yourself with ssh to that PC, and on "
-    "this PC through a peer (ssh to the peer, then ssh back here). Nor is a setting or "
+    f"this PC through a peer ({hop_back(harness_events.host_name())}). Nor is a setting or "
     "secret another PC already has: copy it over ssh without printing it. An obstacle a "
     "session can clear itself "
     "is not one of them: adding a worktree on another branch, fetching or merging a ref, "

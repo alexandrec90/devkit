@@ -153,16 +153,18 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # A pass that hangs says so itself: it fails on its own bounds, or its time limit ends it.
 # `devkit-elevated` looks for a request every five minutes, and upgrading a PC's apps is
 # one request that takes an hour (d87e993f); whatever is left in the spool waits for it.
-# `devkit-machine-apps` fires daily at 05:00 and every 15 minutes for an idle moment
-# (`install-machine-apps.RETRY_MINUTES`), and its pass waits up to two hours on the
-# worker: the 05:00 retry meets the 05:00 daily fire every day, and any retry during the
-# pass finds it going (69555eed). A skipped fire is a `--when-due` that would not be due.
+# `devkit-machine-apps` looks again every `install-machine-apps.RETRY_MINUTES` for an idle
+# moment, and its pass may run to `TIME_LIMIT` waiting on that worker -- 53 minutes on an
+# upgrade day (2026-12-16) -- so each retry inside it is refused (d11693af). Its 05:00
+# retry also meets the 05:00 daily fire every day, and one of the two is skipped
+# (69555eed). The running pass does what the refused fire would, and the next fire asks
+# `machine-apps.due` anew.
 OVERLAP_EXPECTED = frozenset(
     {
         "devkit-after-merge",
-        "devkit-machine-apps",
         "devkit-collectors",
         "devkit-elevated",
+        "devkit-machine-apps",
         "devkit-ship",
         "devkit-medium-tier",
         "devkit-dashboards",

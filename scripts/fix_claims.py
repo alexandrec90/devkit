@@ -13,6 +13,10 @@ and keeps its own `dispatch.json`. So before a send the pass claims it (`job_cla
   of its own that has finished (`Turn._first`), so the other PC does not sit out the TTL.
   A session at nothing but the sender's own ledger shard claims `harness-<host>`
   instead: no other PC can drain that shard, so none should wait on it.
+- **One claim per ledger group**, `ledger-<digest>` in devkit's repository, of the
+  group's host-free signature (`fix_backlog.group_claim`): one defect filed on two PCs
+  is one group on both shards, and each PC's own-ledger claim sent a fixer at it
+  (5ca4d1d2). A send with any group lost is held whole (`Turn._groups`).
 
 A machine holding its own claim goes ahead, restamping it: its ledger, not the claim, is
 what says whether this machine should send again. A claim another PC holds is a wait,
@@ -114,6 +118,11 @@ def own_ledger_claim(host: str) -> str:
     return f"{HARNESS_CLAIM}-{host}"
 
 
+def group_claims(decision: fix_plan.Decision) -> tuple[str, ...]:
+    """The claim across PCs of each ledger group `decision` carries (`Failure.claims`)."""
+    return tuple(claim for f in decision.failures for claim in f.claims)
+
+
 def repo_of(decision: fix_plan.Decision) -> str:
     """The checkout whose repository holds `decision`'s claim."""
     if decision.action == fix_plan.UPSTREAM:
@@ -190,6 +199,29 @@ class Turn:
             return f"{CLAIMED_BY} {attempt.holder or 'another PC'}, which sent it"
         if attempt.outcome == job_claims.FAILED:
             self.unclaimed[claim_id] = attempt.said
+        return self._groups(decision, claim_id)
+
+    def _groups(self, decision: fix_plan.Decision, claim_id: str) -> str:
+        """Why a peer's fixer holds a ledger group `decision` carries, or "".
+
+        Each group is claimed across PCs (`fix_backlog.group_claim`): a session's claim
+        at its own ledger is this machine's alone, and one defect filed on two PCs is one
+        group on both, so d11693af was worked on two branches at once (5ca4d1d2). A send
+        with any group lost is held whole and gives back what it took, since the next
+        pass leaves that group out (`fix_backlog.peer_held`) and sends the rest.
+        """
+        ids = group_claims(decision)
+        if not ids:
+            return ""
+        git = sweep.git_for(self.root / fix_cycle.DEVKIT)
+        for group in ids:
+            with self._within(job_claims.PUSH_SECONDS):
+                attempt = job_claims.claim(git, group, job_claims.HARNESS, self.host)
+            if attempt.outcome == job_claims.LOST:
+                self.failed(decision)
+                return f"{CLAIMED_BY} {attempt.holder or 'another PC'}, which sent it"
+            if attempt.outcome == job_claims.FAILED:
+                self.unclaimed.setdefault(claim_id, attempt.said)
         return ""
 
     def _heavy_hold(self, decision: fix_plan.Decision, claim_id: str) -> str:
@@ -226,3 +258,8 @@ class Turn:
             git = sweep.git_for(self.root / repo_of(decision))
             with self._within(RELEASE_SECONDS):
                 job_claims.release(git, claim_id, self.host)
+            if groups := group_claims(decision):
+                devkit = sweep.git_for(self.root / fix_cycle.DEVKIT)
+                with self._within(RELEASE_SECONDS):
+                    for group in groups:
+                        job_claims.release(devkit, group, self.host)

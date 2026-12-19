@@ -11,7 +11,8 @@ administrator, which this job only asks for and never registers.
 (`rc_config`), and an hour and a half after `devkit-docker-stop-idle`, so most nights
 Docker's stacks are already down when this asks to stop it.
 
-**And every `RETRY_MINUTES` all day.** A PC shut down at night runs the 05:00 fire when
+**And every `RETRY_MINUTES` all day**, one repeating trigger from 05:00 (never a daily
+trigger beside it, or the two fire together and the scheduler refuses one). A PC shut down at night runs the 05:00 fire when
 it boots, with someone at it, so Docker was held every day there (2026-12-15 to -18 on
 the owner's desk, 4.98.0 under 4.103.0). Each fire is cheap: `--when-due`
 (`machine-apps.due`) reads the artifact and the idle clock and exits before any winget
@@ -140,8 +141,10 @@ def task_document(schedule: Schedule, root: Path = REPO_ROOT) -> str:
     return devkit_schtasks.task_xml(
         program,
         devkit_schtasks.logged(LABEL, program, subprocess.list2cmdline(arguments), root),
-        devkit_schtasks.daily_trigger(schedule.at)
-        + devkit_schtasks.repeating_trigger(RETRY_MINUTES),
+        # One trigger, its repetition anchored at the day's hour: a daily trigger beside a
+        # repetition anchored at midnight fired twice at 05:00, the scheduler refused the
+        # second, and `schedule_health` read the job as overlapping every day (e699c33a).
+        devkit_schtasks.repeating_trigger(RETRY_MINUTES, start=f"2020-01-01T{schedule.at}:00"),
         time_limit=TIME_LIMIT,
         working_dir=str(root),
         enabled=TASK_NAME not in harness_state.stood_down(),

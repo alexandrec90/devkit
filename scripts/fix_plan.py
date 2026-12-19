@@ -318,6 +318,10 @@ class Failure:
     # end of that range and what the ledger keys it under; `sha` stays the run the hold
     # compares with `tip`. "" for a red seen once.
     first_seen: str = ""
+    # LEDGER only: each group's claim across PCs (`fix_backlog.group_claim`), which
+    # `fix_claims.Turn.held` takes before the session goes, since one defect filed on two
+    # PCs is one group on both.
+    claims: tuple[str, ...] = ()
     # LOCAL, runtime health only: the commit this machine deployed cleanly after the red
     # run started (`runtime_health.redeployed`), whose install cut the window the red was
     # read in; "" when nothing was installed since.

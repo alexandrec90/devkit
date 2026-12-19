@@ -45,10 +45,19 @@ def test_the_registered_command_carries_yes_and_names_the_runner():
 
 def test_the_task_is_a_laptop_proof_daily_run_from_the_checkout():
     xml = installer.task_document(installer.schedule_for(root=ROOT), ROOT)
-    assert "<CalendarTrigger>" in xml
     # A PC shut down at night catches up at boot, with someone at it: the repeating
     # fire is what finds it idle later (2026-12-18, Docker held four days).
     assert f"<Interval>PT{installer.RETRY_MINUTES}M</Interval>" in xml
+    # One trigger, starting at the day's hour: a daily trigger beside it fired with it at
+    # 05:00 and the refused twin read as an overlap every day (e699c33a).
+    assert "<CalendarTrigger>" not in xml
+    assert xml.count("<TimeTrigger>") == 1
+    assert f"<StartBoundary>2020-01-01T{installer.DEFAULT_TIME}:00</StartBoundary>" in xml
+
+
+def test_the_repetition_follows_the_hour_it_is_given():
+    xml = installer.task_document(installer.schedule_for(at="06:10", root=ROOT), ROOT)
+    assert "<StartBoundary>2020-01-01T06:10:00</StartBoundary>" in xml
     assert "<Duration>" not in xml
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
     assert f"<WorkingDirectory>{ROOT}</WorkingDirectory>" in xml
@@ -64,6 +73,16 @@ def test_the_time_limit_outlasts_the_wait_for_the_worker():
     assert minutes * 60 > apps.WAIT_FOR + docker + listings + users
     # The slow apps' second try is cut to this, so it ends before the scheduler ends it.
     assert minutes * 60 > apps.PASS_BUDGET
+
+
+def test_a_retry_fire_refused_for_a_running_pass_is_no_finding():
+    """d11693af: a pass may run to `TIME_LIMIT`, so every retry fire inside it is refused.
+    The running pass is doing what the refused fire would, so `schedule_health` must not
+    file it."""
+    health = load_script("scripts/schedule_health.py")
+    minutes = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("M"))
+    assert minutes > installer.RETRY_MINUTES
+    assert installer.TASK_NAME in health.OVERLAP_EXPECTED
 
 
 def test_the_slot_follows_the_stop_idle_pass_and_the_global_tools_pass():
