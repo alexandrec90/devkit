@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import sys
+import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -336,14 +337,31 @@ def _askers(root: Path, names: list[str], gh_for, remote: Mapping[str, str]):
             yield gh_for(root), ("--repo", remote[name])
 
 
+def rest_endpoint(what: str, repo: tuple[str, ...]) -> str:
+    """The REST path that answers for PR number or head branch `what` in one repository:
+    `repo` is `("--repo", "owner/name")`, or empty for the checkout `gh` runs in, whose
+    `{owner}` and `{repo}` `gh api` fills in."""
+    slug = repo[-1] if repo else "{owner}/{repo}"
+    pulls = f"repos/{slug}/pulls"
+    if what.isdigit():
+        return f"{pulls}/{what}"
+    owner = slug.partition("/")[0]
+    return f"{pulls}?head={owner}:{urllib.parse.quote(what, safe='/')}&state=all&per_page=100"
+
+
 def gh_lookup(
     root: Path, projects: list[str], gh_for, remote: Mapping[str, str] | None = None
 ) -> Lookup:
-    """The real `Lookup`: `gh pr view` for a number, `gh pr list --head` for a branch.
+    """The real `Lookup`: `gh api` on the REST pulls endpoint (`rest_endpoint`), by
+    number or by head branch.
 
-    A project with no checkout here is asked by `--repo` when `remote` names it
-    (`elsewhere`). A `gh` that cannot answer raises `Unanswered` unless another answer
-    already settles it (`_answered`): an outage neither retires a group nor reopens one.
+    REST, not `gh pr view`/`gh pr list`: those are GraphQL, whose quota a pass asking
+    about every resolution spends (2026-12-19), and REST's is separate -- a session that
+    met "GraphQL: API rate limit already exceeded" had every one of these answered by
+    REST (f28b2d0d). A project with no checkout here is asked by its slug when `remote`
+    names it (`elsewhere`). A `gh` that cannot answer raises `Unanswered` unless another
+    answer already settles it (`_answered`): an outage neither retires a group nor
+    reopens one.
     """
     remote = remote or {}
 
@@ -352,18 +370,23 @@ def gh_lookup(
         found: list[Pr] = []
         failed = False
         for gh, repo in _askers(root, list(dict.fromkeys(where)), gh_for, remote):
-            if what.isdigit():
-                one = _json(gh("pr", "view", what, *repo, "--json", PR_FIELDS))
-                answer: object = None if one is None else [one]
-            else:
-                answer = _json(
-                    gh("pr", "list", "--head", what, "--state", "all", *repo, "--json", PR_FIELDS)
-                )
+            answer = _json(gh("api", rest_endpoint(what, repo)))
             failed |= answer is None
-            found += _rows(answer)
+            rows = [answer] if isinstance(answer, dict) else answer
+            listed = rows if isinstance(rows, list) else []
+            found += [_from_rest(r) for r in listed if isinstance(r, dict)]
         return _answered(found, failed)
 
     return prs
+
+
+def _from_rest(row: object) -> Pr:
+    """A REST pulls row as a `Pr`: REST says `closed` for a merge too, and only its
+    `merged_at` tells the two apart. Anything but an object is an empty `Pr`."""
+    row = row if isinstance(row, dict) else {}
+    merged = str(row.get("merged_at") or "")
+    state = LANDED if merged else str(row.get("state", "")).upper()
+    return Pr(state, merged, str(row.get("html_url") or ""))
 
 
 def gh_mentions(

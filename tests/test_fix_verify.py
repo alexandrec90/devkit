@@ -307,6 +307,10 @@ def test_only_standing_recent_resolutions_that_name_something_are_checked():
     assert fix_verify.recent(items(old, blank, undone, reopened), NOW) == []
 
 
+REST_MERGED = {"state": "closed", "merged_at": "2026-09-26T06:00:00Z", "html_url": "u/402"}
+REST_CLOSED = {"state": "closed", "merged_at": None, "html_url": ""}
+
+
 def test_the_lookup_asks_gh_by_number_in_one_project_and_by_branch_in_all(tmp_path):
     for name in ("devkit", "carameli"):
         (tmp_path / name).mkdir()
@@ -314,10 +318,8 @@ def test_the_lookup_asks_gh_by_number_in_one_project_and_by_branch_in_all(tmp_pa
 
     def gh_for(project_dir):
         def gh(*args):
-            calls.append((project_dir.name, args[:2]))
-            assert args[-2:] == ("--json", "state,mergedAt,url")
-            merged = {"state": "MERGED", "mergedAt": "2026-09-26T06:00:00Z", "url": "u/402"}
-            payload = merged if args[1] == "view" else [{"state": "CLOSED", "mergedAt": None}]
+            calls.append((project_dir.name, args))
+            payload = REST_MERGED if args[1].endswith("/402") else [REST_CLOSED]
             return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
 
         return gh
@@ -325,11 +327,24 @@ def test_the_lookup_asks_gh_by_number_in_one_project_and_by_branch_in_all(tmp_pa
     lookup = fix_verify.gh_lookup(tmp_path, ["devkit", "carameli", "gone"], gh_for)
     assert lookup("devkit", "402") == [fix_verify.Pr("MERGED", "2026-09-26T06:00:00Z", "u/402")]
     assert lookup("", "agent/x") == [CLOSED, CLOSED]
+    by_branch = "repos/{owner}/{repo}/pulls?head={owner}:agent/x&state=all&per_page=100"
     assert calls == [
-        ("devkit", ("pr", "view")),
-        ("devkit", ("pr", "list")),
-        ("carameli", ("pr", "list")),
+        ("devkit", ("api", "repos/{owner}/{repo}/pulls/402")),
+        ("devkit", ("api", by_branch)),
+        ("carameli", ("api", by_branch)),
     ]
+
+
+def test_the_lookup_asks_rest_not_graphql_and_reads_a_merge_off_merged_at():
+    """f28b2d0d: `gh pr view`/`gh pr list` are GraphQL, whose quota the pass's own
+    lookups spent (2026-12-19); REST answered every PR they were refused."""
+    assert fix_verify.rest_endpoint("7", ("--repo", "o/tvshell")) == "repos/o/tvshell/pulls/7"
+    assert fix_verify.rest_endpoint("agent/a b", ("--repo", "o/tv")) == (
+        "repos/o/tv/pulls?head=o:agent/a%20b&state=all&per_page=100"
+    )
+    assert fix_verify._from_rest(REST_MERGED).state == fix_verify.LANDED
+    assert fix_verify._from_rest(REST_CLOSED) == CLOSED
+    assert fix_verify._from_rest({"state": "open"}).state == fix_verify.OPEN
 
 
 def test_a_project_with_no_checkout_here_is_asked_by_repo(tmp_path):
@@ -341,8 +356,11 @@ def test_a_project_with_no_checkout_here_is_asked_by_repo(tmp_path):
     def gh_for(where):
         def gh(*args):
             calls.append((where.name, args))
-            merged = {"state": "MERGED", "mergedAt": "2026-09-26T06:00:00Z", "url": "u/109"}
-            payload = merged if args[1] == "view" else [merged]
+            if args[0] == "api":
+                rest = {"state": "closed", "merged_at": "2026-09-26T06:00:00Z", "html_url": "u/109"}
+                payload = rest if args[1].endswith("/109") else [rest]
+            else:
+                payload = [{"state": "MERGED", "mergedAt": "2026-09-26T06:00:00Z", "url": "u/109"}]
             return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
 
         return gh
@@ -354,11 +372,11 @@ def test_a_project_with_no_checkout_here_is_asked_by_repo(tmp_path):
     assert lookup("tvshell", "109") == [pr]
     assert lookup("gone", "1") == [], "neither carried nor known: nothing asked"
     fields = ("--json", "state,mergedAt,url")
-    by_branch = ("pr", "list", "--head", "agent/mark", "--state", "all")
+    query = "head={owner}:agent/mark&state=all&per_page=100"
     assert calls == [
-        ("devkit", (*by_branch, *fields)),
-        (tmp_path.name, (*by_branch, "--repo", "o/tvshell", *fields)),
-        (tmp_path.name, ("pr", "view", "109", "--repo", "o/tvshell", *fields)),
+        ("devkit", ("api", "repos/{owner}/{repo}/pulls?" + query)),
+        (tmp_path.name, ("api", "repos/o/tvshell/pulls?" + query.replace("{owner}", "o"))),
+        (tmp_path.name, ("api", "repos/o/tvshell/pulls/109")),
     ]
     calls.clear()
     mentions = fix_verify.gh_mentions(tmp_path, ["devkit"], gh_for, remote)
@@ -404,8 +422,8 @@ def test_a_gh_that_cannot_answer_is_unanswered_not_empty(tmp_path):
 def test_one_repo_failing_does_not_hide_a_merge_another_answered(tmp_path):
     for name in ("devkit", "carameli"):
         (tmp_path / name).mkdir()
-    merged = {"state": "MERGED", "mergedAt": "2026-09-26T06:00:00Z", "url": "u/1"}
-    closed = {"state": "CLOSED", "mergedAt": None, "url": "u/2"}
+    merged = {"state": "closed", "merged_at": "2026-09-26T06:00:00Z", "html_url": "u/1"}
+    closed = {"state": "closed", "merged_at": None, "html_url": "u/2"}
 
     def gh_for(found):
         def gh_for_dir(where):

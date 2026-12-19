@@ -219,7 +219,7 @@ def controlled(monkeypatch, tmp_path) -> Iterator[tuple[str, str, threading.Even
         run=run,
         here="pc",
         facts=ctl.fleet.fleet_ssh.Known,
-        log=tmp_path / "controls.jsonl",
+        root=tmp_path,
     )
     server = ThreadingHTTPServer(("127.0.0.1", 0), dash.handler(state, controls=controls))
     threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -55,6 +55,7 @@ import datetime as _dt
 import json
 import re
 import secrets
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -309,7 +310,7 @@ class Controls:
 
     `known` hands over what the dashboard's latest read showed (`known_from`).
     `ended` is called once a control ends, on the control's thread, so the dashboard
-    reads its state again."""
+    reads its state again. Every control that ends is a line in `root`'s `CONTROL_LOG`."""
 
     def __init__(
         self,
@@ -319,7 +320,6 @@ class Controls:
         here: str | None = None,
         facts: Callable[[], fleet.fleet_ssh.Known] | None = None,
         ended: Callable[[], None] = lambda: None,
-        log: Path | None = None,
     ):
         self.known = known
         self.root = root
@@ -327,7 +327,7 @@ class Controls:
         self.here = here if here is not None else fleet.handoff.this_host()
         self.facts = facts or (lambda: fleet.known_here(root))
         self.ended = ended
-        self.log = log if log is not None else root / CONTROL_LOG
+        self.log = root / CONTROL_LOG
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.runs: dict[str, dict[str, Any]] = {}
@@ -354,29 +354,37 @@ class Controls:
                 "said": "",
             }
             self.runs[key] = entry
+            # Copied before the thread starts: a quick control ends before `dict` reads it.
+            started = dict(entry)
         thread = threading.Thread(target=self._work, args=(key, steps), daemon=True)
         thread.start()
-        return 202, dict(entry)
+        return 202, started
 
     def _work(self, key: str, steps: Iterable[Step]) -> None:
-        state, said = DONE, ""
+        # Recorded in `finally`, so a control never sits as running forever. An error no
+        # handler names still ends it failed, and goes on to the thread's own report.
+        state, said = FAILED, "the control raised an error the dashboard's output names"
         try:
-            facts = self.facts()
-            for step in steps:
-                code, out = self.run(argv_for(step, self.here, self.root, facts), step.seconds)
-                if code != 0:
-                    state, said = FAILED, f"{step.says()} exited {code}: {_tail(out)}"
-                    break
-                said = _tail(out)
-        # Any exception, so a control never sits as running forever: the page says why.
-        except Exception as exc:
-            state, said = FAILED, f"{type(exc).__name__}: {exc}"
-        with self.lock:
-            entry = self.runs[key]
-            entry.update(state=state, said=said, ended=_now())
-            record = dict(entry)
-        self._record(record)
-        self.ended()
+            state, said = self._carry_out(steps)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            said = f"{type(exc).__name__}: {exc}"
+        finally:
+            with self.lock:
+                entry = self.runs[key]
+                entry.update(state=state, said=said, ended=_now())
+                record = dict(entry)
+            self._record(record)
+            self.ended()
+
+    def _carry_out(self, steps: Iterable[Step]) -> tuple[str, str]:
+        """`(state, said)` once every step has run, or the first one has failed."""
+        facts, said = self.facts(), ""
+        for step in steps:
+            code, out = self.run(argv_for(step, self.here, self.root, facts), step.seconds)
+            if code != 0:
+                return FAILED, f"{step.says()} exited {code}: {_tail(out)}"
+            said = _tail(out)
+        return DONE, said
 
     def _record(self, entry: Mapping[str, Any]) -> None:
         try:
