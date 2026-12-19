@@ -215,7 +215,7 @@ def login_refused_here(devkit_dir: Path) -> bool:
 
 
 # Why an agent task waits on a machine whose login is refused (`_held_here`). Its clock
-# files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
+# stops and files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
 # row is open, and that row already awaits the person's `claude auth login`. Filed as
 # `after-merge-stuck` too, each such task was a second group a fixer was sent at, which
 # no session on another PC can run for an `every-machine` task (51c94fd5, b155c257,
@@ -251,6 +251,7 @@ class Seams:
     runner: Callable[..., object] = sweep.run_to_files
     free_mb: Callable[[], int | None] = host_memory.available_mb
     docker: Callable[[], bool] = docker_works
+    env: Callable[[str], bool] = after_merge_board.has_variable
     launch: Callable[[Task, Board, str], tuple] = launch_session
     session_of: Callable[[Path, float], str] = session_state
     stop_in: Callable[[Path], list[str]] = stop_idle_in
@@ -890,7 +891,7 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
 def _facts(board: Board, boards: dict[str, Board], docker: bool, seams: Seams) -> after_merge.Facts:
     git, gh = seams.git_for(board.path), seams.gh_for(board.path)
     facts = after_merge_board.facts_for(board, boards, seams.host, docker, git, gh)
-    facts = replace(facts, online=after_merge_board.online_fact(seams.tailnet))
+    facts = replace(facts, online=after_merge_board.online_fact(seams.tailnet), env=seams.env)
     home = boards.get(DEVKIT)
     if home is None:
         return facts
@@ -902,6 +903,8 @@ def _act(task: Task, verdict: after_merge.Verdict, board: Board, cycle: Cycle) -
     """What `verdict` does: why a due task did not start, "" when it is in hand, None when
     it was not due at all. Each of those is what `_clock` runs or stops on."""
     action = verdict.action
+    if action == after_merge.UNSET:
+        return verdict.why
     if action == after_merge.HANDED:
         _read_back(task, board, cycle)
         return ""
@@ -918,21 +921,27 @@ def _act(task: Task, verdict: after_merge.Verdict, board: Board, cycle: Cycle) -
 def _clock(task: Task, why: str | None, board: Board, cycle: Cycle) -> None:
     """Whether a due task has now gone `UNCLAIMED_AFTER_DAYS` without starting, whatever kept
     it: filed once, under a detail that stays the same, so it is one open row while it is
-    stuck, and a row resolved with the task still stuck is filed again."""
+    stuck, and a row resolved with the task still stuck is filed again.
+
+    A login hold stops the clock as starting does: the days it lasts are the person's,
+    already filed, and counted they filed five tasks stuck at the first memory hold after
+    the login came back, each started within the hour (9ab72d44, 8cd2d392, d36fd63d)."""
     key = after_merge.seen_key(task)
-    if not why:
+    if why:
+        cycle.say(f"{task.project} {task.name}: not started: {why}")
+    if not why or why == LOGIN_HELD:
         cycle.due.pop(key, None)
         return
-    cycle.say(f"{task.project} {task.name}: not started: {why}")
     now = cycle.seams.now()
     if now - cycle.due.setdefault(key, now) < after_merge.UNCLAIMED_SECONDS:
-        return
-    if why == LOGIN_HELD:
         return
     detail = (
         f"{task.project}: after-merge task {task.name} ({task.id}) has been due for "
         f"{after_merge.UNCLAIMED_AFTER_DAYS} days and has not started"
     )
+    if name := after_merge.unset_variable(task):
+        step = after_merge.setting_step(name, cycle.seams.host)
+        detail = f"{detail}: it waits on {name} -- {triage.PERSON_STEP} {step}"
     where = fix_findings.evidence_file(why, cycle.journal.devkit_dir, f"after-merge-{task.id}")
     cycle.journal.add(Finding("after-merge-stuck", task.project, detail, evidence=where))
     if task.kind == after_merge.ELEVATED and not cycle.seams.spool.is_dir():

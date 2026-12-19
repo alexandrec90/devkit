@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import after_merge
+import devkit_notify
 import job_claims
 import sweep
 import tailnet_peers
@@ -251,8 +252,22 @@ def facts_for(
         return after_merge.named_done(name, other.tasks, other.successes, other.done_names, host)
 
     return after_merge.Facts(
-        host, docker, green, released, merged, done, online=online_fact(tailnet_peers.status)
+        host,
+        docker,
+        green,
+        released,
+        merged,
+        done,
+        env=has_variable,
+        online=online_fact(tailnet_peers.status),
     )
+
+
+def has_variable(name: str) -> bool:
+    """`Facts.env`: whether this user has `name` set here, in the process environment or,
+    on Windows, the user's registry hive, where `setx` writes it for processes started
+    after it (`devkit_notify.setting`): the pass is resident, so it reads both."""
+    return bool(devkit_notify.setting(name))
 
 
 def online_fact(status: Callable[[], str]) -> Callable[[str], bool | None]:

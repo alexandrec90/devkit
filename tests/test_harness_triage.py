@@ -1155,6 +1155,21 @@ def test_main_resolves_a_whole_group(tmp_path, monkeypatch, capsys):
     assert "0 open" in capsys.readouterr().out
 
 
+def test_a_repeated_resolve_flag_adds_its_ids_rather_than_replacing_them(
+    tmp_path, monkeypatch, capsys
+):
+    """A sweep passed `--resolve-like A --resolve-like B ...` and only the last group was
+    retired: argparse's default `store` kept the last flag, and nothing said so."""
+    a = _line("agent-report", stamp=_STAMPS[0], message="first")
+    b = _line("agent-report", stamp=_STAMPS[1], message="second")
+    c = _line("agent-report", message="third")
+    monkeypatch.setenv("DEVKIT_DIR", str(_ledger(tmp_path, a, b, c)))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+    argv = ["--resolve-like", triage.item_id(a), "--resolve-like", triage.item_id(b)]
+    assert triage.main([*argv, "--resolve", triage.item_id(c), "--note", "fixed"]) == 0
+    assert "resolved 3 item(s)" in capsys.readouterr().out
+
+
 def test_a_resolution_prints_its_lines_and_not_the_backlog(tmp_path, monkeypatch, capsys):
     """4f483cb6: twelve resolutions in one call printed the whole backlog twelve times."""
     a = _line("agent-report", message="fixed one")
