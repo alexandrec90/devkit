@@ -386,6 +386,60 @@ def test_a_background_session_that_failed_to_start_is_a_failure(monkeypatch, tmp
     assert tabs.launch_background(CLAUDE, tmp_path, "p", False, runner) == tabs.EXIT_FAILED
 
 
+def _launch_seen(monkeypatch, tree, prompt):
+    seen = {}
+
+    def runner(argv, **_kwargs):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(tabs.shutil, "which", lambda _cli: "claude")
+    monkeypatch.setattr(tabs.tree_provision, "provision", lambda *_a: None)
+    assert tabs.launch_background(CLAUDE, tree, prompt, False, runner) == tabs.EXIT_OK
+    return seen["argv"]
+
+
+def test_a_prompt_too_long_for_a_command_line_is_handed_over_as_a_file(monkeypatch, tmp_path):
+    """30a39729: devkit's robo QA brief quoted every merged PR, and `CreateProcess`
+    refused the launch with `[WinError 206] The filename or extension is too long`. The
+    whole prompt goes into the tree, and the argument keeps its opening and says where."""
+    opening = "You are a robo QA session.\n"
+    prompt = opening + "PR body line\n" * 5_000
+    argv = _launch_seen(monkeypatch, tmp_path, prompt)
+    assert len(subprocess.list2cmdline(argv)) <= tabs.COMMAND_LINE_LIMIT
+    assert argv[-1].startswith(opening) and tabs.PROMPT_FILE.as_posix() in argv[-1]
+    assert (tmp_path / tabs.PROMPT_FILE).read_text(encoding="utf-8") == prompt
+
+
+def test_fitted_prompt_cuts_its_opening_at_a_line_end(tmp_path):
+    """The kept opening ends on a whole line, so no sentence is handed over half-said."""
+    prompt = "first line\n" + "x" * (tabs.COMMAND_LINE_LIMIT + 10)
+    fitted = tabs.fitted_prompt(tmp_path, ["claude", "--bg", "--", prompt])
+    assert fitted[:3] == ["claude", "--bg", "--"]
+    assert fitted[-1].startswith("first line\n\n[This prompt is too long")
+
+
+def test_a_prompt_that_fits_is_passed_whole_and_writes_no_file(monkeypatch, tmp_path):
+    argv = _launch_seen(monkeypatch, tmp_path, "fix #412")
+    assert argv[-1] == "fix #412"
+    assert not (tmp_path / tabs.PROMPT_FILE).exists()
+
+
+def test_a_launch_the_os_refuses_is_a_recorded_failure_not_an_exception(monkeypatch, tmp_path):
+    """30a39729: the `OSError` escaped `robo_qa.open_session`, so the tree it cut was left
+    behind with no launch record, and the dispatch read back as "never started" with
+    nothing to say why. Refused, it is the same failure as a launcher exiting 1."""
+
+    def runner(_argv, **_kwargs):
+        raise OSError(206, "The filename or extension is too long")
+
+    monkeypatch.setattr(tabs.shutil, "which", lambda _cli: "claude")
+    monkeypatch.setattr(tabs.tree_provision, "provision", lambda *_a: None)
+    assert tabs.launch_background(CLAUDE, tmp_path, "p", False, runner) == tabs.EXIT_FAILED
+    assert tabs.fix_reports.launch_refused(tmp_path)
+    assert "too long" in tabs.fix_reports.launch_line(tmp_path)
+
+
 UNREACHABLE = (
     "Starting background service…\nCouldn't reach the background service (background "
     "service did not become reachable within 45s) — run 'claude daemon status'\n"
