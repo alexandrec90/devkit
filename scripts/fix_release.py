@@ -20,7 +20,8 @@ while five projects waited). A start is refused while:
   would be main's tip, and the pipeline stops on any red but the release test. A main
   red on that test alone is a merged bump waiting on its tag, which the start is what
   delivers (`release_verdict`);
-- a `release/` PR is already open -- one is in flight;
+- a `release/` PR is open and a run still holds its version's claim -- one is in
+  flight. A release PR whose run died is resumed by the start, not waited on;
 - this pass started one less than `STARTED_COOLDOWN` ago -- the gap between that PR
   merging and the tag landing has neither a PR nor a tag to see.
 
@@ -47,6 +48,7 @@ import devkit_project
 import fix_cycle
 import fix_plan
 import gate_evidence
+import job_claims
 import land_check
 import project_registry
 import sweep
@@ -283,22 +285,76 @@ def release_refusal(
 UNKNOWN_IN_FLIGHT = -1
 
 
-def release_pr_in_flight(devkit: Path) -> int:
-    """The number of an open `release/` PR in devkit, 0 for none, or `UNKNOWN_IN_FLIGHT`.
+def release_pr_in_flight(devkit: Path, now: _dt.datetime | None = None) -> int:
+    """The number of an open `release/` PR in devkit with a run still at it, 0 for none,
+    or `UNKNOWN_IN_FLIGHT`.
 
     A list `gh` could not give once read as none, and on 2026-12-18 the pass started
-    a release over #1114, open for seven hours (d428e8a4).
+    a release over #1114, open for seven hours (d428e8a4). A PR whose run died is not in
+    flight: on 2026-12-19 #1175 sat open from 14:11Z, its pipeline gone, and every pass
+    refused to start the run that would resume it until a person ran it at 17:00Z
+    (c7bfb3c9). The pipeline resumes an open release PR, so starting one is the fix.
     """
+    now = now or _dt.datetime.now(_dt.UTC)
     listed = sweep.gh_for(devkit)(
-        "pr", "list", "--state", "open", "--limit", "50", "--json", "number,headRefName"
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--limit",
+        "50",
+        "--json",
+        "number,headRefName,createdAt",
     )
     rows = gate_evidence.gh_json(listed)
     if not isinstance(rows, list):
         return UNKNOWN_IN_FLIGHT
     for row in rows:
-        if str(row.get("headRefName") or "").startswith(fix_plan.RELEASE_PREFIX):
-            return int(row.get("number") or 0)
+        branch = str(row.get("headRefName") or "")
+        if not branch.startswith(fix_plan.RELEASE_PREFIX):
+            continue
+        number = int(row.get("number") or 0)
+        if opened_within_run(str(row.get("createdAt") or ""), now):
+            return number
+        version = branch.removeprefix(fix_plan.RELEASE_PREFIX)
+        return number if release_run_alive(devkit, version, now) else 0
     return 0
+
+
+def opened_within_run(created: str, now: _dt.datetime) -> bool:
+    """A PR opened less than a release run's claim TTL ago, or one whose age is unreadable.
+    Pure. Covers a run that could not claim its version and cut it unclaimed."""
+    try:
+        opened = _dt.datetime.fromisoformat(created.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return now - opened < job_claims.ttl_of(job_claims.RELEASE)
+
+
+def claim_live(held: job_claims.Ref | None, now: _dt.datetime) -> bool:
+    """`held`, a release run's claim, says that run is still going. Pure.
+
+    A run that ended gives its claim back on failure and keeps it on success, so a claim
+    is live only while unfinished and inside its TTL, past which its holder is gone."""
+    if held is None:
+        return False
+    stamp = now.timestamp()
+    return not job_claims.finished(held) and not job_claims.expired(held, job_claims.RELEASE, stamp)
+
+
+def release_run_alive(devkit: Path, version: str, now: _dt.datetime) -> bool:
+    """Whether a pipeline run, on any PC, still holds `version`'s claim on origin. An
+    origin that cannot say reads as alive: a second run over a live one is refused at
+    its push, so the doubt costs a pass, not a release."""
+    git = sweep.git_for(devkit)
+    ref = job_claims.claim_ref(release_pipeline.release_claim_id(version))
+    there = job_claims.on_server(git, ref)
+    if there is None:
+        return True
+    if not there:
+        return False
+    held = job_claims.holder(git, ref)
+    return True if held is None else claim_live(held, now)
 
 
 def tag_in_flight(devkit: Path) -> int:
@@ -442,7 +498,7 @@ def cut_release(
     sweep.git_for(devkit)("fetch", "--quiet", "--tags", "origin")
     base = release_pipeline.release_base(devkit)
     owed = release_pipeline.release_needed(devkit, tag, base) if tag else []
-    in_flight = release_pr_in_flight(devkit) if owed else 0
+    in_flight = release_pr_in_flight(devkit, now) if owed else 0
     verdict = base_verdict(devkit_green, base)
     if why := release_refusal(owed, tag, verdict, in_flight, last_started(devkit), now):
         return f"not started -- {why}"
