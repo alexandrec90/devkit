@@ -322,7 +322,78 @@ def detached_head_error(runner: Runner) -> str:
     return DETACHED_MID_MERGE if merging else DETACHED_HEAD
 
 
-def evaluate_pre_commit(runner: Runner = run_command) -> Decision:
+# What an agent CLI sets in every shell it runs: Claude Code `CLAUDECODE`, Codex
+# `CODEX_THREAD_ID`. A person's own terminal sets neither, nor does a scheduled job.
+AGENT_ENV_MARKERS = ("CLAUDECODE", "CODEX_THREAD_ID")
+# Where `claude --worktree`, EnterWorktree and the fix pass cut a session's tree, by
+# shape as `worktree_env.AGENT_TIERS` holds it. Copied from `worktree_tiers.DEFAULT_TIER`
+# on purpose: this package is installed into `~/.devkit/git-hooks` with no checkout in
+# reach, so it cannot import it; `tests/test_git_policy.py` holds the two equal.
+SESSION_TREE_SEGMENTS = (".claude", "worktrees")
+SESSION_TREES = "/".join(SESSION_TREE_SEGMENTS)
+
+
+def agent_session(env: Mapping[str, str]) -> bool:
+    """Whether this commit comes from an agent session's shell (`AGENT_ENV_MARKERS`)."""
+    return any(env.get(name, "").strip() for name in AGENT_ENV_MARKERS)
+
+
+def _norm(path: str) -> str:
+    return path.strip().replace("\\", "/").rstrip("/").lower()
+
+
+def session_trees_off(porcelain: str, top: str) -> list[str]:
+    """The session trees hanging off `top` when `top` is the main checkout, else none.
+
+    The main checkout is the first entry `git worktree list` gives; a linked tree, a box
+    included, is never one, so a commit there is always the right place. Pure.
+    """
+    listed = [
+        line.removeprefix("worktree ").strip()
+        for line in porcelain.splitlines()
+        if line.startswith("worktree ")
+    ]
+    if not listed or _norm(listed[0]) != _norm(top):
+        return []
+    nested = f"{_norm(top)}/{SESSION_TREES}/"
+    return [path for path in listed[1:] if _norm(path).startswith(nested)]
+
+
+def shared_checkout_error(runner: Runner, env: Mapping[str, str]) -> str:
+    """The refusal for an agent session committing in a main checkout that session trees
+    hang off; `""` when this is not that.
+
+    Every tab and session of a project shares that checkout, so a branch cut or an edit
+    left there lands in all of them: on 2026-12-18 an agent-terminal session whose tree
+    `/land` had seen reaped cut a branch in the main checkout and left 27 uncommitted
+    files. The commit is the last moment git lets anything here speak, and the refusal
+    names the way out. A person committing by hand is not refused: the checkout is theirs.
+    """
+    if not agent_session(env):
+        return ""
+    top = _stdout(_git(runner, "rev-parse", "--show-toplevel"))
+    listing = _stdout(_git(runner, "worktree", "list", "--porcelain"))
+    if not top or not listing:
+        return ""
+    trees = session_trees_off(listing, top)
+    if not trees:
+        return ""
+    return (
+        f"commit blocked: this agent session is working in {top}, the main checkout "
+        f"{len(trees)} session worktree(s) under {SESSION_TREES}/ hang off, which every "
+        "session on this project shares. Open a fresh worktree (EnterWorktree) and work "
+        "there: carry these edits over with `git stash push -u -m <tag>` here and "
+        "`git stash apply <sha>` in the new tree, then put this checkout back on its "
+        f"default branch. To commit here anyway, set {SKIP_ENV_VAR}=1."
+    )
+
+
+def evaluate_pre_commit(
+    runner: Runner = run_command, env: Mapping[str, str] | None = None
+) -> Decision:
+    shared = shared_checkout_error(runner, env or {})
+    if shared:
+        return Decision(errors=(shared,))
     branch_result = _git(runner, "branch", "--show-current")
     if branch_result.returncode != 0:
         return Decision(errors=("commit blocked: could not determine the current branch",))

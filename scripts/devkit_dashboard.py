@@ -1054,15 +1054,21 @@ def _collectors(root: Path, assignment: object, machines: object) -> dict:
 def machine_level(snap: dict) -> str:
     """One PC's colour from its own sections: its jobs, its pass if it runs one, a
     person's step it awaits, a QA report."""
+    return overall(_own(snap))
+
+
+def _own(snap: dict) -> dict:
+    # A PC that runs no pass says nothing about the fixers.
     passes = snap.get("passes")
     ran = isinstance(passes, dict) and bool(passes.get("last"))
-    return overall({**snap, "passes": passes if ran else {}})
+    return {**snap, "passes": passes if ran else {}}
 
 
 def machine_row(host: str, here: bool, snap: dict | None, said: Mapping[str, Any]) -> dict:
     """One PC in the fleet strip. Off on Tailscale is grey, not amber: a PC asleep at night
     is not something wrong."""
     error = str(said.get("error") or "")
+    reasons: list[str] = []
     if said.get("offline"):
         level = "idle"
     elif snap is None:
@@ -1070,12 +1076,14 @@ def machine_row(host: str, here: bool, snap: dict | None, said: Mapping[str, Any
         level = WARN if error else "idle"
     else:
         level = machine_level(snap)
+        reasons = why(_own(snap))
         # An answer kept from before the PC stopped answering: amber, never green.
         level = WARN if error and level == OK else level
     return {
         "host": host,
         "here": here,
         "state": level,
+        "why": ([error] if error else []) + reasons,
         "generated": str((snap or {}).get("generated", "")),
         "error": error,
         "offline": bool(said.get("offline")),
@@ -1196,42 +1204,74 @@ def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> lis
     return jobs_view(machine, read_jsonl(root / JOB_RUNS), failures, now)
 
 
+Verdict = tuple[str, str]
+
+
 def overall(state: dict) -> str:
     """The page's colour: the worst job, the fixers, red for a person's step, and
     attention for a robo QA report or a change flagged in the trail."""
-    levels = [OK, *_job_levels(state), *_pass_levels(state), *_machine_levels(state)]
+    return max([OK, *(level for level, _ in judged(state))], key=lambda level: RANK[level])
+
+
+def why(state: dict) -> list[str]:
+    """What makes `overall` what it is, worst first, each said once: what a coloured
+    pill says on hover. A colour with no reason beside it left the person guessing."""
+    said: dict[str, str] = {}
+    for level, reason in judged(state):
+        if level != OK and RANK[level] > RANK.get(said.get(reason, ""), -1):
+            said[reason] = level
+    return sorted(said, key=lambda reason: -RANK[said[reason]])
+
+
+def judged(state: dict) -> list[Verdict]:
+    """Every `(level, reason)` the state's colour is the worst of: `overall` and `why`
+    read this one list, so a pill's colour and its reason cannot drift apart."""
+    verdicts = [*_job_levels(state), *_pass_levels(state), *_machine_levels(state)]
     qa = state.get("qa")
     if isinstance(qa, dict) and qa.get("reports"):
-        levels.append(WARN)
+        verdicts.append((WARN, f"robo QA: {len(qa['reports'])} report(s) to read"))
     changes = state.get("changes")
     if isinstance(changes, dict) and changes.get("attention"):
-        levels.append(WARN)
-    return max(levels, key=lambda level: RANK[level])
+        verdicts.append((WARN, f"{changes['attention']} change(s) flagged on the Changes tab"))
+    return verdicts
 
 
-def _job_levels(state: dict) -> list[str]:
+def _job_levels(state: dict) -> list[Verdict]:
     jobs = state.get("jobs")
-    return [job["state"] for job in jobs] if isinstance(jobs, list) else []
+    return [_job_verdict(job) for job in jobs] if isinstance(jobs, list) else []
 
 
-def _pass_levels(state: dict) -> list[str]:
+def _job_verdict(job: dict) -> Verdict:
+    name = str(job.get("name", "a job")) + (f" on {job['host']}" if job.get("host") else "")
+    return job["state"], f"job {name}: {job['detail']}" if job.get("detail") else f"job {name}"
+
+
+def _pass_levels(state: dict) -> list[Verdict]:
     passes = state.get("passes")
     if not isinstance(passes, dict) or "state" not in passes:
         return []
-    return [passes["state"], FAIL] if passes.get("person") else [passes["state"]]
+    verdicts = [(passes["state"], f"fixers: {passes.get('verdict', '')}")]
+    for step in passes.get("person") or []:
+        said = step.get("step", "") if isinstance(step, dict) else str(step)
+        verdicts.append((FAIL, f"your step: {said}"))
+    return verdicts
 
 
-def _machine_levels(state: dict) -> list[str]:
+def _machine_levels(state: dict) -> list[Verdict]:
     # One PC's own (`machine_level`); the page's merged section is coloured through
     # `machines` instead, so a full disk counts once.
-    levels = []
+    verdicts = []
     resources = state.get("resources")
     if isinstance(resources, dict) and resources.get("state") in RANK:
-        levels.append(resources["state"])
+        detail = resources.get("detail") or resources["state"]
+        verdicts.append((resources["state"], f"resources: {detail}"))
     machines = state.get("machines")
-    if isinstance(machines, list):
-        levels += [m["state"] for m in machines if isinstance(m, dict) and m.get("state") in RANK]
-    return levels
+    for m in machines if isinstance(machines, list) else []:
+        if isinstance(m, dict) and m.get("state") in RANK:
+            # A PC's own reasons, unprefixed, so the merged step it shares reads once.
+            reasons = m.get("why") or [f"{m.get('host')}: {m.get('error') or m['state']}"]
+            verdicts += [(m["state"], reason) for reason in reasons]
+    return verdicts
 
 
 # The sections that can take seconds: the scheduler query, a first read of every new
@@ -1311,6 +1351,7 @@ def snapshot(
         ),
     }
     state["overall"] = overall(state)
+    state["why"] = why(state)
     return state
 
 

@@ -94,6 +94,109 @@ def test_pre_commit_rejects_default_branch_and_detached_head_without_network():
     assert not any("symbolic-ref" in error for error in decision.errors)
 
 
+MAIN = "C:/Users/me/vs-code/proj"
+SHARED_LISTING = (
+    f"worktree {MAIN}\nHEAD abc\nbranch refs/heads/main\n\n"
+    f"worktree {MAIN}/.claude/worktrees/s1\nHEAD def\nbranch refs/heads/worktree-s1\n\n"
+)
+AGENT = {"CLAUDECODE": "1"}
+
+
+def shared_responses(top=MAIN, listing=SHARED_LISTING, branch="claude/fresh"):
+    """`git_responses` in a checkout whose worktree list is `listing`."""
+    responses = {**git_responses(branch=branch), **merged_response(branch, [])}
+    responses[("git", "rev-parse", "--show-toplevel")] = completed(["git"], stdout=f"{top}\n")
+    responses[("git", "worktree", "list", "--porcelain")] = completed(["git"], stdout=listing)
+    return responses
+
+
+def test_an_agent_committing_in_the_main_checkout_session_trees_hang_off_is_refused():
+    """2026-12-18: a session whose tree was reaped after `/land` cut a branch in
+    agent-terminal's main checkout and left 27 files there. A new branch gets past the
+    protected-branch check, so this refusal is on where, not on which branch."""
+    decision = git_policy.evaluate_pre_commit(FakeRunner(shared_responses()), AGENT)
+    assert not decision.ok
+    (error,) = decision.errors
+    assert "EnterWorktree" in error
+    assert MAIN in error
+    assert git_policy.SKIP_ENV_VAR in error
+
+
+def test_codex_is_an_agent_session_too():
+    assert not git_policy.evaluate_pre_commit(
+        FakeRunner(shared_responses()), {"CODEX_THREAD_ID": "t1"}
+    ).ok
+
+
+def test_a_person_committing_in_the_main_checkout_is_not_refused():
+    """The checkout is the person's own: only an agent's shell carries the markers."""
+    assert git_policy.evaluate_pre_commit(FakeRunner(shared_responses()), {}).ok
+    assert git_policy.evaluate_pre_commit(FakeRunner(shared_responses()), {"CLAUDECODE": ""}).ok
+
+
+def test_an_agent_committing_in_a_session_tree_is_not_refused():
+    """The tree is where the work belongs; it is listed after the main checkout."""
+    runner = FakeRunner(shared_responses(top=f"{MAIN}/.claude/worktrees/s1"))
+    assert git_policy.evaluate_pre_commit(runner, AGENT).ok
+
+
+def test_a_main_checkout_with_no_session_trees_is_not_refused():
+    """A project nobody opens worktrees in is worked on in its checkout, as before; a
+    box or other tier outside `.claude/worktrees` is not a session sharing it."""
+    alone = f"worktree {MAIN}\nHEAD abc\nbranch refs/heads/main\n\n"
+    boxed = (
+        alone + "worktree C:/Users/me/vs-code/.worktrees/proj-1\nHEAD d\nbranch refs/heads/b\n\n"
+    )
+    for listing in (alone, boxed):
+        assert git_policy.evaluate_pre_commit(
+            FakeRunner(shared_responses(listing=listing)), AGENT
+        ).ok
+
+
+def test_session_trees_off_matches_paths_however_they_are_spelled():
+    listing = (
+        "worktree C:/Users/Me/proj\n\n"
+        "worktree c:\\users\\me\\proj\\.claude\\worktrees\\s2\n\n"
+        "worktree C:/Users/Me/proj-other/.claude/worktrees/x\n\n"
+    )
+    trees = git_policy.branch.session_trees_off(listing, "c:\\Users\\me\\proj\\")
+    assert trees == ["c:\\users\\me\\proj\\.claude\\worktrees\\s2"]
+    assert git_policy.branch.session_trees_off("", MAIN) == []
+
+
+def test_an_unreadable_worktree_list_does_not_refuse():
+    """Fail open: git that cannot answer is no evidence of a shared checkout, and the
+    branch checks after this still run."""
+    responses = {**git_responses(), **merged_response("claude/fresh", [])}
+    assert git_policy.branch.shared_checkout_error(FakeRunner(responses), AGENT) == ""
+    assert git_policy.evaluate_pre_commit(FakeRunner(responses), AGENT).ok
+
+
+def test_agent_session_reads_only_the_agent_markers():
+    agent_session = git_policy.branch.agent_session
+    assert agent_session({"CLAUDECODE": "1"})
+    assert agent_session({"CODEX_THREAD_ID": "t1"})
+    assert not agent_session({})
+    assert not agent_session({"CLAUDECODE": "  ", "TERM": "xterm"})
+
+
+def test_the_session_tree_shape_is_the_one_worktree_tiers_owns():
+    """Copied because the installed hook cannot import `worktree_tiers`; held here."""
+    from support import worktree_tiers
+
+    assert git_policy.branch.SESSION_TREE_SEGMENTS == worktree_tiers.DEFAULT_TIER.segments
+
+
+def test_the_hook_refuses_an_agent_in_the_shared_checkout_unless_skipped():
+    runner = FakeRunner(shared_responses())
+    assert git_policy.run_hook("pre-commit", [], runner=runner, env=AGENT) == 1
+    skipped = {**AGENT, git_policy.SKIP_ENV_VAR: "1"}
+    assert (
+        git_policy.run_hook("pre-commit", [], runner=FakeRunner(shared_responses()), env=skipped)
+        == 0
+    )
+
+
 def test_a_detached_head_mid_merge_is_told_how_to_branch_without_losing_the_merge():
     """86eaa68b: a supervisor's merge in a `--detach` tree was refused, `git switch -c`
     then refused mid-merge, and `git checkout -b` would have dropped MERGE_HEAD."""
@@ -800,7 +903,9 @@ def test_failed_policy_never_runs_downstream_hooks(tmp_path):
     )
     responses[("git", "rev-parse", "--show-toplevel")] = completed(["git"], stdout=f"{tmp_path}\n")
     runner = FakeRunner(responses)
-    assert git_policy.run_hook("pre-commit", [], runner=runner) == 1
+    # No agent markers: under one, the shared-checkout check asks for the top level
+    # itself, which is a question about the policy and not a downstream hook.
+    assert git_policy.run_hook("pre-commit", [], runner=runner, env={}) == 1
     assert ("git", "rev-parse", "--show-toplevel") not in runner.calls
 
 
