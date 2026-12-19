@@ -24,6 +24,12 @@ harness's defect, and it is already in `logs/friction.md`. Say so in your report
 stop testing; install nothing. A test that *fails* is yours: fix the code or the test,
 then run it again.
 
+**Never work in the checkout the worktrees hang off** while `.claude/worktrees/` holds
+any: every tab and session on the project shares it, so a branch switched or created
+there, or a file edited, lands in all of them. Open a fresh worktree (EnterWorktree)
+instead, after `/land` merges too. `git_policy` refuses an agent's commit there and
+names that remedy; nothing can see the edit or the branch switch before it.
+
 A session does **not**:
 
 - run the whole test suite — `pytest tests`, or any run naming no test file, however
