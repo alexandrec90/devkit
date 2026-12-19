@@ -315,6 +315,47 @@ def test_every_job_files_each_failure_on_the_ledger(name, module, monkeypatch):
     assert _slashed(unescape(working.group(1))) == checkout, name
 
 
+TIME_TRIGGER = re.compile(r"<(TimeTrigger|CalendarTrigger)>(?P<body>.*?)</\1>", re.S)
+START = re.compile(r"<StartBoundary>[^T<]*T(?P<h>\d\d):(?P<m>\d\d)")
+EVERY = re.compile(r"<Interval>PT(?P<every>\d+)M</Interval>")
+
+
+def clock_fires(document: str) -> list[set[int]]:
+    """Each clock trigger's fires, as minutes of the day: a repetition's whole grid, a
+    daily trigger's one minute."""
+    fires = []
+    for trigger in TIME_TRIGGER.finditer(document):
+        match = START.search(trigger["body"])
+        assert match, trigger[0]
+        start = int(match["h"]) * 60 + int(match["m"])
+        repeat = EVERY.search(trigger["body"])
+        every = int(repeat["every"]) if repeat else 0
+        fires.append(
+            {(start + step) % 1440 for step in range(0, 1440, every)} if every else {start}
+        )
+    return fires
+
+
+def test_clock_fires_reads_a_repetition_and_a_daily_trigger():
+    schtasks = load_script("scripts/devkit_schtasks.py")
+    clash = clock_fires(schtasks.daily_trigger("05:00") + schtasks.repeating_trigger(15))
+    assert clash == [{300}, set(range(0, 1440, 15))]
+    assert clock_fires(schtasks.repeating_trigger(15, start="2020-01-01T05:07:00")) == [
+        set(range(7, 1440, 15))
+    ]
+
+
+@pytest.mark.parametrize(("name", "module"), JOBS, ids=JOB_IDS)
+def test_no_two_clock_triggers_fire_at_once(name, module, monkeypatch):
+    """Under `IgnoreNew` the scheduler refuses the second of two triggers firing together,
+    and `schedule_health` reads that refusal as overlapping runs: `devkit-machine-apps`'
+    daily 05:00 and its 15-minute repetition from midnight did so every day (e699c33a)."""
+    fires = clock_fires(checked_document(module, monkeypatch))
+    for index, first in enumerate(fires):
+        for second in fires[index + 1 :]:
+            assert not first & second, f"{name}: two triggers fire at {sorted(first & second)}"
+
+
 def test_no_two_jobs_wrap_into_one_artifact(monkeypatch):
     """`log-wrap.py` names its files after the label. Two jobs sharing one would overwrite
     each other's kept failure, and a label slugging to a runner's own artifact would
