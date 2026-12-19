@@ -1143,10 +1143,15 @@ def write_artifact(text: str, root: Path | None = None) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read and retire the harness-events backlog.")
     parser.add_argument("--all", action="store_true", help="list resolved items too")
-    parser.add_argument("--resolve", nargs="+", metavar="ID", help="mark these ids resolved")
+    # `extend`, so a repeated flag adds its ids: with the default `store` the last one
+    # alone was kept, and four of a sweep's groups stayed open with nothing said.
+    parser.add_argument(
+        "--resolve", nargs="+", action="extend", metavar="ID", help="mark these ids resolved"
+    )
     parser.add_argument(
         "--resolve-like",
         nargs="+",
+        action="extend",
         metavar="ID",
         help="mark these ids and every open item with the same signature resolved",
     )

@@ -313,6 +313,10 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         # intent while the check stayed red.
         "owner switched off what the check measures",
         "give the check an owner_switch",
+        # fea7f503: every red was the checker's does-not-measure kind, and the general
+        # never-edit rule pointed the fixer the wrong way until it read output.log.
+        "the fault is the check, not the system",
+        "make the check measure it",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
@@ -525,7 +529,8 @@ def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
     overtaken is fixed by closing it, never by leaving it open."""
     red = failure()
     text = fix_prompts.pr_prompt(red)
-    assert f"gh pr close {red.number} --delete-branch" in text
+    assert f"gh pr close {red.number} --comment" in text
+    assert "--delete-branch" not in text, "c5500a3e: ship-intent.md says leave the branch"
     assert f"origin/{red.base} already holds its change" in text
     assert text.endswith(fix_prompts.STOP)
     conflicted = fix_prompts.pr_prompt(failure(signature=(fix_plan.CONFLICT,)))

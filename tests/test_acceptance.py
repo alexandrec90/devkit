@@ -86,15 +86,20 @@ class World:
         self.runner = runner or Runner()
         self.launched: list[tuple[Path, str, str]] = []
         self.told: list[tuple[str, str]] = []
+        self.attention: list[bool] = []
         self.refuse = ""
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
             launch=self._launch,
-            notify=lambda title, message: self.told.append((title, message)),
+            notify=self._notify,
             now=self.clock,
             host=host,
         )
+
+    def _notify(self, title: str, message: str, attention: bool = False) -> None:
+        self.told.append((title, message))
+        self.attention.append(attention)
 
     def _launch(self, cwd: Path, name: str, prompt: str) -> str:
         self.launched.append((cwd, name, prompt))
@@ -319,6 +324,7 @@ def test_only_a_measured_pass_the_checker_says_fits_the_request_closes_it(tmp_pa
     state, lines = world.tend(speaker())
     assert (state.status, lines) == (ac.PASSED, [])
     [(title, message)] = world.told
+    assert world.attention == [False], "a pass is shown, and needs nothing of the owner"
     assert "passed its check" in title
     assert "step_gap_db=14.3 (needs <= 16) ok" in message
     assert "It measures the speech-music gap." in message
@@ -381,6 +387,7 @@ def test_the_second_fail_goes_to_the_owner_and_no_further_fixer(tmp_path):
     state, lines = world.tend(speaker(), tip=LATER_TIP)
     assert (state.status, state.fails, lines) == (ac.REPORTED, 2, [])
     [(title, message)] = world.told
+    assert world.attention == [True], "a check handed back waits on the owner's reopen"
     assert "failed its check 2 times" in title and "step_gap_db=28.5" in message
     state, lines = world.tend(speaker(), tip="f" * 24)
     assert (state.status, lines, len(world.launched)) == (ac.REPORTED, [], 2)
@@ -811,6 +818,15 @@ def test_a_checker_that_refuses_the_check_fails_it_though_its_case_has_not_happe
     world.checker_says(waits(), NOT_YET, measures=False, why="It cannot see a muted video.")
     state, _lines = world.tend(waits())
     assert (state.status, state.why) == (ac.FAILED, ac.MISMEASURED)
+
+
+def test_a_second_short_count_of_the_case_fails_and_the_fixer_is_told_so():
+    """f21e2f1e: pathswitch's fixer added a `min` on `logins_seen` beside the `case`, and
+    the check went from WAITING to FAIL -- only the one measure `case` names waits."""
+    second = waits(WAITS + "\n[measure.videos_seen]\nmin = 1\n")
+    judged = ac.judge(second, ac.readings(NOT_YET + "videos_seen = 0\n"))
+    assert judged.verdict() == "FAIL"
+    assert "Only that one measure waits" in ac.REWRITE_THE_CHECK
 
 
 def test_the_fixer_and_the_checker_are_told_what_a_case_is_for():

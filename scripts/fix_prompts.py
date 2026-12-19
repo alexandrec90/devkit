@@ -563,9 +563,9 @@ def _obsolete(number: int, base: str) -> str:
     land was otherwise either fixed for nothing or left open and red forever."""
     return (
         f" If the PR is obsolete -- origin/{base} already holds its change, or a newer PR "
-        f"supersedes it -- close it instead (gh pr close {number} --delete-branch --comment "
-        "with why, naming what superseded it) and say so in the intent; never leave it open "
-        "and red."
+        f"supersedes it -- close it instead (gh pr close {number} --comment with why, naming "
+        "what superseded it; leave its branch, which reconcile reaps with the tree behind it) "
+        "and say so in the intent; never leave it open and red."
     )
 
 
@@ -804,7 +804,10 @@ ACCEPTANCE_NOTE = (
     "this machine by a checker that never saw the fix, and missed. Its output.log lines "
     "carry the request and the measured numbers. The defect is in the system the numbers "
     "measure, not in the check: never edit the check file to pass, since an edit sends it "
-    "back to the checker, which judges it against the words of the owner. Measure it "
+    "back to the checker, which judges it against the words of the owner. The one exception "
+    "is a line in output.log saying the fault is the check, not the system: the checker "
+    "judged that the check does not measure the request, so do what that line says and "
+    "make the check measure it, keeping or tightening every bound. Otherwise measure it "
     "yourself with python scripts/acceptance.py measure PROJECT ID --checkout TREE in the "
     "devkit checkout, TREE being the path of this worktree, once your change is in place: it "
     "runs this worktree with its own copy of the check and records nothing. A fix that has "

@@ -1158,6 +1158,44 @@ def test_each_pc_answers_with_its_resources(tmp_path, monkeypatch):
     assert snap["resources"]["latest"] == taken
 
 
+def test_each_pc_answers_with_its_notices(tmp_path, monkeypatch):
+    """What devkit's jobs used to push to a phone or a toast is on the page instead."""
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    dash.notices.record("acceptance", "tv: fix passed", "Passed.", root=tmp_path, now=NOW)
+    snap = dash.machine_snapshot(tmp_path, NOW, skip=dash.SLOW)
+    assert "notices" in dash.MACHINE_SECTIONS
+    [notice] = snap["notices"]["notices"]
+    assert (notice["source"], notice["title"]) == ("acceptance", "tv: fix passed")
+
+
+def test_every_pcs_notices_are_merged_newest_first():
+    a = {"notices": [{"at": "2026-11-27T10:00:00+00:00", "title": "a"}], "attention": 0}
+    b = {"notices": [{"at": "2026-11-27T12:00:00+00:00", "title": "b", "attention": True}]}
+    merged = dash.merge_notices([("pc-a", a), ("pc-b", b), ("pc-c", None)])
+    assert [(r["title"], r["host"]) for r in merged["notices"]] == [("b", "pc-b"), ("a", "pc-a")]
+    assert merged["attention"] == 1
+
+
+def test_a_pc_predating_notices_has_none_and_an_unreadable_one_says_so():
+    assert dash.merge_notices([("pc-a", None)]) == {"notices": [], "attention": 0}
+    assert dash.merge_notices([("pc-a", {"error": "OSError: x"})]) == {"error": "OSError: x"}
+
+
+def test_a_notice_that_needs_the_owner_turns_the_page_amber_and_says_why():
+    quiet = machine("pc-a", notices={"notices": [{"title": "x"}], "attention": 0})
+    assert dash.overall(dash.merge_machines(quiet, {})) == dash.OK
+    loud = machine("pc-a", notices={"notices": [{"title": "x", "attention": True}]})
+    merged = dash.merge_machines(loud, {})
+    assert dash.overall(merged) == dash.WARN
+    assert "1 notice(s) need you on the Notices tab" in dash.why(merged)
+
+
+def test_the_notices_tab_is_drawn():
+    text = dash.PAGE.read_text(encoding="utf-8")
+    assert 'data-view="notices"' in text and "renderNotices(s)" in text
+    assert 'id="notices"' in text and 'id="count-notices"' in text
+
+
 def test_the_resources_tab_is_drawn_with_a_window_picker():
     text = dash.PAGE.read_text(encoding="utf-8")
     assert 'data-view="resources"' in text and "renderResources(s)" in text

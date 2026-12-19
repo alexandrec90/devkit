@@ -198,6 +198,7 @@ class World:
             free_mb=lambda: self.free_mb,
             disk=lambda: self.free_disk_mb,
             docker=lambda: self.docker,
+            env=lambda _name: False,
             launch=self.launch,
             session_of=lambda tree, now: self.session,
             stop_in=self.stop_in,
