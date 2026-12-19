@@ -118,8 +118,6 @@ FIELDS = frozenset({"when", "on", *KINDS})
 ELEVATED_VERBS = elevated_request.VERBS
 ELEVATED_SPOOL = elevated_request.SPOOL
 REQUEST_SUFFIX = elevated_request.REQUEST_SUFFIX
-# `-I -S` before anything loads: the installer's own re-exec cannot undo a first `site`.
-ELEVATED_INSTALL = "python -I -S scripts/install-elevated-worker.py --yes"
 
 # The project's delivery flow, off its `.devkit.toml`, and the label a PR of its needs.
 DIRECT = "direct"

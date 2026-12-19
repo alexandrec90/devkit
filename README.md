@@ -1187,6 +1187,10 @@ python -I -S scripts/install-elevated-worker.py --yes     # install or upgrade; 
 python scripts/install-elevated-worker.py --check         # is it current; needs no elevation
 ```
 
+The plan ends on the exact `--yes` line for this PC, naming its real interpreter rather
+than `python`: over an SSH login, `python` on PATH can be uv's trampoline, which fails
+there with "uv trampoline failed to spawn Python child process". Run that line.
+
 The task runs a copy of the worker and a private copy of the interpreter (about 36 MB,
 stdlib only) in `C:\ProgramData\devkit\elevated\`, which only administrators can write, so
 a merged change cannot rewrite what runs as admin. **The install itself cannot have that

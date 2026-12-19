@@ -110,16 +110,41 @@ def job_user() -> str:
         return ""
 
 
-def install_command(checkout: Path, user: str | None = None) -> str:
-    """The exact command, with this machine's path in it. `-I -S` here and not only in the
-    installer's own re-exec: by the time a script runs, `site` has already run.
+def real_interpreter(executable: str = "") -> str:
+    """The console interpreter under this process, every link and junction resolved, as a
+    command word; `python` only when it cannot be named.
+
+    The command is run over SSH (`fix_elevated.step`), where `python` on PATH is uv's
+    trampoline in `~/.local/bin`, which dies there with "uv trampoline failed to spawn
+    Python child process". The queue task that worked around it guessed a path, which on
+    desktop-b9fc8vp did not exist (dafe6d4c): this machine's own interpreter is the one
+    that answers, and it is the one a venv's `pyvenv.cfg` names. Quoted only when it holds
+    a space, so the line runs as-is in `cmd.exe` and in PowerShell alike."""
+    raw = executable or getattr(sys, "_base_executable", "")
+    if not raw:
+        return "python"
+    base = Path(raw)
+    if base.name.lower() == "pythonw.exe":
+        base = base.with_name("python.exe")
+    try:
+        named = str(base.resolve(strict=True))
+    except (OSError, RuntimeError):
+        return "python"
+    return f'"{named}"' if " " in named else named
+
+
+def install_command(checkout: Path, user: str | None = None, python: str = "") -> str:
+    """The exact command, with this machine's paths in it: its interpreter
+    (`real_interpreter`) and its checkout. `-I -S` here and not only in the installer's own
+    re-exec: by the time a script runs, `site` has already run.
 
     It names `user`, this process's account unless given, as `--for-user`: on a PC whose
     job user is a standard account the administrator running it is someone else, and the
     spool would otherwise be granted to them (da2db431)."""
     named = job_user() if user is None else user
     for_user = f' --for-user "{named}"' if named else ""
-    return f'python -I -S "{checkout / INSTALLER}" --yes{for_user}'
+    program = python or real_interpreter()
+    return f'{program} -I -S "{checkout / INSTALLER}" --yes{for_user}'
 
 
 def not_installed(checkout: Path) -> str:
