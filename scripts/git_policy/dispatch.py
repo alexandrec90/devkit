@@ -157,7 +157,7 @@ def _decide(
         # to whoever reads it later. The project's own hook still runs.
         return Decision(warnings=(f"branch checks skipped by {SKIP_ENV_VAR}",))
     if hook_name == "pre-commit":
-        return evaluate_pre_commit(runner)
+        return evaluate_pre_commit(runner, environ)
     remote = args[0] if args else DEFAULT_REMOTE
     supplied_url = args[1] if len(args) > 1 else ""
     return evaluate_pre_push(remote, supplied_url, input_text, runner)

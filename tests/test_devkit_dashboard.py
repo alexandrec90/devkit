@@ -531,8 +531,11 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     monkeypatch.setattr(dash.schedule_health, "stood_down", lambda: frozenset())
     monkeypatch.setattr(dash.schedule_health, "awake_local", lambda: None)
     monkeypatch.setattr(dash.schedule_health, "problems", lambda *a, **k: [])
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
     state = dash.snapshot(tmp_path, NOW)
     assert state["overall"] == dash.OK and state["generated"] == "2026-11-27T18:00:00+00:00"
+    assert state["collectors"]["collectors"] == [] and state["collectors"]["blind"] == []
+    assert state["assignment"] == {state["machines"][0]["host"]: {}}, "this PC runs none"
     assert [j["name"] for j in state["jobs"]] == ["devkit-a"]
     assert state["passes"]["last"]["mode"] == "dispatch"
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
@@ -725,7 +728,7 @@ def test_the_server_serves_the_page_the_state_and_nothing_else(tmp_path):
         server.shutdown()
         server.server_close()
     assert answers["/"][0] == 200 and b"devkit" in answers["/"][1]
-    assert json.loads(answers["/api/state"][1]) == {"ok": 1}
+    assert json.loads(answers["/api/state"][1]) == {"ok": 1, "controls": []}
     assert answers["/healthz"] == (200, b"ok")
     assert answers["/nope"][0] == 404
 
@@ -1007,6 +1010,69 @@ def test_a_pc_that_stopped_answering_keeps_its_last_answer_marked_amber():
     assert row["state"] == dash.WARN and row["generated"] and row["error"]
     never = dash.machine_row("pc-b", False, None, {"error": "key not authorized"})
     assert never["state"] == dash.WARN and not never["pending"]
+
+
+def test_a_red_pc_says_why_on_its_row():
+    """Four PCs red with nothing on hover: the colour came from a person's step that the
+    strip never named."""
+    step = {"step": "run `claude auth login` on this machine", "count": 1}
+    snap = machine("pc-b", passes={**passes(), "person": [step]})
+    row = dash.machine_row("pc-b", False, snap, {})
+    assert row["state"] == dash.FAIL
+    assert row["why"] == ["your step: run `claude auth login` on this machine"]
+
+
+def test_a_pc_s_reasons_are_worst_first_and_name_the_job():
+    jobs = [
+        {"name": "devkit-a", "state": dash.WARN, "detail": "late"},
+        {"name": "devkit-b", "state": dash.FAIL, "detail": "last run failed"},
+        {"name": "devkit-c", "state": dash.OK, "detail": ""},
+    ]
+    row = dash.machine_row("pc-b", False, machine("pc-b", jobs), {})
+    assert row["why"] == ["job devkit-b: last run failed", "job devkit-a: late"]
+
+
+def test_a_green_pc_has_no_reasons_and_a_silent_one_names_its_error():
+    assert dash.machine_row("pc-a", True, machine("pc-a"), {})["why"] == []
+    kept = dash.machine_row("pc-b", False, machine("pc-b"), {"error": "ssh exited 255"})
+    assert kept["state"] == dash.WARN and kept["why"] == ["ssh exited 255"]
+
+
+def test_the_page_s_reasons_say_a_step_every_pc_awaits_once():
+    step = {"step": "reboot", "count": 1}
+    mine = machine("pc-a", passes={**passes(), "person": [step]})
+    peer = machine("pc-b", passes={**passes(), "person": [step]})
+    merged = dash.merge_machines(mine, {"pc-b": {"snapshot": peer}})
+    assert dash.overall(merged) == dash.FAIL
+    assert dash.why(merged) == ["your step: reboot"]
+
+
+def test_judged_is_every_level_overall_takes_the_worst_of():
+    state = {
+        "jobs": [{"name": "devkit-x", "host": "pc-b", "state": dash.WARN, "detail": "late"}],
+        "passes": {"state": dash.OK, "verdict": "clean", "person": [{"step": "reboot"}]},
+    }
+    assert dash.judged(state) == [
+        (dash.WARN, "job devkit-x on pc-b: late"),
+        (dash.OK, "fixers: clean"),
+        (dash.FAIL, "your step: reboot"),
+    ]
+    assert dash.overall(state) == dash.FAIL
+    assert dash.why(state) == ["your step: reboot", "job devkit-x on pc-b: late"]
+
+
+def test_every_non_green_colour_has_a_reason():
+    states = [
+        {"jobs": [{"state": dash.WARN, "name": "j"}]},
+        {"passes": {"state": dash.WARN, "verdict": "owed"}},
+        {"qa": {"reports": [{}]}},
+        {"changes": {"attention": 2}},
+        {"resources": resources(dash.FAIL, "C:\\ full")},
+        {"machines": [{"host": "pc-b", "state": dash.WARN}]},
+    ]
+    for state in states:
+        assert dash.overall(state) != dash.OK and dash.why(state), state
+    assert dash.why({}) == []
 
 
 def test_a_pc_that_runs_no_pass_is_not_amber_for_it():

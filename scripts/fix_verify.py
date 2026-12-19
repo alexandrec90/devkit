@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import sys
+import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,13 +52,8 @@ UNLANDED_AFTER = _dt.timedelta(days=2)
 LANDED = "MERGED"
 CLOSED = "CLOSED"
 OPEN = "OPEN"
-# Not a PR state: an ask `gh` could not answer, so the PR it was looking for may exist.
-# alex-pc, 2026-12-19 01:04Z: a pass already past its deadline had every `gh` call
-# refused unstarted (`sweep.run_bounded`), read each empty answer as "no PR", and reopened
-# 186 resolutions whose PRs had merged -- social-scraper #184, devkit #1001 and #1009.
-UNANSWERED = "UNANSWERED"
-# A signed-out or refused `gh` says nothing about any PR either; a missing PR is an
-# answer (`gh pr view` exits 1 on it), so it is not one of these.
+# A signed-out or refused `gh` says nothing about any PR (`unanswered`); a missing PR is
+# an answer (`gh api` exits 1 on its 404), so it is not one of these.
 _NOT_AN_ANSWER = ("auth login", "HTTP 401", "Bad credentials", "HTTP 403")
 
 
@@ -79,6 +75,19 @@ Lookup = Callable[[str, str], list[Pr]]
 # A group id -> every merged PR, in any project, whose text names it. Asked only of a
 # resolution about to be reopened (`named_by`).
 Mentions = Callable[[str], list[Pr]]
+
+
+class Unanswered(Exception):
+    """A `Lookup` or `Mentions` whose `gh` failed, so its silence says nothing.
+
+    Read as "no PR", a failure reopened 186 resolutions at once (2026-12-19, 01:04Z):
+    alex-pc, on its first dispatch pass with no settled cache, asked GitHub about every
+    resolution in the window -- a `gh` call each, and a search over every project for
+    each that might reopen -- until GitHub's GraphQL rate limit refused the rest, and
+    each fix that had merged days before (#986, #997, #1002) read as one that never
+    landed. A resolution whose question went unanswered is left as it is, the pass asks
+    nothing more, and the next pass asks again.
+    """
 
 
 @dataclass
@@ -136,8 +145,8 @@ def judge(resolution: Resolution, prs: list[Pr], now: _dt.datetime) -> str:
     states = {pr.state for pr in relevant(resolution, prs)}
     if LANDED in states:
         return LANDED
-    if OPEN in states or UNANSWERED in states:
-        return ""  # in flight, or GitHub did not say: the next pass asks again
+    if OPEN in states:
+        return ""
     if CLOSED in states:
         return f"the PR it names ({resolution.pr}) was closed without merging"
     if _within(resolution.stamp, now, UNLANDED_AFTER):
@@ -249,7 +258,10 @@ def _covered_late(
     )
     if not any(when is not None and when > start for when in later):
         return []
-    merge = landed(resolution, lookup(*target(resolution.pr)))
+    try:
+        merge = landed(resolution, lookup(*target(resolution.pr)))
+    except Unanswered:
+        return []
     return covered(items, resolution, merge) if merge else []
 
 
@@ -273,11 +285,20 @@ def verify(
         if resolution.ref in settled:
             outcome.covered += _covered_late(items, resolution, lookup)
             continue
-        project, what = target(resolution.pr)
-        prs = lookup(project, what)
-        verdict = judge(resolution, prs, now)
-        if verdict not in ("", LANDED) and mentions is not None:
-            if fix := named_by(resolution, mentions(resolution.ref)):
+        try:
+            prs = lookup(*target(resolution.pr))
+            verdict = judge(resolution, prs, now)
+            named = (
+                mentions(resolution.ref)
+                if verdict not in ("", LANDED) and mentions is not None
+                else []
+            )
+        except Unanswered:
+            # GitHub's silence is no verdict, and the rest would meet the same rate
+            # limit or outage while spending what is left of it: next pass asks again.
+            break
+        if named:
+            if fix := named_by(resolution, named):
                 outcome.found.append((resolution, fix))
                 prs, verdict = [fix], LANDED
         if verdict == LANDED:
@@ -320,35 +341,58 @@ def _askers(root: Path, names: list[str], gh_for, remote: Mapping[str, str]):
             yield gh_for(root), ("--repo", remote[name])
 
 
+def rest_endpoint(what: str, repo: tuple[str, ...]) -> str:
+    """The REST path that answers for PR number or head branch `what` in one repository:
+    `repo` is `("--repo", "owner/name")`, or empty for the checkout `gh` runs in, whose
+    `{owner}` and `{repo}` `gh api` fills in."""
+    slug = repo[-1] if repo else "{owner}/{repo}"
+    pulls = f"repos/{slug}/pulls"
+    if what.isdigit():
+        return f"{pulls}/{what}"
+    owner = slug.partition("/")[0]
+    return f"{pulls}?head={owner}:{urllib.parse.quote(what, safe='/')}&state=all&per_page=100"
+
+
 def gh_lookup(
     root: Path, projects: list[str], gh_for, remote: Mapping[str, str] | None = None
 ) -> Lookup:
-    """The real `Lookup`: `gh pr view` for a number, `gh pr list --head` for a branch.
+    """The real `Lookup`: `gh api` on the REST pulls endpoint (`rest_endpoint`), by
+    number or by head branch.
 
-    A project with no checkout here is asked by `--repo` when `remote` names it
-    (`elsewhere`). A `gh` that could not answer (`unanswered`) is an `UNANSWERED` row,
-    which `judge` leaves for the next pass rather than reading as "no PR yet": read that
-    way, one pass past its deadline reopened 186 merged fixes at once. Any other failure
-    answers nothing, so a PR that does not exist still reopens its group.
+    REST, not `gh pr view`/`gh pr list`: those are GraphQL, whose quota a pass asking
+    about every resolution spends (2026-12-19), and REST's is separate -- a session that
+    met "GraphQL: API rate limit already exceeded" had every one of these answered by
+    REST (f28b2d0d). A project with no checkout here is asked by its slug when `remote`
+    names it (`elsewhere`). A `gh` that could not answer (`_failed`) raises `Unanswered`
+    unless another answer already settles it (`_answered`): an outage, or a pass past
+    its deadline, neither retires a group nor reopens one. A 404 for a PR that does not
+    exist is an answer, so a wrong number still reopens its group.
     """
     remote = remote or {}
 
     def prs(project: str, what: str) -> list[Pr]:
         where = [project] if project else [*projects, *remote]
         found: list[Pr] = []
+        failed = False
         for gh, repo in _askers(root, list(dict.fromkeys(where)), gh_for, remote):
-            if what.isdigit():
-                done = gh("pr", "view", what, *repo, "--json", PR_FIELDS)
-                answer: object = [_json(done)]
-            else:
-                done = gh(
-                    "pr", "list", "--head", what, "--state", "all", *repo, "--json", PR_FIELDS
-                )
-                answer = _json(done)
-            found += [Pr(UNANSWERED)] if unanswered(done) else _rows(answer)
-        return found
+            done = gh("api", rest_endpoint(what, repo))
+            answer = _json(done)
+            failed |= _failed(done, answer)
+            rows = [answer] if isinstance(answer, dict) else answer
+            listed = rows if isinstance(rows, list) else []
+            found += [_from_rest(r) for r in listed if isinstance(r, dict)]
+        return _answered(found, failed)
 
     return prs
+
+
+def _from_rest(row: object) -> Pr:
+    """A REST pulls row as a `Pr`: REST says `closed` for a merge too, and only its
+    `merged_at` tells the two apart. Anything but an object is an empty `Pr`."""
+    row = row if isinstance(row, dict) else {}
+    merged = str(row.get("merged_at") or "")
+    state = LANDED if merged else str(row.get("state", "")).upper()
+    return Pr(state, merged, str(row.get("html_url") or ""))
 
 
 def gh_mentions(
@@ -357,30 +401,23 @@ def gh_mentions(
     """The real `Mentions`: GitHub's search for the id over every project's merged PRs,
     those with no checkout here by `--repo` as in `gh_lookup`.
 
-    The same outage rule as `gh_lookup`: no answer finds nothing, and the reopen stands.
+    The same outage rule as `gh_lookup`: a failed search raises `Unanswered`, and the
+    reopen waits for one that answers.
     """
     remote = remote or {}
 
     def prs(ref: str) -> list[Pr]:
         found: list[Pr] = []
+        failed = False
         names = list(dict.fromkeys([*projects, *remote]))
         for gh, repo in _askers(root, names, gh_for, remote):
-            found += _rows(
-                _json(
-                    gh(
-                        "pr",
-                        "list",
-                        "--state",
-                        "merged",
-                        "--search",
-                        ref,
-                        *repo,
-                        "--json",
-                        PR_FIELDS,
-                    )
-                )
+            done = gh(
+                "pr", "list", "--state", "merged", "--search", ref, *repo, "--json", PR_FIELDS
             )
-        return found
+            answer = _json(done)
+            failed |= _failed(done, answer)
+            found += _rows(answer)
+        return _answered(found, failed)
 
     return prs
 
@@ -401,6 +438,24 @@ def unanswered(done: object) -> bool:
     )
 
 
+def _failed(done: object, answer: object) -> bool:
+    """Whether one `gh` call left its question open: `unanswered`, or exited 0 with
+    output that did not parse. A refusal that is an answer -- a 404 -- is not."""
+    return answer is None and (getattr(done, "returncode", 1) == 0 or unanswered(done))
+
+
+def _answered(found: list[Pr], failed: bool) -> list[Pr]:
+    """`found`, unless a `gh` call failed and nothing found settles the question alone.
+
+    A failed call is not an empty answer: only a merged or an open PR is a verdict that
+    no other repository's answer could change. Anything less with a call that failed
+    raises `Unanswered`.
+    """
+    if failed and not any(pr.state in (LANDED, OPEN) for pr in found):
+        raise Unanswered
+    return found
+
+
 def _rows(answer: object) -> list[Pr]:
     rows = answer if isinstance(answer, list) else []
     return [
@@ -415,9 +470,10 @@ def _rows(answer: object) -> list[Pr]:
 
 
 def _json(done: object) -> object:
+    """The parsed answer of one `gh` call; None when it failed or did not parse."""
     if getattr(done, "returncode", 1) != 0:
-        return []
+        return None
     try:
         return json.loads(getattr(done, "stdout", "") or "[]")
     except ValueError:
-        return []
+        return None

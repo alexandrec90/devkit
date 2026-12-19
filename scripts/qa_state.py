@@ -7,9 +7,14 @@ which a console interpreter serves, imports it without pulling in the fix pass.
 
 A project's state says which commit its merged PRs are QA'd through (`qa_through`),
 whether a QA session is out (`QA`), whether its last QA failed and the fix is on its way
-through the tests (`FIXING`), and the reports a person has not yet dismissed
-(`reports`): a batch that failed `robo_qa.MAX_ROUNDS` times, or a QA session that could
-not be started.
+through the tests (`FIXING`), the batches whose verdict waits on an acceptance check
+(`deferred`), and the reports a person has not yet dismissed (`reports`): a batch that
+failed `robo_qa.MAX_ROUNDS` times, a deferred one whose check failed or never arrived,
+or a QA session that could not be started.
+
+A deferred batch is QA'd through, so the next batch is not held behind it: what it waits
+for is evidence that does not exist yet (a scheduled run, logs from the owner's use),
+and that can take days. Each entry is `{target, prs, checks, since, why}`.
 
 Tested in `tests/test_qa_state.py`.
 """
@@ -48,6 +53,7 @@ class State:
     why: str = ""
     history: list[dict] = field(default_factory=list)
     reports: list[dict] = field(default_factory=list)
+    deferred: list[dict] = field(default_factory=list)
 
 
 def project_dir(project: str, root: Path = REPO_ROOT) -> Path:
@@ -121,6 +127,15 @@ def view(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
                 "since": state.dispatched,
                 "why": state.why,
                 "last": last,
+                "deferred": [
+                    {
+                        "target": str(entry.get("target", ""))[:12],
+                        "prs": [pr.get("number") for pr in entry.get("prs", [])],
+                        "checks": list(entry.get("checks", [])),
+                        "since": entry.get("since", ""),
+                    }
+                    for entry in state.deferred
+                ],
             }
         )
         reports += [{"project": name, **report} for report in state.reports]
