@@ -86,6 +86,19 @@ def effective(
     return acted
 
 
+def standing(project: str, record: Mapping[str, dict]) -> str:
+    """What the last pass learned of `project`'s claim, for `status`: "" before any. A
+    machine standing by is still assigned `run`, so without this its line read as a
+    collector that died."""
+    known = record.get(project)
+    if not known:
+        return ""
+    if known.get(HELD):
+        return "this machine holds the claim"
+    holder = known.get(HOLDER)
+    return f"{holder} runs it -- standing by here" if holder else "no claim could be made"
+
+
 def resolve(
     collectors: Sequence[config.Collector],
     assignment: Mapping[str, str],

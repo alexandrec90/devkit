@@ -152,11 +152,13 @@ RUN_DISCOVERY_INTERVAL = 5.0
 CHECKS_APPEAR_TIMEOUT = 180.0
 CHECKS_APPEAR_INTERVAL = 10.0
 
-# How long a `gh` call GitHub refuses for its rate limit is retried. On 2026-12-18 the
-# GraphQL limit refused every call for minutes, on two PCs in turn: the watch spent the
-# 180 s above on refusals and returned on a gate still running (4965658f), and the merge
-# was refused once and never asked again (ae45afc9). Short of the hour the budget
-# resets on, so the wait and the gate together stay inside `job_claims.RELEASE`'s TTL.
+# How long a gate still running, or a `gh` call GitHub refuses for its rate limit, is
+# waited on. On 2026-12-18 the GraphQL limit refused every call for minutes, on two PCs
+# in turn: `--watch` exited at once, the 180 s above went in sixteen refusals and #1114
+# was judged on a gate still running (4965658f), and the merge was refused once and
+# never asked again (ae45afc9). Short of the hour the budget resets on, so the wait and
+# the gate together stay inside `job_claims.RELEASE`'s TTL of 1h30: a 90-minute wait
+# could outlast that claim and let a second PC cut the same release.
 GH_REFUSED_TIMEOUT = 1800.0
 GH_REFUSED_INTERVAL = 60.0
 # How often `--watch` asks: every ask is a GraphQL query, and gh's default is 10 s.
@@ -815,8 +817,8 @@ def wait_for_checks(devkit: Path, number: int) -> None:
     watch += ["--interval", str(WATCH_INTERVAL_SECONDS)]
     while True:
         # `gh` exits 1 for "some checks failed" (settled -- done waiting), for "no checks
-        # reported on this branch" (the gate has not been queued yet) and for a call
-        # GitHub refused. The rollup says which.
+        # reported on this branch" (the gate has not been queued yet) and for a refused
+        # API call (rate limit, network). The rollup says which.
         if _run(watch, cwd=devkit, capture=False).returncode == 0:
             return
         # A non-empty rollup is not proof the wait is over: the losing side of the
@@ -828,12 +830,14 @@ def wait_for_checks(devkit: Path, number: int) -> None:
         if progress == SETTLED:
             return
         # Only "no checks yet" is the brief race; a gate running or a read refused is
-        # waited out, or the 180 s go on refusals and the gate is judged mid-run.
-        limit = CHECKS_APPEAR_TIMEOUT if progress == ABSENT else GH_REFUSED_TIMEOUT
+        # waited out, or the 180 s go on refusals and the gate is judged mid-run. A
+        # running gate whose `--watch` still exited was most likely refused too, so it
+        # gets the refusal's interval, not the race's.
+        queued = progress == ABSENT
+        limit = CHECKS_APPEAR_TIMEOUT if queued else GH_REFUSED_TIMEOUT
         if time.monotonic() - start > limit:
             return
-        refused = progress == UNREADABLE
-        time.sleep(GH_REFUSED_INTERVAL if refused else CHECKS_APPEAR_INTERVAL)
+        time.sleep(CHECKS_APPEAR_INTERVAL if queued else GH_REFUSED_INTERVAL)
 
 
 SETTLED, ABSENT, RUNNING, UNREADABLE = "settled", "absent", "running", "unreadable"

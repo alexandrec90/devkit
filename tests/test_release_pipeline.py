@@ -238,26 +238,38 @@ def test_a_refused_watch_on_a_running_gate_outlasts_the_no_checks_window(tmp_pat
     past = rp.CHECKS_APPEAR_TIMEOUT + 1.0
     clock = iter([0.0, past, past * 2])
     monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    sleeps: list[float] = []
     running = [check("A", conclusion="", status="IN_PROGRESS")]
     calls = watcher(
         monkeypatch,
         watch_results=[1, 1, 1],
         rollups=[None, running, [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]],
     )
+    monkeypatch.setattr(rp.time, "sleep", sleeps.append)
 
     rp.wait_for_checks(tmp_path, 1114)
 
     assert len(calls) == 3
+    # A running gate whose `--watch` exited was refused too: neither retry is the race's.
+    assert sleeps == [rp.GH_REFUSED_INTERVAL, rp.GH_REFUSED_INTERVAL]
 
 
-def test_a_refused_watch_gives_up_at_the_refusal_deadline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rollup", [None, [check("A", conclusion="", status="IN_PROGRESS")]])
+def test_a_gate_that_never_settles_gives_up_at_the_refusal_deadline(tmp_path, monkeypatch, rollup):
     clock = iter([0.0, rp.GH_REFUSED_TIMEOUT + 1.0])
     monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
-    calls = watcher(monkeypatch, watch_results=[1], rollups=[None])
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[rollup])
 
     rp.wait_for_checks(tmp_path, 1114)
 
     assert len(calls) == 1
+
+
+def test_the_refusal_deadline_stays_inside_the_release_claim():
+    """A wait that outlasts `job_claims.RELEASE`'s TTL lets a second PC break the claim
+    and cut the same release while this run still holds it."""
+    ttl = rp.job_claims.TTL[rp.job_claims.RELEASE].total_seconds()
+    assert rp.GH_REFUSED_TIMEOUT < ttl / 2
 
 
 def test_rate_limited_reads_githubs_refusal_and_nothing_else():

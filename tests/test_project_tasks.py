@@ -42,6 +42,50 @@ MACHINE = _csv(
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_remote_projects(monkeypatch):
+    """The CLI asks GitHub about each registered project this PC carries no checkout of;
+    the real registry and origin are this machine's, so none is asked here."""
+    import fix_verify
+
+    monkeypatch.setattr(fix_verify, "elsewhere", lambda devkit_dir: {})
+
+
+def test_a_project_with_no_checkout_here_claims_off_its_default_branch():
+    """5782fe75, c58105a0: alex-pc runs data-lake's pool and offline-ai's router with no
+    checkout of either, so both were filed as nobody's tasks."""
+    manifests = {
+        "o/data-lake": '[schedule]\ntasks = ["SeaweedFS data-lake pool"]\n',
+        "o/offline-ai": '[schedule]\ntasks = ["offline-ai-router"]\n',
+        "o/broken": "[schedule\n",
+    }
+    remote = {"data-lake": "o/data-lake", "offline-ai": "o/offline-ai", "broken": "o/broken"}
+    remote["gone"] = "o/gone"
+    assert project_tasks.declared_remotely(remote, manifests.get) == {
+        "SeaweedFS data-lake pool": "data-lake",
+        "offline-ai-router": "offline-ai",
+    }
+    assert project_tasks.declared_remotely({}, lambda slug: 1 / 0) == {}, "nothing asked"
+
+
+def test_github_manifest_is_the_raw_file_or_none(monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        code = 0 if "o/has" in argv[2] else 1
+        return subprocess.CompletedProcess(argv, code, "[schedule]\n" if code == 0 else "", "")
+
+    monkeypatch.setattr(project_tasks.subprocess, "run", run)
+    assert project_tasks.github_manifest("o/has") == "[schedule]\n"
+    assert project_tasks.github_manifest("o/none") is None
+    assert calls[0][:3] == ["gh", "api", "repos/o/has/contents/.devkit.toml"]
+    monkeypatch.setattr(
+        project_tasks.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError())
+    )
+    assert project_tasks.github_manifest("o/has") is None
+
+
 def _project(root: Path, name: str, manifest: str | None) -> None:
     (root / name).mkdir()
     if manifest is not None:
