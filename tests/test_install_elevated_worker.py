@@ -1246,6 +1246,30 @@ def test_installing_the_files_lays_out_the_tree_and_sets_owners(planted, tmp_pat
     ]
 
 
+def test_a_new_copy_drops_the_results_the_old_copy_recorded(planted, tmp_path):
+    """5f4ad58c: a failure the old copy recorded outlived the reinstall that fixed it, so
+    the pass read the new, current worker as failing and filed it again, four times."""
+    home = planted / "elevated"
+    home.mkdir(parents=True)
+    (home / installer.WORKER_NAME).write_text("# an older worker\n")
+    results = home / installer.RESULTS_NAME
+    results.write_text('{"upgrade-machine-apps": {"result": "failed"}}')
+    assert installer.install_files(tmp_path / "base", SID, Fake()) == ""
+    assert not results.exists(), "the old copy's word is not the new copy's"
+
+
+def test_reinstalling_the_same_copy_keeps_its_results(planted, tmp_path):
+    home = planted / "elevated"
+    home.mkdir(parents=True)
+    (home / installer.WORKER_NAME).write_bytes(
+        (REPO_ROOT / "scripts" / installer.WORKER_NAME).read_bytes()
+    )
+    results = home / installer.RESULTS_NAME
+    results.write_text("{}")
+    assert installer.install_files(tmp_path / "base", SID, Fake()) == ""
+    assert results.exists(), "the same code's failure is still true"
+
+
 def test_installing_the_files_stops_at_the_first_refusal(planted, tmp_path):
     planted.mkdir()
     run = Fake(fail="/setowner")
