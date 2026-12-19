@@ -41,7 +41,7 @@ def no_spawn(argv: Sequence[str], timeout: int) -> tuple[int, str]:
 
 
 def test_a_record_survives_its_commit_body():
-    mine = record(devkit="vs-code/devkit")
+    mine = record(devkit="vs-code/devkit", python="AppData/uv/cpython-3.15.1/python.exe")
     body = f"{mine.payload()}\n\nnonce abc\n"
     assert fs.parse_record(body) == mine
 
@@ -57,6 +57,9 @@ def test_a_record_survives_its_commit_body():
         record(host="Desktop Far"),
         record(devkit="../elsewhere"),
         record(devkit="/abs/devkit"),
+        record(python="../python.exe"),
+        record(python="AppData/uv/cmd.exe"),
+        record(python="AppData/uv/python.exe & calc"),
     ],
 )
 def test_a_record_that_could_inject_a_line_is_refused(bad: fs.Record):
@@ -444,6 +447,43 @@ def test_local_record_is_this_pc_or_says_why_not(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(fs.getpass, "getuser", lambda: "bad user")
     mine, notes = fs.local_record(tmp_path / "devkit", run, tmp_path, HERE)
     assert mine is None and notes[-1].startswith("not published: ")
+
+
+def test_interpreter_under_home_resolves_links_and_names_the_console_python(tmp_path: Path):
+    """3e6e51f8: a peer starts this path, never uv's trampoline or its junction."""
+    real = tmp_path / "uv" / "cpython-3.15.1"
+    real.mkdir(parents=True)
+    (real / "python.exe").write_bytes(b"")
+    (real / "pythonw.exe").write_bytes(b"")
+    link = tmp_path / "uv" / "cpython-3.15"
+    if sys.platform == "win32":  # spelled so mypy narrows `_winapi` off Windows
+        # A junction, as uv makes one, and which Windows creates unprivileged.
+        import _winapi
+
+        _winapi.CreateJunction(str(real), str(link))
+    else:
+        link.symlink_to(real, target_is_directory=True)
+    assert fs.interpreter_under_home(tmp_path, str(link / "pythonw.exe")) == (
+        "uv/cpython-3.15.1/python.exe"
+    )
+    assert fs.interpreter_under_home(tmp_path / "uv" / "elsewhere", str(real / "python.exe")) == ""
+    assert fs.interpreter_under_home(tmp_path, str(tmp_path / "missing" / "python.exe")) == ""
+
+
+def test_local_record_publishes_its_interpreter(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(fs.getpass, "getuser", lambda: "alexa")
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "id_ed25519.pub").write_text(f"{KEY} me\n", encoding="utf-8")
+    (tmp_path / "py").mkdir()
+    (tmp_path / "py" / "python.exe").write_bytes(b"")
+    mine, _ = fs.local_record(
+        tmp_path / "devkit",
+        lambda argv, timeout: (0, "100.64.0.1\n"),
+        tmp_path,
+        HERE,
+        str(tmp_path / "py" / "python.exe"),
+    )
+    assert mine is not None and mine.python == "py/python.exe"
 
 
 def test_outside_block_and_hand_users_read_only_the_hand_written_entries():

@@ -25,16 +25,26 @@ whose name says secret (`is_secret`), and adds each the store lacks, taking the 
 file's value where PCs disagree and naming the key. It never changes a key the store
 holds. Nothing here prints a value: every line names keys only.
 
+What a run changed outlives the run in `HISTORY`, `~/.devkit/secrets/history.log`: one
+JSON line per key a `pull` set or a `seed` stored, with the PC, the time, and a short
+fingerprint of the value before and after (`fingerprint`), never the value. The job's own
+log is overwritten each cycle, so "which value did that sync overwrite?" (2026-12-18)
+had no answer within five minutes; and `seed` names every PC it read, there and in its
+lines. The file sits beside the store and the `.env` files it describes, outside every
+checkout, so it says nothing a reader of that folder could not read already.
+
 Devkit is public and the store is outside every repo, so nothing here is ever committed.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
+from datetime import UTC, datetime
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -50,6 +60,8 @@ SCRIPT = "secrets_sync.py"
 SETTING = "devkit.secretsHost"
 # Under the home, so outside every checkout: it can never be committed.
 STORE = Path(".devkit") / "secrets"
+# What each pull and seed changed, appended, never rewritten. Not `*.env`, so never a store.
+HISTORY = STORE / "history.log"
 # What a peer's answer may be read for; a few kilobytes per project.
 TIMEOUT = 60
 # The comment the keys a `.env` lacked are appended under.
@@ -118,6 +130,37 @@ def parse(text: str) -> dict[str, str]:
         if match:
             found[match["key"]] = match["value"].strip()
     return found
+
+
+def fingerprint(value: str | None) -> str:
+    """The first 12 hex digits of the value's SHA-256: enough to tell two values apart,
+    or match one to a `.env`, without saying either. "" for a key that was not there."""
+    if value is None:
+        return ""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+
+
+def record_history(
+    verb: str, entries: Sequence[Mapping[str, Any]], home: Path | None = None
+) -> list[str]:
+    """Append one `HISTORY` line per entry, stamped with the time, this PC and `verb`;
+    a line for the log when the file could not be written, else none."""
+    if not entries:
+        return []
+    path = (home or Path.home()) / HISTORY
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    host = handoff.this_host()
+    text = "".join(
+        json.dumps({"at": stamp, "host": host, "verb": verb, **entry}, sort_keys=True) + "\n"
+        for entry in entries
+    )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as out:
+            out.write(text)
+    except OSError as exc:
+        return [f"secrets: history not written to {path}: {exc}"]
+    return []
 
 
 def merge(text: str, shared: Mapping[str, str]) -> tuple[str, list[str]]:
@@ -214,10 +257,16 @@ def fetch(host: str, root: Path, run: Runner, facts: Any = None) -> Shared | str
     return f"{host} refused: it {got}" if isinstance(got, str) else got
 
 
-def apply(workspace: Path, shared: Shared, write: bool = True) -> list[str]:
+def apply(
+    workspace: Path,
+    shared: Shared,
+    write: bool = True,
+    history: list[dict[str, str]] | None = None,
+) -> list[str]:
     """Merge each project's keys into its checkout's `.env`; one line per project, keys by
     name. A project with no checkout on this PC is skipped, and a checkout with no `.env`
-    gets one holding the shared keys alone."""
+    gets one holding the shared keys alone. Each key written is added to `history`, with
+    the fingerprints of its value before and after (`record_history`)."""
     lines: list[str] = []
     for project, keys in sorted(shared.items()):
         checkout = workspace / project
@@ -241,6 +290,17 @@ def apply(workspace: Path, shared: Shared, write: bool = True) -> list[str]:
             except OSError as exc:
                 lines.append(f"secrets: {project} not written: {exc}")
                 continue
+            if history is not None:
+                before = parse(text)
+                history.extend(
+                    {
+                        "project": project,
+                        "key": key,
+                        "before": fingerprint(before.get(key)),
+                        "after": fingerprint(keys[key]),
+                    }
+                    for key in changed
+                )
         lines.append(f"secrets: {project}: {verb} {', '.join(changed)}")
     return lines
 
@@ -253,7 +313,9 @@ def pull(root: Path, run: Runner = fleet.spawn, facts: Any = None, write: bool =
     got = fetch(host, root, run, facts)
     if isinstance(got, str):
         return [f"secrets: store {got}, every .env left as it was"]
-    lines = apply(config.home(root).parent, got, write)
+    history: list[dict[str, str]] = []
+    lines = apply(config.home(root).parent, got, write, history)
+    lines += record_history("pull", [{**entry, "store": host} for entry in history])
     return lines or [f"secrets: every .env here matches the store on {host}"]
 
 
@@ -367,9 +429,17 @@ def seed(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> tuple[int,
         named = host or "nothing: set it in projects.toml"
         return 1, [f"secrets: seed runs on the secrets host only, and {SETTING} names {named}"]
     answers, lines = gather(root, run, facts)
+    read = sorted(answers)
+    lines.append(f"secrets: seed read the .env files of {', '.join(read)}")
     added, disagreed = proposals(answers, read_store())
     lines += disagreed
     lines += write_store(added) or ["secrets: the store already holds every secret-named key"]
+    entries = [
+        {"project": project, "key": key, "before": "", "after": fingerprint(value), "read": read}
+        for project, keys in sorted(added.items())
+        for key, value in keys.items()
+    ]
+    lines += record_history("seed", entries)
     return 0, lines
 
 
