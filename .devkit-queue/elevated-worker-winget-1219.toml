@@ -8,16 +8,18 @@ agent = """
 Reinstall devkit's elevated worker on this PC from devkit's merged default branch, so
 `C:\\ProgramData\\devkit\\elevated\\elevated_worker.py` matches `scripts/elevated_worker.py`.
 
-In devkit's static checkout on this PC (not a session worktree: `--yes` refuses any
-tree "whose work has not landed"), fetch and fast-forward the default branch, then run
-`python scripts/install-elevated-worker.py --check`. Exit 0 means it is current: nothing
-to do. Exit 1 means it is outdated or missing: run the installer as an administrator,
-`python -I -S scripts/install-elevated-worker.py --yes` from that checkout. Every PC's SSH
-login is an administrator's at High integrity, so run it over `ssh` to this PC through a
-fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Over SSH,
-`python` may be uv's shim in `~\\.local\\bin`, which fails there with "uv trampoline failed
-to spawn Python child process": name a real `python.exe`, such as one under
-`%APPDATA%\\uv\\python\\cpython-3.14.*`.
+In devkit's static checkout on this PC (not a session worktree: `--yes` refuses any tree
+"whose work has not landed", since what runs as admin comes from that checkout), fetch
+and fast-forward the default branch. Then
+run `python scripts/install-elevated-worker.py --check` there. Exit 0 means it is
+current: nothing to do. Exit 1 means it is outdated or missing: run the installer as an
+administrator. `python scripts/install-elevated-worker.py`, with no flag, ends on the
+exact command, naming this PC's real interpreter and checkout; run that line. Every PC's
+SSH login is an administrator's at High integrity, so run it over `ssh` to this PC through
+a fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Never
+replace the interpreter it names with `python`: over SSH that is uv's shim in
+`~\\.local\\bin`, which fails there with "uv trampoline failed to spawn Python child
+process", and no interpreter path is the same on every PC.
 
 Finished is `python scripts/install-elevated-worker.py --check` exiting 0 on this PC.
 """

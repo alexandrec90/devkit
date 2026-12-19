@@ -73,6 +73,7 @@ import agent_tabs
 import agent_worktrees as aw
 import bg_sessions
 import devkit_project
+import elevated_request
 import fix_budget
 import fix_findings
 import fix_loop
@@ -414,11 +415,11 @@ def _trust_refusal(board: Board, cycle: Cycle) -> str:
 
 
 def _no_worker(task: Task, cycle: Cycle) -> str:
-    """File the person's step a missing worker is; why this task waits."""
-    step = (
-        f"{triage.PERSON_STEP} run `{after_merge.ELEVATED_INSTALL}` from an administrator "
-        f"shell on {cycle.seams.host}"
-    )
+    """File the person's step a missing worker is; why this task waits. The command names
+    this PC's interpreter and checkout (`elevated_request.install_command`): a bare
+    `python` is uv's trampoline over the SSH login a fixer takes it through (dafe6d4c)."""
+    command = elevated_request.install_command(cycle.journal.devkit_dir)
+    step = f"{triage.PERSON_STEP} run `{command}` from an administrator shell on {cycle.seams.host}"
     detail = (
         f"{task.project}: task {task.name} needs {task.elevated}, and that machine has no "
         f"elevated worker -- {step}"

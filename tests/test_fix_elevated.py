@@ -122,7 +122,7 @@ def test_a_request_waiting_on_a_pc_with_no_worker_is_a_specific_step(tmp_path):
     assert row.project == "devkit"
     assert VERB in row.fields["detail"]
     step = triage.person_step(row)
-    assert step.startswith(f'on pc-one, run `"{elevated_request.real_python()}" -I -S ')
+    assert step.startswith(f"on pc-one, run `{elevated_request.real_interpreter()} -I -S ")
     assert str(ctx.devkit_dir / "scripts" / "install-elevated-worker.py") in step
     assert "--yes" in step
     assert "`ssh pc-one` logs in as one" in step

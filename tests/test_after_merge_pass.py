@@ -703,7 +703,9 @@ def test_no_spool_folder_is_a_persons_step_and_the_task_stays_open(world):
     assert not world.done(task) and not world.claimed(task)
     [detail] = [line for line in world.findings() if "after-merge-no-worker" in line]
     assert triage.PERSON_STEP in detail and "restart-wsl-service" in detail
-    assert "python -I -S scripts/install-elevated-worker.py --yes" in detail
+    # dafe6d4c: this PC's own interpreter, never a bare `python` (uv's trampoline over SSH).
+    assert f"{elevated_request.real_interpreter()} -I -S " in detail
+    assert "install-elevated-worker.py" in detail and "--yes" in detail
     assert "administrator shell" in detail and world.host in detail
     world.spool.mkdir()
     world.run()

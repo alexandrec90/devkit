@@ -151,7 +151,7 @@ def test_no_worker_says_so_and_names_the_exact_command(tmp_path, monkeypatch):
     checkout = tmp_path / "devkit"
     said = ask(VERB, tmp_path / "absent", tmp_path / "absent.py", checkout)
     assert said == request.not_installed(checkout)
-    assert f'"{request.real_python()}" -I -S' in said
+    assert f"{request.real_interpreter()} -I -S" in said
     assert f"`{request.install_command(checkout)}`" in said and "--yes" in said
     assert "install-elevated-worker.py" in said
     assert "elevated terminal" in said

@@ -693,23 +693,47 @@ def test_the_re_exec_comes_before_anything_of_ours_is_imported():
 
 def test_the_person_is_told_the_isolated_command():
     """Isolation has to start with the first interpreter: `site` runs before any script."""
-    assert " -I -S " in request.install_command(Path("C:/d"))
+    said = request.install_command(Path("C:/d"))
+    assert said.startswith(f"{request.real_interpreter()} -I -S ")
+    assert request.install_command(Path("C:/d"), python="py").startswith("py -I -S ")
 
 
-def test_the_install_command_names_the_real_interpreter_by_path(tmp_path, monkeypatch):
-    """4c8edeeb: over SSH, a bare `python` was uv's shim in `~/.local/bin`, which failed
-    with "uv trampoline failed to spawn Python child process". The step names the base
-    interpreter a virtualenv stands in for, quoted, and never a PATH lookup."""
-    said = request.install_command(Path("C:/d"), "", python=r"C:\Py\python.exe")
-    assert said.startswith('"C:\\Py\\python.exe" -I -S ')
-    base = tmp_path / "base"
-    base.mkdir()
-    (base / "python.exe").write_text("", encoding="utf-8")
-    monkeypatch.setattr(request.sys, "base_prefix", str(base))
-    assert request.real_python() == str(base / "python.exe")
-    assert request.install_command(Path("C:/d"), "").startswith(f'"{base / "python.exe"}" -I -S ')
-    monkeypatch.setattr(request.sys, "base_prefix", str(tmp_path / "none"))
-    assert request.real_python() == "python", "no base python.exe: off Windows"
+def test_the_install_command_names_this_machines_real_interpreter():
+    """dafe6d4c: over SSH, `python` on PATH is uv's trampoline, which fails to spawn its
+    child there, and the queue task that worked around it guessed an interpreter path
+    that one PC did not have. The command names the interpreter actually running."""
+    program = request.real_interpreter()
+    assert program != "python"
+    assert Path(program.strip('"')).is_file()
+    base = Path(getattr(sys, "_base_executable", ""))
+    if base.name.lower() == "pythonw.exe":
+        base = base.with_name("python.exe")
+    assert Path(program.strip('"')) == base.resolve()
+    assert request.install_command(Path("C:/d")).startswith(f"{program} -I -S ")
+
+
+def test_the_interpreter_is_the_console_one_and_quoted_only_with_a_space(tmp_path):
+    """A scheduled job runs `pythonw.exe`, which prints nothing; an unquoted path is a
+    command in both `cmd.exe` and PowerShell, where a quoted one is a string."""
+    plain = tmp_path / "py"
+    plain.mkdir()
+    (plain / "python.exe").write_bytes(b"")
+    (plain / "pythonw.exe").write_bytes(b"")
+    assert request.real_interpreter(str(plain / "pythonw.exe")) == str(
+        (plain / "python.exe").resolve()
+    )
+    spaced = tmp_path / "with space"
+    spaced.mkdir()
+    (spaced / "python.exe").write_bytes(b"")
+    assert request.real_interpreter(str(spaced / "python.exe")) == (
+        f'"{(spaced / "python.exe").resolve()}"'
+    )
+
+
+def test_an_interpreter_that_is_not_there_falls_back_to_the_bare_word(tmp_path, monkeypatch):
+    assert request.real_interpreter(str(tmp_path / "gone" / "python.exe")) == "python"
+    monkeypatch.setattr(sys, "_base_executable", "", raising=False)
+    assert request.real_interpreter() == "python", "nothing to name, the bare word"
 
 
 def test_the_install_command_names_the_job_user_for_an_administrator_to_run(monkeypatch):
