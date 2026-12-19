@@ -1402,7 +1402,31 @@ def test_unowned_here_asks_what_a_task_runs_only_when_one_is_unowned(ctx, monkey
     assert asked == [{"Pool", "Mine"}]
     monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda claimed: [])
     monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: 1 / 0)
-    assert fix_loop.unowned_here(ctx, {}) == ([], {}), "no task, no scheduler query"
+    monkeypatch.setattr(fix_loop.project_tasks, "declared_remotely", lambda remote: 1 / 0)
+    assert fix_loop.unowned_here(ctx, {}) == ([], {}), "no task, no scheduler or GitHub query"
+
+
+def test_a_task_a_project_with_no_checkout_here_claims_is_not_unowned(ctx, monkeypatch):
+    """5782fe75, c58105a0: alex-pc carries neither data-lake nor offline-ai, and runs a
+    task of each; both projects claim theirs on their default branch."""
+    monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
+    monkeypatch.setattr(
+        fix_loop.project_tasks,
+        "unowned_on_machine",
+        lambda claimed: ["SeaweedFS data-lake pool", "offline-ai-router", "Stray"],
+    )
+    monkeypatch.setattr(fix_loop.fix_verify, "elsewhere", lambda d: {"data-lake": "o/data-lake"})
+    monkeypatch.setattr(
+        fix_loop.project_tasks,
+        "declared_remotely",
+        lambda remote: (
+            {"SeaweedFS data-lake pool": "data-lake", "offline-ai-router": "offline-ai"}
+            if remote == {"data-lake": "o/data-lake"}
+            else {}
+        ),
+    )
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: {})
+    assert fix_loop.unowned_here(ctx, {}) == (["Stray"], {})
 
 
 def test_a_job_failure_names_the_failing_runs_kept_copy_as_its_evidence(ctx):
