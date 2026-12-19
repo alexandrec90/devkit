@@ -499,6 +499,22 @@ def test_a_check_reported_to_the_owner_fails_the_batch_and_reports_it(tmp_path):
     assert state.history[-1]["result"] == "fail"
 
 
+def test_check_outcome_reads_each_state_and_a_check_that_never_arrived(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    harness.now = NOW
+    outcome = robo_qa.check_outcome
+    assert outcome("tv", "rows", NOW, harness.seams()) == ("", "rows not on origin yet")
+    late = NOW - robo_qa.DEFER_ARRIVAL
+    result, why = outcome("tv", "rows", late, harness.seams())
+    assert result == robo_qa.FAIL and "never reached" in why
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    assert outcome("tv", "rows", NOW, harness.seams()) == (robo_qa.PASS, "rows passed")
+    check_is(tmp_path, "rows", acceptance.REPORTED, "still 4.1 s")
+    assert outcome("tv", "rows", NOW, harness.seams())[0] == robo_qa.FAIL
+    check_is(tmp_path, "rows", acceptance.CHECKING)
+    assert outcome("tv", "rows", NOW, harness.seams())[0] == ""
+
+
 def test_settle_leaves_the_batch_out_and_its_target_alone(tmp_path):
     harness = Harness(tmp_path, Repo())
     check_is(tmp_path, "rows", acceptance.REPORTED, "none")

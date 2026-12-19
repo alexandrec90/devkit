@@ -853,14 +853,36 @@ def pass_verdict(ran: Parts) -> tuple[str, str]:
     return level, "; ".join(f"{host}: {part.get('verdict', '')}" for host, part in loud or ran)
 
 
+def owed_on(said: str, reporter: str, fleet: list[str]) -> tuple[str, list[str]]:
+    """`(step, PCs it is owed on)` from one PC's wording of it.
+
+    Every PC's pass reads the pooled ledger, so one group reaches the page once per PC,
+    worded two ways (`harness_triage.where_owed`): bare from a PC that filed it, led by
+    `on <PCs>: ` from one that only mirrors it. Keyed on the wording, one `claude auth
+    login` on two PCs was two rows, each naming the PCs that *read* it (2026-12-18). A
+    bare step that names a PC itself says where it is owed already: no PCs beside it."""
+    if lead := OWED_LEAD.match(said):
+        return said[lead.end() :], lead.group(1).split(", ")
+    return said, [] if any(host in said for host in fleet) else [reporter]
+
+
+# `harness_triage.where_owed`'s lead on a peer's step.
+OWED_LEAD = re.compile(r"^on ([^:\s][^:]*): ")
+
+
 def merged_person_steps(readable: Parts) -> list[dict]:
-    """A person's steps across PCs: one row per step, its counts added, its PCs named."""
+    """A person's steps across PCs: one row per step, named by the PCs it is owed on.
+
+    Its count is the most any PC saw, never their sum: each PC reads the same pooled
+    groups, so a sum counts one group once per PC that reads it."""
+    fleet = [host for host, _part in readable]
     steps: dict[str, dict] = {}
     for host, part in readable:
         for step in tagged(part.get("person"), host):
-            entry = steps.setdefault(step.get("step", ""), {**step, "count": 0, "hosts": []})
-            entry["count"] += int(step.get("count") or 0)
-            entry["hosts"].append(host)
+            said, owed = owed_on(str(step.get("step", "")), host, fleet)
+            entry = steps.setdefault(said, {**step, "step": said, "count": 0, "hosts": []})
+            entry["count"] = max(entry["count"], int(step.get("count") or 0))
+            entry["hosts"] = sorted({*entry["hosts"], *owed})
     return list(steps.values())
 
 
