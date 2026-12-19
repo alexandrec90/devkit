@@ -227,7 +227,9 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const LABEL = {ok: "healthy", warn: "attention", fail: "broken"};
-const pill = (state, text) => `<span class="pill ${esc(state)}"><span class="dot"></span>${esc(text ?? LABEL[state] ?? state)}</span>`;
+const pill = (state, text, title) => `<span class="pill ${esc(state)}"${title ? ` title="${esc(title)}"` : ""}><span class="dot"></span>${esc(text ?? LABEL[state] ?? state)}</span>`;
+// A colour's reasons (the server's `why`), one per line, for a pill's hover.
+const reasons = (why, fallback) => (why || []).length ? why.map((w) => "• " + w).join("\n") : fallback;
 let open = new Set(), issueTab = "open", last = null;
 
 function n(v) {
@@ -311,10 +313,14 @@ function renderTop(s) {
   // A quick read leaves the jobs out, so its colour is not the page's yet.
   o.className = s.partial ? "pill" : "pill " + s.overall;
   o.innerHTML = `<span class="dot"></span>${esc(s.partial ? "loading" : LABEL[s.overall])}`;
+  o.title = s.partial ? "" : reasons(s.why, "nothing needs you");
   const pcs = s.machines || [];
   $("meta").textContent = `${pcs.length > 1 ? pcs.length + " PCs" : s.host} · read ${new Date(s.generated).toLocaleTimeString()}` + (s.partial ? " · still reading jobs and fixers…" : "") + (pcs.some((m) => m.pending) ? " · asking " + pcs.filter((m) => m.pending).map((m) => m.host).join(", ") + "…" : "") + (s.worker_error ? " · last read failed: " + s.worker_error : "");
-  // Each PC's colour; hover says when it last answered, or why it did not.
-  $("machines").innerHTML = pcs.map((m) => `<span title="${esc(m.error || (m.generated ? "read " + ago(m.generated) : "not answered yet"))}">${pill(m.state, m.host + (m.here ? " (serving)" : "") + (m.offline ? " · off" : ""))}</span>`).join("");
+  // Each PC's colour; hover says why it is that colour, and when it last answered.
+  $("machines").innerHTML = pcs.map((m) => {
+    const read = m.generated ? "read " + ago(m.generated) : "not answered yet";
+    return pill(m.state, m.host + (m.here ? " (serving)" : "") + (m.offline ? " · off" : ""), reasons(m.why, m.error || "nothing needs you") + "\n\n" + read);
+  }).join("");
   document.title = s.partial ? "devkit" : `devkit — ${LABEL[s.overall]}`;
   const fx = s.fixers?.days || [], lg = s.ledger?.days || [], jobs = Array.isArray(s.jobs) ? s.jobs : [];
   const week = (rows) => (rows || []).slice(-7);

@@ -452,6 +452,23 @@ def test_a_check_not_on_this_pc_yet_is_waited_for_then_failed_at_the_arrival_dea
     assert "#4" in title
 
 
+def test_check_outcome_reads_each_state_of_one_check(tmp_path):
+    harness = Harness(tmp_path, Repo())
+
+    def outcome():
+        return robo_qa.check_outcome("tv", "rows", NOW, harness.seams())
+
+    assert outcome() == ("", "rows not on origin yet")
+    harness.now = NOW + robo_qa.DEFER_ARRIVAL
+    assert outcome()[0] == robo_qa.FAIL and "never reached" in outcome()[1]
+    check_is(tmp_path, "rows", acceptance.CHECKING)
+    assert outcome() == ("", f"rows {acceptance.CHECKING}")
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    assert outcome() == (robo_qa.PASS, "rows passed")
+    check_is(tmp_path, "rows", acceptance.REPORTED, "still 5 LU apart")
+    assert outcome() == (robo_qa.FAIL, "checks/rows.toml was reported to the owner: still 5 LU apart")
+
+
 @pytest.mark.parametrize("status", [acceptance.PENDING, acceptance.CHECKING, acceptance.FAILED])
 def test_a_check_still_being_judged_or_fixed_keeps_the_batch_waiting(tmp_path, status):
     harness = Harness(tmp_path, Repo())
