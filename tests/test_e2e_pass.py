@@ -659,6 +659,29 @@ def test_a_skip_under_a_day_is_a_status_line_and_over_one_fails_the_job(tmp_path
     assert e2e_pass.exit_for(["carameli"], root, NIGHT + _dt.timedelta(days=30)) == 0
 
 
+def test_a_skip_behind_an_owed_reboot_fails_the_job_within_the_hour(tmp_path, capsys):
+    """alex-pc, 2026-12-19: photolab skipped from 04:40 on a silent engine behind a pending
+    reboot, a fixer's step, while the fix pass held its red for a run that never came."""
+    root = tmp_path / "devkit"
+    why = f"{e2e_pass.ENGINE_SILENT}: timed out -- {e2e_pass.collector_tasks.REBOOT_STEP}"
+    e2e_pass.note_skip("photolab", why, root, NIGHT)
+    e2e_pass.note_skip("tvshell", "checkout is on land/x, not main", root, NIGHT)
+    almost = NIGHT + e2e_pass.REBOOT_CEILING - _dt.timedelta(minutes=1)
+    assert e2e_pass.exit_for(["photolab"], root, almost) == 0, "one silent fire rides out"
+    later = NIGHT + e2e_pass.REBOOT_CEILING
+    assert e2e_pass.exit_for(["photolab", "tvshell"], root, later) == 1
+    said = capsys.readouterr().err
+    assert said.startswith(e2e_pass.REBOOT_STUCK) and "photolab (" in said
+    assert "tvshell" not in said, "a checkout on a branch still gets its day"
+
+
+def test_the_ceiling_is_a_day_unless_the_reason_is_an_owed_reboot():
+    assert e2e_pass.ceiling("checkout is on land/x, not main") == e2e_pass.SKIP_CEILING
+    assert e2e_pass.ceiling(e2e_pass.ENGINE_SILENT) == e2e_pass.SKIP_CEILING
+    owed = f"x -- {e2e_pass.collector_tasks.REBOOT_STEP}"
+    assert e2e_pass.ceiling(owed) == e2e_pass.REBOOT_CEILING < e2e_pass.SKIP_CEILING
+
+
 def test_an_unreadable_skip_record_is_no_skip(tmp_path):
     path = results.result_dir("tvshell", tmp_path) / e2e_pass.SKIP_FILE
     path.parent.mkdir(parents=True)
