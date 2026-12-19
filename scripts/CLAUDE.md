@@ -209,11 +209,11 @@ looks like the house pattern and is a privilege escalation here:
   `AppData` Python, so the install assumes a clean machine at that moment. What runs
   afterwards is a copy in `C:\ProgramData\devkit\elevated\`, so a merged change cannot
   reach it. Upgrading is an administrator re-running `--yes` by choice.
-- **The harness never prompts for it.** An unreviewed merge plus a prompted admin paste
-  is the dispatcher this design refused. `--check` reports a missing or outdated worker;
-  `fix_elevated.py` files a person's step only for a real request waiting on a PC with no
+- **Nothing installs it on a schedule.** `--check` reports a missing or outdated worker;
+  `fix_elevated.py` files a finding only for a real request waiting on a PC with no
   worker or a run failed on an outdated one, never for an upgrade alone: a working
-  installed worker keeps working. It stays
+  installed worker keeps working. That finding is a fixer's, which runs the installer
+  over SSH, an administrator's login on every PC. It stays
   out of `installers.py` (`HELD_OUT`), which runs unelevated.
 - **Not `register`, `secured` or `logged`.** `register` hands an elevated `schtasks` a file
   in the user's temp folder; `secured` grants the user full access to the task, which lets
@@ -407,11 +407,13 @@ that hit a row was scoped to. That does not make every cause devkit's -- a
 **The ledger is also the fix pass's own sink** (`fix_findings.py`): every outcome it cannot
 turn green -- a step that raised, a fixer that died or gave up, transcript friction, a
 stale wait -- is a `fix-pass-finding` or `session-friction` there, and nothing it does
-ends at a person. The one exception is a step no fixer can take -- an elevated command, a
-reboot: a job says so with `harness_triage.PERSON_STEP` before the step, its group
-awaits that person (`awaiting_person`), and `workspace-status.events_line` names it in
-the morning toast instead of the pass sending a fixer that can only re-check it
-(aa6a9022). Two consequences for a change here: a finding is filed only when no
+ends at a person. The one exception is a step only the owner can take, and
+`harness_triage.PERSON_ONLY` is the closed list of them: a browser sign-in, a PC that is
+off, a payment, publishing a private repository. A row names its step after
+`harness_triage.PERSON_STEP`; only a step on that list makes its group await the owner
+(`awaiting_person`, the dashboard's "your step" and the morning toast). Any other step a
+row names -- an elevated command, an install, a reboot -- is a fixer's: every PC's SSH
+login is an administrator's (2026-12-19, when all six "your step" rows were that kind). Two consequences for a change here: a finding is filed only when no
 open one shares its signature, so the detail must be stable across recurrences (lead with
 the kind, keep shas and counts out). A scheduled job's `cause=` is held to the same: `log-wrap.py` reads it
 from the job's exception, `error:` line or logged error (`CAUSE_LINES`), never from a

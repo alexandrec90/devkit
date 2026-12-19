@@ -1187,10 +1187,12 @@ so it assumes a clean machine at that moment.
 So the harness never prompts for it. A merged change to the worker does not reach a PC
 until someone chooses to re-run `--yes`, a working installed worker keeps working, and only
 `--check` reports that its copy is behind. An unreviewed merge plus a prompted admin paste
-would be the dispatcher this design refused. The one person's step is for a real request
+would be the dispatcher this design refused. The one finding is for a real request
 waiting on a PC with no worker: `request` says so and leaves a dated note, the fix pass
-names the machine and the exact command, and the step goes once a worker appears or a
-day passes with nobody asking again.
+names the machine and the exact command, and a fixer runs it over `ssh <pc>`, an
+administrator's login on every PC; the finding goes once a worker appears or a day
+passes with nobody asking again. It is never the owner's step
+(`harness_triage.PERSON_ONLY`).
 
 The installed task is read-only to the user, so `harness-switch.py --off --job
 devkit-elevated` is refused unelevated, as is `--uninstall --yes`. `installers.py uninstall`

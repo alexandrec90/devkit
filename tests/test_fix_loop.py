@@ -409,7 +409,7 @@ def test_one_launcher_failure_is_one_detail_whichever_branch_it_hit(ctx, monkeyp
     assert details[0] == details[1]
 
 
-def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, monkeypatch):
+def test_a_launch_refused_as_untrusted_is_sent_again_and_left_to_a_fixer(ctx, monkeypatch):
     """10a9810d, 18e737b9: productivity-tracker's first fixer was refused with "Workspace
     not trusted" and filed as a session that never started, naming its fresh tree, for
     fixers that could only be refused the same way. Trusting a checkout is a person's."""
@@ -434,7 +434,7 @@ def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, mo
     )
     step = f"run `claude` in {ctx.root / 'carameli'} once and accept the trust prompt"
     assert triage.person_step(row) == step
-    assert triage.awaiting_person([row]) == {row.signature: step}
+    assert triage.awaiting_person([row]) == {}, "a fixer can trust a checkout: not the owner's"
 
 
 def test_a_launch_refused_as_untrusted_is_trusted_by_the_pass_and_sent_again(ctx, monkeypatch):
@@ -999,20 +999,22 @@ def test_a_tree_with_a_session_at_work_is_named_for_the_record(ctx, monkeypatch)
 
 
 def test_person_steps_name_each_awaited_step_and_owed_counts_the_rest(ctx):
-    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): a person's
-    step is owed to the person, every other open group to a fixer."""
+    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): an
+    owner's step is owed to the owner, every other open group to a fixer -- a step a fixer
+    can take included."""
     row = hook_row()
-    seed(ctx, row, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
+    fixers = hook_row("fix the hook")
+    seed(ctx, row, fixers, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
     assert fix_loop.person_steps(ctx) == [
-        "fix the hook -- then: python scripts/harness_triage.py "
+        "make homelab public -- then: python scripts/harness_triage.py "
         f"--resolve-like {triage.item_id(row)} --note '<the step taken>'"
     ]
-    assert fix_loop.owed(ctx) == 1
+    assert fix_loop.owed(ctx) == 2
 
 
-def hook_row() -> str:
-    """A person's step no pass step retires (`fixer-prompt-blocked`)."""
-    detail = "a hook refuses every prompt -- a person's step: fix the hook"
+def hook_row(step: str = "make homelab public") -> str:
+    """An owner's step no pass step retires (`fixer-prompt-blocked`)."""
+    detail = f"a hook refuses every prompt for {step} -- a person's step: {step}"
     found = fix_findings.Finding(fix_loop.HOOK_KIND, "devkit", detail)
     return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
 

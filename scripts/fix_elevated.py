@@ -42,12 +42,11 @@ KIND = "elevated-worker"
 
 
 def step(host: str, checkout: Path) -> str:
-    """The person's step, naming the machine: it is all the dashboard's alert shows, and the
-    operator has more than one PC."""
+    """The step, naming the machine. A fixer's, not the owner's
+    (`harness_triage.PERSON_ONLY`): `ssh <host>` is an administrator's login on every PC."""
     return (
-        f"on {host}, from an elevated terminal, run "
-        f"`{elevated_request.install_command(checkout)}`: one administrator action per PC, "
-        "which no job can take for you"
+        f"on {host}, run `{elevated_request.install_command(checkout)}` as an administrator: "
+        f"`ssh {host}` logs in as one, and on this PC ssh in through a peer"
     )
 
 

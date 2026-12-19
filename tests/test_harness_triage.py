@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from support import load_script
 
 triage = load_script("scripts/harness_triage.py")
@@ -800,8 +802,11 @@ def test_the_count_line_splits_pending_from_open():
     ), "a person's step outranks a fix in flight: no merge takes it"
 
 
+POWER_ON = "power on desktop-x and let it rejoin the tailnet"
+
+
 def test_a_group_whose_newest_row_names_a_persons_step_awaits_that_person():
-    """aa6a9022, 28a97046: a hung `WslService` sent a fixer that could not restart it."""
+    """A PC that is off: no process on the tailnet can switch it on."""
     step = triage.PERSON_STEP
     older = _line(
         "scheduled-job-failed", stamp=_STAMPS[0], message="job failed", cause="error: hung"
@@ -811,21 +816,17 @@ def test_a_group_whose_newest_row_names_a_persons_step_awaits_that_person():
         stamp=_STAMPS[1],
         message="job failed",
         cause="error: hung",
-        said=f"error: hung -- {step} restart WslService from an elevated prompt, or reboot",
+        said=f"error: hung -- {step} {POWER_ON}",
     )
     other = _line("agent-report", stamp=_STAMPS[0], message="unrelated")
     items = triage.open_items(triage.read_items("\n".join((older, newer, other))))
     head = next(i for i in items if i.id == triage.item_id(newer))
-    assert triage.person_step(head) == "restart WslService from an elevated prompt, or reboot"
-    assert triage.awaiting_person(items) == {
-        head.signature: "restart WslService from an elevated prompt, or reboot"
-    }
+    assert triage.person_step(head) == POWER_ON
+    assert triage.awaiting_person(items) == {head.signature: POWER_ON}
     text = triage.render(items, items)
     block = next(blk for blk in text.split("\n\n") if "job failed" in blk)
-    assert triage.awaiting_line(head.id, "reboot") in text.replace(
-        "restart WslService from an elevated prompt, or reboot", "reboot"
-    )
-    assert "AWAITS A PERSON -- restart WslService" in block
+    assert triage.awaiting_line(head.id, "reboot") in text.replace(POWER_ON, "reboot")
+    assert "AWAITS A PERSON -- power on" in block
     assert f"--resolve-like {head.id}" in block
     assert "AWAITS" not in next(blk for blk in text.split("\n\n") if "unrelated" in blk)
     assert "1 open, 2 awaiting a person" in text
@@ -845,14 +846,52 @@ def test_a_group_whose_newest_row_names_a_persons_step_awaits_that_person():
 
 def test_an_agent_reports_person_step_is_read_off_its_message():
     """c480340e: an agent report says its step in `message=`, which the triage log prints
-    as `detail`, and the group was sent a fixer that could not upgrade git."""
+    as `detail`."""
     row = _line(
         "agent-report",
-        message=f"git 2.40 predates the /* form -- {triage.PERSON_STEP} upgrade Git for Windows",
+        message=f"login refused -- {triage.PERSON_STEP} run `claude auth login` on this machine",
     )
     items = triage.open_items(triage.read_items(row))
-    assert triage.person_step(items[0]) == "upgrade Git for Windows"
-    assert triage.awaiting_person(items) == {items[0].signature: "upgrade Git for Windows"}
+    assert triage.person_step(items[0]) == "run `claude auth login` on this machine"
+    assert list(triage.awaiting_person(items).values()) == [triage.person_step(items[0])]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "from an elevated terminal, run `rmdir /s /q \"C:\\Users\\a\\AppData\\Local\\Temp\\x\"`",
+        "upgrade Git for Windows",
+        "restart WslService from an elevated prompt, or reboot",
+        "on pc-b, from an elevated terminal, run `python -I -S install-elevated-worker.py --yes`",
+        "`[Environment]::SetEnvironmentVariable('DEVKIT_NTFY_TOPIC', '<topic>', 'User')`",
+        "Start-Process pwsh -Verb RunAs -Wait -ArgumentList 'winget install Docker.DockerDesktop'",
+        "run `claude` in C:\\x once and accept the trust prompt",
+        "re-enable it if it should run",
+    ],
+)
+def test_a_step_an_agent_can_take_never_awaits_the_owner(step):
+    """2026-12-19: every one of the dashboard's six "your step" rows was of these kinds,
+    two of them a fixer handing back the work it was sent to do. Every PC's SSH login is
+    an administrator's, so none is the owner's, and the group goes to a fixer."""
+    row = _line("fix-pass-finding", detail=f"fixer-blocked: x -- {triage.PERSON_STEP} {step}")
+    items = triage.open_items(triage.read_items(row))
+    assert triage.person_step(items[0]) == step, "still read: the fixer is told the step"
+    assert not triage.person_only(step)
+    assert triage.awaiting_person(items) == {}
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "run `claude auth login` on this machine",
+        "run `gh auth login`",
+        POWER_ON,
+        "settle the GitHub account's Actions billing (Settings > Billing and plans)",
+        "make homelab public (check its history holds no secret first) or archive it",
+    ],
+)
+def test_only_a_sign_in_a_powered_off_pc_billing_or_publishing_is_the_owners(step):
+    assert triage.person_only(step)
 
 
 def test_a_peers_step_read_here_says_which_pc_it_is_owed_on():
@@ -866,9 +905,9 @@ def test_a_peers_step_read_here_says_which_pc_it_is_owed_on():
     assert list(triage.awaiting_person(items, "desktop-b9fc8vp").values()) == [mine]
     assert list(triage.awaiting_person(items).values()) == [mine]
     named = triage.read_items(
-        _line("fix-pass-finding", host="pc-b", detail=f"{triage.PERSON_STEP} on pc-b, reboot")
+        _line("fix-pass-finding", host="pc-b", detail=f"{triage.PERSON_STEP} power on pc-b")
     )
-    assert list(triage.awaiting_person(named, "pc-a").values()) == ["on pc-b, reboot"]
+    assert list(triage.awaiting_person(named, "pc-a").values()) == ["power on pc-b"]
 
 
 # --- a peer's shard, mirrored over SSH (`ledger_mirror.py`) ------------------------------
