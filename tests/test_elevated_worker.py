@@ -49,7 +49,13 @@ class Rig:
         self.spool.mkdir(parents=True)
         self.home.mkdir()
         (self.spool / worker.SENTINEL).touch()
-        self.layout = worker.Layout(str(self.root), str(self.spool), str(self.home))
+        self.winget_settings = tmp_path / "systemprofile" / "settings.json"
+        self.layout = worker.Layout(
+            str(self.root),
+            str(self.spool),
+            str(self.home),
+            winget_settings=str(self.winget_settings),
+        )
         self.ran: list[tuple[str, ...]] = []
         self.timeouts: list[int] = []
         self.clock = NOW
@@ -1747,6 +1753,109 @@ def test_an_app_that_needs_a_folder_is_skipped_only_when_its_version_is_unknown(
     went, line = worker.upgrade_app(rig.machine, WINGET, app, installed, "1.18.10")
     assert went is fine
     assert line.startswith("skipped Blizzard.BattleNet:" if fine else "FAILED (exit 0x8a15005f)")
+
+
+def test_an_app_whose_manifest_names_no_scope_is_upgraded_unscoped(tmp_path):
+    """desktop-ml5f3pj, 2026-12-15 to 12-18: Microsoft.XNARedist failed 0x8a150010 every
+    night. Its manifest names no `Scope`, which no `--scope machine` matches."""
+    rig = AppsRig(tmp_path)
+    app = "Microsoft.XNARedist"
+    rig.then[app] = [worker.WINGET_NO_INSTALLER - (1 << 32)]
+    fine, line = worker.upgrade_app(rig.machine, WINGET, app, "4.0.20823.0", "4.0.30901.0")
+    assert fine and line == "upgraded Microsoft.XNARedist 4.0.20823.0 -> 4.0.30901.0"
+    scoped, unscoped = rig.ran
+    assert scoped == worker.upgrade_argv(WINGET, app, "4.0.30901.0", worker.MACHINE_SCOPE)
+    assert unscoped == worker.upgrade_argv(WINGET, app, "4.0.30901.0")
+
+
+def test_an_app_no_installer_fits_even_unscoped_is_a_failure(tmp_path):
+    rig = AppsRig(tmp_path)
+    app = "Microsoft.XNARedist"
+    rig.codes[app] = worker.WINGET_NO_INSTALLER
+    fine, line = worker.upgrade_app(rig.machine, WINGET, app, "4.0.20823.0", "4.0.30901.0")
+    assert not fine and line.startswith("FAILED (exit 0x8a150010)")
+    assert len(rig.ran) == 2
+
+
+def test_a_packaged_app_no_installer_fits_is_not_asked_again_unscoped(tmp_path):
+    """`upgrade` unscoped is the user's verb for it, which `upgrade_argv` never builds."""
+    rig = AppsRig(tmp_path)
+    rig.codes[CLAUDE] = worker.WINGET_NO_INSTALLER
+    fine, _line = worker.upgrade_app(rig.machine, WINGET, CLAUDE, "1.0", "2.0")
+    assert not fine
+    assert rig.ran == [worker.upgrade_argv(WINGET, CLAUDE, "2.0", worker.MACHINE_SCOPE)]
+
+
+# --- winget's settings under SYSTEM ------------------------------------------------
+
+
+def settings_of(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_a_request_sets_systems_winget_to_extract_archives_with_tar(tmp_path):
+    """desktop-ml5f3pj, 2026-12-15 to 12-18: Microsoft.GameInput, a zip, failed 0x8a15005c
+    every night. Its log: `Archive.cpp(48) ... 80010105 The server threw an exception`,
+    the shell's extraction under SYSTEM. With `tar` the same install as SYSTEM went."""
+    rig = AppsRig(tmp_path)
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert settings_of(rig.winget_settings) == {
+        "installBehavior": {"archiveExtractionMethod": "tar"}
+    }
+
+
+def test_the_tar_setting_keeps_every_other_setting(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"visual": {"progressBar": "rainbow"}, "installBehavior": {"preferences": 1}}),
+        encoding="utf-8",
+    )
+    assert worker.extract_by_tar(str(path)) == ""
+    assert settings_of(path) == {
+        "visual": {"progressBar": "rainbow"},
+        "installBehavior": {"preferences": 1, "archiveExtractionMethod": "tar"},
+    }
+
+
+def test_settings_already_saying_tar_are_not_rewritten(tmp_path):
+    path = tmp_path / "settings.json"
+    said = '{"installBehavior": {"archiveExtractionMethod": "tar"}}  '
+    path.write_text(said, encoding="utf-8")
+    assert worker.extract_by_tar(str(path)) == ""
+    assert path.read_text(encoding="utf-8") == said
+
+
+@pytest.mark.parametrize("text", ["{not json", "[1, 2]", '{"installBehavior": "shellApi"}'])
+def test_settings_winget_could_not_read_are_replaced(tmp_path, text):
+    path = tmp_path / "settings.json"
+    path.write_text(text, encoding="utf-8")
+    assert worker.extract_by_tar(str(path)) == ""
+    assert settings_of(path)["installBehavior"] == {"archiveExtractionMethod": "tar"}
+
+
+def test_settings_that_cannot_be_written_are_a_line_not_a_failure(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.winget_settings.parent.parent.mkdir(parents=True, exist_ok=True)
+    rig.winget_settings.parent.write_text("a file where the folder goes", encoding="utf-8")
+    assert worker.extract_by_tar(str(rig.winget_settings)).startswith(
+        "winget's settings could not be"
+    )
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert "winget's settings could not be" in rig.log
+
+
+def test_settings_that_cannot_be_read_say_so(tmp_path):
+    """A directory where the file goes is an `OSError` other than a missing file."""
+    path = tmp_path / "settings.json"
+    path.mkdir()
+    assert worker.extract_by_tar(str(path)).startswith("winget's settings could not be read")
+
+
+def test_the_real_settings_are_systems_own():
+    assert worker.Layout().winget_settings == worker.WINGET_SETTINGS
+    assert worker.WINGET_SETTINGS.startswith(worker.SYSTEM32 + r"\config\systemprofile")
 
 
 # --- apps only an administrator may update, which winget lists as the user's --------
