@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_backlog
 import fix_ledger
 import fix_plan
+import job_claims
+import sweep
 
 
 def test_the_backlog_becomes_one_failure_with_its_groups_as_evidence(monkeypatch, tmp_path):
@@ -146,6 +150,102 @@ def test_a_group_awaiting_a_person_is_shown_but_sends_no_fixer(monkeypatch, tmp_
     assert backlog.signature[0].startswith("agent-report devkit [")
     log = (Path(backlog.evidence) / "harness-triage.log").read_text(encoding="utf-8")
     assert "AWAITS A PERSON -- power on pc-b and let it rejoin the tailnet" in log
+
+
+def overlap_row(host: str, stamp: str) -> str:
+    return (
+        f"{stamp}\tevent=fix-pass-finding\tagent=claude\thost={host}\tproject=devkit"
+        "\tdetail=scheduled-job: devkit-machine-apps: a run was still going"
+    )
+
+
+def test_one_defect_on_two_pcs_is_one_cross_pc_claim():
+    """The signature leaves the host out, so its claim must too: d11693af was filed on
+    desktop-b9fc8vp and desktop-ml5f3pj a minute apart, and both sent a fixer (5ca4d1d2)."""
+    here = fix_backlog.triage.parse_line(overlap_row("pc-a", "2026-12-19T10:03:42+00:00"))
+    there = fix_backlog.triage.parse_line(overlap_row("pc-b", "2026-12-19T10:04:19+00:00"))
+    assert here is not None and there is not None and here.id != there.id
+    claim = fix_backlog.group_claim(here.signature)
+    assert claim == fix_backlog.group_claim(there.signature)
+    assert claim.startswith(fix_backlog.GROUP_CLAIM)
+    other = fix_backlog.triage.parse_line(overlap_row("pc-a", "x").replace("going", "gone"))
+    assert other is not None and fix_backlog.group_claim(other.signature) != claim
+
+
+def test_a_group_another_pc_holds_is_shown_but_sends_nothing_here(monkeypatch, tmp_path):
+    devkit = tmp_path / "devkit"
+    shard = fix_backlog.triage.ledger_file(devkit)
+    shard.parent.mkdir(parents=True)
+    row = overlap_row("pc-a", "2026-12-19T10:03:42+00:00")
+    shard.write_text(row + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        fix_backlog.tb, "detect_default_branch", lambda git, fallback="main": "main"
+    )
+    item = fix_backlog.triage.parse_line(row)
+    assert item is not None
+    claim = fix_backlog.group_claim(item.signature)
+    mine = fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=dict)
+    assert mine is not None and mine.claims == (claim,)
+    assert fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=lambda: {claim: "pc-b"}) is None
+    other = "2026-12-19T10:30:00+00:00\tevent=agent-report\tagent=claude\thost=pc-a\tproject=devkit\tmessage=m"
+    with shard.open("a", encoding="utf-8") as handle:
+        handle.write(other + "\n")
+    backlog = fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=lambda: {claim: "pc-b"})
+    assert backlog is not None and len(backlog.signature) == len(backlog.claims) == 1
+    assert backlog.signature[0].startswith("agent-report devkit [")
+    assert backlog.sha != mine.sha
+    log = (Path(backlog.evidence) / "harness-triage.log").read_text(encoding="utf-8")
+    assert f"[{item.id}]" in log and "pc-b's fixer holds it" in log
+    assert "devkit-machine-apps" in log
+    assert fix_backlog.held_elsewhere([item], {}) == "", "nothing held, nothing said"
+    no_artifact = fix_backlog.triage.groups([item])
+    assert fix_backlog.copied_beside(no_artifact, devkit, tmp_path) == "", "no file, no line"
+    asked: list[str] = []
+
+    def held() -> dict[str, str]:
+        asked.append("held")
+        return {}
+
+    assert fix_backlog.peer_groups([], devkit, held) == {}
+    assert asked == [], "an empty backlog fetches no claim"
+
+
+def test_this_machines_read_of_the_peers_claims_names_it(monkeypatch, tmp_path):
+    seen: list[str] = []
+
+    def peer_held(_git: object, host: str) -> dict[str, str]:
+        seen.append(host)
+        return {}
+
+    monkeypatch.setattr(fix_backlog.triage.harness_events, "host_name", lambda: "pc-a")
+    monkeypatch.setattr(fix_backlog, "peer_held", peer_held)
+    assert fix_backlog.peer_held_here(tmp_path) == {}
+    assert seen == ["pc-a"]
+
+
+def git_in(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True)
+
+
+def test_peer_held_reads_each_live_group_claim_another_pc_holds(tmp_path):
+    remote = tmp_path / "devkit.git"
+    git_in(tmp_path, "init", "-q", "--bare", remote.name)
+    trees = {}
+    for host in ("pc-a", "pc-b"):
+        tree = tmp_path / host
+        tree.mkdir()
+        git_in(tree, "init", "-q")
+        git_in(tree, "remote", "add", "origin", remote.as_posix())
+        trees[host] = sweep.git_for(tree)
+    assert job_claims.claim(trees["pc-b"], "ledger-theirs", job_claims.HARNESS, "pc-b").won
+    assert job_claims.claim(trees["pc-a"], "ledger-mine", job_claims.HARNESS, "pc-a").won
+    assert job_claims.claim(trees["pc-b"], "harness", job_claims.HARNESS, "pc-b").won
+    assert fix_backlog.peer_held(trees["pc-a"], "pc-a") == {"ledger-theirs": "pc-b"}
+    later = time.time() + job_claims.ttl_of(job_claims.HARNESS).total_seconds() + 60
+    assert fix_backlog.peer_held(trees["pc-a"], "pc-a", later) == {}, "a lapsed claim holds nothing"
+    assert job_claims.release(trees["pc-b"], "ledger-theirs", "pc-b")
+    assert fix_backlog.peer_held(trees["pc-a"], "pc-a") == {}, "a released one is pruned"
+    assert fix_backlog.peer_held(sweep.git_for(tmp_path / "nowhere"), "pc-a") == {}
 
 
 def failed_job_row(project: str, artifact: str, stamp: str = "2026-10-07T21:00:00+00:00") -> str:

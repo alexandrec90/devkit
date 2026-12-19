@@ -130,6 +130,51 @@ def test_a_session_at_a_machines_own_ledger_is_claimed_by_that_machine_alone(pcs
     assert turn(b, "pc-b").held(harness()).startswith(fix_claims.CLAIMED_BY)
 
 
+def ledger_groups(*claims: str) -> fix_plan.Decision:
+    """A session at this machine's own ledger, carrying the cross-PC claim of each group."""
+    ledger = fix_plan.Failure(
+        fix_plan.LEDGER, "devkit", 0, "ledger", "", signature=("l",), claims=claims
+    )
+    return fix_plan.Decision(fix_plan.UPSTREAM, "n", (ledger,))
+
+
+def test_two_pcs_at_one_ledger_group_send_one_fixer(pcs):
+    """A group's signature leaves the host out, so one defect filed on two PCs is one
+    group on both, and each PC's own-ledger claim let both send at it: d11693af was
+    worked on desktop-ml5f3pj's 1219-7 and desktop-b9fc8vp's 1219-8 at once (5ca4d1d2)."""
+    a, b, remotes = pcs
+    assert fix_claims.group_claims(ledger_groups("ledger-abc")) == ("ledger-abc",)
+    assert fix_claims.group_claims(session()) == (), "only a ledger group carries one"
+    assert turn(a, "pc-a").held(ledger_groups("ledger-abc")) == ""
+    assert turn(b, "pc-b").held(ledger_groups("ledger-abc")) == (
+        f"{fix_claims.CLAIMED_BY} pc-a, which sent it"
+    )
+    assert turn(b, "pc-b").held(ledger_groups("ledger-other")) == "", "another group is not"
+    found = run_git(remotes / "devkit.git", "for-each-ref", jc.CLAIM).stdout
+    assert jc.claim_ref("ledger-abc") in found
+
+
+def test_a_ledger_send_held_by_a_peers_group_keeps_no_claim_it_took(pcs):
+    """Held whole -- the next pass leaves the peer's group out (`fix_backlog.peer_held`)
+    -- so the groups it won on the way are given back for the peer to take meanwhile."""
+    a, b, remotes = pcs
+    assert turn(a, "pc-a").held(ledger_groups("ledger-abc")) == ""
+    held = turn(b, "pc-b").held(ledger_groups("ledger-new", "ledger-abc"))
+    assert held.startswith(fix_claims.CLAIMED_BY)
+    found = run_git(remotes / "devkit.git", "for-each-ref", jc.CLAIM).stdout
+    assert jc.claim_ref("ledger-new") not in found
+    assert jc.claim_ref(fix_claims.own_ledger_claim("pc-b")) not in found
+    assert turn(a, "pc-a").held(ledger_groups("ledger-new")) == ""
+
+
+def test_a_failed_ledger_send_hands_its_group_claims_back(pcs):
+    a, b, _ = pcs
+    sending = turn(a, "pc-a")
+    assert sending.held(ledger_groups("ledger-abc")) == ""
+    sending.failed(ledger_groups("ledger-abc"))
+    assert turn(b, "pc-b").held(ledger_groups("ledger-abc")) == ""
+
+
 def test_a_machines_own_ledger_claim_goes_back_once_its_session_has_finished(pcs):
     a, _, remotes = pcs
     assert turn(a, "pc-a").held(ledger_only()) == ""
