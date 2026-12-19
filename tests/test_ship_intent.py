@@ -1370,6 +1370,60 @@ def test_merged_from_here_is_false_whenever_gh_or_git_cannot_say(tmp_path):
     assert not ship_intent.merged_from_here(tmp_path, "feat", run, _gh_merged(merged, [])(repo))
 
 
+def _gh_closed(head: str, asked: list, state: str = "CLOSED", code: int = 0):
+    """A `gh_for` whose branch has one PR, #161, closed in `state` at `head`, none open."""
+
+    def gh_for(_tree):
+        def gh(*args):
+            asked.append(args)
+            closed = "--state" in args and args[args.index("--state") + 1] == "closed"
+            row = f'[{{"number": 161, "headRefOid": "{head}", "state": "{state}"}}]'
+            return subprocess.CompletedProcess(args, code, row if closed else "[]", "")
+
+        return gh
+
+    return gh_for
+
+
+def test_a_clean_tree_whose_pr_was_closed_at_its_head_is_nothing_to_ship(tmp_path, monkeypatch):
+    """tvshell #162: #161's fixer closed it as already landed by #160 and left the tree
+    clean, but its commit was ahead of `main` and conflicted with #160's squash, so the
+    pass opened a second PR from the very commit the fixer had closed."""
+    plans = capture_plans(monkeypatch)
+    repo, git, _merged = _squashed_under(tmp_path)
+    head = git("rev-parse", "HEAD").stdout.strip()
+    assert not ship_intent.lands_nothing(repo, "main", ship_intent.run_quiet), "the gap"
+    one = ship_intent.Intent("r", repo, "feat", "Nothing to ship", "It merged.")
+    asked: list = []
+    out = ship_intent.ship_one(
+        one, "py", "main", ship_intent.run_quiet, _gh_closed(head, asked), NOW
+    )
+    assert out.stage == ship_intent.EMPTY and plans == [], out.detail
+    assert "#161 was closed unmerged" in out.detail
+    assert not any(args[:2] == ("pr", "create") for args in asked)
+    assert not (repo / ship_intent.INTENT_FILE).exists()
+
+
+def test_closed_at_head_ignores_merged_rows_other_heads_and_unreadable_answers(tmp_path):
+    repo, git, merged = _squashed_under(tmp_path)
+    head = git("rev-parse", "HEAD").stdout.strip()
+    run = ship_intent.run_quiet
+
+    def ask(gh_for, tree=repo):
+        return ship_intent.closed_at_head(tree, "feat", run, gh_for(repo))
+
+    assert ask(_gh_closed(head, [])) == "161"
+    assert ask(_gh_closed(head, [], state="MERGED")) == "", "merged_from_here's case"
+    assert ask(_gh_closed(merged, [])) == "", "a commit past the closed one is new work"
+    assert ask(_gh_closed(head, [], code=1)) == ""
+    assert ask(_gh_closed(head, []), tree=tmp_path) == "", "no HEAD to compare"
+
+    def garbled(*args):
+        return subprocess.CompletedProcess(args, 0, "not json", "")
+
+    assert ship_intent.closed_at_head(repo, "feat", run, garbled) == ""
+
+
 def test_a_merged_head_the_tree_lacks_is_fetched_from_its_pull_ref(tmp_path):
     """GitHub deletes a merged branch, so its head may be in no ref this tree has."""
     ran: list = []
