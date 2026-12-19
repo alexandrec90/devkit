@@ -1306,22 +1306,22 @@ def last_pass(checkout: Path, title: str) -> _dt.datetime | None:
 
 
 def retire_passed_jobs(ctx: Context) -> list[str]:
-    """Retire each group of failed runs awaiting a person whose job has passed since its
+    """Retire each group of failed runs naming a step whose job has passed since its
     newest row on this machine; lines for the record.
 
-    The step is a person's and so is its resolution, which nobody comes back to write:
-    f26e1145 ("start Docker Desktop", 246 rows) sat in the morning toast for a month
-    after its last failure on 2026-10-25, while `devkit-collectors` passed every fifteen
-    minutes. `retire_trusted`'s reason -- the job's own artifact is the proof the step
-    asked for, so the group goes as of that run, and a later failure files afresh.
+    Nobody comes back to write the resolution of a step taken by hand: f26e1145 ("start
+    Docker Desktop", 246 rows) sat in the morning toast for a month after its last failure
+    on 2026-10-25, while `devkit-collectors` passed every fifteen minutes. Keyed on the
+    step, not on `awaiting_person`, since most steps are a fixer's (`PERSON_ONLY`).
+    `retire_trusted`'s reason -- the job's own artifact is the proof the step asked for,
+    so the group goes as of that run, and a later failure files afresh.
     """
     items = triage.open_items(triage.load(ctx.devkit_dir))
-    awaiting = triage.awaiting_person(items)
     host = triage.harness_events.host_name()
     lines = []
-    for signature, bucket in triage.groups(items):
+    for _signature, bucket in triage.groups(items):
         named = UNATTENDED_FAILED.match(bucket[0].fields.get("message", ""))
-        if signature not in awaiting or named is None:
+        if not triage.person_step(bucket[0]) or named is None:
             continue
         mine = [item for item in bucket if item.event == FAILED_RUN_EVENT and item.host == host]
         if len(mine) != len(bucket):

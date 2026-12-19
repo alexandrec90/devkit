@@ -92,12 +92,34 @@ ARTIFACT = Path("logs") / "harness-triage.log"
 TRIED_SHOWN = 8
 REFS_SHOWN = 3
 
-# What a job's error line says before a step only a person can take: an elevated command,
-# a reboot, an app a person quit. A group whose newest row carries it awaits that person
-# (`awaiting_person`), and the fix pass sends it no fixer: 563408cf's fixer was sent at a
-# hung `WslService` its unelevated session could not restart, and could only re-check it
-# and stop (aa6a9022, 28a97046). `collectors.PERSON_STEP` writes it, held equal by a test.
+# What a row says before a step it claims only a person can take. `collectors.PERSON_STEP`
+# writes it, held equal by a test. Writing it is a claim, not a verdict: `awaiting_person`
+# honours it only for a step `PERSON_ONLY` names.
 PERSON_STEP = "a person's step:"
+
+# **The only steps that are the owner's.** Every other step a row names -- an elevated
+# command, an install, an environment variable, a reboot, a trust prompt, a disabled job --
+# goes to a fixer, which takes it: every PC's SSH login is an administrator's (`ssh <host>`
+# runs at High integrity, this PC itself through a peer), so "elevated" is never a reason.
+# On 2026-12-19 all six of the dashboard's "your step" rows were of that kind, two of them
+# a fixer handing the owner back the work it was sent to do. Adding a pattern here is
+# deciding that a person must act: only for what needs the owner's own hands, account
+# or money. `tests/test_harness_triage.py` holds the list.
+PERSON_ONLY = (
+    # A sign-in through a browser, with the owner's own account and second factor.
+    re.compile(r"\bauth login\b"),
+    # A PC that is off: no process on the tailnet can switch it on.
+    re.compile(r"\bpower on\b"),
+    # Money: the GitHub account's billing.
+    re.compile(r"\bActions billing\b"),
+    # Publishing a private repository: the owner's code, and not undone by a revert.
+    re.compile(r"\bmake \S+ public\b"),
+)
+
+
+def person_only(step: str) -> bool:
+    """Whether `step` is one only the owner can take (`PERSON_ONLY`)."""
+    return any(pattern.search(step) for pattern in PERSON_ONLY)
 
 
 @dataclass(frozen=True)
@@ -378,7 +400,8 @@ def person_step(item: Item) -> str:
 
 
 def awaiting_person(items: list[Item], here: str = "") -> dict[tuple[str, str, str, str], str]:
-    """`signature -> step` of each group whose newest row names a person's step.
+    """`signature -> step` of each group whose newest row names a step only the owner
+    can take (`person_only`). Any other step its row names is a fixer's to take.
 
     The newest row, because it is what the job says now: a group that went on failing
     for a reason a fixer can reach is a fixer's again. No resolution is implied -- the
@@ -390,7 +413,7 @@ def awaiting_person(items: list[Item], here: str = "") -> dict[tuple[str, str, s
     return {
         bucket[0].signature: where_owed(step, bucket, here)
         for _, bucket in groups(items)
-        if (step := person_step(bucket[0]))
+        if (step := person_step(bucket[0])) and person_only(step)
     }
 
 

@@ -408,7 +408,10 @@ def test_the_exit_names_its_blockers_what_is_not_one_and_asks_for_evidence():
     for expected in (
         "three blockers only",
         "quote the exact command",
-        "only a person has",
+        "a step only the owner can take",
+        "An admin right is not one of them",
+        "ssh to that PC",
+        "copy it over ssh without printing it",
         "outside this repository",
         "adding a worktree on another branch",
         "what you tried first",
@@ -416,8 +419,9 @@ def test_the_exit_names_its_blockers_what_is_not_one_and_asks_for_evidence():
         "a line Waits on: and the full github.com URL",
         # and the same line for a site's outage (9266f124)
         "put Waits on: and the https URL that has to answer",
-        # the marker `fix_reports.blocked_reason` reads, so an admin step awaits a person
-        f"a line {fix_reports.PROMPT_PERSON_STEP} and the exact command",
+        # the marker `fix_reports.blocked_reason` reads; only an owner's step awaits them
+        f"a line {fix_reports.PROMPT_PERSON_STEP} and that step",
+        "sends the next fixer at anything else",
     ):
         assert expected in fix_prompts.STOP
     # It crosses a wt command line with every other sentence here.

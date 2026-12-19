@@ -39,9 +39,16 @@ it: the next fixer on this machine hits the same wall.
 2. If that command cannot close the gap and is the project's own script, extend it, with
    tests, in the same change. The pattern is `uv venv --python`: fetch the pinned
    version into a per-user cache, not the machine's.
-3. Only a gap that needs something outside the repository is a blocker: admin rights,
-   a credential, a paid service. Write that in `logs/fix-blocked.md` and lead the report
-   with it.
+3. Only a gap that needs the owner is a blocker: a browser sign-in with their account, a
+   PC that is off, a payment, publishing a private repository. Write that in
+   `logs/fix-blocked.md` and lead the report with it.
+
+**Admin rights are never a blocker.** Every PC's SSH login is an administrator's at High
+integrity: run the elevated command yourself with `ssh <host>`, and on this PC through a
+peer (`ssh <peer>`, then `ssh` back). A setting or secret another PC already has is copied
+over SSH, never printed. A step written for "a person" anywhere else -- an install, an
+environment variable, an `rmdir`, a reboot, a disabled job -- is yours to take; the pass
+shows the owner only the four kinds above (`harness_triage.PERSON_ONLY`).
 
 **Then fix why it was open** if what cut the checkout is the fix pass's own dispatcher:
 the next tree it cuts would arrive just as empty. A `claude --worktree` tree is bare by
