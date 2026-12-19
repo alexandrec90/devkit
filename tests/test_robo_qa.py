@@ -469,7 +469,10 @@ def test_a_check_waiting_for_the_owners_case_keeps_the_batch_until_the_deadline(
     harness.now = NOW + robo_qa.DEFER_DEADLINE
     state, [line] = robo_qa.settle("tv", deferred(["nightly-rows"]), harness.seams())
     assert state.deferred == [] and "reported" in line
-    assert "no verdict in" in state.reports[0]["why"] and "nightly-rows waiting" in state.reports[0]["why"]
+    assert (
+        "no verdict in" in state.reports[0]["why"]
+        and "nightly-rows waiting" in state.reports[0]["why"]
+    )
 
 
 def test_every_check_must_pass_before_the_batch_does(tmp_path):
