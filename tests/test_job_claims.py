@@ -609,6 +609,40 @@ def test_the_heartbeat_read_is_one_fetch_per_process_minute(tmp_path, monkeypatc
     assert jc.workers_alive(tmp_path / "other", NOW, "desk") is None
 
 
+def test_a_workstation_seen_yesterday_is_alive_though_it_never_beats_as_a_worker(
+    tmp_path, monkeypatch
+):
+    """2026-12-18: desktop-ml5f3pj, a workstation on all day, read as gone on the worker
+    beat alone, and the laptop took over tvshell's tier."""
+    day = 24 * 3600.0
+    machines = [
+        jc.Ref(jc.host_ref("desk"), "1", NOW - day),
+        jc.Ref(jc.host_ref("gone"), "2", NOW - 4 * day),
+        jc.Ref(jc.host_ref("me"), "3", NOW),
+    ]
+    monkeypatch.setattr(jc, "workers_alive", lambda *_a: {"laptop": NOW})
+    monkeypatch.setattr(jc, "read_host_refs", lambda _git: machines)
+    assert jc.hosts_alive(tmp_path, NOW, "me") == {"desk", "laptop"}
+    assert jc.OWNER_SILENT_AFTER > jc.HEARTBEAT_EVERY, "a machine beats only once a day"
+
+    monkeypatch.setattr(jc, "read_host_refs", lambda _git: None)
+    assert jc.hosts_alive(tmp_path, NOW, "me") is None, "unread keeps the assignment"
+    monkeypatch.setattr(jc, "read_host_refs", lambda _git: machines)
+    monkeypatch.setattr(jc, "workers_alive", lambda *_a: None)
+    assert jc.hosts_alive(tmp_path, NOW, "me") is None
+
+
+def test_another_machine_reads_the_daily_heartbeat_off_origin_and_none_from_nowhere(
+    pcs, tmp_path
+):
+    a, b, _ = pcs
+    jc.heartbeat(a, [], "pc-a", NOW)
+    seen = jc.read_host_refs(b)
+    assert seen is not None and [ref.name for ref in seen] == [jc.host_ref("pc-a")]
+    lost = clone(tmp_path, "pc-c", tmp_path / "nowhere.git")
+    assert jc.read_host_refs(lost) is None
+
+
 def test_the_window_closes_before_any_heavy_claim_can_expire():
     """A worker that ran a job and has not marked it still holds the claim when the
     workstation's window closes, so the workstation loses to it rather than breaking it."""

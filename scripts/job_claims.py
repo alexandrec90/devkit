@@ -680,6 +680,35 @@ def workers_alive(root: Path, now: float, myself: str, dispatching: bool = False
     return None if refs is None else live_workers(refs, now, myself, dispatching=dispatching)
 
 
+# A machine is taken for gone, and the work assigned to it taken over, only once neither
+# beat has been seen for this long. Every machine stamps `HOST` at most each
+# `HEARTBEAT_EVERY` and only a `worker` stamps `WORKER_REFS`, so a workstation reads as
+# gone on the worker beat alone: desktop-ml5f3pj, on all day, lost tvshell's tier to the
+# laptop, which installed the TV helper there (2026-12-18). Above `HEARTBEAT_EVERY`, so a
+# machine that beat yesterday still counts.
+OWNER_SILENT_AFTER = _dt.timedelta(days=3)
+
+
+def read_host_refs(git: Git) -> list[Ref] | None:
+    """Every machine's daily heartbeat as origin has it now; None when origin cannot be read."""
+    spec = f"+{HOST}*:{HOST}*"
+    with sweep.until(time.monotonic() + PUSH_SECONDS):
+        fetched = git("fetch", "--quiet", "--prune", "origin", spec)
+    return read_refs(git, HOST) if fetched.returncode == 0 else None
+
+
+def hosts_alive(root: Path, now: float, myself: str) -> frozenset[str] | None:
+    """Each host but `myself` that has beaten as a worker within `WORKER_ALIVE` or as a
+    machine within `OWNER_SILENT_AFTER`; None when either beat could not be read off the
+    devkit checkout at `root`'s origin, which keeps an assignment rather than taking it."""
+    workers = workers_alive(root, now, myself)
+    machines = read_host_refs(sweep.git_for(root))
+    if workers is None or machines is None:
+        return None
+    seen = live_hosts(machines, now, OWNER_SILENT_AFTER) - {myself}
+    return frozenset(workers) | seen
+
+
 def no_worker_note(workers: Workers) -> str:
     """What a workstation says when it runs a heavy job at once because no worker is
     there to wait for; "" when one is."""
