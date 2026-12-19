@@ -37,6 +37,9 @@ header button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius
 header button:disabled { cursor: progress; color: var(--text-secondary); }
 header .machines { display: flex; gap: 6px; flex-wrap: wrap; }
 td.host { white-space: nowrap; color: var(--text-secondary); font-size: 12px; }
+/* A PC named inside a sentence: set apart so the eye finds which machine. */
+.pc { font-family: var(--mono); font-size: 0.92em; font-weight: 600; color: var(--series-1);
+  background: color-mix(in srgb, var(--series-1) 12%, transparent); padding: 0 5px; border-radius: 4px; white-space: nowrap; }
 header .links { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 header .links a { text-decoration: none; }
 header .links a:hover .pill { background: var(--surface-1); }
@@ -304,6 +307,9 @@ function bars(el, days, series, fmt = n) {
   });
 }
 
+// PC names in running text, each one highlighted; the result is HTML.
+function pcNames(hosts) { return hosts.map((h) => `<span class="pc">${esc(h)}</span>`).join(", "); }
+
 function sum(rows, key) { return (rows || []).reduce((a, r) => a + (Number(r[key]) || 0), 0); }
 
 function renderTop(s) {
@@ -326,12 +332,13 @@ function renderTop(s) {
     ["Issues resolved", sum(week(lg), "resolved"), "last 7 days"],
     ["Issues registered", sum(week(lg), "registered"), "last 7 days"],
     ["Open on the ledger", s.ledger?.open_count ?? "—", Object.entries(s.ledger?.open_by_kind || {}).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing open"],
-    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? jobs.filter((j) => j.state !== "ok").map((j) => j.host ? `${j.name} on ${j.host}` : j.name).slice(0, 3).join(", ") : "all healthy"],
+    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? {html: jobs.filter((j) => j.state !== "ok").map((j) => j.host ? `${esc(j.name)} on ${pcNames([j.host])}` : esc(j.name)).slice(0, 3).join(", ")} : "all healthy"],
   ];
-  $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${esc(note)}</div></div>`).join("");
+  // A note is text, or {html} already escaped, for one that highlights a PC.
+  $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${note?.html ?? esc(note)}</div></div>`).join("");
   const p = s.passes || {}, alerts = [];
   for (const step of p.person || [])
-    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${(step.hosts || []).length ? ` <span class="muted">on ${esc(step.hosts.join(", "))}</span>` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
+    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${(step.hosts || []).length ? ` <span class="muted">on</span> ${pcNames(step.hosts)}` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
   if (p.state && p.state !== "ok") alerts.push(`<div class="alert warn">${pill("warn", "fixers")} <span class="what">${esc(p.verdict)}</span></div>`);
   for (const m of pcs.filter((m) => m.error && !m.offline))
     alerts.push(`<div class="alert warn">${pill("warn", m.host)} <span class="what">${esc(m.error)}</span>${m.generated ? ` <span class="muted">(showing its answer from ${esc(ago(m.generated))})</span>` : ""}</div>`);
@@ -631,7 +638,7 @@ function renderQa(s) {
   if (q.error) { $("qa").innerHTML = errorOf(q); $("qa-reports").innerHTML = ""; $("count-qa").textContent = ""; return; }
   const rows = q.projects || [], reports = q.reports || [];
   $("count-qa").textContent = reports.length ? `(${reports.length} to read)` : "";
-  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b>${r.host ? ` on ${esc(r.host)}` : ""} · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
+  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b>${r.host ? ` on ${pcNames([r.host])}` : ""} · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
   const label = {idle: "QA'd", qa: "QA running", fixing: "fix in the tiers"};
   $("qa").innerHTML = `<thead><tr><th>Project</th><th>State</th><th>QA'd through</th><th>PRs</th><th>Last round</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
