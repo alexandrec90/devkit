@@ -72,6 +72,13 @@ so a worker that is off leaves the tier running on time. A run that happened
 marks its claim finished (`finished`), so the other PC never re-tests the commit at the
 TTL. Either way, no run starts below the disk floor (`job_claims.disk_refusal`).
 
+**A PC that cannot give a run is never the project's red** (`machine_unready`). Each run
+starts on a PATH rebuilt from the registry, since the job's own can be missing what has
+been installed or put back since it started. A checkout with a compose file runs only
+once Docker's engine answers. A silent engine is a skip that names it, so after
+`SKIP_CEILING` it is a failure of this job and goes to the ledger as the machine's
+problem, not as a red for that project's fixer.
+
 Exits 0 whenever every project reached a verdict, red included; non-zero only when the
 pass itself broke, or a checkout has refused the tier for a day, which `log-wrap.py`
 files on the ledger as a harness defect.
@@ -96,18 +103,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import change_audit
+import collector_tasks
 import deploy_merged
 import devkit_project
 import disposable_tree
 import e2e_results
 import job_claims
 import low_priority
+import machine_path
 import machine_role
 import rc_config
 import robo_qa
 import runtime_health
 import sweep
 import task_branch as tb
+import worktree_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -257,6 +267,38 @@ def unprovisioned(project_dir: Path, runner=sweep.run_bounded) -> str:
     return disposable_tree.provision(project_dir, runner)
 
 
+def fresh_path(windows: bool = os.name == "nt") -> None:
+    """This process's PATH with what the registry holds now, and Docker's CLI, put back
+    (`machine_path.with_registry`, `collector_tasks.with_docker_bin`), for the provisioning
+    and the run that inherit it; never off Windows. The job's PATH is the one it started
+    with, and photolab's 2026-12-18 run found neither `npm` nor `docker` on it (291ad399)."""
+    if windows:
+        merged = machine_path.with_registry(os.environ.get("PATH", ""))
+        os.environ["PATH"] = collector_tasks.with_docker_bin(merged)
+
+
+# The skip's reason when a project's stack needs Docker and the engine is silent: the
+# machine's problem, so never the project's red (ee139ae2).
+ENGINE_SILENT = "Docker's engine does not answer, and no change to the project can fix that"
+
+
+def engine_silence(project_dir: Path, run=collector_tasks.spawn) -> str:
+    """ "" when the checkout has no compose file or Docker's engine answers, waited for as a
+    collector fire waits (`collector_tasks.await_engine`); else why the run cannot be one."""
+    if not any((project_dir / name).is_file() for name in worktree_env.COMPOSE_FILES):
+        return ""
+    code, out = collector_tasks.probe(project_dir, run)
+    if code != 0:
+        code, out = collector_tasks.await_engine(project_dir, run)
+    return "" if code == 0 else f"{ENGINE_SILENT}: {collector_tasks.first(out)}"
+
+
+def machine_unready(project_dir: Path) -> str:
+    """Why this PC cannot give `project_dir` a run that judges the project, or ""."""
+    fresh_path()
+    return engine_silence(project_dir)
+
+
 def run_contract(project_dir: Path, timeout: float, runner=sweep.run_bounded) -> object:
     """`scripts/e2e.py` run in `project_dir` under the project's own interpreter."""
     python = e2e_results.venv_interpreter(project_dir, sweep.console_python())
@@ -282,6 +324,8 @@ class Seams:
     disk: Callable[[], int | None] = job_claims.disk_here
     # The other hosts with a fresh worker heartbeat (`live_hosts`), for `tested_here`.
     alive: Callable[[Path, str], frozenset[str] | None] = lambda root, host: live_hosts(root, host)
+    # Why this PC cannot run the checkout's tier now (`machine_unready`), or "".
+    machine: Callable[[Path], str] = machine_unready
 
 
 def robo_qa_all(checkouts: Path, names: list[str], seams: Seams) -> list[str]:
@@ -328,20 +372,19 @@ def run_project(
     )
     sha, why = prepare(git, base)
     if why:
-        note_skip(name, why, seams.root, clock())
-        result = replace(result, reason=why, finished=stamp())
-        last = e2e_results.read(name, seams.root)
-        # A red stays on record until a run says otherwise: a person's dirty checkout is
-        # not a pass, and this fires through the day they are working in it.
-        if last is None or last.status != e2e_results.FAILED:
-            e2e_results.write(result, seams.root)
-        return result
-    clear_skip(name, seams.root)
+        return record_skip(result, why, seams)
     if runs_in_ci(project_dir):
+        clear_skip(name, seams.root)
         # Recorded at the tip, so a red this PC wrote before the move is not left standing.
         result = replace(result, sha=sha, reason=IN_CI, finished=stamp())
         e2e_results.write(result, seams.root)
         return result
+    # A PC that cannot run the tier is a skip, never the project's red: past
+    # `SKIP_CEILING` the job fails, and the ledger takes it as the machine's.
+    why = seams.machine(project_dir)
+    if why:
+        return record_skip(result, why, seams)
+    clear_skip(name, seams.root)
     # A failure still runs the contract: its own red is the honest verdict, and says why.
     unready = unprovisioned(project_dir, seams.runner)
     done = run_contract(project_dir, timeout, seams.runner)
@@ -369,6 +412,19 @@ SKIP_CEILING = _dt.timedelta(days=1)
 # The job's last line when one has: `log-wrap.py` files it on the events ledger, whose
 # devkit session puts the checkout back. Names the kind first, for the ledger's grouping.
 STUCK = "error: the local e2e tier could not run for a day"
+
+
+def record_skip(result: e2e_results.Result, why: str, seams: Seams) -> e2e_results.Result:
+    """`result` recorded as a run the tier could not make, for `why`."""
+    name, now = result.project, seams.now()
+    note_skip(name, why, seams.root, now)
+    result = replace(result, reason=why, finished=now.isoformat(timespec="seconds"))
+    last = e2e_results.read(name, seams.root)
+    # A red stays on record until a run says otherwise: a person's dirty checkout is
+    # not a pass, and this fires through the day they are working in it.
+    if last is None or last.status != e2e_results.FAILED:
+        e2e_results.write(result, seams.root)
+    return result
 
 
 def _skip_path(name: str, root: Path) -> Path:

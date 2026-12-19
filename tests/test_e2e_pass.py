@@ -15,8 +15,15 @@ from support import load_script
 e2e_pass = load_script("scripts/e2e-pass.py")
 e2e = load_script("scripts/e2e.py")
 results = e2e_pass.e2e_results
+FRESH_PATH = e2e_pass.fresh_path
 
 NIGHT = _dt.datetime(2026, 11, 2, 1, 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_path(monkeypatch):
+    """A run under the default seams never rewrites the suite's own PATH."""
+    monkeypatch.setattr(e2e_pass, "fresh_path", lambda windows=False: None)
 
 
 def test_the_flag_the_pass_sets_is_the_one_the_contract_reads():
@@ -141,15 +148,110 @@ def _run(code: int, out: str = ""):
     return runner, seen
 
 
-def _project(tmp_path: Path, name: str = "carameli", git=None, code: int = 0, out: str = ""):
+def _project(
+    tmp_path: Path,
+    name: str = "carameli",
+    git=None,
+    code: int = 0,
+    out: str = "",
+    machine: str = "",
+):
     runner, seen = _run(code, out)
     seams = e2e_pass.Seams(
         root=tmp_path / "devkit",
         now=lambda: NIGHT,
         git_for=lambda _p: git or fake_git(),
         runner=runner,
+        machine=lambda _p: machine,
     )
     return e2e_pass.run_project(name, tmp_path / name, 60, seams), seen
+
+
+def test_a_pc_that_cannot_run_the_tier_is_a_skip_never_the_projects_red(tmp_path, monkeypatch):
+    # ee139ae2: photolab was filed red on a Docker engine that would not start.
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    why = f"{e2e_pass.ENGINE_SILENT}: Docker Desktop is unable to start"
+    result, seen = _project(tmp_path, machine=why)
+    assert (result.status, result.reason) == (results.SKIPPED, why)
+    assert seen == {}
+    assert e2e_pass.skipped_since("carameli", tmp_path / "devkit") == (NIGHT, why)
+
+
+def test_a_pc_that_cannot_run_the_tier_leaves_a_red_on_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    red, _ = _project(tmp_path, code=1, out="FAILED tests/t.py::test_a - boom\n")
+    _project(tmp_path, machine=e2e_pass.ENGINE_SILENT)
+    assert results.read("carameli", tmp_path / "devkit") == red
+
+
+def test_record_skip_keeps_when_the_skip_began_and_writes_a_result(tmp_path):
+    seams = e2e_pass.Seams(root=tmp_path, now=lambda: NIGHT)
+    start = results.Result(project="carameli", status=results.SKIPPED, base="main")
+    recorded = e2e_pass.record_skip(start, "why", seams)
+    assert (recorded.reason, recorded.finished) == ("why", NIGHT.isoformat(timespec="seconds"))
+    assert results.read("carameli", tmp_path) == recorded
+    assert e2e_pass.skipped_since("carameli", tmp_path) == (NIGHT, "why")
+
+
+def test_a_checkout_without_a_stack_never_asks_the_engine(tmp_path):
+    def run(*_a, **_k):
+        pytest.fail("the engine was asked for a project with no compose file")
+
+    assert e2e_pass.engine_silence(tmp_path, run) == ""
+
+
+def test_a_stack_on_an_answering_engine_runs(tmp_path):
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    assert e2e_pass.engine_silence(tmp_path, lambda *_a, **_k: (0, "29.1.0")) == ""
+
+
+def test_a_stack_on_a_silent_engine_is_waited_for_then_named(tmp_path, monkeypatch):
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    said = "failed to connect to the docker API at npipe:////./pipe/docker_engine"
+    waited = []
+    monkeypatch.setattr(
+        e2e_pass.collector_tasks,
+        "await_engine",
+        lambda checkout, run: waited.append(checkout) or (1, said + "\nmore"),
+    )
+    why = e2e_pass.engine_silence(tmp_path, lambda *_a, **_k: (1, said))
+    assert why == f"{e2e_pass.ENGINE_SILENT}: {said}"
+    assert waited == [tmp_path]
+
+
+def test_an_engine_that_comes_up_while_waited_for_runs(tmp_path, monkeypatch):
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    monkeypatch.setattr(e2e_pass.collector_tasks, "await_engine", lambda c, r: (0, "29.1.0"))
+    assert e2e_pass.engine_silence(tmp_path, lambda *_a, **_k: (1, "")) == ""
+
+
+def test_the_path_a_run_inherits_has_the_registrys_entries_and_dockers(monkeypatch):
+    # 291ad399: the job's PATH had lost node's and Docker's machine entries.
+    monkeypatch.setenv("PATH", r"C:\uv")
+    monkeypatch.setattr(
+        e2e_pass.machine_path, "machine_path", lambda: "C:\\Program Files\\nodejs\\"
+    )
+    monkeypatch.setattr(e2e_pass.machine_path, "user_path", lambda: None)
+    FRESH_PATH(windows=True)
+    assert e2e_pass.os.environ["PATH"].split(";") == [
+        r"C:\uv",
+        "C:\\Program Files\\nodejs\\",
+        e2e_pass.collector_tasks.DOCKER_BIN,
+    ]
+
+
+def test_the_path_is_left_alone_off_windows(monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin")
+    FRESH_PATH(windows=False)
+    assert e2e_pass.os.environ["PATH"] == "/usr/bin"
+
+
+def test_the_machine_seam_refreshes_the_path_before_asking_the_engine(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(e2e_pass, "fresh_path", lambda: calls.append("path"))
+    monkeypatch.setattr(e2e_pass, "engine_silence", lambda p: calls.append("engine") or "x")
+    assert e2e_pass.machine_unready(tmp_path) == "x"
+    assert calls == ["path", "engine"]
 
 
 def test_the_contract_runs_in_the_checkout_under_its_own_interpreter_with_the_flag(

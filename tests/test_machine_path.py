@@ -29,3 +29,32 @@ def test_hides_only_a_tool_the_pc_has_behind_an_open_quote(monkeypatch):
 def test_the_registry_is_read_where_there_is_one():
     found = machine_path.machine_path()
     assert bool(found) == (sys.platform == "win32")
+
+
+def test_the_users_registry_path_is_none_off_windows():
+    if sys.platform != "win32":
+        assert machine_path.user_path() is None
+    else:
+        assert machine_path.user_path() is None or isinstance(machine_path.user_path(), str)
+
+
+def test_with_registry_appends_what_the_process_lacks_in_order():
+    # 291ad399: a job's PATH missing node's and Docker's machine entries.
+    readers = (
+        lambda: 'C:\\Windows;"C:\\Program Files\\nodejs\\";C:\\Docker\\bin',
+        lambda: "%HOME%\\bin;;c:\\windows\\",
+    )
+    merged = machine_path.with_registry(
+        "C:\\Windows;C:\\uv", readers, lambda raw: raw.replace("%HOME%", "C:\\Users\\a")
+    )
+    assert merged.split(";") == [
+        "C:\\Windows",
+        "C:\\uv",
+        "C:\\Program Files\\nodejs\\",
+        "C:\\Docker\\bin",
+        "C:\\Users\\a\\bin",
+    ]
+
+
+def test_with_registry_keeps_the_path_when_nothing_can_be_read():
+    assert machine_path.with_registry("C:\\a;C:\\b", (lambda: None,)) == "C:\\a;C:\\b"
