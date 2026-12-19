@@ -1383,9 +1383,7 @@ def path_cleared(path: Path) -> bool:
     return True
 
 
-def retire_cleared_paths(
-    ctx: Context, cleared: Callable[[Path], bool] = path_cleared
-) -> list[str]:
+def retire_cleared_paths(ctx: Context, cleared: Callable[[Path], bool] = path_cleared) -> list[str]:
     """Retire each open row whose person's step deletes a tree
     (`self_retiring.CLEARED_PATH`) once that tree is gone or listable again; lines for the
     record.
