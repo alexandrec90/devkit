@@ -240,6 +240,8 @@ def test_only_a_rollup_with_nothing_running_counts_as_settled(tmp_path, monkeypa
         rp, "pr_rollup", lambda _devkit, _number: [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]
     )
     assert rp.pr_rollup_settled(tmp_path, 256) is True
+    assert rp.rollup_settled(None) is False
+    assert rp.rollup_settled([check("A", conclusion="SUCCESS")]) is True
 
 
 RATE_LIMITED = "GraphQL: API rate limit already exceeded for user ID 5193653."
@@ -309,11 +311,53 @@ def test_the_retry_is_bounded_by_the_deadline(tmp_path, monkeypatch):
     returns. It reports WAIT and stops, which a human can act on."""
     clock = iter([0.0, rp.CHECKS_APPEAR_TIMEOUT + 1.0])
     monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
-    calls = watcher(monkeypatch, watch_results=[1], rollups=[])
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[[]])
 
     rp.wait_for_checks(tmp_path, 256)
 
     assert len(calls) == 1
+
+
+def test_a_rate_limit_outlasting_the_appear_timeout_does_not_end_the_wait(tmp_path, monkeypatch):
+    """The 2026-12-18 release of v0.11.145: GraphQL's rate limit failed every `--watch`
+    and every rollup read, the 180 s meant for a gate that never appeared ran out, and
+    the release stopped on #1114's gate while it was still running."""
+    clock = iter([0.0, rp.CHECKS_APPEAR_TIMEOUT + 1.0, rp.CHECKS_APPEAR_TIMEOUT + 100.0])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    calls = watcher(
+        monkeypatch,
+        watch_results=[1, 1, 1],
+        rollups=[None, None, [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]],
+    )
+    slept: list[float] = []
+    monkeypatch.setattr(rp.time, "sleep", slept.append)
+
+    rp.wait_for_checks(tmp_path, 1114)
+
+    assert len(calls) == 3
+    assert slept == [rp.CHECKS_UNREADABLE_INTERVAL] * 2
+
+
+def test_a_running_or_unreadable_gate_is_waited_on_until_the_settle_timeout(tmp_path, monkeypatch):
+    running = [check("A", conclusion="", status="IN_PROGRESS")]
+    assert rp.checks_wait_limit([]) == rp.CHECKS_APPEAR_TIMEOUT
+    assert rp.checks_wait_limit(None) == rp.CHECKS_SETTLE_TIMEOUT
+    assert rp.checks_wait_limit(running) == rp.CHECKS_SETTLE_TIMEOUT
+    assert rp.CHECKS_SETTLE_TIMEOUT > rp.CHECKS_APPEAR_TIMEOUT
+
+    clock = iter([0.0, rp.CHECKS_SETTLE_TIMEOUT + 1.0])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[running])
+
+    rp.wait_for_checks(tmp_path, 1114)
+
+    assert len(calls) == 1
+
+
+def test_the_settle_timeout_fits_inside_the_release_claim():
+    """The claim spans both gates and the tag; one wait may not eat it."""
+    ttl = rp.job_claims.TTL[rp.job_claims.RELEASE].total_seconds()
+    assert rp.CHECKS_SETTLE_TIMEOUT * 2 < ttl
 
 
 # --- reading the failures out of the artifact ---------------------------------

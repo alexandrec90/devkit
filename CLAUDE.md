@@ -53,8 +53,6 @@ far as a generated project is concerned**, however green `main` is.
 
 ## The internal names are `devkit`
 
-`.devkit.toml`, `$DEVKIT_DIR`, `DEVKIT_VERSION`, `scripts/sync-devkit.py`, and the
-published hook ids `devkit-manifest` / `devkit-hooks-stdlib-only` / `devkit-drift`. Treat
-them as fixed: `sync-devkit.py` is **itself in the `MANIFEST`**, so a rename applied in
-one repo fails `--check` in the other. The old `agent-harness` spelling anywhere is a
-miss from that migration, not a deliberate holdout.
+Files, variables and published hook ids alike. Treat them as fixed: `sync-devkit.py` is
+**itself in the `MANIFEST`**, so a rename applied in one repo fails `--check` in the
+other. An `agent-harness` spelling is a miss from that migration.

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check devkit's always-loaded instruction tier against its ceiling, at commit time.
+"""Check devkit's always-loaded instruction tier against its ceiling.
 
-`tests/test_instruction_budget.py` holds the same ratchet, and until this ran from
-`.pre-commit-config.yaml` it was first met in CI: #390, #398 and #405 each went red on
-it and each took a fixer and a gate round trip to prune what one line here names. The
+`tests/test_instruction_budget.py` holds the same ratchet. This is the 0.3 s form of it,
+for a session to run before it ships a Markdown change: nothing gates a commit, so the
+hook in `.pre-commit-config.yaml` runs only in CI's `pre-commit` job, after the merge for
+a PR that waits for no gate. #390, #398, #405 and #1122 each went red on it there. The
 measuring is `instruction-budget.py`'s; this only compares its hot total with
 `HOT_CEILING` and names the hot files when it is over. It writes no report.
 

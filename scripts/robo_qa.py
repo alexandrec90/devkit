@@ -374,7 +374,7 @@ def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
         result, why = FAIL, f"the QA session deferred to no check: {why}"
     state = _round(state, result, why, now)
     if result == DEFER:
-        entry = {"target": state.target, "prs": state.prs, "checks": checks}
+        entry: dict[str, object] = {"target": state.target, "prs": state.prs, "checks": checks}
         entry |= {"since": _stamp(now), "why": why, "round": state.round + 1}
         state = replace(state, deferred=[*state.deferred, entry])
         state = replace(state, qa_through=state.target, status=IDLE, round=0, why="", tree="")

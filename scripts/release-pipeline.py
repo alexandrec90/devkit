@@ -152,6 +152,13 @@ RUN_DISCOVERY_INTERVAL = 5.0
 CHECKS_APPEAR_TIMEOUT = 180.0
 CHECKS_APPEAR_INTERVAL = 10.0
 
+# A gate that has appeared, or a `gh` that cannot say whether one has (a GraphQL rate
+# limit, an outage), is waited on far longer: on 2026-12-18 a rate limit made every
+# `--watch` fail at once, the 180 s above ran out under it, and the release stopped on a
+# gate still running. Under `job_claims.TTL[RELEASE]`, which spans both gates.
+CHECKS_SETTLE_TIMEOUT = 1800.0
+CHECKS_UNREADABLE_INTERVAL = 60.0
+
 VERDICT_PROCEED = "PROCEED"
 VERDICT_WAIT = "WAIT"
 VERDICT_STOP = "STOP"
@@ -800,28 +807,41 @@ def wait_for_checks(devkit: Path, number: int) -> None:
     verdict is read from the rollup afterwards; the only thing being waited on is that
     nothing is still running.
     """
-    deadline = time.monotonic() + CHECKS_APPEAR_TIMEOUT
+    started = time.monotonic()
     while True:
         result = _run(["gh", "pr", "checks", str(number), "--watch"], cwd=devkit, capture=False)
-        # `gh` exits 1 for "some checks failed" (settled -- done waiting) and also for
-        # "no checks reported on this branch" (not settled -- the gate has not been
-        # queued yet). Only the second is worth retrying, and only briefly.
-        if result.returncode == 0 or time.monotonic() > deadline:
+        # `gh` exits 1 for "some checks failed" (settled -- done waiting), for "no checks
+        # reported on this branch" (not settled -- the gate has not been queued yet), and
+        # when GitHub refuses to answer at all. Only the rollup tells them apart.
+        if result.returncode == 0:
             return
         # A non-empty rollup is not proof the wait is over: the losing side of the
         # enqueue race sees the checks appear *as* it gives up, so the rollup that
         # ends the retry is the one that is still running. Returning on it hands
         # `gate_verdict` a PENDING gate, which is a WAIT, which stops the release --
         # that is what stranded #256. Only a settled rollup ends the wait.
-        if pr_rollup_settled(devkit, number):
+        rollup = pr_rollup(devkit, number)
+        if rollup_settled(rollup):
             return
-        time.sleep(CHECKS_APPEAR_INTERVAL)
+        if time.monotonic() - started > checks_wait_limit(rollup):
+            return
+        time.sleep(CHECKS_APPEAR_INTERVAL if rollup is not None else CHECKS_UNREADABLE_INTERVAL)
+
+
+def checks_wait_limit(rollup: list[dict] | None) -> float:
+    """How long `wait_for_checks` waits on `rollup`: briefly for a gate that never
+    appeared, which `gate_verdict` then names, and long for one running or unreadable."""
+    return CHECKS_APPEAR_TIMEOUT if rollup == [] else CHECKS_SETTLE_TIMEOUT
+
+
+def rollup_settled(rollup: list[dict] | None) -> bool:
+    """True when `rollup` holds checks and none of them is still running."""
+    return rollup is not None and bool(rollup) and gate_state(rollup).state != "PENDING"
 
 
 def pr_rollup_settled(devkit: Path, number: int) -> bool:
     """True when `number` reports checks and none of them is still running."""
-    rollup = pr_rollup(devkit, number)
-    return rollup is not None and bool(rollup) and gate_state(rollup).state != "PENDING"
+    return rollup_settled(pr_rollup(devkit, number))
 
 
 def read_rollup(devkit: Path, number: int) -> tuple[list[dict] | None, str]:
