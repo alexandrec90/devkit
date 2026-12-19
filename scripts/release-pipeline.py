@@ -933,11 +933,11 @@ def merge_release_pr(devkit: Path, number: int, version: str) -> str:
     start = time.monotonic()
     while True:
         merged = _run(merge_argv(number, version), cwd=devkit)
-        # `--delete-branch` exits 1 when only the *local* branch delete fails, which is
-        # routine here: the branch was pushed from a worktree that no longer exists. The
-        # PR's own state is the authority on whether the merge happened.
-        state = _gh_json(["pr", "view", str(number), "--json", "state"], devkit)
-        if isinstance(state, dict) and state.get("state") == "MERGED":
+        # The PR's own state is the authority on whether the merge happened: a merge
+        # whose answer was lost, or one another run made, still counts.
+        if pr_merged(devkit, number):
+            # Best effort: a branch already gone (auto-delete on merge) is not a failure.
+            _run(delete_branch_argv(version), cwd=devkit)
             return ""
         words = (merged.stderr or merged.stdout or "").strip()
         if not rate_limited(words) or time.monotonic() - start > GH_REFUSED_TIMEOUT:
@@ -1111,7 +1111,38 @@ def merge_argv(number: int, version: str) -> list[str]:
     reader of a release commit matches (`fix_revert.RELEASE_SUBJECT`, the newest-tag
     test's `_release_subject`)."""
     subject = f"Release {version} (#{number})"
-    return ["gh", "pr", "merge", str(number), "--merge", "--subject", subject, "--delete-branch"]
+    return [
+        "gh",
+        "api",
+        "-X",
+        "PUT",
+        f"{PULLS_PATH}/{number}/merge",
+        "-f",
+        "merge_method=merge",
+        "-f",
+        f"commit_title={subject}",
+    ]
+
+
+# The release PR's merge and the read of its state go to REST, never GraphQL: `gh pr
+# merge` and `gh pr view` spend the GraphQL quota that the gate's own `--watch` and the
+# pass's checks spend, and on 2026-12-19 #1175's gate passed and its merge was refused for
+# thirty minutes on "GraphQL: API rate limit already exceeded" (6de766a4). REST's core
+# quota is separate, and answered while GraphQL refused (504560ae). gh fills
+# `{owner}/{repo}` from the checkout it runs in; the argv goes to no shell.
+PULLS_PATH = "repos/{owner}/{repo}/pulls"
+
+
+def pr_merged(devkit: Path, number: int) -> bool:
+    """Whether GitHub says `number` merged, read on REST."""
+    state = _gh_json(["api", f"{PULLS_PATH}/{number}"], devkit)
+    return isinstance(state, dict) and state.get("merged") is True
+
+
+def delete_branch_argv(version: str) -> list[str]:
+    """The merged release branch's delete, on REST like the merge (`PULLS_PATH`)."""
+    ref = release.branch_for(version)
+    return ["gh", "api", "-X", "DELETE", f"repos/{{owner}}/{{repo}}/git/refs/heads/{ref}"]
 
 
 def prepare_and_merge(devkit: Path, version: str, base: str) -> int | None:
