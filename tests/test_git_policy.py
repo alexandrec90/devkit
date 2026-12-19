@@ -144,9 +144,13 @@ def test_a_main_checkout_with_no_session_trees_is_not_refused():
     """A project nobody opens worktrees in is worked on in its checkout, as before; a
     box or other tier outside `.claude/worktrees` is not a session sharing it."""
     alone = f"worktree {MAIN}\nHEAD abc\nbranch refs/heads/main\n\n"
-    boxed = alone + "worktree C:/Users/me/vs-code/.worktrees/proj-1\nHEAD d\nbranch refs/heads/b\n\n"
+    boxed = (
+        alone + "worktree C:/Users/me/vs-code/.worktrees/proj-1\nHEAD d\nbranch refs/heads/b\n\n"
+    )
     for listing in (alone, boxed):
-        assert git_policy.evaluate_pre_commit(FakeRunner(shared_responses(listing=listing)), AGENT).ok
+        assert git_policy.evaluate_pre_commit(
+            FakeRunner(shared_responses(listing=listing)), AGENT
+        ).ok
 
 
 def test_session_trees_off_matches_paths_however_they_are_spelled():
@@ -187,7 +191,10 @@ def test_the_hook_refuses_an_agent_in_the_shared_checkout_unless_skipped():
     runner = FakeRunner(shared_responses())
     assert git_policy.run_hook("pre-commit", [], runner=runner, env=AGENT) == 1
     skipped = {**AGENT, git_policy.SKIP_ENV_VAR: "1"}
-    assert git_policy.run_hook("pre-commit", [], runner=FakeRunner(shared_responses()), env=skipped) == 0
+    assert (
+        git_policy.run_hook("pre-commit", [], runner=FakeRunner(shared_responses()), env=skipped)
+        == 0
+    )
 
 
 def test_a_detached_head_mid_merge_is_told_how_to_branch_without_losing_the_merge():

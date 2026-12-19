@@ -173,7 +173,10 @@ def test_a_merge_tells_the_session_to_open_a_fresh_worktree(world, capsys):
     said = capsys.readouterr().out
     assert "merged." in said
     assert "open a fresh worktree (EnterWorktree)" in said
-    assert f"Never carry on in {land.main_checkout(land.read_repo(world.tree, land.utf8_run), land.utf8_run)}" in said
+    assert (
+        f"Never carry on in {land.main_checkout(land.read_repo(world.tree, land.utf8_run), land.utf8_run)}"
+        in said
+    )
 
 
 def test_an_unmerged_outcome_says_nothing_about_a_fresh_worktree(world, capsys):
