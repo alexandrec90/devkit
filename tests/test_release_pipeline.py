@@ -352,12 +352,18 @@ def merger(monkeypatch, outcomes):
     merges: list[list[str]] = []
 
     def run(cmd, cwd=None, capture=True):
+        if "DELETE" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         merges.append(list(cmd))
         current["err"], current["state"] = next(replies)
         return subprocess.CompletedProcess(cmd, 1 if current["err"] else 0, "", current["err"])
 
+    def gh_json(args, _cwd):
+        assert args[0] == "api", "the PR's state is read on REST, not GraphQL"
+        return {"state": "closed", "merged": current["state"] == "MERGED"}
+
     monkeypatch.setattr(rp, "_run", run)
-    monkeypatch.setattr(rp, "_gh_json", lambda *_a: {"state": current["state"]})
+    monkeypatch.setattr(rp, "_gh_json", gh_json)
     monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
     return merges
 
@@ -371,9 +377,32 @@ def test_a_merge_refused_for_the_rate_limit_is_asked_again(tmp_path, monkeypatch
 
 
 def test_a_merge_counts_as_done_by_the_prs_state_not_gh_exit(tmp_path, monkeypatch):
-    """`--delete-branch` fails on a local branch that is gone; the PR merged anyway."""
-    merger(monkeypatch, [("failed to delete local branch", "MERGED")])
+    """A merge whose answer was lost still merged; the PR's state says so."""
+    merger(monkeypatch, [("connection reset", "MERGED")])
     assert rp.merge_release_pr(tmp_path, 1114, "v0.11.145") == ""
+
+
+def test_the_merge_and_its_state_read_stay_off_graphql(tmp_path, monkeypatch):
+    """6de766a4: #1175's gate passed and `gh pr merge` was refused for thirty minutes on
+    the GraphQL rate limit; REST's quota is separate."""
+    merges = merger(monkeypatch, [("", "MERGED")])
+    assert rp.merge_release_pr(tmp_path, 1175, "v0.11.150") == ""
+    assert merges[0][:2] == ["gh", "api"]
+    assert "repos/{owner}/{repo}/pulls/1175/merge" in merges[0]
+
+
+def test_pr_merged_reads_rests_merged_flag_not_an_unreadable_answer(tmp_path, monkeypatch):
+    answers = iter([{"state": "closed", "merged": True}, {"state": "closed"}, None])
+    monkeypatch.setattr(rp, "_gh_json", lambda *_a: next(answers))
+    assert rp.pr_merged(tmp_path, 1175) is True
+    assert rp.pr_merged(tmp_path, 1175) is False
+    assert rp.pr_merged(tmp_path, 1175) is False
+
+
+def test_the_merged_release_branch_is_deleted_on_rest():
+    argv = rp.delete_branch_argv("v0.0.2")
+    assert argv[:4] == ["gh", "api", "-X", "DELETE"]
+    assert argv[-1] == "repos/{owner}/{repo}/git/refs/heads/release/v0.0.2"
 
 
 def test_a_merge_refused_for_any_other_reason_is_not_retried(tmp_path, monkeypatch):
@@ -1650,8 +1679,8 @@ def test_the_release_pr_merges_as_a_merge_commit_under_the_release_subject():
     """A squash would leave the tagged bump out of main's history, where the newest-tag
     test looks for it; the subject is what every reader of a release commit matches."""
     argv = rp.merge_argv(42, "v0.0.2")
-    assert "--merge" in argv and "--squash" not in argv
-    assert argv[argv.index("--subject") + 1] == "Release v0.0.2 (#42)"
+    assert "merge_method=merge" in argv and "merge_method=squash" not in argv
+    assert "commit_title=Release v0.0.2 (#42)" in argv
     assert rp.release.release_commit("m\x1fa b\x1fRelease v0.0.2 (#42)\n", "v0.0.2") == "b"
 
 
