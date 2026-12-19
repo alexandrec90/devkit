@@ -813,6 +813,15 @@ def test_a_checker_that_refuses_the_check_fails_it_though_its_case_has_not_happe
     assert (state.status, state.why) == (ac.FAILED, ac.MISMEASURED)
 
 
+def test_a_second_short_count_of_the_case_fails_and_the_fixer_is_told_so():
+    """f21e2f1e: pathswitch's fixer added a `min` on `logins_seen` beside the `case`, and
+    the check went from WAITING to FAIL -- only the one measure `case` names waits."""
+    second = waits(WAITS + "\n[measure.videos_seen]\nmin = 1\n")
+    judged = ac.judge(second, ac.readings(NOT_YET + "videos_seen = 0\n"))
+    assert judged.verdict() == "FAIL"
+    assert "Only that one measure waits" in ac.REWRITE_THE_CHECK
+
+
 def test_the_fixer_and_the_checker_are_told_what_a_case_is_for():
     assert "`case`" in ac.REWRITE_THE_CHECK
     prompt = " ".join(ac.brief("tvshell", waits(), TIP).split())
