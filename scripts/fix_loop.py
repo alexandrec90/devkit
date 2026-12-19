@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 import sys
 import shutil
@@ -65,6 +66,7 @@ import ship_intent
 import harness_triage as triage
 import project_tasks
 import schedule_health
+import self_retiring
 import session_friction
 import sweep
 import tailnet_peers
@@ -174,6 +176,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         closed.verified += journal.step("job-passed", retire_passed_jobs, ctx, default=[])
         closed.verified += journal.step("unstalled", retire_unstalled, ctx, default=[])
         closed.verified += journal.step("disk-freed", retire_disk_freed, ctx, default=[])
+        closed.verified += journal.step("path-cleared", retire_cleared_paths, ctx, default=[])
         closed.verified += journal.step(
             "unstranded", fix_stranded.retire_unstranded, ctx.devkit_dir, default=[]
         )
@@ -1276,7 +1279,7 @@ def retire_rejoined(ctx: Context, status: Callable[[], str] = tailnet_peers.stat
 # What `log-wrap.failure_message` names an unattended job's row after, and the header
 # `log-wrap.artifact_body` writes on every `--always` run, a passing one included, into
 # `logs/<log-wrap.slug(title)>.log` -- a hyphenated script, so spelled here.
-UNATTENDED_FAILED = re.compile(r"""^unattended task (['"])(?P<title>.+)\1 failed$""")
+UNATTENDED_FAILED = self_retiring.UNATTENDED_FAILED
 RUN_HEADER = re.compile(
     r"^# when: (?P<when>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\n# exit: (?P<code>-?\d+)$", re.M
 )
@@ -1368,6 +1371,43 @@ def retire_disk_freed(
     return [f"retired [{item.id}] -- {note}" for item in rows]
 
 
+def path_cleared(path: Path) -> bool:
+    """Whether `path` is gone, or this account can list it again."""
+    try:
+        with os.scandir(path) as entries:
+            next(entries, None)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def retire_cleared_paths(
+    ctx: Context, cleared: Callable[[Path], bool] = path_cleared
+) -> list[str]:
+    """Retire each open row whose person's step deletes a tree
+    (`self_retiring.CLEARED_PATH`) once that tree is gone or listable again; lines for the
+    record.
+
+    Nothing else retired one: desktop-ml5f3pj's `pytest-of-alexa` row told the person to
+    run `rmdir` and then retire it by hand (2026-12-18). The tree is the proof the step
+    asked for, whoever cleared it -- the person, or the elevated worker's
+    `clear-pytest-roots`. Only this PC's own rows: the path is this machine's."""
+    host = triage.harness_events.host_name()
+    lines = []
+    for item in triage.open_items(triage.load(ctx.devkit_dir)):
+        found = self_retiring.CLEARED_PATH.search(triage.person_step(item))
+        if not found or item.host not in (host, triage.harness_events.UNKNOWN_HOST):
+            continue
+        if not cleared(Path(found["path"])):
+            continue
+        note = f"{found['path']} is gone or listable again: the step is taken"
+        triage.resolve([item.id], note, root=ctx.devkit_dir)
+        lines.append(f"retired [{item.id}] -- {note}")
+    return lines
+
+
 def retire_untripped(ctx: Context, trips: fix_tripwires.Trips) -> list[str]:
     """Retire each open tripwire this pass could judge and no longer trips; lines for
     the record (`fix_tripwires.cleared`). A project `gh` could not read retires nothing."""
@@ -1402,11 +1442,17 @@ def person_steps(ctx: Context) -> list[str]:
     the command that retires its group once taken. A peer's that drains nothing is read
     too (`triage.peer_items`), led by the PC it is owed on: desktop-b9fc8vp's
     `claude auth login` sat only on b9fc8vp, which nobody sits at (fleet audit
-    2026-12-11)."""
+    2026-12-11).
+
+    A group a pass step retires by itself (`self_retiring.retires_itself`) carries no
+    command: telling the person to write a resolution the pass writes is a chore that
+    only looks like theirs."""
     items = triage.open_items(triage.load(ctx.devkit_dir, peers=True))
     awaiting = triage.awaiting_person(items, triage.harness_events.host_name())
     return [
-        f"{step}{PERSON_RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
+        step
+        if self_retiring.retires_itself(bucket)
+        else f"{step}{PERSON_RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
         f"{bucket[0].id} --note '<the step taken>'"
         for _, bucket in triage.groups(items)
         if (step := awaiting.get(bucket[0].signature))
