@@ -35,7 +35,12 @@ def ask(verb, spool, copy, checkout=Path("C:/devkit")):
 
 
 def test_the_verb_list_is_defined_once_and_the_workers_copy_matches():
-    assert request.VERBS == (VERB, request.FLEET_AUTHORIZE, request.UPGRADE_MACHINE_APPS)
+    assert request.VERBS == (
+        VERB,
+        request.FLEET_AUTHORIZE,
+        request.UPGRADE_MACHINE_APPS,
+        request.CLEAR_PYTEST_ROOTS,
+    )
     assert set(request.VERBS) == set(worker.VERBS)
 
 

@@ -13,12 +13,19 @@ import json
 import subprocess
 from pathlib import Path, PurePosixPath
 
+import pytest
 from support import load_script
 
 st = load_script("scripts/session_trees.py")
 
 QUIET = st.QUIET_HOURS * 3600 + 1
 NOW = _dt.datetime(2026, 11, 5, tzinfo=_dt.UTC)
+
+
+@pytest.fixture(autouse=True)
+def no_live_sessions(monkeypatch):
+    """No test here asks this machine's `claude agents`: none is in any tree."""
+    monkeypatch.setattr(st, "agent_sessions", lambda: [])
 
 
 def done(code: int = 0, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
@@ -724,6 +731,99 @@ def test_apply_reaps_and_a_kept_tree_is_not_mentioned(tmp_path):
     assert said == []
 
 
+def _standing(tmp_path, **row):
+    """A `claude agents --json` row of a session standing in the merged tree."""
+    return {"id": "s1", "cwd": str(tree(tmp_path).path), "pid": 7, **row}
+
+
+def _sweep_with(monkeypatch, tmp_path, rows, apply: bool = True):
+    """One pass over the merged quiet tree while `claude agents` lists `rows`:
+    `(failures, said, removed)`."""
+    monkeypatch.setattr(st, "agent_sessions", lambda: rows)
+    checkout, run, gh, calls = _checkout(tmp_path)
+    said: list[str] = []
+    found = st.sweep_checkout(checkout, apply, said.append, run, gh, lambda p: QUIET)
+    removed = any(argv[-3:-1] == ["worktree", "remove"] for argv in calls)
+    return found, said, removed
+
+
+def test_a_live_interactive_session_keeps_its_merged_quiet_tree(tmp_path, monkeypatch):
+    """4a69f5c7: an agent-terminal tab's session landed PR #141, sat idle overnight, and
+    the reap took its tree -- clean, merged, twelve hours without a transcript line -- so
+    its next change was made on a branch in the main checkout every tab shares."""
+    live = [_standing(tmp_path, kind="interactive", status="idle")]
+    found, said, removed = _sweep_with(monkeypatch, tmp_path, live)
+    assert (found, removed) == (0, False)
+    assert len(said) == 1 and "interactive session s1 (idle)" in said[0] and "kept" in said[0]
+    _found, said, _removed = _sweep_with(monkeypatch, tmp_path, live, apply=False)
+    assert "would reap" not in said[0] and "kept" in said[0]
+
+
+def test_a_session_working_below_the_tree_root_keeps_it_too(tmp_path, monkeypatch):
+    below = {"cwd": str(tree(tmp_path).path / "src")}
+    live = [_standing(tmp_path, kind="interactive", status="busy", **below)]
+    assert _sweep_with(monkeypatch, tmp_path, live)[2] is False
+
+
+def test_claude_agents_not_answering_keeps_every_tree_it_would_have_cleared(tmp_path, monkeypatch):
+    found, said, removed = _sweep_with(monkeypatch, tmp_path, None)
+    assert (found, removed) == (0, False)
+    assert "`claude agents` did not answer" in said[0] and "kept" in said[0]
+
+
+def test_a_finished_background_fixer_is_stopped_and_its_tree_reaped(tmp_path, monkeypatch):
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        st.box_teardown.bg_sessions, "stop", lambda sid, run: not stopped.append(sid)
+    )
+    monkeypatch.setattr(st.box_teardown, "HOLDER_RELEASE_SECONDS", 0)
+    idle = [_standing(tmp_path, kind="background", status="idle", state="idle")]
+    found, said, removed = _sweep_with(monkeypatch, tmp_path, idle)
+    assert (found, removed, stopped) == (0, True, ["s1"])
+    assert said[-1].endswith("-- reaped")
+
+
+def test_a_background_session_with_no_process_stands_nowhere(tmp_path, monkeypatch):
+    ghost = [{"id": "g", "cwd": str(tree(tmp_path).path), "kind": "background"}]
+    assert _sweep_with(monkeypatch, tmp_path, ghost)[2] is True
+
+
+def test_occupied_names_who_holds_a_tree_and_stops_nobody_without_apply(tmp_path, monkeypatch):
+    monkeypatch.setattr(st.box_teardown.bg_sessions, "stop", pytest_fail)
+    path = tree(tmp_path).path
+    idle_fixer = _standing(tmp_path, kind="background", status="idle", state="idle")
+    elsewhere = {**_standing(tmp_path, kind="interactive", status="busy"), "cwd": str(tmp_path)}
+    assert st.occupied(path, [idle_fixer, elsewhere], apply=False) == ""
+    busy = _standing(tmp_path, kind="background", state="working", id="b2")
+    assert st.occupied(path, [busy], apply=False) == "background session b2 (working) still in it"
+    assert "did not answer" in st.occupied(path, None, apply=False)
+
+
+def test_the_sessions_are_asked_once_per_checkout_and_only_for_a_tree_that_would_go(
+    tmp_path, monkeypatch
+):
+    asked: list[int] = []
+    monkeypatch.setattr(st, "agent_sessions", lambda: asked.append(1) or [])
+    checkout, run, gh, _calls = _checkout(tmp_path, head="newer")
+    st.sweep_checkout(checkout, True, print, run, gh, lambda p: QUIET)
+    assert asked == []
+    listing = st.Listing()
+    assert listing() == [] and listing() == [] and asked == [1]
+
+
+def test_agent_sessions_reads_the_listing_and_a_timeout_is_no_answer(monkeypatch):
+    row = {"kind": "interactive", "cwd": "C:/x", "status": "idle", "pid": 1}
+    answers = iter([done(out=json.dumps([row])), done(st.sweep.TIMED_OUT)])
+    seen: list[tuple[list[str], float]] = []
+    monkeypatch.undo()  # the autouse stand-in, so the real one is under test
+    monkeypatch.setattr(
+        st.sweep, "run_bounded", lambda argv, bound: seen.append((argv, bound)) or next(answers)
+    )
+    assert st.agent_sessions() == [row]
+    assert st.agent_sessions() is None
+    assert seen[0] == (["claude", "agents", "--json"], st.PROBE_TIMEOUT)
+
+
 def _serving(checkout, one, listing_stacks: str, ps_code: int = 0):
     """`run` for a checkout whose engine lists `listing_stacks` as running."""
     listing = porcelain(
@@ -858,6 +958,8 @@ def test_sweep_root_walks_each_registered_checkout_and_survives_a_bad_registry(
     monkeypatch.setattr(project_registry, "all_projects", lambda *_a, **_k: ["not-a-repo"])
     (tmp_path / "not-a-repo").mkdir()
     walked: list[Path] = []
-    monkeypatch.setattr(st, "sweep_checkout", lambda path, apply, say: walked.append(path) or 0)
+    monkeypatch.setattr(
+        st, "sweep_checkout", lambda path, apply, say, **_kw: walked.append(path) or 0
+    )
     assert st.sweep_root(tmp_path, True, print) == 0
     assert walked == [tmp_path / "not-a-repo"]

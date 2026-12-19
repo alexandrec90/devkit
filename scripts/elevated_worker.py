@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one thing devkit runs as an administrator: three verbs, taking no input.
+"""The one thing devkit runs as an administrator: four verbs, taking no input.
 
 Merged code here is unreviewed, so a dispatcher that ran tasks as admin would hand one bad
 merge the machine. This is the opposite shape. Task Scheduler runs a *copy* of this file
@@ -24,8 +24,10 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
   cannot appear in the first place: Windows only lets an empty directory become a mount
   point, and the user may not delete that file.
 - **Everything this file writes is under `ROOT`**, with one exception, appended to and
-  never rewritten: sshd's `administrators_authorized_keys` (`fleet-authorize`). No tree of
-  the user's is touched, which is what keeps this out of `elevated_writes.py`'s findings.
+  never rewritten: sshd's `administrators_authorized_keys` (`fleet-authorize`). Nothing
+  is ever created in a tree of the user's, which is what keeps this out of
+  `elevated_writes.py`'s findings. The one thing taken out of one is a `pytest-of-*`
+  root an elevated run left there (`clear-pytest-roots`), moved into `ROOT` first.
   `wsl --update` installs WSL itself, as `docker-maint.py recover-wsl` does, and winget
   each per-machine app it lists as behind, both with `TEMP` inside `ROOT` so an installer
   downloaded is never in a folder the user can write.
@@ -132,6 +134,30 @@ per-user folder, which the user can write.** Adding a source needs an administra
 `--source winget` names the one used, so what a user-level process can change there is
 winget's behaviour rather than what it installs. The trust is the winget community
 repository and each publisher's signed installer.
+
+## The fourth verb, `clear-pytest-roots`, and what it trusts
+
+Python 3.13 gives a `mkdir(mode=0o700)` an ACL for its creator alone, so a pytest run
+from an elevated terminal leaves `%TEMP%\\pytest-of-<user>` owned by Administrators, and
+the same user unelevated is refused it: every bare `python -m pytest` there then dies at
+its start, and only an administrator can delete it (e1fa1a40). That was a person's
+`rmdir` on desktop-ml5f3pj until 2026-12-18. `fix_loop.retire_cleared_paths` asks for this
+verb by name while such a row is open; the request still carries nothing.
+
+- **What it deletes is found here, not named by anyone.** Each profile under `USERS`,
+  which only an administrator may add to, then `AppData\\Local\\Temp`, every step a plain
+  directory, then each entry matching `PYTEST_ROOT` that is a plain directory, owned by
+  Administrators or SYSTEM (`ELEVATED_OWNERS`), and untouched for `PYTEST_IDLE`. A root
+  the user owns is theirs, and stays.
+- **Moved before it is walked.** A rename into `HOME`'s `trash` takes what the name is at
+  that instant: a junction swapped in moves as a link and only the link is removed. The
+  walk (`purge`) then runs where no unelevated process can write, refuses any path
+  outside the trash, and removes a link it meets rather than following it.
+
+**The trade-off, which this cannot close:** the user can swap a profile's `Temp` for a
+junction between the look and the rename, sending the rename to whatever folder named
+`pytest-of-*` the junction reaches. At worst some other pytest root is deleted, which is
+pytest's scratch wherever it is.
 
 Windows-only by nature; on any other platform `main` says so and exits 0.
 
@@ -350,6 +376,22 @@ LISTINGS = 4
 PACKAGED_APPS = {"Anthropic.Claude": ("Claude_", "_x64__pzs8sxrjxfjjc")}
 SHOWN_VERSION = re.compile(r"^\s*Version:\s*(\S+)\s*$", re.M)
 
+# `clear-pytest-roots` (see the module docstring).
+USERS = r"C:\Users"
+PROFILE_TEMP = ("AppData", "Local", "Temp")
+# pytest's per-user root, `pytest-of-<user>`: a Windows account name has none of these.
+PYTEST_ROOT = re.compile(r'^pytest-of-[^\\/:*?"<>|]{1,64}$')
+# The owners an elevated or SYSTEM process gives what it makes: Administrators, SYSTEM.
+ELEVATED_OWNERS = frozenset({"BA", "SY", ADMINS_SID, SYSTEM_SID})
+# A root written to within this is a run that may still be going.
+PYTEST_IDLE = 6 * 60 * 60
+PYTEST_EVERY = 60 * 60
+TRASH_NAME = "trash"
+SDDL_OWNER = re.compile(r"^O:(?P<owner>[A-Z]{2}|S-[\d-]+)")
+OWNER_SECURITY_INFORMATION = 0x1
+SE_FILE_OBJECT = 1
+SDDL_REVISION = 1
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -359,6 +401,11 @@ class Layout:
     spool: str = SPOOL
     home: str = HOME
     ssh: str = SSH_DIR
+    users: str = USERS
+
+    @property
+    def trash(self) -> str:
+        return os.path.join(self.home, TRASH_NAME)
 
     @property
     def admin_keys(self) -> str:
@@ -401,6 +448,9 @@ class Machine:
     winget: Callable[[], str] | None = None
     # The installed version of a `PACKAGED_APPS` id, "" when it is not installed.
     packaged: Callable[[str], str] = lambda _app: ""
+    # The SDDL owner of a path (`BA`, `SY`, a SID), "" when unreadable: no owner read is no
+    # root an elevated run left, which fails `clear-pytest-roots` closed.
+    owner: Callable[[str], str] = lambda _path: ""
 
 
 @dataclass(frozen=True)
@@ -1030,6 +1080,118 @@ def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> 
     return fine, f"{said} {app} {old} -> {new}"
 
 
+# --- the fourth verb: pytest roots an elevated run left -----------------------------
+
+
+def sddl_owner(sddl: str) -> str:
+    """The owner of an SDDL string (`BA`, `SY`, `S-1-5-...`); "" when it names none."""
+    found = SDDL_OWNER.match(sddl)
+    return found["owner"] if found else ""
+
+
+def stranded_roots(machine: Machine, layout: Layout) -> list[str]:
+    """Each `pytest-of-*` directly in a profile's `Temp` that an elevated process owns and
+    nothing has written for `PYTEST_IDLE`.
+
+    Every step down from `layout.users` must be a plain directory -- no junction, no
+    symlink -- so a profile cannot point the walk anywhere else; the profile names are
+    listed by this process from a folder only an administrator may add to. A root the
+    user owns is theirs to clear and left alone; one whose owner cannot be read is too."""
+    found = []
+    try:
+        profiles = sorted(os.listdir(layout.users))
+    except OSError:
+        return []
+    for profile in profiles:
+        temp = os.path.join(layout.users, profile, *PROFILE_TEMP)
+        steps = [os.path.join(layout.users, profile, *PROFILE_TEMP[:n]) for n in range(4)]
+        if not all(plain_directory(step) for step in steps):
+            continue
+        try:
+            names = sorted(os.listdir(temp))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(temp, name)
+            if not PYTEST_ROOT.match(name) or not plain_directory(path):
+                continue
+            try:
+                idle = machine.now() - os.lstat(path).st_mtime >= PYTEST_IDLE
+            except OSError:
+                continue
+            if idle and machine.owner(path) in ELEVATED_OWNERS:
+                found.append(path)
+    return found
+
+
+def pytest_unhealthy(machine: Machine, layout: Layout) -> str:
+    roots = stranded_roots(machine, layout)
+    if not roots:
+        return ""
+    return f"{len(roots)} pytest root(s) an elevated run left, which their user cannot list"
+
+
+def unlink_link(path: str) -> None:
+    """Remove a link itself: a junction or a directory symlink by `rmdir`, which removes
+    the link and not its target, any other by `unlink`."""
+    try:
+        os.rmdir(path)
+    except OSError:
+        os.unlink(path)
+
+
+def purge(path: str, trash: str) -> None:
+    """Delete `path`, a tree already moved into `trash`, never following a reparse point.
+
+    The walk is path-based, which `remove` refuses for the spool; it is safe here only
+    because the tree is under `trash`, which no unelevated process may write, so nothing
+    can be swapped in under it. A link in it goes, and what it names stays."""
+    if os.path.commonpath([os.path.abspath(path), os.path.abspath(trash)]) != os.path.abspath(
+        trash
+    ):
+        raise ValueError(f"refused to purge {path!r}: not under {trash!r}")
+    with os.scandir(verbatim(path)) as entries:
+        for entry in list(entries):
+            info = entry.stat(follow_symlinks=False)
+            if is_reparse(info) or stat.S_ISLNK(info.st_mode):
+                unlink_link(entry.path)
+            elif stat.S_ISDIR(info.st_mode):
+                purge(os.path.join(path, entry.name), trash)
+            else:
+                clear_readonly(entry.path)
+                os.unlink(entry.path)
+    os.rmdir(verbatim(path))
+
+
+def pytest_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
+    """Move each stranded root into `layout.trash` by rename, then delete it there.
+
+    The rename moves what the name is at that instant -- a junction swapped in moves as a
+    link, and `purge` removes only the link -- and after it the user can reach nothing in
+    the tree. What cannot be closed: a profile's `Temp` swapped for a junction between the
+    look and the rename sends the rename elsewhere, so at worst another `pytest-of-*`
+    folder somewhere is deleted."""
+    lines: list[str] = []
+    fine = True
+    try:
+        os.makedirs(layout.trash, exist_ok=True)
+    except OSError as exc:
+        return False, [f"the trash folder could not be made: {exc}"]
+    if not plain_directory(layout.trash):
+        return False, ["the trash folder is not a plain directory"]
+    for number, path in enumerate(stranded_roots(machine, layout)):
+        moved = os.path.join(layout.trash, f"{int(machine.now())}-{number}")
+        try:
+            os.rename(path, moved)
+            purge(moved, layout.trash)
+        except (OSError, ValueError) as exc:
+            fine = False
+            lines.append(f"{path} not cleared: {type(exc).__name__}: {exc}")
+            continue
+        lines.append(f"cleared {path}")
+    return fine, lines
+
+
 @dataclass(frozen=True)
 class Verb:
     unhealthy: Callable[[Machine, Layout], str]
@@ -1059,6 +1221,13 @@ VERBS: dict[str, Verb] = {
         APPS_EVERY,
         fixed="every app it could reach is upgraded; worker.log says what was held",
         unfixed="an upgrade failed; worker.log says which",
+    ),
+    "clear-pytest-roots": Verb(
+        pytest_unhealthy,
+        pytest_recover,
+        PYTEST_EVERY,
+        fixed="every stranded pytest root is gone",
+        unfixed="a root could not be cleared; worker.log says which",
     ),
 }
 
@@ -1368,6 +1537,39 @@ def git_step(argv: Sequence[str], timeout: int) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def path_owner(path: str) -> str:
+    """`path`'s owner as SDDL names it, by the API; "" when it cannot be read.
+    `elevated_request.descriptor`'s call, owner only."""
+    if sys.platform != "win32":  # also what tells mypy `windll` exists below
+        return ""
+    held = ctypes.c_void_p()
+    text = ctypes.c_wchar_p()
+    try:
+        advapi32 = ctypes.windll.advapi32
+        code = advapi32.GetNamedSecurityInfoW(
+            path,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            ctypes.byref(held),
+        )
+        if code != 0:
+            return ""
+        converted = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            held, SDDL_REVISION, OWNER_SECURITY_INFORMATION, ctypes.byref(text), None
+        )
+        return sddl_owner(text.value or "") if converted else ""
+    except (AttributeError, OSError):
+        return ""
+    finally:
+        for allocated in (held, text):
+            if allocated:
+                ctypes.windll.kernel32.LocalFree(allocated)
+
+
 def guarded(layout: Layout, machine: Machine) -> int:
     """`cycle`, its log and its results. Non-zero is what `schedule_health` reads off the
     scheduler, and the next fire overwrites it, so `RESULTS` is what lasts. A crash is
@@ -1394,7 +1596,12 @@ def main() -> int:
         print("elevated_worker: Windows-only; nothing to do here.")
         return 0
     machine = Machine(
-        run_step, query_step, git=git_step, winget=find_winget, packaged=packaged_version
+        run_step,
+        query_step,
+        git=git_step,
+        winget=find_winget,
+        packaged=packaged_version,
+        owner=path_owner,
     )
     return guarded(Layout(), machine)
 

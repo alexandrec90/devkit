@@ -22,7 +22,9 @@ were all reported to nobody.
 `install-workspace-status.py` is what runs it now: a daily `devkit-workspace-status`
 job, deliberately **not** an agent hook, because the full pass is nine seconds
 (`sweep` 3.3s, `schtasks` 3.1s, the box survey 2.1s) and a per-session tax that size is
-one somebody eventually removes. `--notify` is how an unattended pass reaches a human.
+one somebody eventually removes. `--notify` is how an unattended pass reaches a human:
+it keeps the report as a notice on devkit's dashboard (`notices.py`). It no longer
+raises a toast; the owner turned devkit's notifications off on 2026-12-19.
 
 Design constraints, all from the fact that nobody is watching when this runs:
 
@@ -35,7 +37,7 @@ Design constraints, all from the fact that nobody is watching when this runs:
 - **No network.** `--no-fetch`, so ahead/behind may be stale -- but "3 checkouts
   have uncommitted work" does not need a fetch to be true.
 - **Silent when healthy.** Prints nothing when there is nothing to say, so the one
-  time it does speak is worth reading, and raises no toast either.
+  time it does speak is worth reading, and keeps no notice either.
 - **An empty registry is silence, not an error.** Nothing registered is simply nothing
   to report.
 
@@ -60,20 +62,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_context
 import harness_triage as _triage
 import machine_clock
-import notify as _notify
+import notices
 import project_registry
 import schedule_health
+import self_retiring
 import sweep
 import toolchain
 import worktree
 import wt_profile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# The toast is raised here rather than by a wrapper reading the exit code, because for a
+# The notice is kept here rather than by a wrapper reading the exit code, because for a
 # scheduled task that code **is** its `Last Result`: making findings exit non-zero would
 # have `schedule_health` reporting this job as broken every day it had something to say.
 # So the decision -- *is there anything to say* -- is made here, where it is already
-# computed. `notify.py`'s docstring says the same.
+# computed. Nothing is pushed: it is a notice on the dashboard (`notices.py`).
 NOTIFY_TITLE = "devkit workspace"
 # Windows hands a brand new console window to every console child of a console-less
 # parent, and the scheduled pass runs under `pythonw.exe`. See `scripts/windowless-jobs.md`.
@@ -109,7 +112,7 @@ ARTIFACT = "logs/scheduled-workspace-status.log"
 
 # --- which findings are failures -----------------------------------------------------
 #
-# The report goes to a toast and a log, which reach whoever reads them that morning and
+# The report goes to a dashboard notice and a log, which reach whoever reads them and
 # nothing that fixes things. A finding that says something is *broken* is also filed on
 # the harness-events ledger, where the fix pass's devkit session picks it up with every
 # other routine failure. Each marker below is spelled once and used by the line that
@@ -923,7 +926,9 @@ def events_line(source: Path = SOURCE_ROOT) -> str:
         return ""
     count = sum(1 for item in items if item.signature not in awaiting)
     person = [
-        f"a person's step is owed: {step} -- then retire it: python devkit/scripts/"
+        f"a person's step is owed: {step}"
+        if self_retiring.retires_itself(bucket)
+        else f"a person's step is owed: {step} -- then retire it: python devkit/scripts/"
         f"harness_triage.py --resolve-like {bucket[0].id} --note '<the step taken>'"
         for _, bucket in _triage.groups(items)
         if (step := awaiting.get(bucket[0].signature))
@@ -1069,19 +1074,17 @@ def box_survey(root: Path) -> list[dict]:
         return []
 
 
-def toast_text(message: str) -> tuple[str, str]:
-    """`(title, body)` for the report -- the first finding, and how many follow it.
+def notice_text(message: str) -> tuple[str, str]:
+    """`(title, body)` for the dashboard's notice: the first finding and how many follow
+    it as the title, and the whole report as the body.
 
-    A toast shows two short strings and is gone, so it is a *pointer*, never the report:
-    the whole of it is in `logs/scheduled-workspace-status.log`, which the body names
-    because a notification nobody can act on is the same as no notification. The
-    `[workspace] ` prefix is dropped -- it disambiguates a status line printed among a
-    session's other output, and there is no other output in a toast.
+    The `[workspace] ` prefix is dropped -- it disambiguates a status line printed among a
+    session's other output, and there is no other output in a notice.
     """
     lines = [line.removeprefix("[workspace] ") for line in message.splitlines() if line.strip()]
     head = lines[0] if lines else ""
     rest = f" (+{len(lines) - 1} more)" if len(lines) > 1 else ""
-    return NOTIFY_TITLE, f"{head}{rest} -- see {ARTIFACT}"
+    return f"{NOTIFY_TITLE}: {head}{rest}", "\n".join(lines)
 
 
 def failure_kind(line: str) -> str:
@@ -1138,7 +1141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--notify",
         action="store_true",
-        help="raise a Windows toast when there is something to report (unattended callers)",
+        help="keep the report as a dashboard notice when there is one (unattended callers)",
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -1187,16 +1190,13 @@ def main(argv: list[str] | None = None) -> int:
         traceback.print_exc()
         return CRASHED
     if message:
-        # Printed first, and never conditional on the toast: the report is the artifact
-        # and must not depend on a notifier that a POSIX machine, a locked session or a
-        # broken WinRT bridge will decline.
+        # Printed first, and never conditional on the notice: the report is the artifact
+        # and must not depend on a write to `logs/` succeeding.
         print(message)
         if args.notify:
-            # No handler here on purpose. `notify` never raises -- it returns False and
-            # says why on stderr, and `test_a_crashing_toast_never_reaches_the_wrapped_
-            # task` is what holds it to that. A second broad `except` around a call with
-            # that contract buys nothing and hides the next bug in this function.
-            _notify.notify(*toast_text(message))
+            # No handler here on purpose: `notices.record` never raises -- it returns
+            # False and says why on stderr.
+            notices.record("workspace", *notice_text(message), root=SOURCE_ROOT)
     # After the report is out, so a ledger that cannot be read costs the filing and not
     # the report -- and raises, failing the job, since `harness_events.record` itself
     # never does and anything else here is a defect worth a traceback.

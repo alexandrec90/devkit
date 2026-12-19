@@ -399,6 +399,7 @@ UNATTENDED: dict[str, str] = {
     # that flag's docstring.
     "scripts/notify.py": "the Windows PowerShell the status pass raises its toast through",
     "scripts/notify-listen.py": "devkit-notify runs it from logon; it toasts through notify.py",
+    "scripts/resident.py": "dashboards.py and notify-listen.py supervise their job through it",
     # reached from an entry point
     "scripts/sweep.py": "the git and gh IO for reconcile and upgrade",
     "scripts/sync-devkit.py": "upgrade-project.py spawns it per project, once per pass",

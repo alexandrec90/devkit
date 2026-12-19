@@ -650,7 +650,7 @@ def test_a_project_assigned_to_a_host_with_no_heartbeat_is_tested_here(tmp_path,
     names = ["carameli", "devkit"]
 
     assert e2e_pass.tested_here(names, "desktop-b", root, frozenset()) == names
-    assert "devkit: tested here -- desktop-a has no fresh worker heartbeat" in (
+    assert "devkit: tested here -- desktop-a has not been seen in 3 days" in (
         capsys.readouterr().out
     )
     alive = frozenset({"desktop-a"})
@@ -669,11 +669,68 @@ def test_a_project_assigned_to_a_host_with_no_heartbeat_is_tested_here(tmp_path,
     assert ran == names
 
 
-def test_live_hosts_reads_the_worker_heartbeats_or_says_it_could_not(monkeypatch):
-    beats = iter([{"desktop-a": 1.0}, None])
-    monkeypatch.setattr(e2e_pass.job_claims, "workers_alive", lambda *_a: next(beats))
+def test_live_hosts_reads_every_heartbeat_or_says_it_could_not(monkeypatch):
+    beats = iter([frozenset({"desktop-a"}), None])
+    monkeypatch.setattr(e2e_pass.job_claims, "hosts_alive", lambda *_a: next(beats))
     assert e2e_pass.live_hosts(Path("devkit"), "desktop-b") == frozenset({"desktop-a"})
     assert e2e_pass.live_hosts(Path("devkit"), "desktop-b") is None
+
+
+def test_a_silent_hosts_tests_are_taken_over_but_never_its_deploy_or_health(tmp_path, capsys):
+    """2026-12-18: the laptop took tvshell's tier from desktop-ml5f3pj, and with it the
+    deploy, which installed the TV helper on the laptop and started it at every sign-in."""
+    names = ["tvshell", "devkit"]
+    checkouts = _checkouts(tmp_path, names, opted=names)
+    _assigned(checkouts, {"*": "desktop-b", "tvshell": "desktop-a"})
+    ran, run_one = _recording()
+    seams = e2e_pass.Seams(
+        root=tmp_path / "devkit",
+        idle=lambda: 1e9,
+        now=lambda: NOON,
+        git_for=lambda _path: fake_git(),
+        host="desktop-b",
+        alive=lambda _r, _h: frozenset(),
+    )
+    steps: list = []
+    e2e_pass.run_due(
+        checkouts,
+        _args(due=True),
+        seams,
+        run_one,
+        every_fire=(
+            lambda _c, n, _s: steps.append(("deploy", list(n))),
+            lambda _c, n, _s: steps.append(("health", list(n))),
+        ),
+    )
+    assert steps == [("deploy", ["devkit"]), ("health", ["devkit"])]
+    assert sorted(ran) == sorted(names), "the silent host's test run is still taken over"
+    assert capsys.readouterr().out.count("tvshell: tested by desktop-a") == 1, "said once"
+
+
+def test_own_here_is_the_assignment_alone_and_says_nothing(tmp_path, capsys):
+    names = ["tvshell", "devkit"]
+    checkouts = _checkouts(tmp_path, names, opted=names)
+    _assigned(checkouts, {"*": "desktop-b", "tvshell": "desktop-a"})
+    root = tmp_path / "devkit"
+    assert e2e_pass.own_here(names, "desktop-b", root) == ["devkit"]
+    assert e2e_pass.own_here(names, "desktop-a", root) == ["tvshell"]
+    assert capsys.readouterr().out == ""
+    (root / "projects.toml").unlink()
+    assert e2e_pass.own_here(names, "desktop-b", root) == names, "no hosts: every PC its own"
+
+
+def test_the_health_verb_never_takes_a_silent_hosts_project(tmp_path, capsys):
+    checkouts = _checkouts(tmp_path, ["tvshell"], opted=["tvshell"])
+    _assigned(checkouts, "desktop-a")
+    checked: list = []
+    seams = e2e_pass.Seams(
+        root=tmp_path / "devkit", host="desktop-b", alive=lambda _r, _h: frozenset()
+    )
+    code = e2e_pass.run_health(
+        checkouts, ["tvshell"], seams, health=lambda _c, n, _s: checked.append(n)
+    )
+    assert (code, checked) == (2, [])
+    assert "no project named is tested on this machine" in capsys.readouterr().err
 
 
 def test_a_missing_tier_is_recorded_only_by_the_machine_assigned_it(tmp_path):

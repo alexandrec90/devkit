@@ -42,6 +42,16 @@ def origin(blobs: dict[str, str], unread: tuple[str, ...] = (), when: str = "c1 
     return git
 
 
+def test_has_variable_reads_the_process_environment_then_the_users(monkeypatch):
+    monkeypatch.setenv("DEVKIT_TEST_ONLY_VARIABLE", "x")
+    assert board_module.has_variable("DEVKIT_TEST_ONLY_VARIABLE")
+    monkeypatch.delenv("DEVKIT_TEST_ONLY_VARIABLE")
+    monkeypatch.setattr(board_module.devkit_notify, "user_environment", lambda name: "")
+    assert not board_module.has_variable("DEVKIT_TEST_ONLY_VARIABLE")
+    monkeypatch.setattr(board_module.devkit_notify, "user_environment", lambda name: "set")
+    assert board_module.has_variable("DEVKIT_TEST_ONLY_VARIABLE")
+
+
 def test_every_file_under_the_queue_is_read_off_the_ref():
     tasks = board_module.read_tasks(origin({PATH: 'run = "x"'}), "carameli", "main")
     assert [task.run for task in tasks] == ["x"]
