@@ -719,7 +719,8 @@ def test_met_on_demand_reads_a_spanning_run_or_the_last_one_ended():
 def test_a_run_that_rightly_outlives_its_interval_is_no_finding(tmp_path, name):
     """5f801ff5: an image build outlasts the collectors' 15 minutes. d87e993f: upgrading a
     PC's apps outlasts the worker's five. d11693af: the apps pass outlasts its own
-    15-minute retry. What is left waits for the next fire."""
+    15-minute retry. 69555eed: that retry's 05:00 fire meets the daily one. What is left
+    waits for the next fire."""
     met = health.Job(**{**collectors_skip().__dict__, "name": name})
     assert health.problems([met], NOW, root=tmp_path) == []
     other = health.Job(**{**met.__dict__, "name": "devkit-x"})

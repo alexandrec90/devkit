@@ -155,8 +155,10 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # one request that takes an hour (d87e993f); whatever is left in the spool waits for it.
 # `devkit-machine-apps` looks again every `install-machine-apps.RETRY_MINUTES` for an idle
 # moment, and its pass may run to `TIME_LIMIT` waiting on that worker -- 53 minutes on an
-# upgrade day (2026-12-16) -- so each retry inside it is refused (d11693af). The running
-# pass does what the refused fire would, and the next fire asks `machine-apps.due` anew.
+# upgrade day (2026-12-16) -- so each retry inside it is refused (d11693af). Its 05:00
+# retry also meets the 05:00 daily fire every day, and one of the two is skipped
+# (69555eed). The running pass does what the refused fire would, and the next fire asks
+# `machine-apps.due` anew.
 OVERLAP_EXPECTED = frozenset(
     {
         "devkit-after-merge",
