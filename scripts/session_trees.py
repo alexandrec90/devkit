@@ -46,6 +46,14 @@ with `-p` to the tree's own name; a name equal to the checkout's would be the st
 checkout's stack and is refused. The worktree is removed without `--force`, so git's
 own refusal stands. The branch is left alone.
 
+**A session still standing in the tree keeps it, however quiet.** Twelve silent hours
+are a person away overnight as often as a session that ended: an agent-terminal tab's
+session landed its PR, idled until morning, and found its tree reaped, so its next change
+was made on a branch in the main checkout every tab shares (4a69f5c7). Before a reap
+`claude agents` is asked, once per pass, as `worktree.py reconcile` asks it of a box
+(`box_teardown.vacate`): a live interactive or working session keeps the tree, a finished
+background fixer is stopped first, and no answer keeps every tree it would have cleared.
+
 **A stack the reap would not take down keeps its tree.** A long-lived service brought up
 from a session tree runs under the project's own name, which is refused above, and its
 gitignored `.env` leaves the tree clean: productivity-tracker's whole stack ran from a
@@ -95,6 +103,7 @@ from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import bg_sessions
 import box_teardown
 import fix_reports
 import project_registry
@@ -117,6 +126,8 @@ GENERATED = frozenset({"AGENTS.md", ".codex/config.toml"})
 # How long a tree's sessions must have been silent. A session resumed in a finished tree
 # to start the next piece of work is clean and merged until its first edit.
 QUIET_HOURS = 12
+# How long `claude agents` or `claude stop` may take; `worktree.PROBE_TIMEOUT`'s bound.
+PROBE_TIMEOUT = 60.0
 
 # The states `fix_reports` judges a session dead in without its having done anything.
 # `NO_OUTCOME` and `INTERRUPTED` are not here: those sessions worked, and may have left work.
@@ -525,6 +536,62 @@ def sweep_husks(
     return failures
 
 
+def _cli(
+    argv: Sequence[str], *_args: object, **_kwargs: object
+) -> subprocess.CompletedProcess[str]:
+    """A `subprocess.run`-shaped runner for `bg_sessions`, bounded by `PROBE_TIMEOUT`."""
+    return sweep.run_bounded(list(argv), PROBE_TIMEOUT)
+
+
+def agent_sessions() -> list[dict] | None:
+    """Every Claude Code session on this machine, with its working directory; None when
+    `claude agents` did not answer in `PROBE_TIMEOUT`, which says nothing about a tree."""
+    answered: list[subprocess.CompletedProcess[str]] = []
+
+    def run(
+        argv: Sequence[str], *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        answered.append(_cli(argv, *args, **kwargs))
+        return answered[-1]
+
+    rows = bg_sessions.listed(run)
+    return None if answered and answered[-1].returncode == sweep.TIMED_OUT else rows
+
+
+class Listing:
+    """`agent_sessions`, asked at most once per checkout, and only when a tree would go."""
+
+    def __init__(self) -> None:
+        self._rows: list[dict] | None = None
+        self._asked = False
+
+    def __call__(self) -> list[dict] | None:
+        if not self._asked:
+            self._rows, self._asked = agent_sessions(), True
+        return self._rows
+
+
+def occupied(path: Path, sessions: list[dict] | None, apply: bool) -> str:
+    """Why a session keeps `path`, or "" when none stands in it any more.
+
+    With `apply`, a finished background fixer in it is stopped (`box_teardown.vacate`);
+    without, it is one the reap would stop, and does not hold the tree either.
+    """
+    if sessions is None:
+        return f"`claude agents` did not answer in {PROBE_TIMEOUT:g}s, so a session may stand in it"
+    if apply:
+        occupants, _stopped = box_teardown.vacate(path, sessions, run=_cli)
+    else:
+        inside = [row for row in bg_sessions.in_tree(sessions, path) if bg_sessions.alive(row)]
+        occupants = [
+            f"{row.get('kind', '?')} session {row.get('id') or '?'} "
+            f"({row.get('status') or row.get('state') or '?'})"
+            for row in inside
+            if not bg_sessions.stoppable(row)
+        ]
+    return f"{', '.join(occupants)} still in it" if occupants else ""
+
+
 def _run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
     """`argv` bounded with its whole tree (`sweep.run_bounded`): a `docker compose` here
     runs the compose plugin as a child holding the pipes, which `subprocess.run(timeout=)`
@@ -550,7 +617,8 @@ def sweep_checkout(
     """Assess (and with `apply`, reap) every session tree and husk of one checkout.
     The count of failures.
 
-    One `gh` call per checkout, not per tree: the pass runs every few minutes.
+    One `gh` call per checkout, not per tree: the pass runs every few minutes. Likewise
+    one `claude agents` (`Listing`), and only once a tree would go.
     """
     listed = run(["git", "-C", str(checkout), "worktree", "list", "--porcelain"])
     if listed.returncode != 0:
@@ -570,7 +638,7 @@ def sweep_checkout(
     merged = merged_heads(prs.stdout)
     sent = {t.path for t in trees if t.branch and t.branch not in merged and dispatched(t)}
     closed = _closed(checkout, gh_for, say) if sent else {}
-    one = _Sweep(checkout, apply, say, run, merged)
+    one = _Sweep(checkout, apply, say, run, merged, Listing())
     for tree in trees:
         failures += one.tree(tree, idle(tree.path), closed if tree.path in sent else None)
     return failures
@@ -586,6 +654,7 @@ class _Sweep:
     say: Callable[[str], None]
     run: Run
     merged: dict[str, str]
+    sessions: Callable[[], list[dict] | None]
     allowance: int = STILLBORN_PER_PASS
 
     def tree(self, tree: Tree, idle: float | None, given_up: dict[str, str] | None) -> int:
@@ -600,6 +669,9 @@ class _Sweep:
         reason = self.reason(tree, unborn)
         if stacks := running_stacks(tree, self.checkout, self.run):
             self.say(f"{label}: {reason}, but {', '.join(stacks)} runs from it -- kept")
+            return 0
+        if standing := occupied(tree.path, self.sessions(), self.apply):
+            self.say(f"{label}: {reason}, but {standing} -- kept")
             return 0
         self.allowance -= unborn
         if not self.apply:
