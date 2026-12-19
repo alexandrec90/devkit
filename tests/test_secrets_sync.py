@@ -198,6 +198,49 @@ def test_pull_writes_the_peers_store_into_each_checkout_and_names_keys_only(ws):
     assert not list((ws / "d2-trader").glob("*part*"))
 
 
+def history(tmp_path) -> list[dict]:
+    path = tmp_path / "home" / sync.HISTORY
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_pull_keeps_what_it_overwrote_by_fingerprint_never_by_value(ws, tmp_path):
+    """2026-12-18: asked which value a sync had replaced, only an overwritten log held it."""
+    env = ws / "d2-trader" / ".env"
+    env.write_text("API_KEY=old\n", encoding="utf-8")
+    sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"API_KEY": VALUE}}), KNOWN)
+    sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"API_KEY": "v2"}}), KNOWN)
+    first, second = history(tmp_path)
+    assert first["verb"] == "pull" and first["host"] == "pc-a" and first["store"] == "pc-b"
+    assert (first["project"], first["key"]) == ("d2-trader", "API_KEY")
+    assert first["before"] == sync.fingerprint("old")
+    assert first["after"] == second["before"] == sync.fingerprint(VALUE)
+    assert first["at"]
+    assert VALUE not in (tmp_path / "home" / sync.HISTORY).read_text(encoding="utf-8")
+
+
+def test_a_pull_that_changes_nothing_or_only_reports_adds_no_history(ws, tmp_path):
+    (ws / "d2-trader" / ".env").write_text("K=v\n", encoding="utf-8")
+    sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "v"}}), KNOWN)
+    sync.pull(
+        ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "w"}}), KNOWN, write=False
+    )
+    assert not (tmp_path / "home" / sync.HISTORY).exists()
+
+
+def test_fingerprint_tells_values_apart_and_absence_from_empty():
+    assert sync.fingerprint(None) == ""
+    assert len(sync.fingerprint("")) == 12
+    assert sync.fingerprint("a") != sync.fingerprint("b")
+    assert sync.fingerprint(VALUE) == sync.fingerprint(VALUE)
+
+
+def test_a_history_that_cannot_be_written_is_said(tmp_path):
+    (tmp_path / ".devkit").write_text("a file where the folder goes", encoding="utf-8")
+    [line] = sync.record_history("pull", [{"key": "K"}], tmp_path)
+    assert line.startswith("secrets: history not written to ")
+    assert sync.record_history("pull", [], tmp_path) == []
+
+
 def test_pull_gives_a_checkout_with_no_env_one(ws):
     """d2-trader on desktop-b9fc8vp, 2026-12-14."""
     lines = sync.pull(ws / "devkit", lambda a, t: store_answer({"d2-trader": {"K": "v"}}), KNOWN)
@@ -350,8 +393,15 @@ def test_seed_on_the_host_gathers_every_pc_into_its_store(ws, monkeypatch, tmp_p
     assert code == 0
     assert "secrets: pc-c is offline, its .env files not read" in lines
     assert "secrets: d2-trader: store gained API_KEY, TOKEN" in lines
+    assert "secrets: seed read the .env files of pc-a, pc-b" in lines
     stored = (tmp_path / "home" / sync.STORE / "d2-trader.env").read_text(encoding="utf-8")
     assert stored == "API_KEY=here\nTOKEN=t\n"
+    kept = history(tmp_path)
+    assert [(e["verb"], e["key"], e["read"]) for e in kept] == [
+        ("seed", "API_KEY", ["pc-a", "pc-b"]),
+        ("seed", "TOKEN", ["pc-a", "pc-b"]),
+    ]
+    assert kept[1]["after"] == sync.fingerprint("t") and kept[1]["before"] == ""
 
 
 # --- the command line -----------------------------------------------------------------------
