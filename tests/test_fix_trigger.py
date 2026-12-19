@@ -166,6 +166,25 @@ def test_every_repository_is_asked_in_one_call(tmp_path):
     assert 'owner: "me", name: "b"' in argv[-1] and "fragment R" in argv[-1]
 
 
+def test_a_linked_worktree_reads_the_slug_off_the_shared_config(tmp_path):
+    """A `.claude/worktrees` tree's `.git` is a file; read as a folder it named no remote,
+    so `fix_verify.elsewhere` asked GitHub about no project from any session tree."""
+    checkout(tmp_path, "main", "https://github.com/me/main.git")
+    private = tmp_path / "main" / ".git" / "worktrees" / "t"
+    private.mkdir(parents=True)
+    (private / "commondir").write_text("../..\n", encoding="utf-8")
+    tree = tmp_path / "t"
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {private}\n", encoding="utf-8")
+    assert trigger.git_config(tree) == (tmp_path / "main" / ".git" / "config").resolve()
+    assert trigger.slug_of(tree) == "me/main"
+    (private / "commondir").unlink()
+    (private / "config").write_text("[core]\n", encoding="utf-8")
+    assert trigger.slug_of(tree) == "", "no commondir: the private config, with no remote"
+    (tree / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+    assert trigger.slug_of(tree) == ""
+
+
 @pytest.mark.parametrize("said", ["", "not json", "[]", '{"data": null}'])
 def test_an_unreadable_github_is_no_signal(said):
     assert (
@@ -193,6 +212,13 @@ def test_a_red_local_run_is_a_signal_whichever_tier_found_it(tmp_path):
     again = results.Result("p", results.FAILED, sha="abc", signature=("t::x",), finished="later")
     results.write(again, tmp_path)
     assert trigger.local_signals(tmp_path, ["p"]) == found, "the same red, re-run"
+
+
+def test_a_red_deploy_is_a_signal_and_a_green_one_is_not(tmp_path):
+    dm = trigger.deploy_merged
+    dm.write(dm.Deployed("p", "abc123", dm.FAILED, "t", "exit 1"), "", tmp_path)
+    dm.write(dm.Deployed("q", "abc123", dm.PASSED, "t"), "", tmp_path)
+    assert trigger.local_signals(tmp_path, ["p", "q", "absent"]) == {"local:deploy/p@abc123"}
 
 
 def tree(root: Path, name="t1", project="p") -> Path:

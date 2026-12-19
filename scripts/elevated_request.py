@@ -119,7 +119,9 @@ def real_interpreter(executable: str = "") -> str:
     Python child process". The queue task that worked around it guessed a path, which on
     desktop-b9fc8vp did not exist (dafe6d4c): this machine's own interpreter is the one
     that answers, and it is the one a venv's `pyvenv.cfg` names. Quoted only when it holds
-    a space, so the line runs as-is in `cmd.exe` and in PowerShell alike."""
+    a space, so the line runs as-is in `cmd.exe` and in PowerShell alike: a path quoted
+    regardless is a string, not a command, to PowerShell. The same shim failure was
+    4c8edeeb."""
     raw = executable or getattr(sys, "_base_executable", "")
     if not raw:
         return "python"

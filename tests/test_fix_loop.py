@@ -279,6 +279,50 @@ def test_a_fixed_on_this_branch_from_a_session_still_at_work_is_held(ctx, monkey
     ]
 
 
+def _intent(path: Path, written: _dt.datetime, words: str = "Fix x\n\nbody\n") -> None:
+    intent = path / fix_loop.ship_intent.INTENT_FILE
+    intent.write_text(words, encoding="utf-8")
+    os.utime(intent, (written.timestamp(), written.timestamp()))
+
+
+def test_a_fixed_on_this_branch_whose_intent_waits_to_ship_is_held(ctx, monkeypatch):
+    """3c45a96f, 9f026431: fix-pr-gate-1219's session wrote its intent and stopped; the
+    ship was held over a file changed after the intent, and the next pass, reading the
+    session quiet, filed both "fixed on this branch" lines open and sent a second fixer at
+    fixes waiting in that intent."""
+    path = tree(ctx, monkeypatch, friction="- x; fixed on this branch\n")
+    _intent(path, NOW - _dt.timedelta(hours=1))
+    monkeypatch.setattr(fix_loop, "went_out", lambda path: False)
+    closed, journal = close(ctx)
+    assert [f for f in journal.findings if f.kind == "reported"] == []
+    assert (path / fix_reports.FRICTION_FILE).is_file()
+    assert closed.lines == [
+        "carameli agent/x-0919 -- friction held: its intent has not shipped yet"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("age", "tried", "held"),
+    [
+        (_dt.timedelta(hours=1), False, True),
+        (_dt.timedelta(hours=1), True, False),  # tried: `went_out` reads the outcome
+        (_dt.timedelta(days=2), False, False),  # past `PENDING_INTENT_HOLD`: filed open
+    ],
+)
+def test_untried_intent_holds_only_one_the_pass_has_yet_to_try(tmp_path, age, tried, held):
+    (tmp_path / "logs").mkdir()
+    _intent(tmp_path, NOW - age)
+    if tried:
+        words = fix_loop.ship_intent.parse_intent("Fix x\n\nbody\n")
+        digest = fix_loop.ship_intent.Intent("", tmp_path, "", *words).digest
+        fix_loop.ship_intent.write_state(tmp_path, {"stage": "failed", "intent": digest})
+    assert fix_loop.untried_intent(tmp_path, NOW) is held
+
+
+def test_no_intent_holds_nothing(tmp_path):
+    assert fix_loop.untried_intent(tmp_path, NOW) is False
+
+
 def test_a_session_listed_busy_holds_its_claimed_friction_too(ctx, monkeypatch):
     path = tree(ctx, monkeypatch, friction="- x; fixed on this branch\n")
     monkeypatch.setattr(fix_loop, "went_out", lambda path: False)
@@ -1484,6 +1528,18 @@ def test_a_task_a_project_with_no_checkout_here_claims_is_not_unowned(ctx, monke
     )
     monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: {})
     assert fix_loop.unowned_here(ctx, {}) == (["Stray"], {})
+
+
+def test_no_task_is_unowned_while_github_cannot_answer_for_a_project(ctx, monkeypatch):
+    """830c2de3, e4b99995: a pass whose `gh` failed filed both tasks as nobody's."""
+    monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
+    monkeypatch.setattr(
+        fix_loop.project_tasks, "unowned_on_machine", lambda claimed: ["SeaweedFS data-lake pool"]
+    )
+    monkeypatch.setattr(fix_loop.fix_verify, "elsewhere", lambda d: {"data-lake": "o/data-lake"})
+    monkeypatch.setattr(fix_loop.project_tasks, "declared_remotely", lambda remote: None)
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: 1 / 0)
+    assert fix_loop.unowned_here(ctx, {}) == ([], {})
 
 
 def test_a_job_failure_names_the_failing_runs_kept_copy_as_its_evidence(ctx):

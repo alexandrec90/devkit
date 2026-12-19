@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -299,6 +300,8 @@ def test_a_workstation_sends_a_runtime_health_red_at_once_with_a_worker_beating(
     )
     decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (health,))
     assert fix_claims.on_this_machine(decision)
+    deploy = fix_plan.Decision(fix_plan.DISPATCH, "n", (replace(health, workflow=fix_plan.DEPLOY),))
+    assert fix_claims.on_this_machine(deploy), "a deploy installs on this PC alone"
     assert not fix_claims.on_this_machine(session())
     desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
     assert desk.held(decision) == ""

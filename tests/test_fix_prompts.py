@@ -258,6 +258,35 @@ def _health_red(evidence: str = "") -> fix_plan.Failure:
     )
 
 
+def test_a_deploy_fixer_installs_as_an_administrator_over_ssh_never_by_the_job(tmp_path):
+    """26344b11 and eec7a19c: pathswitch's deploy needs an administrator, the scheduled job
+    runs it unelevated, and nobody was sent at the red."""
+    (tmp_path / "output.log").write_text("deploy FAILED\n", encoding="utf-8")
+    red = local_red(
+        project="pathswitch",
+        base="main",
+        workflow=fix_plan.DEPLOY,
+        signature=("pathswitch: scripts/deploy.py failed (exit 1)",),
+        evidence=str(tmp_path),
+    )
+    text = fix_prompts.local_prompt(red, "agent/fix-deploy")
+    for expected in (
+        "The deploy of pathswitch",
+        "python scripts/deploy.py",
+        "DEVKIT_DEPLOY=1",
+        "pathswitch: scripts/deploy.py failed (exit 1)",
+        "output.log",
+        "robo QA waits",
+        "ssh to a peer and from there back to this PC",
+        "never make the scheduled job run it elevated",
+        "naming the interpreter by its resolved path",
+        "agent/fix-deploy",
+    ):
+        assert expected in text, expected
+    assert "Local E2E run happened" not in text, "no e2e rerun advice for a deploy"
+    assert fix_prompts.deploy_body(red, "agent/fix-deploy") in text
+
+
 def test_a_runtime_health_fixer_writes_the_test_that_should_have_been_red(tmp_path):
     """No test is red: a program failed in use, so the fixer reproduces it as a test and
     is told the check itself stays red until the fix is installed."""

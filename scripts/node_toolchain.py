@@ -53,6 +53,9 @@ DIST = "https://nodejs.org/dist"
 DEFAULT_FRONTEND_DIR = "frontend"
 # Exact pins, in the order they win; `engines.node` is read only when neither pins.
 PIN_FILES = (".nvmrc", ".node-version")
+# What a frontend that pins no Node asks for: PATH's Node of any version, else the newest
+# LTS fetched into the per-user cache (`provide`), never a bare `npm` with no Node at all.
+ANY = "*"
 FETCH_TIMEOUT = 120.0
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

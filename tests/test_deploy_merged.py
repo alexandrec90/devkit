@@ -219,6 +219,52 @@ def test_the_seams_deploy_all_reads_are_e2e_pass_seams_fields():
     assert wanted <= {f.name for f in fields(e2e_pass.Seams)}
 
 
+def test_a_red_deploy_reaches_the_fix_pass_as_a_local_failure(tmp_path):
+    """26344b11: pathswitch's deploy failed on every fire for three days and nothing was
+    sent at it, because only an e2e tier reading the installed state could carry it."""
+    root = tmp_path / "devkit"
+    for name in ("tvshell", "green", "gone"):
+        (tmp_path / name).mkdir()
+    dm.write(dm.Deployed("tvshell", TIP, dm.FAILED, "x", "exit 1"), "deploy FAILED\n", root)
+    dm.write(dm.Deployed("green", TIP, dm.PASSED, "x"), "deployed\n", root)
+    dm.write(dm.Deployed("absent", TIP, dm.FAILED, "x", "exit 1"), "", root)
+    found = dm.collect(
+        tmp_path, ["tvshell", "green", "absent", "none"], lambda _p: fake_git(), root
+    )
+    assert len(found) == 1, "only a red deploy of a project checked out here"
+    failure = found[0]
+    assert (failure.kind, failure.workflow) == (dm.fix_plan.LOCAL, dm.fix_plan.DEPLOY)
+    assert (failure.project, failure.base, failure.sha, failure.tip) == (
+        "tvshell",
+        "main",
+        TIP,
+        TIP,
+    )
+    assert failure.signature == ("tvshell: scripts/deploy.py failed (exit 1)",)
+    assert failure.evidence == str(root / "logs" / "deploy" / "tvshell")
+    assert dm.fix_plan.local_name(failure) == "deploy"
+
+
+def test_a_red_deploys_signature_is_stable_across_commits_and_runs():
+    one = dm.Deployed("p", "aaa", dm.FAILED, "t1", "timed out")
+    two = dm.Deployed("p", "bbb", dm.FAILED, "t2", "timed out")
+    assert (
+        dm.signature_of(one) == dm.signature_of(two) == ("p: scripts/deploy.py failed (timed out)",)
+    )
+    assert dm.signature_of(dm.Deployed("p", "a", dm.FAILED, "t")) == (
+        "p: scripts/deploy.py failed (exit non-zero)",
+    )
+    assert dm.to_failure(dm.Deployed("p", "a", dm.PASSED, "t"), "main", "a") is None
+
+
+def test_a_red_deploy_at_a_commit_origin_moved_past_is_held_for_the_next_deploy(tmp_path):
+    red = dm.Deployed("p", "old", dm.FAILED, "t", "exit 1")
+    failure = dm.to_failure(red, "main", "new", tmp_path)
+    assert failure is not None and failure.evidence == "", "no output came down"
+    assert dm.fix_plan.is_stale_local(failure)
+    assert not dm.fix_plan.is_stale_local(dm.to_failure(red, "main", "old", tmp_path))
+
+
 def test_deploy_all_runs_each_checkout_there_is_and_says_what_ran(tmp_path, capsys):
     (tmp_path / "tvshell").mkdir()
     runner = Runner()

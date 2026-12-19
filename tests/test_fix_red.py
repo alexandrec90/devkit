@@ -91,13 +91,20 @@ def test_collect_red_reads_only_this_machines_heavy_tier_and_every_medium_one(
         asked[tier.workflow] = list(projects)
         return []
 
+    def deploys(_root, projects, _git_for):
+        asked[fix_red.fix_plan.DEPLOY] = list(projects)
+        return []
+
     monkeypatch.setattr(fix_red.e2e_results, "collect", collect)
+    monkeypatch.setattr(fix_red.deploy_merged, "collect", deploys)
     fix_red.collect_red(tmp_path, ["carameli"], [])
     assert asked == {
         fix_red.e2e_results.E2E.workflow: [],
         fix_red.e2e_results.MEDIUM.workflow: ["carameli"],
-        # Read where the heavy tier is, since it runs in that tier's job.
+        # Read where the heavy tier is, since it runs in that tier's job: so are the
+        # health check and the deploy.
         fix_red.e2e_results.HEALTH.workflow: [],
+        fix_red.fix_plan.DEPLOY: [],
     }
 
 

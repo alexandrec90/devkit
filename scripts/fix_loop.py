@@ -265,9 +265,13 @@ def _file_friction(
     """
     claims = any(fix_reports.fixed_here(line) for line in tree.friction)
     out = bool(tree.branch) and claims and went_out(tree.path)
-    if claims and tree.branch and not out and at_work:
-        closed.lines.append(f"{where} -- friction held: its session is still at work on a fix")
-        return
+    if claims and tree.branch and not out:
+        if at_work:
+            closed.lines.append(f"{where} -- friction held: its session is still at work on a fix")
+            return
+        if untried_intent(tree.path, ctx.now):
+            closed.lines.append(f"{where} -- friction held: its intent has not shipped yet")
+            return
     evidence = _friction_evidence(ctx, tree)
     settled = _settlement(tree) if out else {}
     for line in tree.friction:
@@ -321,6 +325,35 @@ def _settlement(tree: fix_reports.Tree) -> dict[str, str]:
     except OSError:
         written = ""
     return {"settles_with": tree.branch, "since": written}
+
+
+# How long an intent the pass has never tried holds its tree's "fixed on this branch"
+# lines: past it, an intent nothing will ship (a branch no PR opens from) files them open.
+PENDING_INTENT_HOLD = _dt.timedelta(days=1)
+
+
+def untried_intent(tree: Path, now: _dt.datetime) -> bool:
+    """Whether `tree` carries an intent the pass has yet to try, written within
+    `PENDING_INTENT_HOLD` of `now`.
+
+    The ship can be held after the session goes quiet (`outran_intent` reads a transcript
+    written in the last minutes; the session reads as stopped). 3c45a96f and 9f026431 were
+    filed open then, from fix-pr-gate-1219, whose intent carried both fixes, and a second
+    fixer was sent at them. A tried intent is `went_out`'s to judge; a set-aside one has
+    left `INTENT_FILE`.
+    """
+    intent = tree / ship_intent.INTENT_FILE
+    try:
+        written = _dt.datetime.fromtimestamp(intent.stat().st_mtime, _dt.UTC)
+        words = ship_intent.parse_intent(intent.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return False
+    if now - written > PENDING_INTENT_HOLD:
+        return False
+    return (
+        ship_intent.read_state(tree).get("intent")
+        != ship_intent.Intent("", tree, "", *words).digest
+    )
 
 
 def went_out(tree: Path, runner=ship_intent.run_quiet) -> bool:
@@ -688,12 +721,14 @@ def unowned_here(ctx: Context, owners: dict[str, str]) -> tuple[list[str], dict[
     """This machine's hand-made tasks that neither `owners` nor its person claims, and
     what each runs (`project_tasks.actions`), the scheduler asked for that only when
     there is a task to name. A project with no checkout here is asked on GitHub
-    (`project_tasks.declared_remotely`), and only once something looks unowned."""
+    (`project_tasks.declared_remotely`), and only once something looks unowned. When
+    GitHub could not answer for one, nothing is called unowned: the next pass asks again
+    (830c2de3, e4b99995)."""
     mine = project_tasks.personal(ctx.root)
     unowned = project_tasks.unowned_on_machine([*owners, *mine])
     if unowned:
         remote = project_tasks.declared_remotely(fix_verify.elsewhere(ctx.devkit_dir))
-        unowned = [name for name in unowned if name not in remote]
+        unowned = [] if remote is None else [name for name in unowned if name not in remote]
     return unowned, (project_tasks.actions_on_machine() if unowned else {})
 
 

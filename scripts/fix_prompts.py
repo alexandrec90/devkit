@@ -24,12 +24,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_worktrees as aw
 from e2e_results import CONTRACT as E2E_CONTRACT
-from e2e_results import HEALTH_CONTRACT, MEDIUM_CONTRACT, is_missing
+from e2e_results import DEPLOY_CONTRACT, HEALTH_CONTRACT, MEDIUM_CONTRACT, is_missing
 from fix_plan import (
     ALERT_ENTRY,
     COMMIT,
     CONFLICT,
     DEPENDABOT_EVIDENCE,
+    DEPLOY,
     EVIDENCE_DIR,
     LEDGER,
     LOCAL,
@@ -346,6 +347,8 @@ def _rerun(failure: Failure) -> str:
         return MEDIUM_RERUN
     if failure.workflow == RUNTIME_HEALTH:
         return HEALTH_RERUN
+    if failure.workflow == DEPLOY:
+        return ""  # `deploy_body` says how it ran
     return LOCAL_RERUN
 
 
@@ -760,6 +763,8 @@ def local_prompt(failure: Failure, branch: str) -> str:
     """
     if failure.workflow == RUNTIME_HEALTH:
         return _framed(health_body(failure, branch))
+    if failure.workflow == DEPLOY:
+        return _framed(deploy_body(failure, branch))
     medium = failure.workflow == MEDIUM_TIER
     if is_missing(failure.signature):
         return _framed(missing_medium(failure, branch) if medium else missing_tier(failure, branch))
@@ -771,6 +776,33 @@ def local_prompt(failure: Failure, branch: str) -> str:
         f"{failure.sha[:12] or 'its head'}. Failing: {_ids(failure.signature)}. "
         f"{_logs(failure)} This worktree is on the fresh branch {branch} off "
         f"origin/{failure.base}. Fix what the run is failing on. {FINISH}"
+    )
+
+
+def deploy_body(failure: Failure, branch: str) -> str:
+    """The body of a fixer's prompt for a red deploy: what merged is not installed here.
+
+    The scheduled job runs the contract unelevated and never runs merged code as an
+    administrator, so a deploy that needs one is installed by this fixer over SSH, whose
+    login is one; pathswitch's sat red three days with nobody sent (26344b11).
+    """
+    return (
+        f"The deploy of {failure.project} -- python {DEPLOY_CONTRACT}, which devkit's "
+        "scheduled job runs unelevated under the machine Python with DEVKIT_DEPLOY=1, in a "
+        f"disposable tree at origin/{failure.base} -- failed on this machine at "
+        f"{failure.sha[:12] or 'its head'}: {_ids(failure.signature)}. {_logs(failure)} "
+        "Until a deploy passes, what merged is not installed here, robo QA waits, and the "
+        "runtime health check reads the old install. Run it the same way, from a tree at "
+        f"origin/{failure.base}, to see why it fails now. If it fails only for want of an "
+        "administrator, install it yourself as one: ssh to a peer and from there back to "
+        "this PC, whose SSH login is an administrator, and run it there from a tree at "
+        f"origin/{failure.base}, naming the interpreter by its resolved path, since an "
+        "administrator's process refuses a junction a user made (an untrusted mount "
+        "point), which is how uv reaches its Python; never make the scheduled job run it "
+        "elevated. Otherwise "
+        f"fix {failure.project} so it deploys, on the fresh branch {branch} this worktree "
+        "is on. Either way the scheduled job deploys again within the hour and reads the "
+        f"result; say in the intent which it was and what the deploy printed. {FINISH}"
     )
 
 

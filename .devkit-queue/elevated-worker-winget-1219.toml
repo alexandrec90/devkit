@@ -8,8 +8,9 @@ agent = """
 Reinstall devkit's elevated worker on this PC from devkit's merged default branch, so
 `C:\\ProgramData\\devkit\\elevated\\elevated_worker.py` matches `scripts/elevated_worker.py`.
 
-In devkit's static checkout on this PC, fetch and fast-forward the default branch: the
-installer refuses any other tree, since what runs as admin comes from that checkout. Then
+In devkit's static checkout on this PC (not a session worktree: `--yes` refuses any tree
+"whose work has not landed", since what runs as admin comes from that checkout), fetch
+and fast-forward the default branch. Then
 run `python scripts/install-elevated-worker.py --check` there. Exit 0 means it is
 current: nothing to do. Exit 1 means it is outdated or missing: run the installer as an
 administrator. `python scripts/install-elevated-worker.py`, with no flag, ends on the

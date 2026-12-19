@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broken_pr_menu as menu
+import deploy_merged
 import e2e_results
 import fix_backlog
 import fix_cycle
@@ -76,6 +77,8 @@ def collect_red(
     # and what its installed programs crashed on here (`runtime_health.py`), which runs
     # beside the local end-to-end tier and on the same machines.
     failures += e2e_results.collect(root, e2e_here(projects), sweep.git_for)
+    # A deploy that failed here: what merged is not installed, whatever the tiers say.
+    failures += deploy_merged.collect(root, e2e_here(projects), sweep.git_for)
     failures += retest_held(
         e2e_results.collect(root, projects, sweep.git_for, tier=e2e_results.MEDIUM),
         tier_state.disk_held(root / fix_cycle.DEVKIT),
