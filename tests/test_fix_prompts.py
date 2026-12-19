@@ -529,7 +529,8 @@ def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
     overtaken is fixed by closing it, never by leaving it open."""
     red = failure()
     text = fix_prompts.pr_prompt(red)
-    assert f"gh pr close {red.number} --delete-branch" in text
+    assert f"gh pr close {red.number} --comment" in text
+    assert "--delete-branch" not in text, "c5500a3e: ship-intent.md says leave the branch"
     assert f"origin/{red.base} already holds its change" in text
     assert text.endswith(fix_prompts.STOP)
     conflicted = fix_prompts.pr_prompt(failure(signature=(fix_plan.CONFLICT,)))

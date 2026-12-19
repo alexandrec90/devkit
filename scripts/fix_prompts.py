@@ -563,9 +563,9 @@ def _obsolete(number: int, base: str) -> str:
     land was otherwise either fixed for nothing or left open and red forever."""
     return (
         f" If the PR is obsolete -- origin/{base} already holds its change, or a newer PR "
-        f"supersedes it -- close it instead (gh pr close {number} --delete-branch --comment "
-        "with why, naming what superseded it) and say so in the intent; never leave it open "
-        "and red."
+        f"supersedes it -- close it instead (gh pr close {number} --comment with why, naming "
+        "what superseded it; leave its branch, which reconcile reaps with the tree behind it) "
+        "and say so in the intent; never leave it open and red."
     )
 
 
