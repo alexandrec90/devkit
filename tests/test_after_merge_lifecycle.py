@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from after_merge_world import (
@@ -479,6 +480,36 @@ def test_a_memory_hold_for_three_days_is_filed(world):
     world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
     world.run()
     assert len(stuck(world)) == 1
+
+
+def test_a_stuck_findings_evidence_counts_every_reason_it_waited(world):
+    """919a7c56: data-lake's pool-slots-reinstall-1214 sat three days on two PCs, and each
+    filed only its last cycle's reason, `held for memory: 1325 MB free`, which cleared five
+    minutes on: what held it for the three days was nowhere."""
+    world.free_mb = 1000
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.free_mb = 1100
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.free_mb = 32 * 1024
+    world.launch_code = 1
+    world.run()
+    [item] = [row for row in triage.load(world.devkit) if "after-merge-stuck" in row.detail]
+    evidence = Path(str(item.fields["evidence"])).read_text(encoding="utf-8")
+    assert "2 cycles: held for memory: # MB free" in evidence
+    assert "1 cycle: the launch was refused" in evidence
+    assert evidence.startswith("last: the launch was refused")
+
+
+def test_a_task_that_starts_forgets_what_held_it(world):
+    world.free_mb = 1000
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    assert after_merge_pass.read_state(world.seams())["held"]
+    world.free_mb = 32 * 1024
+    world.run()
+    assert after_merge_pass.read_state(world.seams())["held"] == {}
 
 
 def test_a_login_hold_for_three_days_files_nothing_beside_the_login_row(world):
