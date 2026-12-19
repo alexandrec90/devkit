@@ -58,14 +58,23 @@ def test_a_project_with_no_checkout_here_claims_off_its_default_branch():
         "o/data-lake": '[schedule]\ntasks = ["SeaweedFS data-lake pool"]\n',
         "o/offline-ai": '[schedule]\ntasks = ["offline-ai-router"]\n',
         "o/broken": "[schedule\n",
+        "o/none": "",
     }
     remote = {"data-lake": "o/data-lake", "offline-ai": "o/offline-ai", "broken": "o/broken"}
-    remote["gone"] = "o/gone"
+    remote["none"] = "o/none"
     assert project_tasks.declared_remotely(remote, manifests.get) == {
         "SeaweedFS data-lake pool": "data-lake",
         "offline-ai-router": "offline-ai",
     }
     assert project_tasks.declared_remotely({}, lambda slug: 1 / 0) == {}, "nothing asked"
+
+
+def test_a_project_github_could_not_answer_for_leaves_ownership_unknown():
+    """830c2de3, e4b99995: a pass running the fix above still filed both tasks as
+    nobody's, because a `gh` that failed read as a project claiming nothing."""
+    manifests = {"o/data-lake": '[schedule]\ntasks = ["SeaweedFS data-lake pool"]\n'}
+    remote = {"data-lake": "o/data-lake", "offline-ai": "o/offline-ai"}
+    assert project_tasks.declared_remotely(remote, manifests.get) is None
 
 
 def test_github_manifest_is_the_raw_file_or_none(monkeypatch):
@@ -74,11 +83,15 @@ def test_github_manifest_is_the_raw_file_or_none(monkeypatch):
     def run(argv, **kwargs):
         calls.append(argv)
         code = 0 if "o/has" in argv[2] else 1
-        return subprocess.CompletedProcess(argv, code, "[schedule]\n" if code == 0 else "", "")
+        stderr = "gh: Not Found (HTTP 404)" if "o/none" in argv[2] else "gh: timeout"
+        return subprocess.CompletedProcess(
+            argv, code, "[schedule]\n" if code == 0 else "", "" if code == 0 else stderr
+        )
 
     monkeypatch.setattr(project_tasks.subprocess, "run", run)
     assert project_tasks.github_manifest("o/has") == "[schedule]\n"
-    assert project_tasks.github_manifest("o/none") is None
+    assert project_tasks.github_manifest("o/none") == "", "GitHub says it has none"
+    assert project_tasks.github_manifest("o/down") is None, "gh could not answer"
     assert calls[0][:3] == ["gh", "api", "repos/o/has/contents/.devkit.toml"]
     monkeypatch.setattr(
         project_tasks.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError())

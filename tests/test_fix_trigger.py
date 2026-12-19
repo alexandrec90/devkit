@@ -166,6 +166,25 @@ def test_every_repository_is_asked_in_one_call(tmp_path):
     assert 'owner: "me", name: "b"' in argv[-1] and "fragment R" in argv[-1]
 
 
+def test_a_linked_worktree_reads_the_slug_off_the_shared_config(tmp_path):
+    """A `.claude/worktrees` tree's `.git` is a file; read as a folder it named no remote,
+    so `fix_verify.elsewhere` asked GitHub about no project from any session tree."""
+    checkout(tmp_path, "main", "https://github.com/me/main.git")
+    private = tmp_path / "main" / ".git" / "worktrees" / "t"
+    private.mkdir(parents=True)
+    (private / "commondir").write_text("../..\n", encoding="utf-8")
+    tree = tmp_path / "t"
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {private}\n", encoding="utf-8")
+    assert trigger.git_config(tree) == (tmp_path / "main" / ".git" / "config").resolve()
+    assert trigger.slug_of(tree) == "me/main"
+    (private / "commondir").unlink()
+    (private / "config").write_text("[core]\n", encoding="utf-8")
+    assert trigger.slug_of(tree) == "", "no commondir: the private config, with no remote"
+    (tree / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+    assert trigger.slug_of(tree) == ""
+
+
 @pytest.mark.parametrize("said", ["", "not json", "[]", '{"data": null}'])
 def test_an_unreadable_github_is_no_signal(said):
     assert (

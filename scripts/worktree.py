@@ -1475,7 +1475,13 @@ def plan_provision(
             )
     # The Node half of the same pin: read off the frontend's own `.nvmrc` /
     # `.node-version` / `engines.node` before `npm_target` may point the install elsewhere.
-    node_need = node_toolchain.requirement(source, frontend_dir)[0] if frontend_dir else ""
+    # A frontend that pins nothing still needs *a* Node: with none on PATH the bare
+    # `npm.cmd` died with WinError 2 (photolab, 85ea4cf1), where `ANY` fetches one.
+    node_need = (
+        (node_toolchain.requirement(source, frontend_dir)[0] or node_toolchain.ANY)
+        if frontend_dir
+        else ""
+    )
     # Read off the SOURCE checkout, like every other marker here: the lockfile is
     # tracked, so the box is guaranteed the same answer and the dry run shows the verb
     # that will actually run.

@@ -2035,11 +2035,25 @@ def test_plan_provision_carries_the_frontends_node_requirement(tmp_path):
     )
     (tmp_path / "uv.lock").write_text("", encoding="utf-8")
     (tmp_path / "frontend").mkdir()
-    assert worktree.plan_provision(tmp_path, windows=False)[-1].node == ""
+    (tmp_path / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+    assert (
+        worktree.plan_provision(tmp_path, windows=False)[-1].node == worktree.node_toolchain.ANY
+    ), "85ea4cf1: an unpinned frontend on a PC with no Node got a bare npm and WinError 2"
     (tmp_path / "frontend" / "package.json").write_text(
         json.dumps({"engines": {"node": ">=24"}}), encoding="utf-8"
     )
     assert worktree.plan_provision(tmp_path, windows=False)[-1].node == ">=24"
+
+
+def test_any_node_takes_paths_node_else_fetches_one(tmp_path):
+    """85ea4cf1: `ANY` is met by any Node on PATH, and with none it is fetched."""
+    from node_toolchain import ANY, provide
+
+    assert provide(ANY, machine=lambda: "18.15.0").bin_dir is None
+    fetched = provide(
+        ANY, root=tmp_path, machine=lambda: "", fetcher=lambda need, root: ("24.1.0", root)
+    )
+    assert (fetched.ok, fetched.version, fetched.bin_dir) == (True, "24.1.0", tmp_path)
 
 
 def _provided(bin_dir):
