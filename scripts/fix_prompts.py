@@ -466,12 +466,20 @@ def _locked_too(locked: dict[str, str] | None) -> str:
     )
 
 
+def _pr_field(number: int, field: str) -> str:
+    """The command that reads one field of a PR, on REST. `gh pr view` is GraphQL, whose
+    quota the pass's own checks spend: a resolver's `gh pr view --json state` failed on
+    "GraphQL: API rate limit already exceeded" while REST answered (504560ae). gh fills
+    `{owner}/{repo}` from the tree the session stands in."""
+    return f"gh api repos/{{owner}}/{{repo}}/pulls/{number} --jq .{field}"
+
+
 def _described(number: int) -> str:
     """Where a PR's own account of itself is. ibkr_trader #98's body said it needed an
     unmerged data-lake branch; its resolver was told nothing of it, and found out from
     its targeted tests failing to import (42482fc1)."""
     return (
-        f" Read the PR's description first (gh pr view {number}): a dependency it names -- "
+        f" Read the PR's description first ({_pr_field(number, 'body')}): a dependency it names -- "
         "an unmerged branch of another repository, say -- is one the pinned or shared copy "
         "here lacks."
     )
@@ -530,7 +538,7 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
             "marker in any file, not only the code -- and leave the merge uncommitted: the fix "
             "pass concludes it with the hooks running, and whatever the gate says after "
             f"that is the next pass's business, not this session's."
-            f"{_still_open(failure.number)}"
+            f"{_still_open(failure.number)}{_obsolete(failure.number, failure.base)}"
             f"{_squashed_too(tree.squashed, failure.base)}{tree_notes} {FINISH}"
         )
     if failure.kind == COMMIT:
@@ -557,8 +565,8 @@ def _still_open(number: int) -> str:
     the resolver found out only from a budget overrun its own merge could not explain.
     The send reads the state once, minutes earlier; only the session can read it again."""
     return (
-        f" Read gh pr view {number} --json state before the merge and again before you "
-        "finish: a PR no longer OPEN has nothing left to resolve, so stop there, leave no "
+        f" Read {_pr_field(number, 'state')} before the merge and again before you "
+        "finish: a PR no longer open has nothing left to resolve, so stop there, leave no "
         "merge in the tree, and say in the intent that it merged or closed while you worked."
     )
 

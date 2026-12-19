@@ -523,9 +523,18 @@ def test_a_pr_prompt_sends_its_fixer_to_the_prs_own_description():
     resolver was not pointed there, and found out from tests that would not import."""
     for shape in (failure(), failure(signature=(fix_plan.CONFLICT,))):
         text = fix_prompts.pr_prompt(shape)
-        assert f"Read the PR's description first (gh pr view {shape.number})" in text
+        body = f"gh api repos/{{owner}}/{{repo}}/pulls/{shape.number} --jq .body"
+        assert f"Read the PR's description first ({body})" in text
     commit = failure(kind=fix_plan.COMMIT, number=0, signature=("x refused",))
-    assert "gh pr view" not in fix_prompts.pr_prompt(commit), "a refused commit has no PR yet"
+    assert "/pulls/" not in fix_prompts.pr_prompt(commit), "a refused commit has no PR yet"
+
+
+def test_no_pr_prompt_sends_its_fixer_to_graphql():
+    """504560ae: `gh pr view 1137 --json state` failed twice on "GraphQL: API rate limit
+    already exceeded" while the REST pulls endpoint answered -- the quota the pass's own
+    resolution checks spend is GraphQL's, so a prompt's PR reads go to REST."""
+    for shape in (failure(), failure(signature=(fix_plan.CONFLICT,))):
+        assert "gh pr view" not in fix_prompts.pr_prompt(shape)
 
 
 def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
@@ -537,8 +546,8 @@ def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
     assert "--delete-branch" not in text, "c5500a3e: ship-intent.md says leave the branch"
     assert f"origin/{red.base} already holds its change" in text
     assert text.endswith(fix_prompts.STOP)
-    conflicted = fix_prompts.pr_prompt(failure(signature=(fix_plan.CONFLICT,)))
-    assert "gh pr close" not in conflicted, "a resolver's job is the merge alone"
+    # A resolver gets the same way out since 600762b6:
+    # test_a_resolver_closes_a_pr_its_base_already_superseded.
 
 
 def test_a_resolver_is_told_the_true_base_when_the_base_squashed_part_of_its_branch():
@@ -570,10 +579,23 @@ def test_a_resolver_rereads_the_pr_state_because_it_can_merge_mid_resolve():
     from a budget overrun; the prompt has it read the state before merging and finishing."""
     conflicted = failure(signature=(fix_plan.CONFLICT,))
     text = fix_prompts.pr_prompt(conflicted)
-    assert f"gh pr view {conflicted.number} --json state before the merge and again" in text
-    assert "no longer OPEN" in text and "leave no merge in the tree" in text
+    state = f"gh api repos/{{owner}}/{{repo}}/pulls/{conflicted.number} --jq .state"
+    assert f"Read {state} before the merge and again" in text
+    assert "no longer open" in text and "leave no merge in the tree" in text
     assert text.endswith(fix_prompts.STOP)
-    assert "--json state" not in fix_prompts.pr_prompt(failure()), "a red PR's fixer has _obsolete"
+    assert "--jq .state" not in fix_prompts.pr_prompt(failure()), "a red PR's fixer has _obsolete"
+
+
+def test_a_resolver_closes_a_pr_its_base_already_superseded():
+    """600762b6: #1139 was a third fix of a red #1126 and #1128 had already fixed; it
+    conflicted with both, and its resolver -- told only to merge so both sides survive --
+    merged a duplicate rather than close it. Two fixes of one red conflict by nature, so
+    a conflict is where a superseded PR shows, and its resolver is told it may close it."""
+    conflicted = failure(signature=(fix_plan.CONFLICT,))
+    text = fix_prompts.pr_prompt(conflicted)
+    assert f"gh pr close {conflicted.number} --comment" in text
+    assert "origin/main already holds its change" in text
+    assert text.endswith(fix_prompts.STOP)
 
 
 def test_a_pr_prompt_says_when_its_tree_holds_what_an_earlier_session_left():

@@ -350,6 +350,29 @@ def applied_fixes(output: str) -> list[str]:
     return [f"{path} -- {', '.join(codes)}" for path, codes in files]
 
 
+def reformatted_files(diff: str) -> list[str]:
+    """The files a `ruff format --diff` run would rewrite, read off its `+++` headers.
+
+    A format rewrites as silently as an unsafe fix: on an uncommitted merge `--changed`
+    took main's unformatted tests into scope, and the run said only "lint-all: clean"
+    while it rewrote them (1bff3f1e). The `+++` header is the one per-file line every
+    ruff version prints; colour is stripped first, as for `applied_fixes`.
+    """
+    rows = ANSI.sub("", diff).splitlines()
+    return [row[4:].strip().replace("\\", "/") for row in rows if row.startswith("+++ ")]
+
+
+def _format(scope: list[str]) -> None:
+    """`ruff format` over `scope`, naming each file it rewrote."""
+    ruff = [sys.executable, "-m", "ruff", "format", *scope]
+    diff = subprocess.run(
+        [*ruff, "--diff"], cwd=REPO_ROOT, capture_output=True, encoding="utf-8", errors="replace"
+    )
+    for path in reformatted_files(diff.stdout or ""):
+        print(f"  ruff format rewrote {path}")
+    subprocess.run(ruff, cwd=REPO_ROOT, capture_output=True)
+
+
 def python_sections(targets: list[str]) -> str:
     """The ruff and mypy sections for `targets`, the whole repo when empty."""
     scope = targets or ["."]
@@ -366,11 +389,7 @@ def python_sections(targets: list[str]) -> str:
     )
     for line in applied_fixes(fixed.stdout or ""):
         print(f"  ruff --fix changed {line}")
-    subprocess.run(
-        [sys.executable, "-m", "ruff", "format", *scope],
-        cwd=REPO_ROOT,
-        capture_output=True,
-    )
+    _format(scope)
     return run_tool(
         "ruff",
         [sys.executable, "-m", "ruff", "check", *scope, "--output-format=full"],
