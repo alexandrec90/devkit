@@ -222,7 +222,9 @@ def test_a_step_runs_here_with_the_console_python_and_elsewhere_over_ssh(monkeyp
         "lake",
     ]
     monkeypatch.setattr(
-        ctl.fleet, "remote_for", lambda host, root, script, *a, facts=None: ["ssh", host, script, *a]
+        ctl.fleet,
+        "remote_for",
+        lambda host, root, script, *a, facts=None: ["ssh", host, script, *a],
     )
     there = ctl.Step("pc-b", "harness-switch.py", ("--off", "--job", "devkit-ship"), 1)
     assert ctl.argv_for(there, "pc-a", tmp_path, ctl.fleet.fleet_ssh.Known()) == [
@@ -267,7 +269,7 @@ def test_no_token_on_the_server_refuses_everything():
 
 
 def test_the_page_carries_the_token_only_when_asked_for_on_loopback():
-    page = b"const TOKEN = \"" + ctl.TOKEN_SLOT + b"\";"
+    page = b'const TOKEN = "' + ctl.TOKEN_SLOT + b'";'
     assert ctl.page_with_token(page, "127.0.0.1:8770", "abc") == b'const TOKEN = "abc";'
     assert ctl.page_with_token(page, "rebound.example:8770", "abc") == b'const TOKEN = "";'
 
@@ -309,7 +311,9 @@ def controls(tmp_path, run, facts=None):
 @pytest.fixture
 def ssh(monkeypatch):
     monkeypatch.setattr(
-        ctl.fleet, "remote_for", lambda host, root, script, *a, facts=None: ["ssh", host, script, *a]
+        ctl.fleet,
+        "remote_for",
+        lambda host, root, script, *a, facts=None: ["ssh", host, script, *a],
     )
 
 
@@ -325,7 +329,9 @@ def test_a_control_starts_returns_and_records_its_end(tmp_path, ssh):
     assert ended.wait(5)
     row = made.view()[0]
     assert row["state"] == ctl.DONE and row["ended"]
-    assert run.asked == [(["ssh", "pc-b", "harness-switch.py", "--off", "--job", "devkit-ship"], 120)]
+    assert run.asked == [
+        (["ssh", "pc-b", "harness-switch.py", "--off", "--job", "devkit-ship"], 120)
+    ]
     logged = [json.loads(line) for line in (tmp_path / "controls.jsonl").read_text().splitlines()]
     assert logged[0]["key"] == "job:pc-b/devkit-ship" and logged[0]["state"] == ctl.DONE
 
@@ -397,7 +403,12 @@ def test_each_pcs_assignment_is_merged_and_an_unreported_one_left_out():
 def test_the_collectors_view_names_where_each_runs_and_who_has_not_said():
     lake = dash.collectors_config.Collector(project="lake", service="db", handoff=("export",))
     cron = dash.collectors_config.Collector(project="cron", command=("run",), minutes=5)
-    machines = [{"host": "pc-a"}, {"host": "pc-b"}, {"host": "pc-c"}, {"host": "pc-off", "offline": True}]
+    machines = [
+        {"host": "pc-a"},
+        {"host": "pc-b"},
+        {"host": "pc-c"},
+        {"host": "pc-off", "offline": True},
+    ]
     told = {"pc-a": {"lake": "stop"}, "pc-b": {"lake": "run", "cron": "run"}}
     view = dash.collectors_view([lake, cron], ["a note"], told, machines)
     rows = {r["project"]: r for r in view["collectors"]}
