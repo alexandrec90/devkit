@@ -15,7 +15,7 @@ needs no asking: each PC's after-merge pass already mirrors its peers' shards he
 (`fleet_items`). A PC that stops answering keeps its last answer, marked amber with why,
 and one Tailscale shows off is grey, since a PC asleep at night is nothing wrong.
 
-What each PC reads, all of it on that PC, and nothing it writes but its cache:
+What each PC reads, all of it on that PC. Reading writes nothing but its cache:
 
 | section | source |
 | --- | --- |
@@ -24,7 +24,7 @@ What each PC reads, all of it on that PC, and nothing it writes but its cache:
 | issues fixed / registered | the harness-events ledger (`harness_triage.load`) |
 | scheduled jobs | the scheduler (`schedule_health`), judged by `schedule_health.problems` |
 | job runs | `logs/job-runs.jsonl`, one line per `log-wrap.py` run (`record_run`) |
-| collectors | `collectors.status_rows` |
+| collectors | `collectors.status_rows`, and which collectors this PC is told to run (`collectors_config.ASSIGNMENT`) |
 | dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
 | robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
 | resources | `logs/resources.jsonl`, a memory and disk sample every 5 minutes, written by `devkit-resources` (`host_resources.view`) |
@@ -33,6 +33,11 @@ What each PC reads, all of it on that PC, and nothing it writes but its cache:
 **Every other dashboard is linked from here, read off the same registry the gateway
 serves from**, so a project's dashboard appears on this page from the moment its entry
 lands in `projects.toml`, with nothing per project to vendor or edit here.
+
+**The page can switch a scheduled job on or off and choose which PC runs a collector.**
+Each control runs the command a person would type, on the PC it concerns, and the
+request only starts it (`dashboard_controls.py`, `POST /api/control`). Its progress is
+`controls` in `/api/state`. Nothing else here writes.
 
 **No verdict is made here.** Which job is broken is `schedule_health.problems`', which
 collector is `collectors.row`'s, and whether the fixers are stuck is what the pass wrote
@@ -77,6 +82,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collectors
+import collectors_config
+import dashboard_controls
 import dashboards
 import fleet
 import harness_triage
@@ -773,7 +780,7 @@ def _section(build: Callable[[], Any]) -> Any:
 # is not one of them: every PC's after-merge pass already copies its peers' shards here
 # (`ledger_mirror.py`), so it is read whole on this PC (`fleet_items`). The dashboards
 # section is this PC's gateway, which serves them.
-MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "resources")
+MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "assignment", "resources")
 # How often each other PC is asked, and how long one may take to answer. A peer's first
 # answer can read every new fixer transcript there, and later ones only what changed.
 PEER_SECONDS = 120
@@ -956,6 +963,17 @@ def merge_qa(parts: Parts) -> Any:
     return {"projects": [best[name] for name in sorted(best)], "reports": reports}
 
 
+def merge_assignment(parts: Parts) -> dict[str, dict[str, str]]:
+    """`{PC: {project: mode}}`: what each PC that reported was told to do with each
+    collector (`collectors_config.ASSIGNMENT`). A PC whose checkout predates the section
+    is absent, which `collectors_view` reads as not reported."""
+    return {
+        host: {str(name): str(mode) for name, mode in part.items()}
+        for host, part in parts
+        if isinstance(part, dict) and "error" not in part and "pending" not in part
+    }
+
+
 def merge_resources(parts: Parts) -> Any:
     """Each PC's memory and disks, one row per PC, worst first. A PC that answered with
     no such section runs a devkit older than the sampler, and its row says so."""
@@ -985,8 +1003,52 @@ MERGERS: dict[str, Callable[[Parts], Any]] = {
     "fixers": merge_fixers,
     "jobs": merge_jobs,
     "qa": merge_qa,
+    "assignment": merge_assignment,
     "resources": merge_resources,
 }
+
+
+def collectors_view(
+    declared: list[collectors_config.Collector],
+    notes: list[str],
+    assignment: object,
+    machines: object,
+) -> dict:
+    """Every declared collector and the PCs told to run it, for the page's "runs on"
+    choice (`dashboard_controls`). `hosts` are the PCs it may choose; `blind` are the
+    ones that answered but did not say what they run, so no choice is made while they
+    may already run one."""
+    told = assignment if isinstance(assignment, dict) else {}
+    hosts = dashboard_controls.answering(machines)
+    rows = [
+        {
+            "project": collector.project,
+            "handoff": bool(collector.handoff),
+            "scheduled": collector.scheduled,
+            "runs_on": sorted(
+                host
+                for host, modes in told.items()
+                if modes.get(collector.project) == collectors_config.RUN
+            ),
+            "stopped_on": sorted(
+                host
+                for host, modes in told.items()
+                if modes.get(collector.project) == collectors_config.STOP
+            ),
+        }
+        for collector in declared
+    ]
+    return {
+        "collectors": rows,
+        "hosts": hosts,
+        "blind": [host for host in hosts if host not in told],
+        "notes": list(notes),
+    }
+
+
+def _collectors(root: Path, assignment: object, machines: object) -> dict:
+    declared, notes = collectors_config.declared(collectors_config.home(root))
+    return collectors_view(declared, notes, assignment, machines)
 
 
 def machine_level(snap: dict) -> str:
@@ -1210,6 +1272,11 @@ def machine_snapshot(
         ),
         "jobs": section("jobs", lambda: _jobs(root, failures, now)),
         "qa": _section(lambda: qa_state.view(root)),
+        "assignment": _section(
+            lambda: collectors_config.load_assignment(
+                collectors_config.home(root) / collectors_config.ASSIGNMENT
+            )
+        ),
         "resources": _section(lambda: host_resources.view(root, now)),
     }
 
@@ -1227,11 +1294,15 @@ def snapshot(
     items = _section(lambda: harness_triage.load(root))
     items = items if isinstance(items, list) else []
     mine = machine_snapshot(root, now, skip, items)
+    merged = merge_machines(mine, peers() if peers else {})
     state = {
         "generated": _iso(now),
         "host": socket.gethostname(),
         "partial": bool(skip),
-        **merge_machines(mine, peers() if peers else {}),
+        **merged,
+        "collectors": _section(
+            lambda: _collectors(root, merged.get("assignment"), merged.get("machines"))
+        ),
         "ledger": _section(lambda: ledger_view(fleet_items(root, items), now)),
         "dashboards": _section(lambda: _dashboards(root)),
         # The change trail is the repo's, not a PC's: read here, never asked of peers.
@@ -1313,21 +1384,63 @@ class State:
         return {**value, "worker_error": self.failed} if self.failed else value
 
 
-def handler(state: State, page: Path = PAGE) -> type[BaseHTTPRequestHandler]:
+CONTROLS_OFF = "this dashboard was started without its controls"
+# The largest control request read: one is a few short strings.
+CONTROL_BODY_LIMIT = 4096
+
+
+def handler(
+    state: State, page: Path = PAGE, controls: dashboard_controls.Controls | None = None
+) -> type[BaseHTTPRequestHandler]:
+    """The routes: the page, `/api/state` with every control's progress beside the
+    worker's read, and `POST dashboard_controls.CONTROL_PATH`, which starts a control and
+    returns (`dashboard_controls`)."""
+    token = controls.token if controls else ""
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # the name http.server dispatches on
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                self._send(200, "text/html; charset=utf-8", page.read_bytes())
+                body = dashboard_controls.page_with_token(
+                    page.read_bytes(), self.headers.get("host", ""), token
+                )
+                self._send(200, "text/html; charset=utf-8", body)
             elif path == "/api/state":
                 if "fresh=1" in self.path:
                     state.refresh()
-                body = json.dumps(state.get()).encode("utf-8")
-                self._send(200, "application/json", body)
+                current = {**state.get(), "controls": controls.view() if controls else []}
+                self._send(200, "application/json", json.dumps(current).encode("utf-8"))
             elif path == "/healthz":
                 self._send(200, "text/plain", b"ok")
             else:
                 self._send(404, "text/plain", b"not found")
+
+        def do_POST(self) -> None:  # the name http.server dispatches on
+            if self.path.split("?", 1)[0] != dashboard_controls.CONTROL_PATH:
+                self._json(404, {"error": "not found"})
+                return
+            if controls is None:
+                self._json(503, {"error": CONTROLS_OFF})
+                return
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            if why := dashboard_controls.refused(headers, token):
+                self._json(403, {"error": why})
+                return
+            try:
+                length = int(headers.get("content-length", "0"))
+            except ValueError:
+                length = -1
+            if not 0 <= length <= CONTROL_BODY_LIMIT:
+                self._json(400, {"error": "the request body is missing or too long"})
+                return
+            ask = dashboard_controls.parse(self.rfile.read(length))
+            if isinstance(ask, str):
+                self._json(400, {"error": ask})
+                return
+            self._json(*controls.start(ask))
+
+        def _json(self, code: int, payload: object) -> None:
+            self._send(code, "application/json", json.dumps(payload).encode("utf-8"))
 
         def _send(self, code: int, kind: str, body: bytes) -> None:
             self.send_response(code)
@@ -1379,7 +1492,16 @@ def main(argv: list[str] | None = None) -> int:
         read=lambda: snapshot(peers=peers.get), quick=lambda: snapshot(skip=SLOW, peers=peers.get)
     )
     state.prime()
-    server = ThreadingHTTPServer((HOST, args.port), handler(state))
+
+    def ended() -> None:
+        # What a control changed on a PC is read there: ask the PCs again, then read.
+        peers.read_once()
+        state.refresh()
+
+    controls = dashboard_controls.Controls(
+        lambda: dashboard_controls.known_from(state.get()), ended=ended
+    )
+    server = ThreadingHTTPServer((HOST, args.port), handler(state, controls=controls))
     state.start()
     print(f"devkit dashboard on http://{HOST}:{args.port}/", flush=True)
     server.serve_forever()
