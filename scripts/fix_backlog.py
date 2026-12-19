@@ -11,6 +11,15 @@ which a job filing every failed run does dozens of times a day. The groups go to
 session as evidence, `harness_triage.render`'s own text under `logs/gate/`, beside a
 copy of each group's `artifact=` file (`copy_artifact`).
 
+**A group is worked on one PC.** Its signature leaves the host out, so one defect filed
+on two PCs is one group on both, and each PC's session at its own ledger
+(`fix_claims.own_ledger_claim`) sent a fixer at it: d11693af was worked on two branches
+at once (5ca4d1d2). So each group carries a claim across PCs (`group_claim`), which
+`fix_claims.Turn.held` takes before the session goes, and a group a peer holds
+(`peer_held`) is shown but sent from here no more. The claim is not handed back when
+the session ends: its resolution reaches the peer by `ledger_mirror.py`, and until the
+TTL a group the fix did not retire waits for the PC that holds it, which sends again.
+
 Tested in `tests/test_fix_backlog.py`.
 """
 
@@ -21,6 +30,7 @@ import hashlib
 import json
 import shutil
 import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -32,6 +42,7 @@ import fix_ledger
 import fix_plan
 import gate_evidence
 import harness_triage as triage
+import job_claims
 import project_registry
 import sweep
 import task_branch as tb
@@ -41,12 +52,65 @@ WHEN_PREFIX = "# when:"
 WHEN_LINES = 8
 WHEN_SLACK = _dt.timedelta(minutes=5)
 
+# How a group's claim id starts (`group_claim`), in devkit's repository.
+GROUP_CLAIM = "ledger-"
+# The fetch of the peers' group claims, once a pass with an open group.
+PEER_READ_SECONDS = 20
+
+
+def group_claim(signature: tuple[str, ...]) -> str:
+    """The claim across PCs of the group `signature` names: host-free, as it is."""
+    digest = hashlib.sha256("\t".join(signature).encode("utf-8")).hexdigest()
+    return f"{GROUP_CLAIM}{digest[: fix_ledger.KEY_DIGEST]}"
+
+
+def peer_held(git: sweep.Git, host: str, now: float | None = None) -> dict[str, str]:
+    """`claim id -> holder` of each group claim another PC holds and has not let lapse.
+
+    A fetch that fails reads as none held: the claim at send time still stops a second
+    fixer, and this read only keeps a peer's group out of the session sent from here.
+    """
+    pattern = f"{job_claims.CLAIM}{GROUP_CLAIM}*"
+    with sweep.until(time.monotonic() + PEER_READ_SECONDS):
+        fetched = git("fetch", "--quiet", "--prune", "origin", f"+{pattern}:{pattern}")
+    if fetched.returncode != 0:
+        return {}
+    now = time.time() if now is None else now
+    return {
+        ref.name.removeprefix(job_claims.CLAIM): ref.host
+        for ref in job_claims.read_refs(git, pattern)
+        if ref.host
+        and ref.host != host
+        and (job_claims.finished(ref) or not job_claims.expired(ref, job_claims.HARNESS, now))
+    }
+
+
+def peer_held_here(devkit_dir: Path) -> dict[str, str]:
+    """`peer_held` of this machine, read through the devkit checkout `devkit_dir`."""
+    return peer_held(sweep.git_for(devkit_dir), triage.harness_events.host_name())
+
+
+def peer_groups(
+    live: list[triage.Item],
+    devkit_dir: Path,
+    held: Callable[[], Mapping[str, str]] | None = None,
+) -> dict[tuple[str, str, str, str], str]:
+    """`signature -> holder` of each group of `live` whose claim another PC holds:
+    `held`'s, else `peer_held_here`'s. Nothing open asks nobody."""
+    if not live:
+        return {}
+    peers = held() if held is not None else peer_held_here(devkit_dir)
+    return {
+        sig: peers[group_claim(sig)] for sig, _ in triage.groups(live) if group_claim(sig) in peers
+    }
+
 
 def ledger_failure(
     devkit_dir: Path,
     root: Path,
     in_flight: Mapping[str, str] | None = None,
     gh_for: Callable[[Path], Callable[..., object]] = sweep.gh_for,
+    held: Callable[[], Mapping[str, str]] | None = None,
 ) -> fix_plan.Failure | None:
     """The open backlog as a `LEDGER` failure with its groups as evidence; None when empty.
 
@@ -55,7 +119,8 @@ def ledger_failure(
     each one used to change the sha and send a session to re-prove it (d677ea57). One
     awaiting a person (`triage.awaiting_person`) sends nothing either: its step is one no
     fixer can take, and the one sent at a hung `WslService` could only re-check it
-    (aa6a9022). A group naming a branch with an open PR names the PR too (`open_prs`).
+    (aa6a9022). Nor does one another PC's fixer holds (`held`, `peer_held`'s by default).
+    A group naming a branch with an open PR names the PR too (`open_prs`).
     A peer's rows are in it when that peer drains nothing itself (`triage.peer_items`).
     """
     history = triage.load(devkit_dir, peers=True)
@@ -63,6 +128,8 @@ def ledger_failure(
     pending = triage.pending_groups(history, in_flight or {})
     person = triage.awaiting_person(items)
     live = [i for i in items if i.signature not in pending and i.signature not in person]
+    elsewhere = peer_groups(live, devkit_dir, held)
+    live = [i for i in live if i.signature not in elsewhere]
     if not live:
         return None
     grouped = triage.groups(live)
@@ -84,18 +151,48 @@ def ledger_failure(
         sha=ids[: fix_ledger.KEY_DIGEST],
         workflow="harness ledger",
         signature=signature,
+        claims=tuple(group_claim(sig) for sig, _ in grouped),
     )
     where = root / gate_evidence.evidence_slot(failure)
     shutil.rmtree(where, ignore_errors=True)
     where.mkdir(parents=True, exist_ok=True)
-    copied = [copy_artifact(members[0], devkit_dir, where) for _, members in grouped]
-    notes = [line for line in copied if line]
-    text = triage.render(items, history, pending, prs=open_prs(devkit_dir, grouped, gh_for))
-    if notes:
-        text += "\ncopied beside this file, as they were when the pass read the ledger:\n"
-        text += "".join(f"  {line}\n" for line in notes)
+    shown = [i for i in items if i.signature not in elsewhere]
+    text = triage.render(shown, history, pending, prs=open_prs(devkit_dir, grouped, gh_for))
+    text += held_elsewhere(items, elsewhere) + copied_beside(grouped, devkit_dir, where)
     (where / triage.ARTIFACT.name).write_text(text, encoding="utf-8")
     return replace(failure, evidence=str(where))
+
+
+def copied_beside(
+    grouped: list[tuple[tuple[str, str, str, str], list[triage.Item]]],
+    devkit_dir: Path,
+    where: Path,
+) -> str:
+    """Copy each group's artifact into `where` (`copy_artifact`); the lines saying what
+    was copied, or why not, or "" when no group names one."""
+    copied = [copy_artifact(members[0], devkit_dir, where) for _, members in grouped]
+    notes = [line for line in copied if line]
+    if not notes:
+        return ""
+    return "\ncopied beside this file, as they were when the pass read the ledger:\n" + "".join(
+        f"  {line}\n" for line in notes
+    )
+
+
+def held_elsewhere(
+    items: list[triage.Item], elsewhere: Mapping[tuple[str, str, str, str], str]
+) -> str:
+    """The lines naming each open group another PC's fixer holds, so its session leaves
+    them alone; "" when there is none."""
+    if not elsewhere:
+        return ""
+    lines = [
+        f"  [{members[0].id}] {sig[0]} {sig[2]} x{len(members)} -- "
+        f"{elsewhere[sig]}'s fixer holds it: {members[0].detail}\n"
+        for sig, members in triage.groups(items)
+        if sig in elsewhere
+    ]
+    return "\nheld by another PC's fixer, not this session's to work:\n" + "".join(lines)
 
 
 def open_prs(
