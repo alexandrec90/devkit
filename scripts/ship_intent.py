@@ -27,7 +27,8 @@ recorded too, with the pre-commit output as evidence, so the pass can tell it fr
 session still working: no intent file means hands off, an intent with a refusal means a
 dispatchable failure, an intent already shipped at this tree's state means nothing to do,
 and so does one over a tree with nothing changed or committed (`commits_ahead`), or
-whose every change is already on its base (`lands_nothing`) -- which closes the open PR
+whose every change is already on its base (`lands_nothing`), or whose every commit is in
+a PR that already merged from its branch (`merged_from_here`) -- which closes the open PR
 the tree heads as superseded, where the pass or Dependabot opened it (`_superseded`).
 
 **The intent is consumed.** Once shipped it becomes `logs/ship-intent.shipped.md`; once
@@ -506,11 +507,13 @@ def _settled(
         set_aside(intent.tree, SHIPPED_FILE)
         return Outcome(intent, SKIPPED, "already shipped at this intent; set aside")
     refresh_base(intent.tree, base, runner)
-    if not porcelain.strip() and not mid_merge and commits_ahead(intent.tree, base, runner) == 0:
+    clean = not porcelain.strip() and not mid_merge
+    if clean and commits_ahead(intent.tree, base, runner) == 0:
         return _empty(intent, when, "nothing changed or committed: no PR to open; set aside")
-    if lands_nothing(intent.tree, base, runner) and (
-        superseded := _superseded(intent, base, runner, gh, when)
-    ):
+    landed = lands_nothing(intent.tree, base, runner) or (
+        clean and merged_from_here(intent.tree, intent.branch, runner, gh)
+    )
+    if landed and (superseded := _superseded(intent, base, runner, gh, when)):
         return superseded
     return still_refused(intent, state, porcelain)
 
@@ -997,6 +1000,46 @@ def lands_nothing(tree: Path, base: str, runner: Runner) -> bool:
         return False  # 1 is a conflict: the tree has something origin does not
     lines = (merged.stdout or "").split()
     return bool(lines) and lines[0] == (target.stdout or "").strip()
+
+
+def merged_from_here(tree: Path, branch: str, runner: Runner, gh) -> bool:
+    """Whether a PR that already merged from `branch` holds the tree's HEAD: everything
+    committed here is on the base by that PR, whatever a merge with today's base says.
+    False when `gh` or git cannot say. The caller asks only of a clean tree.
+
+    `lands_nothing` cannot see this case. devkit #1124 squash-merged a resolver's merge
+    (d7c1ae42), and the tree was left at the pre-squash commit it resolved (2d1b192d).
+    That commit conflicts with its own squash, so the merge-tree read it as new work.
+    The pass then pushed it under the branch name GitHub had deleted and opened #1140,
+    whose intent said "Nothing to ship".
+    """
+    listed = gh("pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid")
+    if getattr(listed, "returncode", 1) != 0:
+        return False
+    try:
+        rows = json.loads(listed.stdout or "[]")
+    except ValueError:
+        return False
+    head = runner(["git", "rev-parse", "HEAD"], cwd=tree)
+    sha = (head.stdout or "").strip() if head.returncode == 0 else ""
+    for row in rows if isinstance(rows, list) and sha else []:
+        oid = str(row.get("headRefOid") or "") if isinstance(row, dict) else ""
+        if oid and _contains(tree, sha, oid, row.get("number"), runner):
+            return True
+    return False
+
+
+def _contains(tree: Path, sha: str, oid: str, number: object, runner: Runner) -> bool:
+    """Whether commit `oid` has `sha` in its history. A merged PR's head is often gone
+    from the branch, so it is fetched from `pull/<number>/head`, which GitHub keeps."""
+    if sha == oid:
+        return True
+    ask = ["git", "merge-base", "--is-ancestor", sha, oid]
+    asked = runner(ask, cwd=tree)
+    if asked.returncode in (0, 1) or not number:
+        return asked.returncode == 0
+    runner(["git", "fetch", "--quiet", "origin", f"pull/{number}/head"], cwd=tree)
+    return runner(ask, cwd=tree).returncode == 0
 
 
 # Who the throwaway commit `_held_commit` writes is by: a box may have no identity set.
