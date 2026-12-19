@@ -129,18 +129,14 @@ def test_is_registered_is_the_xml_querys_exit_code():
     assert tasks.is_registered("social-scraper", FakeSchtasks(registered="<Task/>"))
 
 
-def test_interval_tag_is_the_cadence_as_the_document_spells_it():
-    assert tasks.interval_tag(SCRAPER) == "<Interval>PT30M</Interval>"
-    assert tasks.interval_tag(SCRAPER) in tasks.task_document(SCRAPER, ROOT, PYTHONW)
-
-
 def test_check_is_current_only_for_this_document_at_this_cadence():
     current = FakeSchtasks(registered=tasks.task_document(SCRAPER, ROOT, PYTHONW))
     assert tasks.check(SCRAPER, ROOT, PYTHONW, current)[0] == devkit_schtasks.CHECK_CURRENT
     hourly = config.Collector("social-scraper", command=SCRAPER.command, minutes=60)
     drifted = FakeSchtasks(registered=tasks.task_document(hourly, ROOT, PYTHONW))
     code, message = tasks.check(SCRAPER, ROOT, PYTHONW, drifted)
-    assert code == devkit_schtasks.CHECK_STALE and "every 30 minutes" in message
+    assert code == devkit_schtasks.CHECK_STALE
+    assert "Interval=PT60M`, not `TimeTrigger" in message and "Interval=PT30M`" in message
 
 
 def test_the_reporter_is_the_say_and_fail_a_report_has():
@@ -175,14 +171,14 @@ def test_a_missing_task_is_registered():
 
 
 def test_a_changed_cadence_is_reregistered():
-    """`devkit_schtasks.drift` compares no trigger, so `check` has to: `minutes` is a
-    hand-edited value, and an edit nothing could see would never reach the task."""
+    """`minutes` is a hand-edited value, and an edit nothing could see would never reach
+    the task: `devkit_schtasks.drift` reads it off the trigger."""
     old = config.Collector("social-scraper", command=SCRAPER.command, minutes=60)
     fake = FakeSchtasks(registered=tasks.task_document(old, ROOT, PYTHONW))
     report = Report()
     tasks.keep_registered(SCRAPER, ROOT, PYTHONW, fake, report)
     assert "/Create" in fake.verbs()
-    assert "another interval" in report.lines[0]
+    assert "Interval=PT30M" in report.lines[0]
 
 
 def test_a_task_registered_from_another_checkout_is_reregistered():

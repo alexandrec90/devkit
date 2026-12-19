@@ -409,7 +409,10 @@ def as_the_scheduler_returns_it(document: str) -> str:
 
 def test_a_task_document_round_trips_through_the_parser():
     assert schtasks.parse_task(document()) == schtasks.Registration(
-        r"C:\py\pythonw.exe", "script.py --all", True
+        r"C:\py\pythonw.exe",
+        "script.py --all",
+        True,
+        triggers=("TimeTrigger StartBoundary=2020-01-01T00:00:00 Interval=PT15M",),
     )
 
 
@@ -509,6 +512,91 @@ def test_case_quoting_and_whitespace_are_not_drift():
     document builder quotes the command it is given."""
     registered = schtasks.Registration(r'"c:\PY\pythonw.EXE"', "script.py   --all", True)
     assert schtasks.drift(registered, schtasks.parse_task(document())) == []
+
+
+# What `schtasks /Query /XML` held for `devkit-machine-apps` on DESKTOP-900MT6F on
+# 2026-12-19, after #1161 merged and every pass called it current: the daily trigger and
+# the repetition from midnight, `<Enabled>` dropped, the user named as the scheduler names
+# it. Read off the machine, not built here.
+TWO_TRIGGERS = (
+    "    <CalendarTrigger>\n"
+    "      <StartBoundary>2020-01-01T05:00:00</StartBoundary>\n"
+    "      <ScheduleByDay>\n"
+    "        <DaysInterval>1</DaysInterval>\n"
+    "      </ScheduleByDay>\n"
+    "    </CalendarTrigger>\n"
+    "    <TimeTrigger>\n"
+    "      <StartBoundary>2020-01-01T00:00:00</StartBoundary>\n"
+    "      <Repetition>\n"
+    "        <Interval>PT15M</Interval>\n"
+    "      </Repetition>\n"
+    "    </TimeTrigger>\n"
+)
+
+
+def test_a_trigger_the_installer_dropped_is_drift():
+    """QA of #1161: the installer registered one trigger, the scheduler still held two,
+    and `--check` said current on every PC, so the installers pass never re-registered."""
+    one = schtasks.repeating_trigger(15, start="2020-01-01T05:00:00")
+    expected = schtasks.task_xml(r"C:\py\pythonw.exe", "script.py --all", one)
+    held = schtasks.task_xml(r"C:\py\pythonw.exe", "script.py --all", TWO_TRIGGERS)
+    code, message = schtasks.run_check(
+        "devkit-x", expected, _answering(0, as_the_scheduler_returns_it(held))
+    )
+    assert code == schtasks.CHECK_STALE
+    assert "CalendarTrigger StartBoundary=2020-01-01T05:00:00 DaysInterval=1" in message
+    assert "not `TimeTrigger StartBoundary=2020-01-01T05:00:00 Interval=PT15M`" in message
+
+
+def test_a_moved_start_or_interval_is_drift():
+    expected = schtasks.parse_task(document())
+    for trigger in (
+        schtasks.repeating_trigger(15, start="2020-01-01T05:00:00"),
+        schtasks.repeating_trigger(30),
+    ):
+        held = schtasks.parse_task(
+            schtasks.task_xml(r"C:\py\pythonw.exe", "script.py --all", trigger)
+        )
+        assert len(schtasks.drift(held, expected)) == 1
+
+
+def test_the_scheduler_s_spelling_of_the_same_triggers_is_not_drift():
+    """The scheduler drops a true `<Enabled>`, names a logon trigger's user `PC\\user`
+    where `secured` wrote the SID, and hands the triggers back in its own order."""
+    ours = schtasks.secured(
+        schtasks.task_xml(
+            r"C:\py\pythonw.exe",
+            "script.py --all",
+            schtasks.repeating_trigger(15) + schtasks.logon_trigger(),
+        ),
+        SID,
+    )
+    theirs = schtasks.task_xml(
+        r"C:\py\pythonw.exe",
+        "script.py --all",
+        "    <LogonTrigger>\n      <Delay>PT30S</Delay>\n"
+        "      <UserId>PC\\me</UserId>\n    </LogonTrigger>\n"
+        + schtasks.repeating_trigger(15).replace("      <Enabled>true</Enabled>\n", ""),
+    )
+    held = schtasks.parse_task(as_the_scheduler_returns_it(theirs))
+    expected = schtasks.parse_task(ours)
+    assert held.triggers == expected.triggers
+    assert len(expected.triggers) == 2
+
+
+def test_when_it_fires_reads_each_trigger_kind_the_builders_write():
+    assert schtasks.when_it_fires(
+        schtasks.daily_trigger("05:00") + schtasks.logon_trigger("PT1M")
+    ) == (
+        "CalendarTrigger StartBoundary=2020-01-01T05:00:00 DaysInterval=1",
+        "LogonTrigger Delay=PT1M",
+    )
+    assert schtasks.when_it_fires("<Task><Triggers/></Task>") == ()
+
+
+def test_a_registration_nobody_read_triggers_for_has_no_opinion_on_them():
+    held = schtasks.Registration(r"C:\py\pythonw.exe", "script.py --all", True)
+    assert schtasks.drift(held, schtasks.parse_task(document())) == []
 
 
 def test_the_query_asks_for_the_document():

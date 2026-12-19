@@ -366,28 +366,15 @@ def is_registered(name: str, run: Runner) -> bool:
     return run(devkit_schtasks.query_xml_argv(name)).returncode == 0
 
 
-def interval_tag(collector: config.Collector) -> str:
-    return f"<Interval>PT{int(collector.minutes)}M</Interval>"
-
-
 def check(collector: config.Collector, root: Path, python: str, run: Runner) -> tuple[int, str]:
-    """`devkit_schtasks.run_check`, plus the one field it does not compare: the cadence.
+    """`devkit_schtasks.run_check` of this collector's document.
 
-    Every installer's interval is a constant, so `drift` never needed the trigger; here
-    it is `minutes` in a hand-edited file, and an edit the check could not see would
-    never reach the registered task.
+    The cadence is `minutes` in a hand-edited file, and an edit the check could not see
+    would never reach the registered task; `drift` compares the triggers, so it sees one.
     """
-    name = task_name(collector)
-    code, message = devkit_schtasks.run_check(name, task_document(collector, root, python), run)
-    if code != devkit_schtasks.CHECK_CURRENT:
-        return code, message
-    registered = run(devkit_schtasks.query_xml_argv(name)).stdout or ""
-    if interval_tag(collector) not in registered:
-        return (
-            devkit_schtasks.CHECK_STALE,
-            f"schedule: {name} fires on another interval than every {collector.minutes} minutes",
-        )
-    return code, message
+    return devkit_schtasks.run_check(
+        task_name(collector), task_document(collector, root, python), run
+    )
 
 
 def keep_registered(
