@@ -65,7 +65,8 @@ If the script fails any other way, report its error verbatim, add the same line 
 and stop: do not merge, rebase or force-push around it by hand.
 
 Leave the worktree alone afterwards: the harness reaps it once the PR has merged and no
-session stands in it any more. Make a next change in the same tree: `land.py` moves a
-merged branch's work to a fresh one. If a turn opens saying the worktree no longer
-exists, enter a fresh one with `EnterWorktree` before the next edit, never a branch in
-the main checkout every session on the project shares.
+session stands in it any more. Once the line says **merged**, the next change in this
+session starts in a fresh worktree (EnterWorktree), never in the checkout the worktrees
+hang off: every session on the project shares that one, and `git_policy` refuses an
+agent's commit there. The same goes for a turn that opens saying the worktree no longer
+exists.

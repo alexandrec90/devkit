@@ -391,23 +391,6 @@ def check_is(root: Path, ident: str, status: str, why: str = "") -> None:
     acceptance.save_state("tv", ident, acceptance.State(status=status, why=why), root)
 
 
-def test_check_outcome_reads_each_state_a_deferred_check_can_be_in(tmp_path):
-    harness = Harness(tmp_path, Repo())
-
-    def outcome() -> tuple[str, str]:
-        return robo_qa.check_outcome("tv", "rows", NOW, harness.seams())
-
-    assert outcome() == ("", "rows not on origin yet")
-    harness.now = NOW + robo_qa.DEFER_ARRIVAL
-    assert outcome()[0] == robo_qa.FAIL and "never reached" in outcome()[1]
-    check_is(tmp_path, "rows", acceptance.CHECKING)
-    assert outcome() == ("", f"rows {acceptance.CHECKING}")
-    check_is(tmp_path, "rows", acceptance.PASSED)
-    assert outcome() == (robo_qa.PASS, "rows passed")
-    check_is(tmp_path, "rows", acceptance.REPORTED, "none")
-    assert outcome() == (robo_qa.FAIL, "checks/rows.toml was reported to the owner: none")
-
-
 def test_a_defer_qas_the_batch_through_and_waits_on_its_checks(tmp_path):
     harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
     harness.tend()
@@ -472,6 +455,26 @@ def test_a_check_not_on_this_pc_yet_is_waited_for_then_failed_at_the_arrival_dea
     assert report["target"] == SHA[4] and "nightly-rows" in report["why"]
     [(title, _)] = harness.notified
     assert "#4" in title
+
+
+def test_check_outcome_reads_each_state_of_one_check(tmp_path):
+    harness = Harness(tmp_path, Repo())
+
+    def outcome():
+        return robo_qa.check_outcome("tv", "rows", NOW, harness.seams())
+
+    assert outcome() == ("", "rows not on origin yet")
+    harness.now = NOW + robo_qa.DEFER_ARRIVAL
+    assert outcome()[0] == robo_qa.FAIL and "never reached" in outcome()[1]
+    check_is(tmp_path, "rows", acceptance.CHECKING)
+    assert outcome() == ("", f"rows {acceptance.CHECKING}")
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    assert outcome() == (robo_qa.PASS, "rows passed")
+    check_is(tmp_path, "rows", acceptance.REPORTED, "still 5 LU apart")
+    assert outcome() == (
+        robo_qa.FAIL,
+        "checks/rows.toml was reported to the owner: still 5 LU apart",
+    )
 
 
 @pytest.mark.parametrize("status", [acceptance.PENDING, acceptance.CHECKING, acceptance.FAILED])
