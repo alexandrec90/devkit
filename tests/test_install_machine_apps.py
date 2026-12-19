@@ -45,10 +45,19 @@ def test_the_registered_command_carries_yes_and_names_the_runner():
 
 def test_the_task_is_a_laptop_proof_daily_run_from_the_checkout():
     xml = installer.task_document(installer.schedule_for(root=ROOT), ROOT)
-    assert "<CalendarTrigger>" in xml
     # A PC shut down at night catches up at boot, with someone at it: the repeating
     # fire is what finds it idle later (2026-12-18, Docker held four days).
     assert f"<Interval>PT{installer.RETRY_MINUTES}M</Interval>" in xml
+    # One trigger, starting at the day's hour: a daily trigger beside it fired with it at
+    # 05:00 and the refused twin read as an overlap every day (e699c33a).
+    assert "<CalendarTrigger>" not in xml
+    assert xml.count("<TimeTrigger>") == 1
+    assert f"<StartBoundary>2020-01-01T{installer.DEFAULT_TIME}:00</StartBoundary>" in xml
+
+
+def test_the_repetition_follows_the_hour_it_is_given():
+    xml = installer.task_document(installer.schedule_for(at="06:10", root=ROOT), ROOT)
+    assert "<StartBoundary>2020-01-01T06:10:00</StartBoundary>" in xml
     assert "<Duration>" not in xml
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
     assert f"<WorkingDirectory>{ROOT}</WorkingDirectory>" in xml
