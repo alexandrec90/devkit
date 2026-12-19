@@ -1113,9 +1113,7 @@ def test_a_closed_gateway_says_it_was_not_replaced(tmp_path):
         gateway.close()
 
 
-def test_serve_exits_restart_once_merged_code_replaced_it_and_keeps_the_log(
-    tmp_path, monkeypatch
-):
+def test_serve_exits_restart_once_merged_code_replaced_it_and_keeps_the_log(tmp_path, monkeypatch):
     devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
     (tmp_path / "p").mkdir()
     (devkit / dashboards.ARTIFACT).write_text("2026-12-18T22:00:00-05:00 earlier\n", "utf-8")
