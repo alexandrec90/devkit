@@ -118,7 +118,7 @@ def view(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
                 "attention": bool(row.get("attention")),
             }
         )
-    rows.sort(key=lambda row: row["at"], reverse=True)
+    rows.sort(key=lambda row: str(row["at"]), reverse=True)
     return {"notices": rows, "attention": sum(row["attention"] for row in rows)}
 
 

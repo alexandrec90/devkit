@@ -29,6 +29,7 @@ NOW = 1_800_000_000.0
 RESTART = "restart-wsl-service"
 FLEET = "fleet-authorize"
 APPS = "upgrade-machine-apps"
+PYTEST = "clear-pytest-roots"
 RECOVERY = [worker.WSL_KILL, worker.WSL_UPDATE, worker.WSL_LIST]
 # Real NTFS and Win32: the local tier, which CI deselects and `scripts/e2e.py` runs nightly.
 windows_only = pytest.mark.local
@@ -103,8 +104,8 @@ def rig(tmp_path):
     return Rig(tmp_path)
 
 
-def test_there_are_three_verbs_and_they_are_the_request_modules():
-    assert list(worker.VERBS) == [RESTART, FLEET, APPS]
+def test_there_are_four_verbs_and_they_are_the_request_modules():
+    assert list(worker.VERBS) == [RESTART, FLEET, APPS, PYTEST]
     assert worker.VERBS.keys() == set(request.VERBS)
 
 
@@ -566,12 +567,15 @@ def test_every_path_literal_is_its_own_folder_or_the_system():
         and isinstance(node.value, str)
         and re.match(r"^[A-Za-z]:\\", node.value)
     }
+    # `C:\Users`, which only `clear-pytest-roots` reads, and only to take a stranded
+    # pytest root out of it (the module docstring's fourth verb).
     assert literals == {
         worker.ROOT,
         r"C:\Windows\System32",
         r"C:\Windows",
         r"C:\ProgramData",
         r"C:\Program Files",
+        r"C:\Users",
     }
 
 
@@ -1025,7 +1029,7 @@ def test_no_limits_record_is_no_window_spent(tmp_path):
 def test_a_limits_record_that_will_not_read_is_every_verb_just_run(tmp_path):
     path = tmp_path / worker.LIMITS_NAME
     path.write_text("not json", encoding="utf-8")
-    every = {RESTART: NOW, FLEET: NOW, APPS: NOW}
+    every = {RESTART: NOW, FLEET: NOW, APPS: NOW, PYTEST: NOW}
     assert set(worker.VERBS) == set(every)
     assert worker.read_limits(str(path), NOW) == every
     assert json.loads(path.read_text(encoding="utf-8")) == every, "and rewritten"
@@ -2113,3 +2117,184 @@ def test_wsl_is_never_upgraded_through_winget(tmp_path):
     rig.fire()
     assert worker.WSL_APP not in rig.upgraded
     assert worker.WSL_UPDATE in rig.ran
+
+
+# --- the fourth verb: pytest roots an elevated run left ------------------------------
+
+
+class PytestRig(Rig):
+    """A `C:\\Users` of one profile, `alexa`, whose `Temp` the test fills."""
+
+    def __init__(self, tmp_path: Path):
+        super().__init__(tmp_path)
+        self.users = tmp_path / "Users"
+        self.temp = self.users / "alexa" / "AppData" / "Local" / "Temp"
+        self.temp.mkdir(parents=True)
+        self.layout = worker.Layout(str(self.root), str(self.spool), str(self.home), "", str(self.users))
+        self.owners: dict[str, str] = {}
+
+    def root_of(self, name: str = "pytest-of-alexa", owner: str = "BA", age: float = 7 * 3600) -> Path:
+        """A pytest root with a file and a nested folder in it, owned by `owner`."""
+        path = self.temp / name
+        (path / "pytest-0" / "test_x0").mkdir(parents=True)
+        (path / "pytest-0" / "test_x0" / "out.txt").write_text("x", encoding="utf-8")
+        os.utime(path, (NOW - age, NOW - age))
+        self.owners[str(path)] = owner
+        return path
+
+    @property
+    def machine(self):
+        return worker.Machine(
+            self.run,
+            self.query,
+            lambda: self.clock,
+            lambda _s: None,
+            owner=lambda path: self.owners.get(path, ""),
+        )
+
+
+def test_a_root_an_elevated_run_left_is_cleared_on_request(tmp_path):
+    """desktop-ml5f3pj, 2026-12-14 to 12-18: `pytest-of-alexa`, made by an elevated run,
+    refused its own user a listing, and the step was a person's `rmdir`."""
+    rig = PytestRig(tmp_path)
+    left = rig.root_of()
+    rig.ask(PYTEST)
+    assert rig.fire() == 0
+    assert not left.exists()
+    assert rig.results[PYTEST]["result"] == worker.RECOVERED
+    assert os.listdir(rig.layout.trash) == [], "nothing stays in the trash"
+    assert f"cleared {left}" in (rig.home / worker.LOG_NAME).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("name", "owner", "age"),
+    [
+        ("pytest-of-alexa", "S-1-5-21-1-2-3-1001", 7 * 3600),  # the user's own: theirs
+        ("pytest-of-alexa", "", 7 * 3600),  # an owner not read: left
+        ("pytest-of-alexa", "BA", 60),  # written a minute ago: a run may be going
+        ("pytest-runs", "BA", 7 * 3600),  # not a pytest root
+        ("pytest-of-", "BA", 7 * 3600),
+    ],
+)
+def test_only_a_stale_root_an_administrator_owns_is_touched(tmp_path, name, owner, age):
+    rig = PytestRig(tmp_path)
+    kept = rig.root_of(name, owner, age)
+    rig.ask(PYTEST)
+    assert rig.fire() == 0
+    assert kept.exists()
+    assert rig.results[PYTEST]["result"] == worker.HEALTHY
+
+
+def test_system_as_owner_counts_and_the_owner_is_read_off_sddl(tmp_path):
+    rig = PytestRig(tmp_path)
+    rig.root_of(owner="SY")
+    assert worker.pytest_unhealthy(rig.machine, rig.layout).startswith("1 pytest root(s)")
+    assert worker.sddl_owner("O:BAG:SYD:(A;;FA;;;BA)") == "BA"
+    assert worker.sddl_owner("O:S-1-5-21-9-1001D:") == "S-1-5-21-9-1001"
+    assert worker.sddl_owner("D:(A;;FA;;;BA)") == ""
+
+
+def test_no_users_folder_finds_nothing(tmp_path):
+    rig = PytestRig(tmp_path)
+    layout = worker.Layout(str(rig.root), str(rig.spool), str(rig.home), "", str(tmp_path / "none"))
+    assert worker.stranded_roots(rig.machine, layout) == []
+
+
+def test_off_windows_the_owner_is_never_read(monkeypatch):
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    assert worker.path_owner("C:/x") == ""
+
+
+def test_pytest_recover_says_each_root_and_unlink_link_takes_a_file_link_too(tmp_path):
+    rig = PytestRig(tmp_path)
+    left = rig.root_of()
+    assert worker.pytest_recover(rig.machine, rig.layout) == (True, [f"cleared {left}"])
+    plain = tmp_path / "file"
+    plain.touch()
+    worker.unlink_link(str(plain))  # `rmdir` refuses a file, so `unlink` takes it
+    assert not plain.exists()
+
+
+def test_purge_refuses_a_path_outside_its_trash(tmp_path):
+    """The walk is path-based, which is safe only where no unelevated process writes."""
+    outside = tmp_path / "victim"
+    outside.mkdir()
+    with pytest.raises(ValueError, match="not under"):
+        worker.purge(str(outside), str(tmp_path / "trash"))
+    assert outside.exists()
+
+
+def test_a_root_that_will_not_move_fails_and_says_which(tmp_path, monkeypatch):
+    rig = PytestRig(tmp_path)
+    left = rig.root_of()
+
+    def refused(_src, _dst):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(worker.os, "rename", refused)
+    rig.ask(PYTEST)
+    assert rig.fire() == 1
+    assert left.exists()
+    assert rig.results[PYTEST]["result"] == worker.FAILED
+    assert f"{left} not cleared: PermissionError" in (rig.home / worker.LOG_NAME).read_text(
+        encoding="utf-8"
+    )
+
+
+def test_the_verb_runs_at_most_hourly(tmp_path):
+    rig = PytestRig(tmp_path)
+    rig.root_of()
+    rig.ask(PYTEST)
+    rig.fire()
+    again = rig.root_of()
+    rig.ask(PYTEST)
+    rig.clock += worker.PYTEST_EVERY - 1
+    rig.fire()
+    assert again.exists()
+    assert rig.results[PYTEST]["result"] == worker.REFUSED
+
+
+@windows_only
+def test_a_junction_inside_a_root_goes_and_its_target_stays(tmp_path):
+    import _winapi
+
+    rig = PytestRig(tmp_path)
+    left = rig.root_of()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious.dll").touch()
+    _winapi.CreateJunction(str(victim), str(left / "pytest-0" / "link"))
+    os.utime(left, (NOW - 7 * 3600, NOW - 7 * 3600))
+    rig.ask(PYTEST)
+    assert rig.fire() == 0
+    assert not left.exists()
+    assert (victim / "precious.dll").exists()
+
+
+@windows_only
+def test_a_root_that_is_a_junction_is_not_followed(tmp_path):
+    """The swap the rename exists for: a `pytest-of-*` that names a system folder."""
+    import _winapi
+
+    rig = PytestRig(tmp_path)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious.dll").touch()
+    link = rig.temp / "pytest-of-alexa"
+    _winapi.CreateJunction(str(victim), str(link))
+    rig.owners[str(link)] = "BA"
+    assert worker.stranded_roots(rig.machine, rig.layout) == []
+    assert (victim / "precious.dll").exists()
+
+
+@windows_only
+def test_a_temp_that_is_a_junction_is_not_walked(tmp_path):
+    import _winapi
+
+    rig = PytestRig(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "pytest-of-alexa").mkdir(parents=True)
+    os.rmdir(rig.temp)
+    _winapi.CreateJunction(str(elsewhere), str(rig.temp))
+    rig.owners[str(rig.temp / "pytest-of-alexa")] = "BA"
+    assert worker.stranded_roots(rig.machine, rig.layout) == []

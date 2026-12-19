@@ -867,11 +867,21 @@ def test_retire_cleared_paths_retires_this_pcs_row_once_its_tree_is_gone(ctx, tm
     mine = rmdir_row(triage.harness_events.host_name(), gone)
     peers = rmdir_row("some-other-pc", gone)
     seed(ctx, mine, peers)
-    assert fix_loop.retire_cleared_paths(ctx, lambda _path: False) == []
-    [line] = fix_loop.retire_cleared_paths(ctx)
+    asked: list[str] = []
+    still = fix_loop.retire_cleared_paths(ctx, lambda _path: False, lambda v: asked.append(v) or "x")
+    assert asked == ["clear-pytest-roots"], "a pytest root still there is the worker's"
+    assert still == [f"[{triage.item_id(mine)}] x"]
+    [line] = fix_loop.retire_cleared_paths(ctx, ask=lambda _v: pytest.fail("cleared: no ask"))
     assert line.startswith(f"retired [{triage.item_id(mine)}] -- {gone} is gone")
     left = triage.open_items(triage.load(ctx.devkit_dir))
     assert [item.id for item in left] == [triage.item_id(peers)], "a peer's tree is not read here"
+
+
+def test_a_tree_that_is_not_a_pytest_root_is_not_asked_of_the_worker(ctx, tmp_path):
+    seed(ctx, rmdir_row(triage.harness_events.host_name(), str(tmp_path / "other")))
+    asked: list[str] = []
+    assert fix_loop.retire_cleared_paths(ctx, lambda _p: False, asked.append) == []
+    assert asked == []
 
 
 def test_path_cleared_is_true_for_a_missing_or_listable_tree_only(tmp_path, monkeypatch):

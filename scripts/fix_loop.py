@@ -52,6 +52,7 @@ import after_merge
 import bg_sessions
 import collector_tasks
 import collectors
+import elevated_request
 import fix_cycle
 import fix_findings
 import fix_ledger
@@ -1383,22 +1384,36 @@ def path_cleared(path: Path) -> bool:
     return True
 
 
-def retire_cleared_paths(ctx: Context, cleared: Callable[[Path], bool] = path_cleared) -> list[str]:
+# A pytest root, the one tree the elevated worker clears (`clear-pytest-roots`).
+PYTEST_ROOT = re.compile(r"[\\/]pytest-of-[^\\/]+[\\/]?$")
+
+
+def retire_cleared_paths(
+    ctx: Context,
+    cleared: Callable[[Path], bool] = path_cleared,
+    ask: Callable[[str], str] = elevated_request.request,
+) -> list[str]:
     """Retire each open row whose person's step deletes a tree
     (`self_retiring.CLEARED_PATH`) once that tree is gone or listable again; lines for the
-    record.
+    record. While a pytest root is still there, ask the elevated worker to clear it.
 
     Nothing else retired one: desktop-ml5f3pj's `pytest-of-alexa` row told the person to
     run `rmdir` and then retire it by hand (2026-12-18). The tree is the proof the step
     asked for, whoever cleared it -- the person, or the elevated worker's
-    `clear-pytest-roots`. Only this PC's own rows: the path is this machine's."""
+    `clear-pytest-roots`, which takes the request within five minutes, so a later pass
+    retires the row. Only this PC's own rows: the path is this machine's. A PC with no
+    worker, or one that predates the verb, is said by `fix_elevated` as its own step."""
     host = triage.harness_events.host_name()
     lines = []
+    asked = False
     for item in triage.open_items(triage.load(ctx.devkit_dir)):
         found = self_retiring.CLEARED_PATH.search(triage.person_step(item))
         if not found or item.host not in (host, triage.harness_events.UNKNOWN_HOST):
             continue
         if not cleared(Path(found["path"])):
+            if PYTEST_ROOT.search(found["path"]) and not asked:
+                asked = True
+                lines.append(f"[{item.id}] {ask(elevated_request.CLEAR_PYTEST_ROOTS)}")
             continue
         note = f"{found['path']} is gone or listable again: the step is taken"
         triage.resolve([item.id], note, root=ctx.devkit_dir)

@@ -1135,13 +1135,20 @@ Every job above runs unelevated, and one recovery cannot: the DACL on `WSLServic
 an unelevated token neither start nor stop, and a service stuck in `STOP_PENDING` hangs
 every `wsl` call until an administrator ends it. A dispatcher running tasks as admin would
 run merged, unreviewed code as admin, so there is no dispatcher. Each PC gets
-`devkit-elevated`, a worker with three verbs, none taking arguments:
+`devkit-elevated`, a worker with four verbs, none taking arguments:
 
 ```bash
 python scripts/elevated_request.py restart-wsl-service   # from any unelevated process
 python scripts/elevated_request.py fleet-authorize       # peers' SSH keys, see fleet.py
 python scripts/elevated_request.py upgrade-machine-apps  # see machine-apps.py
+python scripts/elevated_request.py clear-pytest-roots    # see below
 ```
+
+`clear-pytest-roots` deletes each `%TEMP%\pytest-of-*` that an elevated pytest run left
+owned by Administrators or SYSTEM, idle six hours, which its own user can no longer list.
+It moves the folder into its admin-only folder before deleting it and never follows a
+link. The fix pass asks for it while a ledger row's step is that folder's `rmdir`, and
+retires the row once the folder is gone.
 
 `fleet-authorize` adds fleet peers' ed25519 keys to sshd's administrators file. It
 appends and never removes, and it trusts only what it fetches from devkit's origin and
