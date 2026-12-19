@@ -1,0 +1,29 @@
+request = """
+(Robo QA, failing devkit #1161, "Fire devkit-machine-apps from one trigger, not two at
+05:00".) Its promise: the task now has a single trigger, firing at 05:00 and every 15
+minutes after, and each PC's `devkit-installers` pass sees `--check` report the task as
+outdated and re-registers it, so the false "its runs are overlapping" finding stops
+coming back every day on every PC.
+"""
+symptom = """
+On DESKTOP-900MT6F at 2026-12-19 07:31, with #1161 deployed, `devkit-machine-apps` still
+held two triggers: a daily CalendarTrigger at 05:00 and a TimeTrigger repeating every
+PT15M from midnight, both firing at 05:00. `install-machine-apps.py --check` said the task
+"is registered as this checkout would register it", and the installers pass said
+"current", so nothing ever re-registered it.
+"""
+asked = "2026-12-19"
+# The PC QA found it on. Every PC registered the task before #1161 the same way.
+on = "DESKTOP-900MT6F"
+run = [
+    "{python} -c \"import re,subprocess; x=subprocess.run(['schtasks','/Query','/TN','devkit-machine-apps','/XML'],capture_output=True,text=True,errors='replace').stdout; t=re.findall(r'<(\\w+Trigger)>',x); print('triggers =', len(t)); print('calendar_triggers =', t.count('CalendarTrigger'))\"",
+]
+
+# One trigger, as #1161 registers it: none means the task is gone, two means the old shape.
+[measure.triggers]
+min = 1
+max = 1
+
+# The daily trigger #1161 dropped, whose 05:00 fire met the repetition's.
+[measure.calendar_triggers]
+max = 0

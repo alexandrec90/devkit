@@ -357,7 +357,7 @@ def _rerun(failure: Failure) -> str:
     if failure.workflow == MEDIUM_TIER:
         return MEDIUM_RERUN
     if failure.workflow == RUNTIME_HEALTH:
-        return HEALTH_RERUN
+        return health_rerun(failure.signature)
     if failure.workflow == DEPLOY:
         return ""  # `deploy_body` says how it ran
     return LOCAL_RERUN
@@ -429,6 +429,27 @@ HEALTH_RERUN = (
     "fix is merged and deployed, which the scheduled job does on this machine after the "
     "merge: its green is not yours to show, and a test that fails without your fix is."
 )
+
+# A red made only of acceptance checks (`ACCEPTANCE_MARK`) came from no script of the
+# project's: `acceptance.py` measured its `checks/*.toml`, and a project may have no
+# `scripts/health.py` at all. data-lake's fixer was told to run one that does not exist.
+ACCEPTANCE_RERUN = (
+    " The check ran on this machine: devkit measured the checks/ files of this project at "
+    f"that commit, which is no script of this project, so do not look for {HEALTH_CONTRACT} "
+    "here; measure it as the acceptance check paragraph below says. It measures the system "
+    "as installed, so it stays red until your fix is merged and deployed, which the "
+    "scheduled job does on this machine after the merge: its green is not yours to show."
+)
+
+
+def acceptance_only(signature: tuple[str, ...]) -> bool:
+    """Whether every finding of a runtime health red is an acceptance check's."""
+    return bool(signature) and all(ACCEPTANCE_MARK in s for s in signature)
+
+
+def health_rerun(signature: tuple[str, ...]) -> str:
+    """How a runtime health red is reproduced: the project's script, or `acceptance.py`."""
+    return ACCEPTANCE_RERUN if acceptance_only(signature) else HEALTH_RERUN
 
 
 # The gate runs on Linux and a fixer on this machine: one shipped a fix whose only real
@@ -837,16 +858,22 @@ def health_body(failure: Failure, branch: str) -> str:
         where = f"Its output is in {EVIDENCE_DIR}/ in this worktree: read output.log there first."
     else:
         where = "Its output did not come down."
+    quiet = (
+        ""
+        if acceptance_only(failure.signature)
+        else f"change what {HEALTH_CONTRACT} reports only where a finding is no defect of "
+        "this project at all, a third-party program failing on its own, and then say why in "
+        "the intent. "
+    )
     return (
         f"The {failure.workflow} check in {failure.project} -- what its programs, installed on "
         "this machine and in use, crashed on or logged as an error -- is red on "
         f"origin/{failure.base} at {failure.sha[:12] or 'its head'}. Findings: "
-        f"{_ids(failure.signature)}. {where}{HEALTH_RERUN} This is a defect in running code, "
-        f"not in a test. Find its cause in the code at origin/{failure.base}, write a test "
-        "that fails on it the way the program did -- the crash, the exception, the error it "
-        "logged -- and make that test pass. Never quiet the check instead: change what "
-        f"{HEALTH_CONTRACT} reports only where a finding is no defect of this project at all, "
-        "a third-party program failing on its own, and then say why in the intent. Where the "
+        f"{_ids(failure.signature)}. {where}{health_rerun(failure.signature)} This is a "
+        f"defect in running code, not in a test. Find its cause in the code at "
+        f"origin/{failure.base}, write a test that fails on it the way the program did -- the "
+        "crash, the exception, the error it logged -- and make that test pass. Never quiet "
+        f"the check instead{': ' + quiet if quiet else '. '}Where the "
         "evidence is not enough to find the cause, make the program log what would have "
         "named it, and say so in the intent. "
         f"{ACCEPTANCE_NOTE if any(ACCEPTANCE_MARK in s for s in failure.signature) else ''}"

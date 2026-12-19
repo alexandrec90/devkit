@@ -106,6 +106,14 @@ def test_a_failing_job_is_one_that_failed_on_something_the_repo_did():
     )
 
 
+def test_a_job_red_only_in_its_checkout_failed_on_the_network_not_the_repo():
+    """personal-website's run 50486206525 failed `Run actions/checkout@v7` on "Failed to
+    connect to github.com port 443", and the pass reverted #60 for it (adbeb045)."""
+    assert fix_revert.failed_jobs([job("Tests", step="Run actions/checkout@v7")]) == PASSED
+    assert not fix_revert.revertible(red(signature=("Tests / Run actions/checkout@v7",)))
+    assert fix_revert.failed_jobs([job("Tests", step="Run pytest")]) == TESTS
+
+
 def test_the_red_range_runs_from_after_green_to_the_oldest_overlap():
     """Commits with no verdict may be the cause: the first failed run saw them all."""
     commits = [commit(sha) for sha in "abcde"]

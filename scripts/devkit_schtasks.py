@@ -365,6 +365,9 @@ class Registration:
     arguments: str
     enabled: bool
     security: str = ""
+    # `when_it_fires` of the document; None where nobody read one, which compares as no
+    # opinion rather than as a task that never fires.
+    triggers: tuple[str, ...] | None = None
 
 
 # --- who may replace a task --------------------------------------------------------
@@ -451,6 +454,26 @@ def _field(block: str, tag: str) -> str | None:
     return None if match is None else unescape(match.group(1), _ENTITIES)
 
 
+_TRIGGER = re.compile(r"<(\w+Trigger)>(.*?)</\1>", re.S)
+# What says when a trigger fires. `<UserId>` is left out: `secured` writes the SID and the
+# scheduler hands back `PC\user`. So is `<Enabled>`, which the scheduler drops when true.
+_WHEN = ("StartBoundary", "Interval", "DaysInterval", "Delay")
+
+
+def when_it_fires(text: str) -> tuple[str, ...]:
+    """Every trigger of the task document `text`, as `Kind StartBoundary=... Interval=...`
+    lines, sorted: `<Triggers>` is an unordered choice.
+
+    #1161 gave `devkit-machine-apps` one trigger where it had two firing at once, and
+    `--check` went on calling every PC's two-trigger task current, because nothing here
+    read a trigger: no PC re-registered it (QA, 2026-12-19)."""
+    fires = []
+    for kind, body in _TRIGGER.findall(text):
+        fields = [f"{tag}={value.strip()}" for tag in _WHEN if (value := _field(body, tag))]
+        fires.append(" ".join([kind, *fields]))
+    return tuple(sorted(fires))
+
+
 def parse_task(text: str) -> Registration | None:
     """`text` -- a task document, ours or the scheduler's -- as a `Registration`.
 
@@ -470,7 +493,11 @@ def parse_task(text: str) -> Registration | None:
     enabled = (_field(settings.group(1), "Enabled") if settings else None) or "true"
     security = (_field(text, "SecurityDescriptor") or "").strip()
     return Registration(
-        command.strip(), arguments.strip(), enabled.strip().lower() == "true", security
+        command.strip(),
+        arguments.strip(),
+        enabled.strip().lower() == "true",
+        security,
+        when_it_fires(text),
     )
 
 
@@ -535,6 +562,13 @@ def drift(registered: Registration | None, expected: Registration) -> list[str]:
             f"is secured `{registered.security or 'by whoever registered it'}`, not "
             f"`{expected.security}` -- if an elevated shell registered it, only an elevated "
             "--yes can replace it"
+        )
+    if None not in (registered.triggers, expected.triggers) and (
+        registered.triggers != expected.triggers
+    ):
+        reasons.append(
+            f"fires on `{'; '.join(registered.triggers or ()) or 'nothing'}`, not "
+            f"`{'; '.join(expected.triggers or ())}`"
         )
     return reasons
 
