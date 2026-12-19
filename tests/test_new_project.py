@@ -309,6 +309,16 @@ def test_the_generated_e2e_script_keeps_the_local_e2e_contract(tmp_path, monkeyp
     assert e2e.run_env(session, tmp_path) == {"KEPT": "x", "PYTHONUTF8": "1"}
     (tmp_path / ".venv").mkdir()
     assert e2e.run_env(session, tmp_path)[e2e.NO_SYNC] == "1", "a borrowed .venv is left alone"
+    # 598a3a8b: a run that never reached pytest's report says so, with its command.
+    report = tmp_path / "r.xml"
+    silent = subprocess.CompletedProcess(["uv", "run", "pytest"], 2, "", "")
+    assert e2e.unreported(report, silent) == [
+        "e2e: no report was written: `uv run pytest` exited 2, and printed nothing"
+    ]
+    loud = subprocess.CompletedProcess(["uv"], 1, "", "error: lock is stale\n")
+    assert e2e.unreported(report, loud) == ["e2e: no report was written: `uv` exited 1"]
+    report.write_text("<testsuites/>", encoding="utf-8")
+    assert e2e.unreported(report, silent) == []
 
 
 def test_the_generated_e2e_script_installs_what_holds_pytest(tmp_path):

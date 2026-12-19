@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""This PC's machine PATH, and whether a quote left open in it hides a tool from `cmd.exe`.
+"""This PC's machine PATH, and whether a quote left open in it hides a tool from `cmd.exe`;
+and `with_registry`, which puts back on a process's PATH what the registry holds now.
 
 With a double quote open, `cmd.exe` finds no program on PATH at all and `gh` finds no git
 listed after it, while Python, Git Bash and PowerShell go on finding every one.
@@ -17,29 +18,69 @@ Tested in `tests/test_machine_path.py`.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sweep
 
 ENVIRONMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+USER_KEY = "Environment"
 
 
-def machine_path() -> str | None:
-    """The machine PATH as the registry holds it now; None where it cannot be read."""
+def _registry_path(machine: bool) -> str | None:
     if sys.platform != "win32":
         return None
     import winreg
 
+    hive, name = (
+        (winreg.HKEY_LOCAL_MACHINE, ENVIRONMENT_KEY)
+        if machine
+        else (winreg.HKEY_CURRENT_USER, USER_KEY)
+    )
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, ENVIRONMENT_KEY) as key:
+        with winreg.OpenKey(hive, name) as key:
             value, _kind = winreg.QueryValueEx(key, "Path")
     except OSError:
         return None
     return value if isinstance(value, str) else None
+
+
+def machine_path() -> str | None:
+    """The machine PATH as the registry holds it now; None where it cannot be read."""
+    return _registry_path(machine=True)
+
+
+def user_path() -> str | None:
+    """The user's own PATH as the registry holds it now; None where it cannot be read."""
+    return _registry_path(machine=False)
+
+
+def with_registry(
+    path: str,
+    read: Sequence[Callable[[], str | None]] = (),
+    expand: Callable[[str], str] = os.path.expandvars,
+) -> str:
+    """`path`, a Windows PATH value, with every entry the registry's machine and user PATH
+    hold now and it lacks appended, in their order: a long-running or scheduled process
+    keeps the PATH it started with, so a tool installed or put back since is not on it.
+
+    photolab's Local E2E at 2026-12-18 23:03 ran with neither node's nor Docker's machine
+    entry on PATH, both there in the registry, and was filed red against the project on
+    `npm` and `docker` not found (291ad399). Entries are `%VAR%`-expanded, as the
+    registry's REG_EXPAND_SZ value is; what `path` already holds keeps its place."""
+    entries = [entry for entry in path.split(";") if entry]
+    seen = {entry.rstrip("\\").lower() for entry in entries}
+    for reader in read or (machine_path, user_path):
+        for raw in (reader() or "").split(";"):
+            entry = expand(raw.strip().strip('"'))
+            if entry and entry.rstrip("\\").lower() not in seen:
+                seen.add(entry.rstrip("\\").lower())
+                entries.append(entry)
+    return ";".join(entries)
 
 
 def is_open(path: str | None) -> bool:
