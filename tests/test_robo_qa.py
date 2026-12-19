@@ -466,7 +466,10 @@ def test_check_outcome_reads_each_state_of_one_check(tmp_path):
     check_is(tmp_path, "rows", acceptance.PASSED)
     assert outcome() == (robo_qa.PASS, "rows passed")
     check_is(tmp_path, "rows", acceptance.REPORTED, "still 5 LU apart")
-    assert outcome() == (robo_qa.FAIL, "checks/rows.toml was reported to the owner: still 5 LU apart")
+    assert outcome() == (
+        robo_qa.FAIL,
+        "checks/rows.toml was reported to the owner: still 5 LU apart",
+    )
 
 
 @pytest.mark.parametrize("status", [acceptance.PENDING, acceptance.CHECKING, acceptance.FAILED])
