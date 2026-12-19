@@ -64,4 +64,8 @@ left in it (`scripts/land_check.py`) -- nothing was pushed: fix them and run it 
 If the script fails any other way, report its error verbatim, add the same line to `logs/friction.md`,
 and stop: do not merge, rebase or force-push around it by hand.
 
-Leave the worktree alone afterwards: the harness reaps it once the PR has merged.
+Leave the worktree alone afterwards: the harness reaps it once the PR has merged and no
+session stands in it any more. Make a next change in the same tree: `land.py` moves a
+merged branch's work to a fresh one. If a turn opens saying the worktree no longer
+exists, enter a fresh one with `EnterWorktree` before the next edit, never a branch in
+the main checkout every session on the project shares.

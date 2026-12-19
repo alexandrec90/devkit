@@ -119,7 +119,12 @@ class Harness:
     ) -> None:
         state = qa_state.load("tv", self.root)
         at = at or self.now
-        record = {"result": result, "why": why, "target": state.target, "at": at.isoformat()}
+        record: dict[str, object] = {
+            "result": result,
+            "why": why,
+            "target": state.target,
+            "at": at.isoformat(),
+        }
         if checks is not None:
             record["checks"] = checks
         qa_state.write_verdict("tv", record, self.root)
@@ -384,6 +389,23 @@ def deferred(checks: list[str], since: _dt.datetime = NOW, round_: int = 1) -> q
 
 def check_is(root: Path, ident: str, status: str, why: str = "") -> None:
     acceptance.save_state("tv", ident, acceptance.State(status=status, why=why), root)
+
+
+def test_check_outcome_reads_each_state_a_deferred_check_can_be_in(tmp_path):
+    harness = Harness(tmp_path, Repo())
+
+    def outcome() -> tuple[str, str]:
+        return robo_qa.check_outcome("tv", "rows", NOW, harness.seams())
+
+    assert outcome() == ("", "rows not on origin yet")
+    harness.now = NOW + robo_qa.DEFER_ARRIVAL
+    assert outcome()[0] == robo_qa.FAIL and "never reached" in outcome()[1]
+    check_is(tmp_path, "rows", acceptance.CHECKING)
+    assert outcome() == ("", f"rows {acceptance.CHECKING}")
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    assert outcome() == (robo_qa.PASS, "rows passed")
+    check_is(tmp_path, "rows", acceptance.REPORTED, "none")
+    assert outcome() == (robo_qa.FAIL, "checks/rows.toml was reported to the owner: none")
 
 
 def test_a_defer_qas_the_batch_through_and_waits_on_its_checks(tmp_path):
