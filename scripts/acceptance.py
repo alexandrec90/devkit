@@ -146,7 +146,9 @@ REWRITE_THE_CHECK = (
     "as the checker's reasons say -- measure the symptom on what the owner actually uses, "
     "and where it passed with nothing to test, require something to test (a `min` on the "
     "count of what it saw). Where only the owner's own use makes that happen, also name that "
-    "measure in a top-level `case`: the check then waits for it instead of failing. Keep or "
+    "measure in a top-level `case`: the check then waits for it instead of failing. Only "
+    "that one measure waits: a `min` on any other count of the same use fails while it is "
+    "short, so bound no second one. Keep or "
     "tighten every existing bound, never loosen or drop one: "
     "a new checker judges the edited check, and an edit that loosens it fails again."
 )

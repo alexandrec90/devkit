@@ -1072,7 +1072,7 @@ def _missing_command(text: str, found: re.Match[str]) -> str:
 
 
 # cmd.exe's spelling of a missing command: `'wmic' is not recognized as an internal ...`.
-CMD_MISSING = re.compile(r"'([\w.+-]+)' $")
+CMD_MISSING = re.compile(r"'([^'\n]+)' $")
 CMD_WORDS = "is not recognized as an internal or external command"
 
 
@@ -1098,8 +1098,23 @@ def not_owed(named: str, command: str) -> bool:
         or named in HOST_PROBES
         or POWERSHELL_CMDLET.fullmatch(named)
         or split_alternative(named, command)
+        or split_path(named, command)
         or looked_up(named, command)
     )
+
+
+def split_path(named: str, command: str) -> bool:
+    """`named` is a path `command` carries with a space after it: a quoted path that lost
+    its quotes on the way to cmd.exe, which ran the part before the space as a program.
+
+    `ssh pc "... if exist \\"C:\\Users\\a\\Documents\\RustDesk password.txt\\" ..."` met
+    cmd.exe as `'C:\\Users\\a\\Documents\\RustDesk' is not recognized` and was filed as an
+    environment gap (3a0858a7). A program's path ends in its extension, so a path run
+    whole that is not there, arguments and all, is still filed."""
+    last = re.split(r"[\\/]", named)[-1]
+    if last == named or "." in last:
+        return False
+    return bool(re.search(re.escape(named) + r" \w", command))
 
 
 def split_alternative(tool: str, command: str) -> bool:

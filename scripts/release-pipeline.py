@@ -622,12 +622,24 @@ def main_fallback(devkit: Path) -> str:
     return release.bump_fallback(result.stdout, "unused")[1] or ""
 
 
+# `release_pr`'s state when `gh` could not answer: not "no PR".
+UNKNOWN = "UNKNOWN"
+
+
 def release_pr(devkit: Path, branch: str) -> tuple[int, str]:
-    """`(number, state)` of the newest PR from `branch`; `(0, "")` when there is none."""
-    data = _gh_json(["pr", "view", branch, "--json", "number,state"], devkit)
-    if not isinstance(data, dict):
-        return 0, ""
-    return int(data.get("number") or 0), str(data.get("state") or "")
+    """`(number, state)` of the newest PR from `branch`; `(0, "")` when there is none,
+    `(0, UNKNOWN)` when `gh` could not say.
+
+    `gh pr list`, not `gh pr view`: `view` exits non-zero both for "no PR" and for a
+    `gh` that failed, and on 2026-12-18 that failure read as "no PR" while #1114 had
+    been open for seven hours, so this PC cut the release over it (d428e8a4).
+    """
+    listed = ["pr", "list", "--head", branch, "--state", "all", "--limit", "1"]
+    data = _gh_json([*listed, "--json", "number,state"], devkit)
+    if not isinstance(data, list):
+        return 0, UNKNOWN
+    row = data[0] if data and isinstance(data[0], dict) else {}
+    return int(row.get("number") or 0), str(row.get("state") or "")
 
 
 def open_release_pr(devkit: Path, branch: str) -> int:
@@ -668,6 +680,9 @@ def resume_refusal(devkit: Path, version: str, state: str) -> str:
 
 # `prepare_pr`'s number when another run owns this release: not a PR, and not a failure.
 ANOTHER_RUN = -1
+# How `prepare_pr`'s failure starts when `gh` could not say whether the release has a PR:
+# the next pass asks again, as for any other GitHub failure.
+NO_PR_ANSWER = "gh could not say whether a PR exists for"
 
 
 def lost_the_push_race(devkit: Path, version: str, refusal: str, failure: str) -> bool:
@@ -719,7 +734,7 @@ def prepare_outcome(number: int, failure: str) -> int:
             "says which machine and job started it"
         )
         return 0
-    if sweep.transient(failure):
+    if failure.startswith(NO_PR_ANSWER) or sweep.transient(failure):
         _say(f"{failure}; GitHub or the network failed it, so the next pass tries again")
         return 0
     print(f"release-pipeline: {failure}", file=sys.stderr)
@@ -755,6 +770,9 @@ def prepare_pr(devkit: Path, version: str, base: str = release.MAIN) -> tuple[in
     """
     branch = release.branch_for(version)
     number, state = release_pr(devkit, branch)
+    if state == UNKNOWN:
+        # Cutting afresh is right only when no PR exists, and unknown is not that.
+        return 0, f"{NO_PR_ANSWER} {branch}"
     if state == "OPEN" and base == release.GREEN:
         return reuse_green_pr(devkit, number, branch, base)
     if state == "OPEN":

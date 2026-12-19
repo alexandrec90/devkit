@@ -1453,12 +1453,32 @@ def test_a_pushed_bump_to_another_version_is_not_resumable(tmp_path):
 def test_release_pr_tells_no_pr_from_a_closed_one(monkeypatch):
     """`prepare_pr` resumes only when there was never a PR, so "none" and "closed" are
     two answers here, where `open_release_pr` collapses both to 0."""
-    answers = iter([None, {"number": 5, "state": "CLOSED"}, {"number": 6, "state": "OPEN"}])
+    answers = iter([[], [{"number": 5, "state": "CLOSED"}], [{"number": 6, "state": "OPEN"}]])
     monkeypatch.setattr(rp, "_gh_json", lambda *_a: next(answers))
 
     assert rp.release_pr(Path("devkit"), "release/v0.0.2") == (0, "")
     assert rp.release_pr(Path("devkit"), "release/v0.0.2") == (5, "CLOSED")
     assert rp.open_release_pr(Path("devkit"), "release/v0.0.2") == 6
+
+
+def test_release_pr_tells_a_gh_that_could_not_answer_from_no_pr(monkeypatch):
+    """d428e8a4, 2026-12-18: #1114 had been open for seven hours when a `gh` that could
+    not answer read as "no PR", and this PC cut release/v0.11.145 over it."""
+    monkeypatch.setattr(rp, "_gh_json", lambda *_a: None)
+    assert rp.release_pr(Path("devkit"), "release/v0.0.2") == (0, rp.UNKNOWN)
+    assert rp.open_release_pr(Path("devkit"), "release/v0.0.2") == 0
+
+
+def test_a_gh_that_cannot_name_the_pr_cuts_nothing_and_fails_nothing(monkeypatch):
+    """Cutting the branch afresh is only right when there is no PR to reuse; unknown is
+    not that, and the push over another run's branch is what d428e8a4 filed."""
+    steps = _pr_stage(monkeypatch, rp.UNKNOWN, "")
+
+    number, why = rp.prepare_pr(Path("devkit"), "v0.0.2")
+
+    assert (number, steps) == (0, [])
+    assert why.startswith(rp.NO_PR_ANSWER)
+    assert rp.prepare_outcome(number, why) == 0
 
 
 def _pr_stage(monkeypatch, state, why, never=True):

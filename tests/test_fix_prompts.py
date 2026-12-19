@@ -313,6 +313,10 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         # intent while the check stayed red.
         "owner switched off what the check measures",
         "give the check an owner_switch",
+        # fea7f503: every red was the checker's does-not-measure kind, and the general
+        # never-edit rule pointed the fixer the wrong way until it read output.log.
+        "the fault is the check, not the system",
+        "make the check measure it",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
