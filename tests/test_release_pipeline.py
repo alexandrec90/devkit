@@ -221,25 +221,49 @@ def test_an_empty_rollup_keeps_waiting(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_only_a_rollup_with_nothing_running_counts_as_settled(tmp_path, monkeypatch):
-    """`pr_rollup_settled` is the predicate the retry turns on, so the three answers it
-    has to keep apart are worth pinning directly: nothing reported yet, reported but
+def test_only_a_rollup_with_nothing_running_counts_as_settled():
+    """`rollup_settled` is the predicate the retry turns on, so the answers it has to
+    keep apart are worth pinning directly: nothing reported yet, unreadable, reported but
     still running, and reported and done -- of which only the last ends the wait."""
-    monkeypatch.setattr(rp, "pr_rollup", lambda _devkit, _number: [])
-    assert rp.pr_rollup_settled(tmp_path, 256) is False
+    assert rp.rollup_settled([]) is False
+    assert rp.rollup_settled(None) is False
+    assert rp.rollup_settled([check("A", conclusion="", status="QUEUED")]) is False
+    assert rp.rollup_settled([check(rp.GATE_TEST_JOB, conclusion="FAILURE")]) is True
 
-    monkeypatch.setattr(rp, "pr_rollup", lambda _devkit, _number: None)
-    assert rp.pr_rollup_settled(tmp_path, 256) is False
 
-    monkeypatch.setattr(
-        rp, "pr_rollup", lambda _devkit, _number: [check("A", conclusion="", status="QUEUED")]
+def test_a_rate_limited_watch_outwaits_the_short_deadline(tmp_path, monkeypatch):
+    """#1114, 2026-12-18: the GraphQL rate limit made `--watch` exit at once, the 180 s
+    meant for a gate not yet queued ran out in refusals, and the release stopped on a
+    gate that was only still running. A running or unreadable gate gets the long bound."""
+    past_short = rp.CHECKS_APPEAR_TIMEOUT + 1.0
+    clock = iter([0.0, past_short, past_short])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    sleeps: list[float] = []
+    calls = watcher(
+        monkeypatch,
+        watch_results=[1, 1, 1],
+        rollups=[
+            None,
+            [check("A", conclusion="", status="IN_PROGRESS")],
+            [check(rp.GATE_TEST_JOB, conclusion="FAILURE")],
+        ],
     )
-    assert rp.pr_rollup_settled(tmp_path, 256) is False
+    monkeypatch.setattr(rp.time, "sleep", sleeps.append)
 
-    monkeypatch.setattr(
-        rp, "pr_rollup", lambda _devkit, _number: [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]
-    )
-    assert rp.pr_rollup_settled(tmp_path, 256) is True
+    rp.wait_for_checks(tmp_path, 256)
+
+    assert len(calls) == 3
+    assert sleeps == [rp.GATE_RETRY_INTERVAL, rp.GATE_RETRY_INTERVAL]
+
+
+def test_a_gate_that_never_settles_is_bounded_by_the_long_deadline(tmp_path, monkeypatch):
+    clock = iter([0.0, rp.GATE_WAIT_TIMEOUT + 1.0])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[None])
+
+    rp.wait_for_checks(tmp_path, 256)
+
+    assert len(calls) == 1
 
 
 RATE_LIMITED = "GraphQL: API rate limit already exceeded for user ID 5193653."
@@ -309,7 +333,7 @@ def test_the_retry_is_bounded_by_the_deadline(tmp_path, monkeypatch):
     returns. It reports WAIT and stops, which a human can act on."""
     clock = iter([0.0, rp.CHECKS_APPEAR_TIMEOUT + 1.0])
     monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
-    calls = watcher(monkeypatch, watch_results=[1], rollups=[])
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[[]])
 
     rp.wait_for_checks(tmp_path, 256)
 

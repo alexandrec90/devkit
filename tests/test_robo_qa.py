@@ -119,7 +119,12 @@ class Harness:
     ) -> None:
         state = qa_state.load("tv", self.root)
         at = at or self.now
-        record = {"result": result, "why": why, "target": state.target, "at": at.isoformat()}
+        record: dict[str, object] = {
+            "result": result,
+            "why": why,
+            "target": state.target,
+            "at": at.isoformat(),
+        }
         if checks is not None:
             record["checks"] = checks
         qa_state.write_verdict("tv", record, self.root)
