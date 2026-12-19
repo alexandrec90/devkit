@@ -687,12 +687,14 @@ def unowned_here(ctx: Context, owners: dict[str, str]) -> tuple[list[str], dict[
     """This machine's hand-made tasks that neither `owners` nor its person claims, and
     what each runs (`project_tasks.actions`), the scheduler asked for that only when
     there is a task to name. A project with no checkout here is asked on GitHub
-    (`project_tasks.declared_remotely`), and only once something looks unowned."""
+    (`project_tasks.declared_remotely`), and only once something looks unowned. When
+    GitHub could not answer for one, nothing is called unowned: the next pass asks again
+    (830c2de3, e4b99995)."""
     mine = project_tasks.personal(ctx.root)
     unowned = project_tasks.unowned_on_machine([*owners, *mine])
     if unowned:
         remote = project_tasks.declared_remotely(fix_verify.elsewhere(ctx.devkit_dir))
-        unowned = [name for name in unowned if name not in remote]
+        unowned = [] if remote is None else [name for name in unowned if name not in remote]
     return unowned, (project_tasks.actions_on_machine() if unowned else {})
 
 

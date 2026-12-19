@@ -124,10 +124,30 @@ fragment R on Repository {{
 # --- GitHub --------------------------------------------------------------------------------
 
 
+def git_config(checkout: Path) -> Path:
+    """The config file holding `checkout`'s remotes. A linked worktree's `.git` is a file
+    naming its private git dir, whose `commondir` leads to the shared one: read as a
+    folder, it answered no remote, and `fix_verify.elsewhere` asked GitHub about nothing
+    from every `.claude/worktrees` tree."""
+    dot_git = checkout / ".git"
+    if not dot_git.is_file():
+        return dot_git / "config"
+    try:
+        line = dot_git.read_text(encoding="utf-8").strip()
+    except OSError:
+        return dot_git / "config"
+    private = (checkout / line.removeprefix("gitdir:").strip()).resolve()
+    try:
+        common = (private / "commondir").read_text(encoding="utf-8").strip()
+    except OSError:
+        return private / "config"
+    return (private / common).resolve() / "config"
+
+
 def slug_of(checkout: Path) -> str:
     """`owner/name` off the checkout's own config, or "" when it has no GitHub remote."""
     try:
-        text = (checkout / ".git" / "config").read_text(encoding="utf-8")
+        text = git_config(checkout).read_text(encoding="utf-8")
     except OSError:
         return ""
     found = re.search(r"url\s*=\s*\S*github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?\s*$", text, re.M)

@@ -1472,6 +1472,18 @@ def test_a_task_a_project_with_no_checkout_here_claims_is_not_unowned(ctx, monke
     assert fix_loop.unowned_here(ctx, {}) == (["Stray"], {})
 
 
+def test_no_task_is_unowned_while_github_cannot_answer_for_a_project(ctx, monkeypatch):
+    """830c2de3, e4b99995: a pass whose `gh` failed filed both tasks as nobody's."""
+    monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
+    monkeypatch.setattr(
+        fix_loop.project_tasks, "unowned_on_machine", lambda claimed: ["SeaweedFS data-lake pool"]
+    )
+    monkeypatch.setattr(fix_loop.fix_verify, "elsewhere", lambda d: {"data-lake": "o/data-lake"})
+    monkeypatch.setattr(fix_loop.project_tasks, "declared_remotely", lambda remote: None)
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: 1 / 0)
+    assert fix_loop.unowned_here(ctx, {}) == ([], {})
+
+
 def test_a_job_failure_names_the_failing_runs_kept_copy_as_its_evidence(ctx):
     """3a8c74a3 named `reconcile.log`, which the next clean pass rewrote before any
     sweep read it; the run's `.failed.log` copy is what survives."""
