@@ -557,6 +557,16 @@ def test_the_brief_offers_a_defer_for_evidence_that_does_not_exist_yet(tmp_path)
     assert "`case`" in prompt and "new <id>" in prompt
 
 
+def test_the_brief_says_how_to_wait_for_what_shows_within_minutes(tmp_path):
+    """A QA session waited for a dashboard's next survey round in a foreground
+    `until ... sleep 10` loop (ledger 899b25e7): the brief sent it to exercise live
+    behaviour and never said how to wait for some of it."""
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), tmp_path)
+    assert "run_in_background" in prompt
+    assert "|| [ $SECONDS -gt" in prompt
+    assert "never in a foreground" in prompt
+
+
 def test_check_refusal_holds_a_defer_to_new_written_checks(tmp_path):
     tree = tmp_path / "tree"
     (tree / "checks").mkdir(parents=True)

@@ -269,7 +269,11 @@ machine, for real.
    use the feature as its user would, read its real output, and measure on real content
    (the owner's real data, recordings or programs), never on a stand-in such as a test
    tone, a mock or a unit test. A change with no behaviour a user could see (a refactor,
-   docs, tests) passes once you have confirmed that, saying so.
+   docs, tests) passes once you have confirmed that, saying so. What shows within
+   minutes (a dashboard's next refresh, a job's next fire) you wait for in one Bash call
+   with run_in_background, an until loop ending `|| [ $SECONDS -gt 900 ]`, then end
+   your turn: its notice wakes you. Wait never in a foreground loop or a sleep, which
+   holds the turn and is filed as friction.
 3. If every change does what it promised, record:
    "{python}" "{tool}" verdict {project} pass --why "<what you exercised and saw, per PR>"
    then write logs/ship-intent.md with nothing changed in this tree, its body saying QA
