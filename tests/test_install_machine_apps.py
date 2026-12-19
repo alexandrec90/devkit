@@ -66,6 +66,16 @@ def test_the_time_limit_outlasts_the_wait_for_the_worker():
     assert minutes * 60 > apps.PASS_BUDGET
 
 
+def test_a_retry_fire_refused_for_a_running_pass_is_no_finding():
+    """d11693af: a pass may run to `TIME_LIMIT`, so every retry fire inside it is refused.
+    The running pass is doing what the refused fire would, so `schedule_health` must not
+    file it."""
+    health = load_script("scripts/schedule_health.py")
+    minutes = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("M"))
+    assert minutes > installer.RETRY_MINUTES
+    assert installer.TASK_NAME in health.OVERLAP_EXPECTED
+
+
 def test_the_slot_follows_the_stop_idle_pass_and_the_global_tools_pass():
     """03:30 stops idle stacks, so most nights there is no container left to wait for."""
     global_tools = load_script("scripts/install-global-tools.py")
