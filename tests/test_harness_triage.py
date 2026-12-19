@@ -859,7 +859,7 @@ def test_an_agent_reports_person_step_is_read_off_its_message():
 @pytest.mark.parametrize(
     "step",
     [
-        "from an elevated terminal, run `rmdir /s /q \"C:\\Users\\a\\AppData\\Local\\Temp\\x\"`",
+        'from an elevated terminal, run `rmdir /s /q "C:\\Users\\a\\AppData\\Local\\Temp\\x"`',
         "upgrade Git for Windows",
         "restart WslService from an elevated prompt, or reboot",
         "on pc-b, from an elevated terminal, run `python -I -S install-elevated-worker.py --yes`",

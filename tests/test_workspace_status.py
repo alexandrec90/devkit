@@ -1084,7 +1084,14 @@ def test_an_old_event_still_counts_until_someone_retires_it(tmp_path):
 def test_a_step_the_fix_pass_retires_itself_names_no_resolve_command(tmp_path):
     """2026-12-18: the toast told the person to retire a step the pass retires itself."""
     step = harness_triage.PERSON_STEP
-    _ledger(tmp_path, (3600, "fix-pass-finding", f"detail=fixer-login-refused: x -- {step} run `claude auth login`"))
+    _ledger(
+        tmp_path,
+        (
+            3600,
+            "fix-pass-finding",
+            f"detail=fixer-login-refused: x -- {step} run `claude auth login`",
+        ),
+    )
     assert ws.events_line(source=tmp_path).splitlines()[0] == (
         "a person's step is owed: run `claude auth login`"
     )
