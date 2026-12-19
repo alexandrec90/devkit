@@ -696,13 +696,19 @@ def prepare_outcome(number: int, failure: str) -> int:
     """`run_pipeline`'s exit code when `prepare_pr` returned no PR to drive.
 
     0 when another run owns the release -- driving its PR too would merge and tag twice
-    -- and 2, the failed step, otherwise.
+    -- or when GitHub or the network failed the step (`sweep.transient`): the next pass
+    is the retry, and `fix_stall` files a pipeline that stops releasing. 019cb486: a
+    `git push` of green into release/v0.11.145 that timed out after 300 s, filed as a
+    harness defect no fixer could change. 2, the failed step, otherwise.
     """
     if number == ANOTHER_RUN:
         _say(
             f"{failure}; that run carries the release, so this one stops here -- its PR "
             "says which machine and job started it"
         )
+        return 0
+    if sweep.transient(failure):
+        _say(f"{failure}; GitHub or the network failed it, so the next pass tries again")
         return 0
     print(f"release-pipeline: {failure}", file=sys.stderr)
     return 2

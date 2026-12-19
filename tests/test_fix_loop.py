@@ -1737,6 +1737,18 @@ def test_a_wrapped_run_that_could_have_held_its_fix_stays_open(ctx, ran, head, f
     assert [i.id for i in triage.open_items(triage.load(ctx.devkit_dir))] == [again], why
 
 
+def test_a_fix_github_cannot_answer_about_retires_nothing(ctx):
+    """An unanswered lookup (`fix_verify.Unanswered`) is no merge, and no crash."""
+    again, merged = _resolved_then_failed(ctx)
+
+    def unanswered(*_):
+        raise fix_loop.fix_verify.Unanswered
+
+    git = _git_at(merged - 1800, merged, [])
+    assert fix_loop._predates_fix(ctx, git, unanswered) == []
+    assert [i.id for i in triage.open_items(triage.load(ctx.devkit_dir))] == [again]
+
+
 def test_a_wrapped_run_whose_fix_has_not_merged_asks_git_nothing(ctx):
     """In flight, the group is `pending_groups`' to hold, not a run to excuse."""
     _resolved_then_failed(ctx)
