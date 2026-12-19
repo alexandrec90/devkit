@@ -8,7 +8,7 @@ watching goes unwatched again.
 It was called "the SessionStart status line" here for as long as it existed and no
 SessionStart hook ever ran it. `devkit-workspace-status` does now -- see
 `tests/test_install_workspace_status.py` for the registration and
-`test_a_toast_is_raised_only_when_there_is_something_to_say` below for the half that
+`test_a_notice_is_kept_only_when_there_is_something_to_say` below for the half that
 reaches a person.
 """
 
@@ -192,11 +192,11 @@ def test_a_crash_reaches_the_ledger_through_the_scheduled_wrapper(tmp_path, monk
     assert [row.fields["cause"] for row in rows] == ["OSError: boom"]
 
 
-# --- the toast the unattended pass reaches a person with ---------------------
+# --- the notice the unattended pass reaches a person with --------------------
 #
 # `--notify` is the whole reason the scheduled job is worth registering: a daily pass
 # that only writes `logs/scheduled-workspace-status.log` reports to the same audience
-# this file had when nothing ran it at all.
+# this file had when nothing ran it at all. It keeps a notice on devkit's dashboard.
 
 
 def _workspace_reporting(monkeypatch, tmp_path, message: str) -> None:
@@ -216,65 +216,75 @@ def _workspace_reporting(monkeypatch, tmp_path, message: str) -> None:
     monkeypatch.setattr(ws, "toolchain_lines", lambda *a, **k: [])
 
 
-def test_a_toast_is_raised_only_when_there_is_something_to_say(monkeypatch, tmp_path):
-    """A notification on a healthy workspace is the one that teaches you to dismiss the
-    next one without reading it. Silence is the whole contract."""
-    raised = []
-    monkeypatch.setattr(ws._notify, "notify", lambda title, body: raised.append((title, body)))
+def _kept(root: Path) -> list[dict]:
+    return ws.notices.view(root)["notices"]
+
+
+def test_a_notice_is_kept_only_when_there_is_something_to_say(monkeypatch, tmp_path):
+    """A notice on a healthy workspace is the one that teaches you to skip the next one
+    without reading it. Silence is the whole contract."""
+    monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
 
     _workspace_reporting(monkeypatch, tmp_path, "")
     assert ws.main(["--notify"]) == 0
-    assert raised == []
+    assert _kept(tmp_path) == []
 
     _workspace_reporting(monkeypatch, tmp_path, "[workspace] something is wrong")
     assert ws.main(["--notify"]) == 0
-    assert len(raised) == 1
+    [notice] = _kept(tmp_path)
+    assert (notice["source"], notice["message"]) == ("workspace", "something is wrong")
+    assert notice["attention"] is False, "a failure among them is on the ledger already"
 
 
-def test_without_the_flag_nothing_is_notified(monkeypatch, tmp_path, capsys):
-    """Every interactive caller is a terminal that already shows the report. A toast
-    there is a second copy of something you are looking at."""
-    raised = []
-    monkeypatch.setattr(ws._notify, "notify", lambda title, body: raised.append((title, body)))
+def test_the_pass_raises_no_toast(monkeypatch, tmp_path):
+    """2026-12-19: the owner turned devkit's notifications off; the dashboard has it all."""
+    assert not hasattr(ws, "_notify")
+    monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
+    _workspace_reporting(monkeypatch, tmp_path, "[workspace] something is wrong")
+    assert ws.main(["--notify"]) == 0
+
+
+def test_without_the_flag_nothing_is_kept(monkeypatch, tmp_path, capsys):
+    """Every interactive caller is a terminal that already shows the report. A notice
+    from it is a second copy of something you are looking at."""
+    monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
     _workspace_reporting(monkeypatch, tmp_path, "[workspace] something is wrong")
     assert ws.main([]) == 0
     assert "something is wrong" in capsys.readouterr().out
-    assert raised == []
+    assert _kept(tmp_path) == []
 
 
-def test_a_toast_that_cannot_be_shown_costs_nothing(monkeypatch, tmp_path, capsys):
-    """The report must not depend on the toast: the printed line is the artifact, and a
-    POSIX machine, a locked session and a machine with no WinRT bridge are all normal
-    places for this job to run. `notify` reports its own failure and returns False --
-    `test_a_crashing_toast_never_reaches_the_wrapped_task` in `test_notify.py` is what
-    holds it to never raising, which is why nothing here catches."""
-    monkeypatch.setattr(ws._notify, "notify", lambda title, body: False)
+def test_a_notice_that_cannot_be_kept_costs_nothing(monkeypatch, tmp_path, capsys):
+    """The report must not depend on the notice: the printed line is the artifact."""
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file where logs/ should be", encoding="utf-8")
+    monkeypatch.setattr(ws.notices, "NOTICES", Path("blocked") / "notices.jsonl")
+    monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
     _workspace_reporting(monkeypatch, tmp_path, "[workspace] something is wrong")
     assert ws.main(["--notify"]) == 0
-    assert "something is wrong" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "something is wrong" in captured.out
+    assert "notices: not kept" in captured.err
 
 
-def test_the_toast_body_leads_with_the_first_finding_and_counts_the_rest():
-    """Two short strings is all a toast has, so it is a pointer: the leading finding,
-    how many followed it, and the file holding all of them."""
-    title, body = ws.toast_text("[workspace] uv is not on PATH\n[workspace] 2 boxes stranded")
-    assert title == ws.NOTIFY_TITLE
-    assert body.startswith("uv is not on PATH")
-    assert "(+1 more)" in body
-    assert "logs/scheduled-workspace-status.log" in body
+def test_the_notice_title_leads_with_the_first_finding_and_counts_the_rest():
+    title, body = ws.notice_text("[workspace] uv is not on PATH\n[workspace] 2 boxes stranded")
+    assert title.startswith(ws.NOTIFY_TITLE)
+    assert "uv is not on PATH (+1 more)" in title
+    assert body == "uv is not on PATH\n2 boxes stranded", "the body is the whole report"
 
 
 def test_a_single_finding_is_not_given_a_count():
     """ "(+0 more)" reads as a bug in the reporter, which is the last thing a line about
     a broken workspace needs."""
-    _, body = ws.toast_text("[workspace] uv is not on PATH")
-    assert "more)" not in body
+    title, _ = ws.notice_text("[workspace] uv is not on PATH")
+    assert "more)" not in title
 
 
-def test_the_toast_survives_a_report_with_no_prefix():
-    """`toast_text` is given whatever `main` assembled. Nothing guarantees the prefix --
+def test_the_notice_survives_a_report_with_no_prefix():
+    """`notice_text` is given whatever `main` assembled. Nothing guarantees the prefix --
     an empty report is the documented healthy case, and a stripped one must not raise."""
-    assert ws.toast_text("")[1].startswith(" -- see")
+    assert ws.notice_text("") == (f"{ws.NOTIFY_TITLE}: ", "")
 
 
 # --- the branch-policy half --------------------------------------------------
@@ -826,7 +836,6 @@ def test_only_the_notify_run_waits(monkeypatch, tmp_path):
     waits = []
     monkeypatch.setattr(ws, "catch_up_wait", lambda *a: 42.0)
     monkeypatch.setattr(ws, "_time", SimpleNamespace(sleep=waits.append, time=lambda: NOW))
-    monkeypatch.setattr(ws._notify, "notify", lambda title, body: True)
     _workspace_reporting(monkeypatch, tmp_path, "")
     assert ws.main([]) == 0
     assert waits == []
@@ -1072,24 +1081,40 @@ def test_an_old_event_still_counts_until_someone_retires_it(tmp_path):
     assert "1 harness defect(s) open" in ws.events_line(source=tmp_path)
 
 
+def test_a_step_the_fix_pass_retires_itself_names_no_resolve_command(tmp_path):
+    """2026-12-18: the toast told the person to retire a step the pass retires itself."""
+    step = harness_triage.PERSON_STEP
+    _ledger(
+        tmp_path,
+        (
+            3600,
+            "fix-pass-finding",
+            f"detail=fixer-login-refused: x -- {step} run `claude auth login`",
+        ),
+    )
+    assert ws.events_line(source=tmp_path).splitlines()[0] == (
+        "a person's step is owed: run `claude auth login`"
+    )
+
+
 def test_a_group_awaiting_a_person_is_named_with_its_step_not_counted(tmp_path):
-    """aa6a9022, 28a97046: the fix pass sends no fixer at a step only a person can take,
-    so this line, and the morning toast it rides in, is what reaches that person."""
+    """aa6a9022, 28a97046: the fix pass sends no fixer at a step only the owner can take,
+    so this line, and the morning toast it rides in, is what reaches them."""
     step = harness_triage.PERSON_STEP
     written = _ledger(
         tmp_path,
-        (3600, "scheduled-job-failed", f"said=error: hung -- {step} reboot"),
+        (3600, "scheduled-job-failed", f"said=error: off -- {step} power on pc-b"),
         (7200, "agent-report"),
     )
     line = ws.events_line(source=tmp_path)
     ref = harness_triage.item_id(written[0])
     assert line.splitlines()[0] == (
-        "a person's step is owed: reboot -- then retire it: python devkit/scripts/"
+        "a person's step is owed: power on pc-b -- then retire it: python devkit/scripts/"
         f"harness_triage.py --resolve-like {ref} --note '<the step taken>'"
     )
     assert "1 harness defect(s) open" in line, "the person's group is not a fixer's count"
     assert ws.failure_kind(line.splitlines()[0]) == "", "never re-filed as a failure"
-    assert ws.toast_text(line)[1].startswith("a person's step is owed: reboot")
+    assert ws.notice_text(line)[1].startswith("a person's step is owed: power on pc-b")
 
 
 def test_a_resolved_event_leaves_the_line(tmp_path):

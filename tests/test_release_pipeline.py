@@ -189,7 +189,8 @@ def test_a_rollup_that_is_still_running_does_not_end_the_wait(tmp_path, monkeypa
     rp.wait_for_checks(tmp_path, 256)
 
     assert len(calls) == 2
-    assert all(call == ["gh", "pr", "checks", "256", "--watch"] for call in calls)
+    watch = ["gh", "pr", "checks", "256", "--watch", "--interval", "30"]
+    assert all(call == watch for call in calls)
 
 
 def test_a_settled_rollup_ends_the_wait(tmp_path, monkeypatch):
@@ -221,25 +222,61 @@ def test_an_empty_rollup_keeps_waiting(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_only_a_rollup_with_nothing_running_counts_as_settled(tmp_path, monkeypatch):
-    """`pr_rollup_settled` is the predicate the retry turns on, so the three answers it
-    has to keep apart are worth pinning directly: nothing reported yet, reported but
-    still running, and reported and done -- of which only the last ends the wait."""
-    monkeypatch.setattr(rp, "pr_rollup", lambda _devkit, _number: [])
-    assert rp.pr_rollup_settled(tmp_path, 256) is False
+def test_gate_progress_keeps_the_four_answers_the_wait_turns_on_apart():
+    """Nothing reported yet, a read gh could not make, reported but still running, and
+    reported and done -- of which only the last ends the wait."""
+    assert rp.gate_progress([]) == rp.ABSENT
+    assert rp.gate_progress(None) == rp.UNREADABLE
+    assert rp.gate_progress([check("A", conclusion="", status="QUEUED")]) == rp.RUNNING
+    assert rp.gate_progress([check(rp.GATE_TEST_JOB, conclusion="FAILURE")]) == rp.SETTLED
 
-    monkeypatch.setattr(rp, "pr_rollup", lambda _devkit, _number: None)
-    assert rp.pr_rollup_settled(tmp_path, 256) is False
 
-    monkeypatch.setattr(
-        rp, "pr_rollup", lambda _devkit, _number: [check("A", conclusion="", status="QUEUED")]
+def test_a_refused_watch_on_a_running_gate_outlasts_the_no_checks_window(tmp_path, monkeypatch):
+    """4965658f: GitHub's rate limit refused `--watch` at once, the 180 s meant for "no
+    checks yet" went on refusals, and #1114 was judged while its gate still ran. Past
+    that window, an unreadable or running gate is still waited on."""
+    past = rp.CHECKS_APPEAR_TIMEOUT + 1.0
+    clock = iter([0.0, past, past * 2])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    sleeps: list[float] = []
+    running = [check("A", conclusion="", status="IN_PROGRESS")]
+    calls = watcher(
+        monkeypatch,
+        watch_results=[1, 1, 1],
+        rollups=[None, running, [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]],
     )
-    assert rp.pr_rollup_settled(tmp_path, 256) is False
+    monkeypatch.setattr(rp.time, "sleep", sleeps.append)
 
-    monkeypatch.setattr(
-        rp, "pr_rollup", lambda _devkit, _number: [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]
-    )
-    assert rp.pr_rollup_settled(tmp_path, 256) is True
+    rp.wait_for_checks(tmp_path, 1114)
+
+    assert len(calls) == 3
+    # A running gate whose `--watch` exited was refused too: neither retry is the race's.
+    assert sleeps == [rp.GH_REFUSED_INTERVAL, rp.GH_REFUSED_INTERVAL]
+
+
+@pytest.mark.parametrize("rollup", [None, [check("A", conclusion="", status="IN_PROGRESS")]])
+def test_a_gate_that_never_settles_gives_up_at_the_refusal_deadline(tmp_path, monkeypatch, rollup):
+    clock = iter([0.0, rp.GH_REFUSED_TIMEOUT + 1.0])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[rollup])
+
+    rp.wait_for_checks(tmp_path, 1114)
+
+    assert len(calls) == 1
+
+
+def test_the_refusal_deadline_stays_inside_the_release_claim():
+    """A wait that outlasts `job_claims.RELEASE`'s TTL lets a second PC break the claim
+    and cut the same release while this run still holds it."""
+    ttl = rp.job_claims.TTL[rp.job_claims.RELEASE].total_seconds()
+    assert rp.GH_REFUSED_TIMEOUT < ttl / 2
+
+
+def test_rate_limited_reads_githubs_refusal_and_nothing_else():
+    assert rp.rate_limited(RATE_LIMITED)
+    assert rp.rate_limited("API RATE LIMIT exceeded")
+    assert not rp.rate_limited("Pull request is not mergeable")
+    assert not rp.rate_limited("")
 
 
 RATE_LIMITED = "GraphQL: API rate limit already exceeded for user ID 5193653."
@@ -285,9 +322,71 @@ def test_an_unreadable_rollup_is_retried_until_it_answers(tmp_path, monkeypatch)
 def test_an_unreadable_rollup_gives_up_at_the_deadline_with_ghs_words(tmp_path, monkeypatch):
     gh_answers(monkeypatch, [(1, "", RATE_LIMITED)] * 3)
     monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
-    clock = iter([0.0, 1.0, rp.ROLLUP_READ_TIMEOUT + 1])
+    clock = iter([0.0, 1.0, rp.GH_REFUSED_TIMEOUT + 1])
     monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
     assert rp.settled_rollup(tmp_path, 1114) == (None, RATE_LIMITED)
+
+
+def test_a_rate_limited_read_is_retried_past_the_short_read_window(tmp_path, monkeypatch):
+    """Five minutes is for a network blip; GitHub's rate limit outlasts it."""
+    answered = (0, json.dumps({"statusCheckRollup": [check("A")]}), "")
+    gh_answers(monkeypatch, [(1, "", RATE_LIMITED), answered])
+    monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
+    clock = iter([0.0, rp.ROLLUP_READ_TIMEOUT + 1, rp.ROLLUP_READ_TIMEOUT + 2])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    assert rp.settled_rollup(tmp_path, 1114) == ([check("A")], "")
+
+
+def test_any_other_unreadable_rollup_gives_up_at_the_short_window(tmp_path, monkeypatch):
+    gh_answers(monkeypatch, [(1, "", "connection reset")])
+    monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
+    clock = iter([0.0, rp.ROLLUP_READ_TIMEOUT + 1])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    assert rp.settled_rollup(tmp_path, 1114) == (None, "connection reset")
+
+
+def merger(monkeypatch, outcomes):
+    """Script `merge_release_pr`'s calls as `(merge stderr, state after)` pairs."""
+    replies = iter(outcomes)
+    current: dict[str, str] = {}
+    merges: list[list[str]] = []
+
+    def run(cmd, cwd=None, capture=True):
+        merges.append(list(cmd))
+        current["err"], current["state"] = next(replies)
+        return subprocess.CompletedProcess(cmd, 1 if current["err"] else 0, "", current["err"])
+
+    monkeypatch.setattr(rp, "_run", run)
+    monkeypatch.setattr(rp, "_gh_json", lambda *_a: {"state": current["state"]})
+    monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
+    return merges
+
+
+def test_a_merge_refused_for_the_rate_limit_is_asked_again(tmp_path, monkeypatch):
+    """ae45afc9: #1114's gate had passed, the merge was refused once by GitHub's rate
+    limit, and the release stopped there."""
+    merges = merger(monkeypatch, [(RATE_LIMITED, "OPEN"), ("", "MERGED")])
+    assert rp.merge_release_pr(tmp_path, 1114, "v0.11.145") == ""
+    assert len(merges) == 2
+
+
+def test_a_merge_counts_as_done_by_the_prs_state_not_gh_exit(tmp_path, monkeypatch):
+    """`--delete-branch` fails on a local branch that is gone; the PR merged anyway."""
+    merger(monkeypatch, [("failed to delete local branch", "MERGED")])
+    assert rp.merge_release_pr(tmp_path, 1114, "v0.11.145") == ""
+
+
+def test_a_merge_refused_for_any_other_reason_is_not_retried(tmp_path, monkeypatch):
+    merges = merger(monkeypatch, [("Pull request is not mergeable", "OPEN")])
+    assert rp.merge_release_pr(tmp_path, 1114, "v0.11.145") == "Pull request is not mergeable"
+    assert len(merges) == 1
+
+
+def test_a_rate_limited_merge_gives_up_at_the_refusal_deadline(tmp_path, monkeypatch):
+    merger(monkeypatch, [(RATE_LIMITED, "OPEN")])
+    clock = iter([0.0, rp.GH_REFUSED_TIMEOUT + 1])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    assert rp.merge_release_pr(tmp_path, 1114, "v0.11.145") == RATE_LIMITED
 
 
 def test_the_merge_step_stops_on_an_unreadable_rollup_under_its_own_name(tmp_path, monkeypatch):
@@ -309,7 +408,7 @@ def test_the_retry_is_bounded_by_the_deadline(tmp_path, monkeypatch):
     returns. It reports WAIT and stops, which a human can act on."""
     clock = iter([0.0, rp.CHECKS_APPEAR_TIMEOUT + 1.0])
     monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
-    calls = watcher(monkeypatch, watch_results=[1], rollups=[])
+    calls = watcher(monkeypatch, watch_results=[1], rollups=[[]])
 
     rp.wait_for_checks(tmp_path, 256)
 
@@ -1354,12 +1453,32 @@ def test_a_pushed_bump_to_another_version_is_not_resumable(tmp_path):
 def test_release_pr_tells_no_pr_from_a_closed_one(monkeypatch):
     """`prepare_pr` resumes only when there was never a PR, so "none" and "closed" are
     two answers here, where `open_release_pr` collapses both to 0."""
-    answers = iter([None, {"number": 5, "state": "CLOSED"}, {"number": 6, "state": "OPEN"}])
+    answers = iter([[], [{"number": 5, "state": "CLOSED"}], [{"number": 6, "state": "OPEN"}]])
     monkeypatch.setattr(rp, "_gh_json", lambda *_a: next(answers))
 
     assert rp.release_pr(Path("devkit"), "release/v0.0.2") == (0, "")
     assert rp.release_pr(Path("devkit"), "release/v0.0.2") == (5, "CLOSED")
     assert rp.open_release_pr(Path("devkit"), "release/v0.0.2") == 6
+
+
+def test_release_pr_tells_a_gh_that_could_not_answer_from_no_pr(monkeypatch):
+    """d428e8a4, 2026-12-18: #1114 had been open for seven hours when a `gh` that could
+    not answer read as "no PR", and this PC cut release/v0.11.145 over it."""
+    monkeypatch.setattr(rp, "_gh_json", lambda *_a: None)
+    assert rp.release_pr(Path("devkit"), "release/v0.0.2") == (0, rp.UNKNOWN)
+    assert rp.open_release_pr(Path("devkit"), "release/v0.0.2") == 0
+
+
+def test_a_gh_that_cannot_name_the_pr_cuts_nothing_and_fails_nothing(monkeypatch):
+    """Cutting the branch afresh is only right when there is no PR to reuse; unknown is
+    not that, and the push over another run's branch is what d428e8a4 filed."""
+    steps = _pr_stage(monkeypatch, rp.UNKNOWN, "")
+
+    number, why = rp.prepare_pr(Path("devkit"), "v0.0.2")
+
+    assert (number, steps) == (0, [])
+    assert why.startswith(rp.NO_PR_ANSWER)
+    assert rp.prepare_outcome(number, why) == 0
 
 
 def _pr_stage(monkeypatch, state, why, never=True):

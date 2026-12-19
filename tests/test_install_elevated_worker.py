@@ -693,7 +693,23 @@ def test_the_re_exec_comes_before_anything_of_ours_is_imported():
 
 def test_the_person_is_told_the_isolated_command():
     """Isolation has to start with the first interpreter: `site` runs before any script."""
-    assert request.install_command(Path("C:/d")).startswith("python -I -S ")
+    assert " -I -S " in request.install_command(Path("C:/d"))
+
+
+def test_the_install_command_names_the_real_interpreter_by_path(tmp_path, monkeypatch):
+    """4c8edeeb: over SSH, a bare `python` was uv's shim in `~/.local/bin`, which failed
+    with "uv trampoline failed to spawn Python child process". The step names the base
+    interpreter a virtualenv stands in for, quoted, and never a PATH lookup."""
+    said = request.install_command(Path("C:/d"), "", python=r"C:\Py\python.exe")
+    assert said.startswith('"C:\\Py\\python.exe" -I -S ')
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "python.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(request.sys, "base_prefix", str(base))
+    assert request.real_python() == str(base / "python.exe")
+    assert request.install_command(Path("C:/d"), "").startswith(f'"{base / "python.exe"}" -I -S ')
+    monkeypatch.setattr(request.sys, "base_prefix", str(tmp_path / "none"))
+    assert request.real_python() == "python", "no base python.exe: off Windows"
 
 
 def test_the_install_command_names_the_job_user_for_an_administrator_to_run(monkeypatch):
@@ -1244,6 +1260,30 @@ def test_installing_the_files_lays_out_the_tree_and_sets_owners(planted, tmp_pat
         installer.own_argv(str(planted)),
         installer.spool_argv(str(planted / "requests"), SID),
     ]
+
+
+def test_a_new_copy_drops_the_results_the_old_copy_recorded(planted, tmp_path):
+    """5f4ad58c: a failure the old copy recorded outlived the reinstall that fixed it, so
+    the pass read the new, current worker as failing and filed it again, four times."""
+    home = planted / "elevated"
+    home.mkdir(parents=True)
+    (home / installer.WORKER_NAME).write_text("# an older worker\n")
+    results = home / installer.RESULTS_NAME
+    results.write_text('{"upgrade-machine-apps": {"result": "failed"}}')
+    assert installer.install_files(tmp_path / "base", SID, Fake()) == ""
+    assert not results.exists(), "the old copy's word is not the new copy's"
+
+
+def test_reinstalling_the_same_copy_keeps_its_results(planted, tmp_path):
+    home = planted / "elevated"
+    home.mkdir(parents=True)
+    (home / installer.WORKER_NAME).write_bytes(
+        (REPO_ROOT / "scripts" / installer.WORKER_NAME).read_bytes()
+    )
+    results = home / installer.RESULTS_NAME
+    results.write_text("{}")
+    assert installer.install_files(tmp_path / "base", SID, Fake()) == ""
+    assert results.exists(), "the same code's failure is still true"
 
 
 def test_installing_the_files_stops_at_the_first_refusal(planted, tmp_path):

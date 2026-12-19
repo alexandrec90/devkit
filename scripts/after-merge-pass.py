@@ -56,6 +56,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -215,7 +216,7 @@ def login_refused_here(devkit_dir: Path) -> bool:
 
 
 # Why an agent task waits on a machine whose login is refused (`_held_here`). Its clock
-# files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
+# stops and files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
 # row is open, and that row already awaits the person's `claude auth login`. Filed as
 # `after-merge-stuck` too, each such task was a second group a fixer was sent at, which
 # no session on another PC can run for an `every-machine` task (51c94fd5, b155c257,
@@ -251,6 +252,7 @@ class Seams:
     runner: Callable[..., object] = sweep.run_to_files
     free_mb: Callable[[], int | None] = host_memory.available_mb
     docker: Callable[[], bool] = docker_works
+    env: Callable[[str], bool] = after_merge_board.has_variable
     launch: Callable[[Task, Board, str], tuple] = launch_session
     session_of: Callable[[Path, float], str] = session_state
     stop_in: Callable[[Path], list[str]] = stop_idle_in
@@ -349,6 +351,8 @@ class Cycle:
     waited: bool = False
     lines: list[str] = field(default_factory=list)
     due: dict[str, float] = field(default_factory=dict)
+    # How many cycles each reason kept each due task from starting (`held_tally`).
+    held: dict[str, dict[str, int]] = field(default_factory=dict)
     hosts: frozenset[str] = frozenset()
     free_disk_mb: int | None = None
     role: str = machine_role.UNSET
@@ -890,7 +894,7 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
 def _facts(board: Board, boards: dict[str, Board], docker: bool, seams: Seams) -> after_merge.Facts:
     git, gh = seams.git_for(board.path), seams.gh_for(board.path)
     facts = after_merge_board.facts_for(board, boards, seams.host, docker, git, gh)
-    facts = replace(facts, online=after_merge_board.online_fact(seams.tailnet))
+    facts = replace(facts, online=after_merge_board.online_fact(seams.tailnet), env=seams.env)
     home = boards.get(DEVKIT)
     if home is None:
         return facts
@@ -902,6 +906,8 @@ def _act(task: Task, verdict: after_merge.Verdict, board: Board, cycle: Cycle) -
     """What `verdict` does: why a due task did not start, "" when it is in hand, None when
     it was not due at all. Each of those is what `_clock` runs or stops on."""
     action = verdict.action
+    if action == after_merge.UNSET:
+        return verdict.why
     if action == after_merge.HANDED:
         _read_back(task, board, cycle)
         return ""
@@ -915,25 +921,49 @@ def _act(task: Task, verdict: after_merge.Verdict, board: Board, cycle: Cycle) -
     return _take(task, board, cycle, verdict.why if action == after_merge.REROUTE else "")
 
 
+def held_kind(why: str) -> str:
+    """`why` with its numbers masked, so one reason read at different values is one kind."""
+    return re.sub(r"\d+", "#", why)
+
+
+def held_evidence(last: str, tally: dict[str, int]) -> str:
+    """A stuck task's evidence: the last reason, then every reason it waited on, most
+    cycles first. The last alone misleads: 919a7c56 cited `held for memory: 1325 MB free`
+    for a task that started five minutes on, and what held it for three days was lost."""
+    counted = sorted(tally.items(), key=lambda item: (-item[1], item[0]))
+    lines = [f"{n} cycle{'' if n == 1 else 's'}: {kind}" for kind, n in counted]
+    return "\n".join([f"last: {last}", "waited on, by cycles:", *lines]) + "\n"
+
+
 def _clock(task: Task, why: str | None, board: Board, cycle: Cycle) -> None:
     """Whether a due task has now gone `UNCLAIMED_AFTER_DAYS` without starting, whatever kept
     it: filed once, under a detail that stays the same, so it is one open row while it is
-    stuck, and a row resolved with the task still stuck is filed again."""
+    stuck, and a row resolved with the task still stuck is filed again.
+
+    A login hold stops the clock as starting does: the days it lasts are the person's,
+    already filed, and counted they filed five tasks stuck at the first memory hold after
+    the login came back, each started within the hour (9ab72d44, 8cd2d392, d36fd63d)."""
     key = after_merge.seen_key(task)
-    if not why:
+    if why:
+        cycle.say(f"{task.project} {task.name}: not started: {why}")
+    if not why or why == LOGIN_HELD:
         cycle.due.pop(key, None)
+        cycle.held.pop(key, None)
         return
-    cycle.say(f"{task.project} {task.name}: not started: {why}")
+    tally = cycle.held.setdefault(key, {})
+    tally[held_kind(why)] = tally.get(held_kind(why), 0) + 1
     now = cycle.seams.now()
     if now - cycle.due.setdefault(key, now) < after_merge.UNCLAIMED_SECONDS:
-        return
-    if why == LOGIN_HELD:
         return
     detail = (
         f"{task.project}: after-merge task {task.name} ({task.id}) has been due for "
         f"{after_merge.UNCLAIMED_AFTER_DAYS} days and has not started"
     )
-    where = fix_findings.evidence_file(why, cycle.journal.devkit_dir, f"after-merge-{task.id}")
+    if name := after_merge.unset_variable(task):
+        step = after_merge.setting_step(name, cycle.seams.host)
+        detail = f"{detail}: it waits on {name} -- {triage.PERSON_STEP} {step}"
+    told = held_evidence(why, tally)
+    where = fix_findings.evidence_file(told, cycle.journal.devkit_dir, f"after-merge-{task.id}")
     cycle.journal.add(Finding("after-merge-stuck", task.project, detail, evidence=where))
     if task.kind == after_merge.ELEVATED and not cycle.seams.spool.is_dir():
         _take(task, board, cycle, f"no machine has run it, and {why}")
@@ -958,6 +988,8 @@ def _run_board(
     for key in [key for key in cycle.due if key.startswith(f"{board.project}/")]:
         if key not in known:
             del cycle.due[key]
+    for key in [key for key in cycle.held if key not in cycle.due]:
+        del cycle.held[key]
 
 
 # --- the pass ---------------------------------------------------------------------------------
@@ -1107,6 +1139,7 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     seen = dict(state.get("seen", {}))
     tidied = dict(state.get("tidied", {}))
     cycle.due = dict(state.get("due", {}))
+    cycle.held = {key: dict(tally) for key, tally in state.get("held", {}).items()}
     unread = dict(state.get("unread", {}))
     _unread_clock(names, errors, unread, cycle)
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
@@ -1116,7 +1149,8 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     for board in boards.values():
         cycle.journal.step("queue", _run_board, board, cycle, boards, seen)
         cycle.journal.step("tidy", after_merge_tidy.daily, board, cycle, tidied)
-    _write_state({"seen": seen, "due": cycle.due, "unread": unread, "tidied": tidied}, seams)
+    state = {"seen": seen, "due": cycle.due, "held": cycle.held}
+    _write_state({**state, "unread": unread, "tidied": tidied}, seams)
     _file(cycle)
     print(f"after-merge: {len(boards)} queues read on {seams.host}", flush=True)
     return 0

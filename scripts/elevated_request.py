@@ -37,9 +37,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 TASK_NAME = "devkit-elevated"
-VERBS = ("restart-wsl-service", "fleet-authorize", "upgrade-machine-apps")
+VERBS = ("restart-wsl-service", "fleet-authorize", "upgrade-machine-apps", "clear-pytest-roots")
 FLEET_AUTHORIZE = "fleet-authorize"
 UPGRADE_MACHINE_APPS = "upgrade-machine-apps"
+CLEAR_PYTEST_ROOTS = "clear-pytest-roots"
 
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"
@@ -109,8 +110,19 @@ def job_user() -> str:
         return ""
 
 
-def install_command(checkout: Path, user: str | None = None) -> str:
-    """The exact command, with this machine's path in it. `-I -S` here and not only in the
+def real_python() -> str:
+    """This machine's real interpreter, by path: a virtualenv's `python.exe` is a stub for
+    the one under `sys.base_prefix`, and a bare `python` resolves per login. Over SSH it
+    was uv's shim in `~/.local/bin`, which failed with "uv trampoline failed to spawn
+    Python child process" (4c8edeeb). Plain `python` only where there is no such file,
+    which is off Windows, where the worker does not run."""
+    candidate = os.path.join(sys.base_prefix, "python.exe")
+    return candidate if os.path.isfile(candidate) else "python"
+
+
+def install_command(checkout: Path, user: str | None = None, python: str | None = None) -> str:
+    """The exact command, with this machine's paths in it: the interpreter by path, never
+    `python` off a PATH an SSH login spells differently. `-I -S` here and not only in the
     installer's own re-exec: by the time a script runs, `site` has already run.
 
     It names `user`, this process's account unless given, as `--for-user`: on a PC whose
@@ -118,7 +130,8 @@ def install_command(checkout: Path, user: str | None = None) -> str:
     spool would otherwise be granted to them (da2db431)."""
     named = job_user() if user is None else user
     for_user = f' --for-user "{named}"' if named else ""
-    return f'python -I -S "{checkout / INSTALLER}" --yes{for_user}'
+    interpreter = real_python() if python is None else python
+    return f'"{interpreter}" -I -S "{checkout / INSTALLER}" --yes{for_user}'
 
 
 def not_installed(checkout: Path) -> str:

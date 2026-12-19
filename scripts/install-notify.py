@@ -7,9 +7,10 @@ until sign-out, so the task carries no execution time limit (`PT0S`).
 
 **A 15-minute repetition beside the logon trigger** restarts a listener that died or
 stopped, while `MultipleInstancesPolicy` `IgnoreNew` turns each fire into nothing as long
-as one runs (`schedule_health.OVERLAP_EXPECTED`). That is also how it picks up merged
-code (it stops when a file it runs is replaced), a topic set after logon, and a PC that
-became the workstation.
+as one runs (`schedule_health.OVERLAP_EXPECTED`). That is also how it picks up a topic
+set after logon and a PC that became the workstation. Merged code needs no fire: the
+listener stops when a file it runs is replaced, and the supervisor the task runs starts
+the merged one at once (`resident.supervise`).
 
 Not run under `log-wrap.py`, as no resident job is; the listener appends
 `logs/notify-listen.log` itself.

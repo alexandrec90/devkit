@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from after_merge_world import (
@@ -481,6 +482,36 @@ def test_a_memory_hold_for_three_days_is_filed(world):
     assert len(stuck(world)) == 1
 
 
+def test_a_stuck_findings_evidence_counts_every_reason_it_waited(world):
+    """919a7c56: data-lake's pool-slots-reinstall-1214 sat three days on two PCs, and each
+    filed only its last cycle's reason, `held for memory: 1325 MB free`, which cleared five
+    minutes on: what held it for the three days was nowhere."""
+    world.free_mb = 1000
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.free_mb = 1100
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.free_mb = 32 * 1024
+    world.launch_code = 1
+    world.run()
+    [item] = [row for row in triage.load(world.devkit) if "after-merge-stuck" in row.detail]
+    evidence = Path(str(item.fields["evidence"])).read_text(encoding="utf-8")
+    assert "2 cycles: held for memory: # MB free" in evidence
+    assert "1 cycle: the launch was refused" in evidence
+    assert evidence.startswith("last: the launch was refused")
+
+
+def test_a_task_that_starts_forgets_what_held_it(world):
+    world.free_mb = 1000
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    assert after_merge_pass.read_state(world.seams())["held"]
+    world.free_mb = 32 * 1024
+    world.run()
+    assert after_merge_pass.read_state(world.seams())["held"] == {}
+
+
 def test_a_login_hold_for_three_days_files_nothing_beside_the_login_row(world):
     """51c94fd5, b155c257, 34c4a149, f7ee3908, a7fbca4c: five `every-machine` agent tasks
     on desktop-b9fc8vp, each filed stuck for a fixer while the one cause, the refused
@@ -512,6 +543,46 @@ def test_a_login_hold_files_nothing_when_memory_is_short_too(world):
     world.run()
     assert stuck(world) == []
     assert not world.done(task)
+
+
+def test_days_held_by_a_refused_login_are_not_counted_once_it_is_back(world):
+    """79893975, 9ab72d44, 8cd2d392, d36fd63d, 7230c8e7, 5055c2da: five tasks held three
+    days by desktop-b9fc8vp's refused login were filed stuck at the first memory hold
+    after it came back, and every one of them started within the hour. The clock measures
+    days a task could have run; a login hold is the person's, filed once already."""
+    fl = after_merge_pass.fix_loop
+    login = after_merge_pass.Finding(fl.LOGIN_KIND, "devkit", fl.LOGIN_DETAIL)
+    after_merge_pass.fix_findings.record_all([login], [], world.devkit, code=())
+    world.free_mb = 1000
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    rows = after_merge_pass.triage.load(world.devkit)
+    after_merge_pass.triage.resolve([row.id for row in rows], "logged in", root=world.devkit)
+    assert not after_merge_pass.login_refused_here(world.devkit)
+    world.run()
+    assert stuck(world) == []
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    assert len(stuck(world)) == 1
+
+
+def test_a_variable_unset_for_three_days_is_a_persons_step_and_sends_no_agent(world):
+    """1239fda7, 79893975, 5173fd4b: d2-trader's devkit-notify-1202 needed the PC's
+    DEVKIT_NTFY_TOPIC, ran three sessions that each found it unset, and failed for good,
+    so the containers would never be recreated once a person set it. `env:` waits instead."""
+    task = world.queue('agent = "recreate"\nwhen = "env:DEVKIT_NTFY_TOPIC"\n')
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    world.run()
+    [row] = [row for row in after_merge_pass.triage.load(world.devkit) if "stuck" in row.detail]
+    assert "DEVKIT_NTFY_TOPIC" in row.detail
+    assert after_merge_pass.triage.person_step(row)
+    assert world.launches == [] and not world.done(task)
+    world.run(env=lambda name: name == "DEVKIT_NTFY_TOPIC")
+    assert len(world.launches) == 1
 
 
 def test_a_spool_unwritable_for_three_days_is_filed(world):

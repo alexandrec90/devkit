@@ -751,12 +751,31 @@ def test_tidy_now_takes_no_task_and_keeps_the_rest_of_the_state(world):
     assert after_merge_pass.read_state(world.seams())["seen"] == seen
 
 
+def test_held_kind_masks_the_numbers_a_reason_was_read_at():
+    one = after_merge_pass.held_kind("held for memory: 1325 MB free")
+    assert one == after_merge_pass.held_kind("held for memory: 2142 MB free")
+    assert one == "held for memory: # MB free"
+    assert after_merge_pass.held_kind("the pass ran out of time") == "the pass ran out of time"
+
+
+def test_held_evidence_leads_with_the_last_reason_then_counts_by_cycles():
+    tally = {"held for memory: # MB free": 1, "the pass ran out of time": 40}
+    told = after_merge_pass.held_evidence("held for memory: 1325 MB free", tally)
+    assert told.splitlines() == [
+        "last: held for memory: 1325 MB free",
+        "waited on, by cycles:",
+        "40 cycles: the pass ran out of time",
+        "1 cycle: held for memory: # MB free",
+    ]
+    assert after_merge_pass.held_evidence("x", {}).startswith("last: x\n")
+
+
 def test_a_pass_with_nothing_queued_reports_and_writes_its_state(world, capsys):
     seams = world.seams()
     assert isinstance(seams, after_merge_pass.Seams)
     assert after_merge_pass.run_pass(world.ws, [], seams) == 0
     assert "1 queues read on pc-a" in capsys.readouterr().out
-    assert set(after_merge_pass.read_state(seams)) == {"seen", "due", "unread", "tidied"}
+    assert set(after_merge_pass.read_state(seams)) == {"seen", "due", "held", "unread", "tidied"}
 
 
 def test_a_project_with_no_checkout_here_is_another_pcs(world):

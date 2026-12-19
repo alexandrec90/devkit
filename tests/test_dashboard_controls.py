@@ -544,3 +544,17 @@ def test_the_page_sends_controls_the_way_the_server_takes_them():
     assert f'startsWith("{ctl.schedule_health.PREFIX}")' in switch and 'j.kind !== "job"' in switch
     for element in ('id="collectors"', 'id="controls"', "renderCollectors(s)", "renderControls(s)"):
         assert element in text, element
+
+
+def test_the_overview_highlights_every_pc_it_names_in_a_sentence():
+    text = dash.PAGE.read_text(encoding="utf-8")
+    assert ".pc {" in text
+    helper = text.split("function pcNames(", 1)[1].split("\n", 1)[0]
+    assert '<span class="pc">${esc(h)}</span>' in helper
+    top = text.split("function renderTop(", 1)[1].split("\n}\n", 1)[0]
+    assert "on ${pcNames([j.host])}" in top and "${pcNames(step.hosts)}" in top
+    # No PC list in the overview is left as plain escaped text.
+    assert "on ${j.host}" not in top and 'step.hosts.join(", ")' not in top
+    assert "note?.html ?? esc(note)" in top
+    # The QA tab's reports name their PC the same way.
+    assert "on ${pcNames([r.host])}" in text and "on ${esc(r.host)}" not in text

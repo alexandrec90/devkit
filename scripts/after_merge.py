@@ -8,7 +8,7 @@ there. It is a queue, not a change to merging, so it works for a gated project a
 direct one alike. The file is the task:
 
     when = "green"          # or merged, released, pr:<repo>#<n>, task:<name>, task:<repo>/<name>,
-                            # adopted:<devkit commit>,
+                            # adopted:<devkit commit>, env:<NAME>,
                             # after:<ISO 8601 time with its UTC offset>,
                             # inside:/outside:<HH:MM>-<HH:MM> <zone> [<days>] (`queue_window`)
     on = "any"             # or every-machine, docker, or a hostname
@@ -28,7 +28,9 @@ its own session went.
 **A malformed file becomes an agent task saying so.** The operator will never look, so
 parsing cannot end in a dropped file: `parse` is total, and anything it cannot read,
 anything else sitting in the directory included, is due at once on any machine, with a
-prompt quoting the file and what is wrong with it.
+prompt quoting the file and what is wrong with it. One exception: a `<word>:` condition
+whose word this copy does not know is a newer devkit's, judged by an older pass, so it
+waits rather than failing (`unknown_word`), and a late wait sends an agent saying so.
 
 **A task is open, handed, done or failed, and only done means finished.** Those states are
 refs on GitHub, so every PC reads the same one (`Marks`). A command that passed is done.
@@ -57,6 +59,12 @@ needs a vendored change is blocked until a release carries it and the project pu
 release, neither of which is a merge or a moment anyone can name (ibkr_trader's re-land
 of 29216e4, edbd9812). It holds once `DEVKIT_VERSION` on the project's default branch is
 that commit or a descendant of it.
+
+**`env:` waits for a variable only a person sets on each PC**, such as the ntfy topic
+(`devkit_notify.TOPIC_ENV`). It holds once this user has it set on the PC judging it. An
+agent cannot set it, so a late wait sends none: after `UNCLAIMED_AFTER_DAYS` the pass
+files the person's step instead (`setting_step`). Without it a task that needed the topic
+spent its three sessions finding it unset and failed for good (d2-trader, 1239fda7).
 
 **`green` is the `green` branch, wherever it exists.** The post-merge job keeps one in
 every project, gated or direct, and a commit is green once that branch has reached it.
@@ -143,7 +151,18 @@ SESSION_KEY = "after-merge:"
 PR_WHEN = re.compile(r"pr:(?P<repo>[\w.-]+(?:/[\w.-]+)?)#(?P<number>[1-9]\d*)$")
 TASK_WHEN = re.compile(r"task:(?:(?P<repo>[\w.-]+)/)?(?P<name>[\w.-]+)$")
 ADOPTED_WHEN = re.compile(r"adopted:(?P<commit>[0-9a-f]{7,40})$")
+# True once this user has the variable set on the machine judging it. Only a person sets
+# one (a topic, a key), so a wait on it never sends an agent: three sessions at d2-trader's
+# `devkit-notify-1202` each found `DEVKIT_NTFY_TOPIC` unset and stopped (1239fda7).
+ENV_WHEN = re.compile(r"env:(?P<name>[A-Za-z_]\w*)$")
 AFTER = "after:"
+# A `<word>:` condition, and the words this copy knows. One spelled so but unknown here is a
+# condition a newer devkit added, which an older pass is judging: it waits, and is never
+# malformed, or that pass burns a task its own next release would have run. d2-trader's
+# `devkit-notify-1218` (`env:`, #1136) was judged the day `env:` merged and failed for
+# good (23e62622).
+CONDITION_WORD = re.compile(r"(?P<word>[a-z][a-z-]*):")
+KNOWN_WORDS = frozenset({"pr", "task", "adopted", "env", "after", "inside", "outside"})
 HOSTNAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 TASK_NAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 # A fix-pass revert's task (`fix_revert.Commit.task`) and the trailer its re-land carries.
@@ -161,6 +180,8 @@ TAKE = "take"
 REROUTE = "reroute"  # past its time on a machine that will not come: an agent takes it
 NOTE = "note"  # its condition is late: an agent looks, and the task stays as it is
 WAIT = "wait"
+# A wait on a variable only a person sets (`ENV_WHEN`): clocked, and filed as their step.
+UNSET = "unset"
 
 
 def task_id(path: str, added: str) -> str:
@@ -258,6 +279,8 @@ class Facts:
     merged: Callable[[str, int], bool] = lambda repo, number: False
     done: Callable[[str, str], bool] = lambda project, name: False
     adopted: Callable[[str], bool] = lambda commit: False
+    # Whether this user has the variable set on this machine (`ENV_WHEN`).
+    env: Callable[[str], bool] = lambda name: False
     # Whether a machine is on the tailnet now: True, False, or None when nothing can say.
     # Asked only of a task about to be rerouted, to word why its machine never took it.
     online: Callable[[str], bool | None] = lambda host: None
@@ -354,11 +377,18 @@ def _check_when(when: str, name: str) -> None:
             raise _Malformed(str(why)) from why
         return
     named = TASK_WHEN.match(when)
-    shaped = named or PR_WHEN.match(when) or ADOPTED_WHEN.match(when)
-    if when not in (GREEN, MERGED, RELEASED) and not shaped:
+    shaped = named or PR_WHEN.match(when) or ADOPTED_WHEN.match(when) or ENV_WHEN.match(when)
+    if when not in (GREEN, MERGED, RELEASED) and not shaped and not unknown_word(when):
         raise _Malformed(f"when = {when!r} is not a condition this queue knows")
     if named and not named["repo"] and named["name"] == name:
         raise _Malformed("it waits on itself")
+
+
+def unknown_word(when: str) -> str:
+    """The word of a `<word>:` condition this copy does not know, or "": `met` reads it as
+    not yet true, so the task waits for a pass that knows it."""
+    found = CONDITION_WORD.match(when)
+    return found["word"] if found and found["word"] not in KNOWN_WORDS else ""
 
 
 def not_before(when: str) -> float:
@@ -439,6 +469,8 @@ def met(task: Task, facts: Facts, now: float) -> bool:
         return facts.merged(found["repo"], int(found["number"]))
     if found := ADOPTED_WHEN.match(when):
         return facts.adopted(found["commit"])
+    if found := ENV_WHEN.match(when):
+        return facts.env(found["name"])
     named = TASK_WHEN.match(when)
     if named is None:
         return False
@@ -491,15 +523,39 @@ def judge(task: Task, marks: Marks, facts: Facts, since: float, now: float) -> V
 
 def _unmet(task: Task, marks: Marks, overdue: bool, now: float) -> Verdict:
     """A condition not yet true: a wait, with an agent sent to look when it is late. A
-    time not yet come is never late: there is nothing for an agent to find."""
+    time not yet come is never late: there is nothing for an agent to find. Nor is a
+    variable unset: only a person can set it, and the clock files that step."""
     last = marks.rerouted.get(task.id)
+    if name := unset_variable(task):
+        return Verdict(UNSET, f"when = {task.when}: {name} is not set for this user here")
     moment = task.when.startswith(AFTER)
     if overdue and not moment and (last is None or now - last >= UNCLAIMED_SECONDS):
+        if word := unknown_word(task.when):
+            return Verdict(
+                NOTE,
+                f"when = {task.when} names {word}:, a condition the devkit judging it does "
+                "not know: either this PC runs a devkit older than the one the file was "
+                "written for, or the word is misspelled and the file needs correcting",
+            )
         return Verdict(NOTE, f"when = {task.when} has not come true")
     if queue_window.is_window(task.when):
         clock = queue_window.local_time(queue_window.parse(task.when), now)
         return Verdict(WAIT, f"when = {task.when}, and it is {clock} there")
     return Verdict(WAIT, f"when = {task.when}")
+
+
+def unset_variable(task: Task) -> str:
+    """The variable `task` waits for (`ENV_WHEN`), or ""."""
+    found = ENV_WHEN.match(task.when)
+    return found["name"] if found else ""
+
+
+def setting_step(name: str, host: str) -> str:
+    """The person's step a task waiting on `name` is held by on `host`."""
+    return (
+        f"set {name} for this user on {host}: "
+        f"[Environment]::SetEnvironmentVariable('{name}', '<value>', 'User')"
+    )
 
 
 def unreachable(task: Task, online: Callable[[str], bool | None]) -> str:

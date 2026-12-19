@@ -110,6 +110,43 @@ def declared(
     return owners
 
 
+def github_manifest(slug: str) -> str | None:
+    """`.devkit.toml` on `slug`'s (`owner/name`) default branch, read from GitHub; None
+    when `gh` cannot answer or the project has none."""
+    argv = ["gh", "api", f"repos/{slug}/contents/{harness_config.MANIFEST_NAME}"]
+    try:
+        done = subprocess.run(
+            [*argv, "-H", "Accept: application/vnd.github.raw"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+            creationflags=schedule_health.NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def declared_remotely(
+    remote: dict[str, str], fetch: Callable[[str], str | None] = github_manifest
+) -> dict[str, str]:
+    """`{task: project}` claimed by each registered project with no checkout here
+    (`remote`, `{project: "owner/name"}`), read off its default branch on GitHub.
+
+    A project's installer can register its task on a PC that carries no checkout of it:
+    alex-pc runs data-lake's `SeaweedFS data-lake pool` and offline-ai's
+    `offline-ai-router`, and `declared`, reading checkouts alone, filed both as nobody's
+    (5782fe75, c58105a0)."""
+    owners: dict[str, str] = {}
+    for project, slug in sorted(remote.items()):
+        text = fetch(slug)
+        for task in _tasks_in(text) if text is not None else ():
+            owners.setdefault(task, project)
+    return owners
+
+
 def hand_made(stdout: str) -> list[str]:
     """The root-folder tasks in `schtasks /Query /FO CSV /V` output with no `Author`."""
     names: set[str] = set()
@@ -227,6 +264,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     projects = devkit_project.known_projects()
     owners = declared(root, projects)
+    import fix_verify  # `elsewhere`: the registered projects this PC carries no checkout of
+
+    devkit_dir = Path(__file__).resolve().parents[1]
+    owners = {**declared_remotely(fix_verify.elsewhere(devkit_dir)), **owners}
     for task, project in sorted(owners.items()):
         print(f"{project}: {task}")
     mine = personal(root)

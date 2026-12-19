@@ -1113,8 +1113,9 @@ SessionStart line, every document here called it one, and **nothing ever ran it*
 missing `uv`, an unset git identity and a stranded checkout were all reported to nobody.
 It is not an agent
 hook now either, and deliberately: the pass is nine seconds, which as a per-session tax is
-the kind that gets a check disabled. `--notify` toasts only when there is something to
-report, so a healthy workspace is silent.
+the kind that gets a check disabled. `--notify` keeps the report as a notice on devkit's
+dashboard (the Notices tab) only when there is something to report, so a healthy
+workspace is silent.
 
 The first three are the branch-delivery half, and are the ones
 `scripts/harness-switch.py --off --group jobs` disables: they exist to move agent
@@ -1134,13 +1135,20 @@ Every job above runs unelevated, and one recovery cannot: the DACL on `WSLServic
 an unelevated token neither start nor stop, and a service stuck in `STOP_PENDING` hangs
 every `wsl` call until an administrator ends it. A dispatcher running tasks as admin would
 run merged, unreviewed code as admin, so there is no dispatcher. Each PC gets
-`devkit-elevated`, a worker with three verbs, none taking arguments:
+`devkit-elevated`, a worker with four verbs, none taking arguments:
 
 ```bash
 python scripts/elevated_request.py restart-wsl-service   # from any unelevated process
 python scripts/elevated_request.py fleet-authorize       # peers' SSH keys, see fleet.py
 python scripts/elevated_request.py upgrade-machine-apps  # see machine-apps.py
+python scripts/elevated_request.py clear-pytest-roots    # see below
 ```
+
+`clear-pytest-roots` deletes each `%TEMP%\pytest-of-*` that an elevated pytest run left
+owned by Administrators or SYSTEM, idle six hours, which its own user can no longer list.
+It moves the folder into its admin-only folder before deleting it and never follows a
+link. The fix pass asks for it while a ledger row's step is that folder's `rmdir`, and
+retires the row once the folder is gone.
 
 `fleet-authorize` adds fleet peers' ed25519 keys to sshd's administrators file. It
 appends and never removes, and it trusts only what it fetches from devkit's origin and
@@ -1169,7 +1177,9 @@ in six hours (`RESTART_EVERY`, kept in the admin-only folder). A run that fails 
 refused reaches the pass through `elevated_request.results`, and is filed for a fixer.
 
 **Installing takes an administrator, once per PC, and cannot be automated.** That is why
-`installers.py` holds this one out of its pass. From an elevated terminal:
+`installers.py` holds this one out of its pass. From an elevated terminal, in the static
+devkit checkout fast-forwarded to the default branch -- `--yes` refuses a session worktree,
+since what runs as admin must come from a tree whose work has landed:
 
 ```bash
 python scripts/install-elevated-worker.py                 # the plan, changing nothing
@@ -1186,10 +1196,12 @@ so it assumes a clean machine at that moment.
 So the harness never prompts for it. A merged change to the worker does not reach a PC
 until someone chooses to re-run `--yes`, a working installed worker keeps working, and only
 `--check` reports that its copy is behind. An unreviewed merge plus a prompted admin paste
-would be the dispatcher this design refused. The one person's step is for a real request
+would be the dispatcher this design refused. The one finding is for a real request
 waiting on a PC with no worker: `request` says so and leaves a dated note, the fix pass
-names the machine and the exact command, and the step goes once a worker appears or a
-day passes with nobody asking again.
+names the machine and the exact command, and a fixer runs it over `ssh <pc>`, an
+administrator's login on every PC; the finding goes once a worker appears or a day
+passes with nobody asking again. It is never the owner's step
+(`harness_triage.PERSON_ONLY`).
 
 The installed task is read-only to the user, so `harness-switch.py --off --job
 devkit-elevated` is refused unelevated, as is `--uninstall --yes`. `installers.py uninstall`
@@ -1410,6 +1422,10 @@ asleep. The topic is a **per-PC user environment variable**, never a repo's or a
 setx DEVKIT_NTFY_TOPIC <topic>            # once per PC; DEVKIT_NTFY_SERVER defaults to ntfy.sh
 python scripts/install-notify.py --yes    # register the listener (installers.py does it daily)
 ```
+
+**devkit itself sends nothing here.** Its own jobs -- acceptance checks, robo QA, the
+daily workspace report -- keep a notice for the dashboard's Notices tab instead
+(`scripts/notices.py`); the owner turned devkit's notifications off on 2026-12-19.
 
 An app in a container passes the variable through its compose file, as
 `DEVKIT_NTFY_TOPIC: ${DEVKIT_NTFY_TOPIC:-}` under `environment:`. A process started
@@ -1784,7 +1800,7 @@ being remembered.
 One failure none of these jobs can mend is WSL's own service stuck stopping — a Windows
 Update WSL install that cannot stop it leaves it there, every `wsl` call hangs, and
 Docker's engine cannot start. The jobs run unelevated and may not end a service, so they
-detect it and name a person's step, which surfaces in the morning toast:
+detect it and name a person's step, which surfaces on the dashboard:
 `docker-maint.py recover-wsl`. It ends the service
 through one UAC prompt, installs the pending WSL update so the failed install has
 nothing left to retry, and restarts Docker Desktop as the signed-in user, never

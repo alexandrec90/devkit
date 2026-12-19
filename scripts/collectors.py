@@ -75,7 +75,7 @@ import subprocess
 import sys
 import tempfile
 import time as _time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1678,24 +1678,34 @@ def status(
     in_containers = any(not t.collector.scheduled for t in chosen)
     containers: list[Container] | None = docker.ps() if in_containers else []
     python = collector_tasks.interpreter() if any(t.collector.scheduled for t in chosen) else ""
+    claims = lease.load(base / lease.RECORD) if any(c.failover for c in collectors) else {}
     by_project = {t.collector.project: t for t in chosen}
     for collector in collectors:
         target = by_project.get(collector.project)
         if target is None:
             report.say(f"{collector.project}: not assigned on this machine (hands off)")
             continue
-        mode = target.mode
         if collector.scheduled:
             state = collector_tasks.describe(collector, base, python, run)
-            report.say(f"{collector.project}: assigned `{mode}` -- {state}")
+            report.say(f"{collector.project}: assigned `{target.mode}` -- {state}")
             continue
-        box = find(containers or [], target.checkout, collector.service)
-        state = (
-            "docker not answering"
-            if containers is None
-            else (box.status if box else "no container")
-        )
-        report.say(f"{collector.project}: assigned `{mode}` -- `{collector.service}` {state}")
+        report.say(container_line(target, containers, claims))
+
+
+def container_line(
+    target: Target, containers: list[Container] | None, claims: Mapping[str, dict]
+) -> str:
+    """`status`'s line for a container collector -- with, for a `failover` one assigned
+    `run`, what the last pass learned of its claim (`lease.RECORD`): standing by is still
+    `run`, and without it a PC another one runs it for read as a collector that died."""
+    collector, mode = target.collector, target.mode
+    box = find(containers or [], target.checkout, collector.service)
+    state = (
+        "docker not answering" if containers is None else (box.status if box else "no container")
+    )
+    claim = lease.standing(collector.project, claims) if collector.failover else ""
+    claim = f" -- {claim}" if claim and mode == config.RUN else ""
+    return f"{collector.project}: assigned `{mode}` -- `{collector.service}` {state}{claim}"
 
 
 def render(lines: Sequence[str], failures: int, when: _dt.datetime, cause: str = "") -> str:

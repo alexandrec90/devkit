@@ -122,20 +122,20 @@ def test_a_request_waiting_on_a_pc_with_no_worker_is_a_specific_step(tmp_path):
     assert row.project == "devkit"
     assert VERB in row.fields["detail"]
     step = triage.person_step(row)
-    assert step.startswith("on pc-one, from an elevated terminal, run `python -I -S ")
+    assert step.startswith(f'on pc-one, run `"{elevated_request.real_python()}" -I -S ')
     assert str(ctx.devkit_dir / "scripts" / "install-elevated-worker.py") in step
     assert "--yes" in step
-    assert "one administrator action per PC" in step
-    assert "no job can take for you" in step
+    assert "`ssh pc-one` logs in as one" in step
 
 
-def test_the_step_reaches_the_morning_list_and_no_fixer_is_owed(tmp_path):
+def test_the_install_is_a_fixers_not_the_owners(tmp_path):
+    """2026-12-19: every PC's SSH login is an administrator's, so the install that stood
+    on the dashboard as "your step" on two PCs was a fixer's to run."""
     ctx = _ctx(tmp_path)
     asked(ctx)
     run_pass(ctx, MISSING)
-    [line] = fix_loop.person_steps(ctx)
-    assert line.startswith("on pc-one, from an elevated terminal")
-    assert fix_loop.owed(ctx) == 0, "a fixer holds no administrator token"
+    assert fix_loop.person_steps(ctx) == []
+    assert fix_loop.owed(ctx) == 1
 
 
 def test_it_is_filed_once_however_many_passes_see_it(tmp_path):
@@ -179,7 +179,7 @@ def test_each_machine_gets_its_own_group(tmp_path, monkeypatch):
     run_pass(ctx, MISSING)
     steps = sorted(triage.person_step(row)[:9] for row in open_rows(ctx))
     assert steps == ["on pc-one", "on pc-two"]
-    assert len(fix_loop.person_steps(ctx)) == 2
+    assert fix_loop.owed(ctx) == 2
 
 
 def test_a_machine_retires_only_its_own_row(tmp_path, monkeypatch):
@@ -242,15 +242,15 @@ def test_a_failed_or_refused_run_reaches_the_ledger_as_a_fixers(tmp_path, outcom
 
 @pytest.mark.parametrize("outcomes", [FAILED, REFUSED], ids=["failed", "refused"])
 def test_a_failed_run_on_an_outdated_worker_is_the_reinstall_step(tmp_path, outcomes):
-    """A fixer's change reaches the installed copy only through a reinstall, so sending one
-    at a failure there only fixes the checkout again: the reinstall is what is owed."""
+    """A fixer's change reaches the installed copy only through a reinstall, so the
+    reinstall is what is owed, and the fixer sent runs it over SSH."""
     ctx = _ctx(tmp_path)
     run_pass(ctx, OUTDATED, outcomes)
     [row] = open_rows(ctx)
     result, detail = outcomes[VERB]
     assert f"{VERB} on pc-one {result}: {detail}, on a worker that predates" in row.fields["detail"]
     assert "install-elevated-worker.py" in triage.person_step(row)
-    assert fix_loop.owed(ctx) == 0, "a fixer holds no administrator token"
+    assert fix_loop.owed(ctx) == 1
 
 
 def test_a_reinstall_hands_a_failure_that_persists_back_to_a_fixer(tmp_path):
@@ -293,9 +293,10 @@ def test_a_task_the_user_can_reach_is_filed_and_is_no_persons_step(tmp_path):
 
 def test_the_step_names_the_machine_and_the_exact_command(tmp_path):
     said = fix_elevated.step("pc-one", tmp_path)
-    assert said.startswith("on pc-one, from an elevated terminal, run `")
+    assert said.startswith("on pc-one, run `")
     assert f"`{elevated_request.install_command(tmp_path)}`" in said
-    assert said.endswith("which no job can take for you")
+    assert said.endswith("on this PC ssh in through a peer")
+    assert not triage.person_only(said), "a fixer's step, never the owner's"
 
 
 def test_the_waiting_detail_is_stable_and_carries_the_step(tmp_path):

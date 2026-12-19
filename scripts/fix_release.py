@@ -270,6 +270,8 @@ def release_refusal(
     what = f"{len(owed)} change(s) {tag} cannot deliver"
     if devkit_green is not True:
         return f"{what}, but devkit's default branch is not green; the release waits for it"
+    if in_flight == UNKNOWN_IN_FLIGHT:
+        return f"{what}, but gh could not list the open PRs to show none is in flight"
     if in_flight:
         return f"{what}; release PR #{in_flight} is already in flight"
     if started and now - started < STARTED_COOLDOWN:
@@ -277,13 +279,23 @@ def release_refusal(
     return ""
 
 
+# `release_pr_in_flight` when `gh` could not list the open PRs: not "none in flight".
+UNKNOWN_IN_FLIGHT = -1
+
+
 def release_pr_in_flight(devkit: Path) -> int:
-    """The number of an open `release/` PR in devkit, or 0."""
+    """The number of an open `release/` PR in devkit, 0 for none, or `UNKNOWN_IN_FLIGHT`.
+
+    A list `gh` could not give once read as none, and on 2026-12-18 the pass started
+    a release over #1114, open for seven hours (d428e8a4).
+    """
     listed = sweep.gh_for(devkit)(
         "pr", "list", "--state", "open", "--limit", "50", "--json", "number,headRefName"
     )
     rows = gate_evidence.gh_json(listed)
-    for row in rows if isinstance(rows, list) else []:
+    if not isinstance(rows, list):
+        return UNKNOWN_IN_FLIGHT
+    for row in rows:
         if str(row.get("headRefName") or "").startswith(fix_plan.RELEASE_PREFIX):
             return int(row.get("number") or 0)
     return 0

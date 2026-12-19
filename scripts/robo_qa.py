@@ -27,7 +27,7 @@ of `devkit-local-e2e` calls `tend`:
    past the failed one is green, a *new* QA session takes the batch again, the fix
    included. The QA that wrote a fix never grades it.
 5. **The second failed round** (`MAX_ROUNDS`) is reported: it stays on devkit's dashboard
-   (`qa_state.view`) until dismissed and goes to the owner's phone, and QA moves on
+   (`qa_state.view`) until dismissed and is a notice there (`notices.py`), and QA moves on
    from that batch. A session that could not be started is reported once and tried
    again on every fire: the batch is not QA'd until one runs.
 
@@ -69,9 +69,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance
-import devkit_notify
 import e2e_results
 import gate_evidence
+import notices
 import project_registry
 import qa_state
 import sweep
@@ -317,7 +317,8 @@ def open_session(project: str, checkout: Path, base: str, prompt: str) -> tuple[
 
 
 def _notify(title: str, message: str) -> object:
-    return devkit_notify.notify(title, message, tags=("mag",))
+    # Shown, not pushed. The report itself already colours the page (`qa_state.view`).
+    return notices.record("robo-qa", title, message)
 
 
 @dataclass(frozen=True)
@@ -336,7 +337,7 @@ class Seams:
 
 
 def report(project: str, state: State, why: str, seams: Seams) -> State:
-    """A report on the dashboard and to the owner's phone, once per `why`."""
+    """A report on the dashboard, and a notice there, once per `why`."""
     if any(r.get("why") == why and r.get("target") == state.target for r in state.reports):
         return state
     numbers = ", ".join(f"#{pr.get('number')}" for pr in state.prs) or "no PRs"

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 import sys
 import shutil
@@ -51,6 +52,7 @@ import after_merge
 import bg_sessions
 import collector_tasks
 import collectors
+import elevated_request
 import fix_cycle
 import fix_findings
 import fix_ledger
@@ -65,6 +67,7 @@ import ship_intent
 import harness_triage as triage
 import project_tasks
 import schedule_health
+import self_retiring
 import session_friction
 import sweep
 import tailnet_peers
@@ -174,6 +177,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         closed.verified += journal.step("job-passed", retire_passed_jobs, ctx, default=[])
         closed.verified += journal.step("unstalled", retire_unstalled, ctx, default=[])
         closed.verified += journal.step("disk-freed", retire_disk_freed, ctx, default=[])
+        closed.verified += journal.step("path-cleared", retire_cleared_paths, ctx, default=[])
         closed.verified += journal.step(
             "unstranded", fix_stranded.retire_unstranded, ctx.devkit_dir, default=[]
         )
@@ -261,9 +265,13 @@ def _file_friction(
     """
     claims = any(fix_reports.fixed_here(line) for line in tree.friction)
     out = bool(tree.branch) and claims and went_out(tree.path)
-    if claims and tree.branch and not out and at_work:
-        closed.lines.append(f"{where} -- friction held: its session is still at work on a fix")
-        return
+    if claims and tree.branch and not out:
+        if at_work:
+            closed.lines.append(f"{where} -- friction held: its session is still at work on a fix")
+            return
+        if untried_intent(tree.path, ctx.now):
+            closed.lines.append(f"{where} -- friction held: its intent has not shipped yet")
+            return
     evidence = _friction_evidence(ctx, tree)
     settled = _settlement(tree) if out else {}
     for line in tree.friction:
@@ -317,6 +325,35 @@ def _settlement(tree: fix_reports.Tree) -> dict[str, str]:
     except OSError:
         written = ""
     return {"settles_with": tree.branch, "since": written}
+
+
+# How long an intent the pass has never tried holds its tree's "fixed on this branch"
+# lines: past it, an intent nothing will ship (a branch no PR opens from) files them open.
+PENDING_INTENT_HOLD = _dt.timedelta(days=1)
+
+
+def untried_intent(tree: Path, now: _dt.datetime) -> bool:
+    """Whether `tree` carries an intent the pass has yet to try, written within
+    `PENDING_INTENT_HOLD` of `now`.
+
+    The ship can be held after the session goes quiet (`outran_intent` reads a transcript
+    written in the last minutes; the session reads as stopped). 3c45a96f and 9f026431 were
+    filed open then, from fix-pr-gate-1219, whose intent carried both fixes, and a second
+    fixer was sent at them. A tried intent is `went_out`'s to judge; a set-aside one has
+    left `INTENT_FILE`.
+    """
+    intent = tree / ship_intent.INTENT_FILE
+    try:
+        written = _dt.datetime.fromtimestamp(intent.stat().st_mtime, _dt.UTC)
+        words = ship_intent.parse_intent(intent.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return False
+    if now - written > PENDING_INTENT_HOLD:
+        return False
+    return (
+        ship_intent.read_state(tree).get("intent")
+        != ship_intent.Intent("", tree, "", *words).digest
+    )
 
 
 def went_out(tree: Path, runner=ship_intent.run_quiet) -> bool:
@@ -683,9 +720,13 @@ def job_findings(
 def unowned_here(ctx: Context, owners: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """This machine's hand-made tasks that neither `owners` nor its person claims, and
     what each runs (`project_tasks.actions`), the scheduler asked for that only when
-    there is a task to name."""
+    there is a task to name. A project with no checkout here is asked on GitHub
+    (`project_tasks.declared_remotely`), and only once something looks unowned."""
     mine = project_tasks.personal(ctx.root)
     unowned = project_tasks.unowned_on_machine([*owners, *mine])
+    if unowned:
+        remote = project_tasks.declared_remotely(fix_verify.elsewhere(ctx.devkit_dir))
+        unowned = [name for name in unowned if name not in remote]
     return unowned, (project_tasks.actions_on_machine() if unowned else {})
 
 
@@ -1272,7 +1313,7 @@ def retire_rejoined(ctx: Context, status: Callable[[], str] = tailnet_peers.stat
 # What `log-wrap.failure_message` names an unattended job's row after, and the header
 # `log-wrap.artifact_body` writes on every `--always` run, a passing one included, into
 # `logs/<log-wrap.slug(title)>.log` -- a hyphenated script, so spelled here.
-UNATTENDED_FAILED = re.compile(r"""^unattended task (['"])(?P<title>.+)\1 failed$""")
+UNATTENDED_FAILED = self_retiring.UNATTENDED_FAILED
 RUN_HEADER = re.compile(
     r"^# when: (?P<when>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\n# exit: (?P<code>-?\d+)$", re.M
 )
@@ -1298,22 +1339,22 @@ def last_pass(checkout: Path, title: str) -> _dt.datetime | None:
 
 
 def retire_passed_jobs(ctx: Context) -> list[str]:
-    """Retire each group of failed runs awaiting a person whose job has passed since its
+    """Retire each group of failed runs naming a step whose job has passed since its
     newest row on this machine; lines for the record.
 
-    The step is a person's and so is its resolution, which nobody comes back to write:
-    f26e1145 ("start Docker Desktop", 246 rows) sat in the morning toast for a month
-    after its last failure on 2026-10-25, while `devkit-collectors` passed every fifteen
-    minutes. `retire_trusted`'s reason -- the job's own artifact is the proof the step
-    asked for, so the group goes as of that run, and a later failure files afresh.
+    Nobody comes back to write the resolution of a step taken by hand: f26e1145 ("start
+    Docker Desktop", 246 rows) sat in the morning toast for a month after its last failure
+    on 2026-10-25, while `devkit-collectors` passed every fifteen minutes. Keyed on the
+    step, not on `awaiting_person`, since most steps are a fixer's (`PERSON_ONLY`).
+    `retire_trusted`'s reason -- the job's own artifact is the proof the step asked for,
+    so the group goes as of that run, and a later failure files afresh.
     """
     items = triage.open_items(triage.load(ctx.devkit_dir))
-    awaiting = triage.awaiting_person(items)
     host = triage.harness_events.host_name()
     lines = []
-    for signature, bucket in triage.groups(items):
+    for _signature, bucket in triage.groups(items):
         named = UNATTENDED_FAILED.match(bucket[0].fields.get("message", ""))
-        if signature not in awaiting or named is None:
+        if not triage.person_step(bucket[0]) or named is None:
             continue
         mine = [item for item in bucket if item.event == FAILED_RUN_EVENT and item.host == host]
         if len(mine) != len(bucket):
@@ -1364,6 +1405,55 @@ def retire_disk_freed(
     return [f"retired [{item.id}] -- {note}" for item in rows]
 
 
+def path_cleared(path: Path) -> bool:
+    """Whether `path` is gone, or this account can list it again."""
+    try:
+        with os.scandir(path) as entries:
+            next(entries, None)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+# A pytest root, the one tree the elevated worker clears (`clear-pytest-roots`).
+PYTEST_ROOT = re.compile(r"[\\/]pytest-of-[^\\/]+[\\/]?$")
+
+
+def retire_cleared_paths(
+    ctx: Context,
+    cleared: Callable[[Path], bool] = path_cleared,
+    ask: Callable[[str], str] = elevated_request.request,
+) -> list[str]:
+    """Retire each open row whose person's step deletes a tree
+    (`self_retiring.CLEARED_PATH`) once that tree is gone or listable again; lines for the
+    record. While a pytest root is still there, ask the elevated worker to clear it.
+
+    Nothing else retired one: desktop-ml5f3pj's `pytest-of-alexa` row told the person to
+    run `rmdir` and then retire it by hand (2026-12-18). The tree is the proof the step
+    asked for, whoever cleared it -- the person, or the elevated worker's
+    `clear-pytest-roots`, which takes the request within five minutes, so a later pass
+    retires the row. Only this PC's own rows: the path is this machine's. A PC with no
+    worker, or one that predates the verb, is said by `fix_elevated` as its own step."""
+    host = triage.harness_events.host_name()
+    lines = []
+    asked = False
+    for item in triage.open_items(triage.load(ctx.devkit_dir)):
+        found = self_retiring.CLEARED_PATH.search(triage.person_step(item))
+        if not found or item.host not in (host, triage.harness_events.UNKNOWN_HOST):
+            continue
+        if not cleared(Path(found["path"])):
+            if PYTEST_ROOT.search(found["path"]) and not asked:
+                asked = True
+                lines.append(f"[{item.id}] {ask(elevated_request.CLEAR_PYTEST_ROOTS)}")
+            continue
+        note = f"{found['path']} is gone or listable again: the step is taken"
+        triage.resolve([item.id], note, root=ctx.devkit_dir)
+        lines.append(f"retired [{item.id}] -- {note}")
+    return lines
+
+
 def retire_untripped(ctx: Context, trips: fix_tripwires.Trips) -> list[str]:
     """Retire each open tripwire this pass could judge and no longer trips; lines for
     the record (`fix_tripwires.cleared`). A project `gh` could not read retires nothing."""
@@ -1398,11 +1488,17 @@ def person_steps(ctx: Context) -> list[str]:
     the command that retires its group once taken. A peer's that drains nothing is read
     too (`triage.peer_items`), led by the PC it is owed on: desktop-b9fc8vp's
     `claude auth login` sat only on b9fc8vp, which nobody sits at (fleet audit
-    2026-12-11)."""
+    2026-12-11).
+
+    A group a pass step retires by itself (`self_retiring.retires_itself`) carries no
+    command: telling the person to write a resolution the pass writes is a chore that
+    only looks like theirs."""
     items = triage.open_items(triage.load(ctx.devkit_dir, peers=True))
     awaiting = triage.awaiting_person(items, triage.harness_events.host_name())
     return [
-        f"{step}{PERSON_RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
+        step
+        if self_retiring.retires_itself(bucket)
+        else f"{step}{PERSON_RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
         f"{bucket[0].id} --note '<the step taken>'"
         for _, bucket in triage.groups(items)
         if (step := awaiting.get(bucket[0].signature))

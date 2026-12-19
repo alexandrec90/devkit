@@ -279,6 +279,50 @@ def test_a_fixed_on_this_branch_from_a_session_still_at_work_is_held(ctx, monkey
     ]
 
 
+def _intent(path: Path, written: _dt.datetime, words: str = "Fix x\n\nbody\n") -> None:
+    intent = path / fix_loop.ship_intent.INTENT_FILE
+    intent.write_text(words, encoding="utf-8")
+    os.utime(intent, (written.timestamp(), written.timestamp()))
+
+
+def test_a_fixed_on_this_branch_whose_intent_waits_to_ship_is_held(ctx, monkeypatch):
+    """3c45a96f, 9f026431: fix-pr-gate-1219's session wrote its intent and stopped; the
+    ship was held over a file changed after the intent, and the next pass, reading the
+    session quiet, filed both "fixed on this branch" lines open and sent a second fixer at
+    fixes waiting in that intent."""
+    path = tree(ctx, monkeypatch, friction="- x; fixed on this branch\n")
+    _intent(path, NOW - _dt.timedelta(hours=1))
+    monkeypatch.setattr(fix_loop, "went_out", lambda path: False)
+    closed, journal = close(ctx)
+    assert [f for f in journal.findings if f.kind == "reported"] == []
+    assert (path / fix_reports.FRICTION_FILE).is_file()
+    assert closed.lines == [
+        "carameli agent/x-0919 -- friction held: its intent has not shipped yet"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("age", "tried", "held"),
+    [
+        (_dt.timedelta(hours=1), False, True),
+        (_dt.timedelta(hours=1), True, False),  # tried: `went_out` reads the outcome
+        (_dt.timedelta(days=2), False, False),  # past `PENDING_INTENT_HOLD`: filed open
+    ],
+)
+def test_untried_intent_holds_only_one_the_pass_has_yet_to_try(tmp_path, age, tried, held):
+    (tmp_path / "logs").mkdir()
+    _intent(tmp_path, NOW - age)
+    if tried:
+        words = fix_loop.ship_intent.parse_intent("Fix x\n\nbody\n")
+        digest = fix_loop.ship_intent.Intent("", tmp_path, "", *words).digest
+        fix_loop.ship_intent.write_state(tmp_path, {"stage": "failed", "intent": digest})
+    assert fix_loop.untried_intent(tmp_path, NOW) is held
+
+
+def test_no_intent_holds_nothing(tmp_path):
+    assert fix_loop.untried_intent(tmp_path, NOW) is False
+
+
 def test_a_session_listed_busy_holds_its_claimed_friction_too(ctx, monkeypatch):
     path = tree(ctx, monkeypatch, friction="- x; fixed on this branch\n")
     monkeypatch.setattr(fix_loop, "went_out", lambda path: False)
@@ -409,7 +453,7 @@ def test_one_launcher_failure_is_one_detail_whichever_branch_it_hit(ctx, monkeyp
     assert details[0] == details[1]
 
 
-def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, monkeypatch):
+def test_a_launch_refused_as_untrusted_is_sent_again_and_left_to_a_fixer(ctx, monkeypatch):
     """10a9810d, 18e737b9: productivity-tracker's first fixer was refused with "Workspace
     not trusted" and filed as a session that never started, naming its fresh tree, for
     fixers that could only be refused the same way. Trusting a checkout is a person's."""
@@ -434,7 +478,7 @@ def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, mo
     )
     step = f"run `claude` in {ctx.root / 'carameli'} once and accept the trust prompt"
     assert triage.person_step(row) == step
-    assert triage.awaiting_person([row]) == {row.signature: step}
+    assert triage.awaiting_person([row]) == {}, "a fixer can trust a checkout: not the owner's"
 
 
 def test_a_launch_refused_as_untrusted_is_trusted_by_the_pass_and_sent_again(ctx, monkeypatch):
@@ -852,6 +896,51 @@ def disk_row(host: str) -> str:
     return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, fields)
 
 
+def rmdir_row(host: str, path: str) -> str:
+    """The `pytest-root-unreadable` finding a fixer filed on desktop-ml5f3pj, on `host`."""
+    detail = f'{path} refuses a listing -- a person\'s step: run `rmdir /s /q "{path}"`'
+    found = fix_findings.Finding("pytest-root-unreadable", "devkit", detail)
+    fields = (*found.fields(), ("host", host))
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, fields)
+
+
+def test_retire_cleared_paths_retires_this_pcs_row_once_its_tree_is_gone(ctx, tmp_path):
+    """2026-12-18: the pytest-of-alexa row told the person to `rmdir` and then retire it
+    by hand; nothing checked the tree."""
+    gone = str(tmp_path / "pytest-of-x")
+    mine = rmdir_row(triage.harness_events.host_name(), gone)
+    peers = rmdir_row("some-other-pc", gone)
+    seed(ctx, mine, peers)
+    asked: list[str] = []
+    still = fix_loop.retire_cleared_paths(
+        ctx, lambda _path: False, lambda v: asked.append(v) or "x"
+    )
+    assert asked == ["clear-pytest-roots"], "a pytest root still there is the worker's"
+    assert still == [f"[{triage.item_id(mine)}] x"]
+    [line] = fix_loop.retire_cleared_paths(ctx, ask=lambda _v: pytest.fail("cleared: no ask"))
+    assert line.startswith(f"retired [{triage.item_id(mine)}] -- {gone} is gone")
+    left = triage.open_items(triage.load(ctx.devkit_dir))
+    assert [item.id for item in left] == [triage.item_id(peers)], "a peer's tree is not read here"
+
+
+def test_a_tree_that_is_not_a_pytest_root_is_not_asked_of_the_worker(ctx, tmp_path):
+    seed(ctx, rmdir_row(triage.harness_events.host_name(), str(tmp_path / "other")))
+    asked: list[str] = []
+    assert fix_loop.retire_cleared_paths(ctx, lambda _p: False, asked.append) == []
+    assert asked == []
+
+
+def test_path_cleared_is_true_for_a_missing_or_listable_tree_only(tmp_path, monkeypatch):
+    assert fix_loop.path_cleared(tmp_path / "absent")
+    assert fix_loop.path_cleared(tmp_path)
+
+    def refused(_path):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(fix_loop.os, "scandir", refused)
+    assert not fix_loop.path_cleared(tmp_path)
+
+
 def test_retire_disk_freed_retires_this_pcs_row_once_the_drive_is_above_the_floor(ctx):
     """The regression (fleet audit 2026-12-14): caedacbe told the person to run cleanmgr
     on desktop-900mt6f for days after its drive had gone from 7.8 GB to 35 GB free."""
@@ -966,15 +1055,31 @@ def test_a_tree_with_a_session_at_work_is_named_for_the_record(ctx, monkeypatch)
 
 
 def test_person_steps_name_each_awaited_step_and_owed_counts_the_rest(ctx):
-    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): a person's
-    step is owed to the person, every other open group to a fixer."""
-    row = login_row(NOW - _dt.timedelta(hours=3))
-    seed(ctx, row, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
+    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): an
+    owner's step is owed to the owner, every other open group to a fixer -- a step a fixer
+    can take included."""
+    row = hook_row()
+    fixers = hook_row("fix the hook")
+    seed(ctx, row, fixers, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
     assert fix_loop.person_steps(ctx) == [
-        "run `claude auth login` on this machine -- then: python scripts/harness_triage.py "
+        "make homelab public -- then: python scripts/harness_triage.py "
         f"--resolve-like {triage.item_id(row)} --note '<the step taken>'"
     ]
-    assert fix_loop.owed(ctx) == 1
+    assert fix_loop.owed(ctx) == 2
+
+
+def hook_row(step: str = "make homelab public") -> str:
+    """An owner's step no pass step retires (`fixer-prompt-blocked`)."""
+    detail = f"a hook refuses every prompt for {step} -- a person's step: {step}"
+    found = fix_findings.Finding(fix_loop.HOOK_KIND, "devkit", detail)
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
+
+
+def test_a_step_the_pass_retires_itself_carries_no_resolve_command(ctx):
+    """2026-12-18: the dashboard told the person to retire a login row by hand, which
+    `retire_login` does once a session reaches an outcome again."""
+    seed(ctx, login_row(NOW - _dt.timedelta(hours=3)))
+    assert fix_loop.person_steps(ctx) == ["run `claude auth login` on this machine"]
 
 
 def test_a_peer_that_drains_nothing_has_its_step_shown_here_with_its_pc(ctx, monkeypatch):
@@ -986,11 +1091,7 @@ def test_a_peer_that_drains_nothing_has_its_step_shown_here_with_its_pc(ctx, mon
     where.mkdir(parents=True)
     (where / "harness-events-pc-b.log").write_text(row + "\n", encoding="utf-8")
     (where / triage.DRAINS).write_text('{"harness-events-pc-b.log": false}', encoding="utf-8")
-    assert fix_loop.person_steps(ctx) == [
-        "on pc-b: run `claude auth login` on this machine -- then: python "
-        f"scripts/harness_triage.py --resolve-like {triage.item_id(row)} --note "
-        "'<the step taken>'"
-    ]
+    assert fix_loop.person_steps(ctx) == ["on pc-b: run `claude auth login` on this machine"]
     assert fix_loop.backlog(ctx) == 1 and fix_loop.owed(ctx) == 0
 
 
@@ -1402,7 +1503,31 @@ def test_unowned_here_asks_what_a_task_runs_only_when_one_is_unowned(ctx, monkey
     assert asked == [{"Pool", "Mine"}]
     monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda claimed: [])
     monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: 1 / 0)
-    assert fix_loop.unowned_here(ctx, {}) == ([], {}), "no task, no scheduler query"
+    monkeypatch.setattr(fix_loop.project_tasks, "declared_remotely", lambda remote: 1 / 0)
+    assert fix_loop.unowned_here(ctx, {}) == ([], {}), "no task, no scheduler or GitHub query"
+
+
+def test_a_task_a_project_with_no_checkout_here_claims_is_not_unowned(ctx, monkeypatch):
+    """5782fe75, c58105a0: alex-pc carries neither data-lake nor offline-ai, and runs a
+    task of each; both projects claim theirs on their default branch."""
+    monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
+    monkeypatch.setattr(
+        fix_loop.project_tasks,
+        "unowned_on_machine",
+        lambda claimed: ["SeaweedFS data-lake pool", "offline-ai-router", "Stray"],
+    )
+    monkeypatch.setattr(fix_loop.fix_verify, "elsewhere", lambda d: {"data-lake": "o/data-lake"})
+    monkeypatch.setattr(
+        fix_loop.project_tasks,
+        "declared_remotely",
+        lambda remote: (
+            {"SeaweedFS data-lake pool": "data-lake", "offline-ai-router": "offline-ai"}
+            if remote == {"data-lake": "o/data-lake"}
+            else {}
+        ),
+    )
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: {})
+    assert fix_loop.unowned_here(ctx, {}) == (["Stray"], {})
 
 
 def test_a_job_failure_names_the_failing_runs_kept_copy_as_its_evidence(ctx):

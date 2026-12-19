@@ -35,7 +35,12 @@ def ask(verb, spool, copy, checkout=Path("C:/devkit")):
 
 
 def test_the_verb_list_is_defined_once_and_the_workers_copy_matches():
-    assert request.VERBS == (VERB, request.FLEET_AUTHORIZE, request.UPGRADE_MACHINE_APPS)
+    assert request.VERBS == (
+        VERB,
+        request.FLEET_AUTHORIZE,
+        request.UPGRADE_MACHINE_APPS,
+        request.CLEAR_PYTEST_ROOTS,
+    )
     assert set(request.VERBS) == set(worker.VERBS)
 
 
@@ -146,7 +151,7 @@ def test_no_worker_says_so_and_names_the_exact_command(tmp_path, monkeypatch):
     checkout = tmp_path / "devkit"
     said = ask(VERB, tmp_path / "absent", tmp_path / "absent.py", checkout)
     assert said == request.not_installed(checkout)
-    assert "python -I -S" in said
+    assert f'"{request.real_python()}" -I -S' in said
     assert f"`{request.install_command(checkout)}`" in said and "--yes" in said
     assert "install-elevated-worker.py" in said
     assert "elevated terminal" in said
