@@ -14,7 +14,8 @@ a copy, each a need rather than a state. It names the machine and the exact comm
 goes when the request ages out, the run passes or a current worker appears.
 
 Two more are filed for a fixer rather than a person, since neither wants an admin paste:
-- a run a current worker reports `failed` or `refused`: it cannot write the ledger, and
+- a run a current worker reports `failed` or `refused`, bar a refusal inside the verb's
+  rate limit, which is the limit working (`rate_limited`): it cannot write the ledger, and
   its exit code does not outlast the next fire, so `elevated_request.results` is how those
   reach anyone. On an outdated copy it is the reinstall step instead: a fixer's change
   reaches that copy only through a reinstall;
@@ -29,6 +30,7 @@ Tested in `tests/test_fix_elevated.py`.
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -86,9 +88,26 @@ def owed(
     details += [
         f"{subject} on {host} {result}: {detail}{stale}"
         for subject, (result, detail) in sorted(outcomes.items())
-        if result in (elevated_request.FAILED, elevated_request.REFUSED)
+        if result == elevated_request.FAILED
+        or (result == elevated_request.REFUSED and not rate_limited(detail))
     ]
     return details
+
+
+# How the worker words a request dropped inside its verb's window
+# (`elevated_worker.serve`, `elevated_worker.window`): `<why>, inside its 12-hour rate
+# limit`. The installed copy writes it, so it is matched as written, not imported.
+RATE_LIMITED = re.compile(r", inside its \d+-(?:hour|minute) rate limit$")
+
+
+def rate_limited(detail: str) -> bool:
+    """Whether a refusal is the rate limit working: the verb ran inside its window, so
+    the worker dropped the request, as it says a caller that still needs it asks again.
+    No fixer can act on that. 2026-12-19: a reinstall ran `upgrade-machine-apps` at
+    06:00Z, the nightly request four hours later was refused, and the refusal was filed
+    and sent at (94f0e3d6). Every other refusal -- a spool that cannot be trusted, a
+    request or a window that cannot be written -- is still a defect."""
+    return bool(RATE_LIMITED.search(detail))
 
 
 def check(

@@ -225,7 +225,51 @@ def test_off_windows_there_is_nothing_to_owe(tmp_path, monkeypatch):
 # --- what is filed for a fixer ------------------------------------------------------
 
 FAILED = {VERB: (elevated_request.FAILED, "WSLService is stuck, and a restart did not help")}
-REFUSED = {VERB: (elevated_request.REFUSED, "WSLService is stuck, inside its 6-hour rate limit")}
+REFUSED = {VERB: (elevated_request.REFUSED, "its request could not be deleted")}
+RATE_LIMITED = {
+    "upgrade-machine-apps": (
+        elevated_request.REFUSED,
+        "a machine app is behind, inside its 12-hour rate limit",
+    )
+}
+
+
+def test_a_refusal_inside_the_rate_limit_files_nothing(tmp_path):
+    """The limit working: the verb ran inside its window, so the request was dropped as
+    the worker says it is. 2026-12-19: a reinstall ran upgrade-machine-apps at 06:00Z,
+    the nightly request at 10:05Z was refused, and a fixer was sent at that (94f0e3d6)."""
+    ctx = _ctx(tmp_path)
+    assert run_pass(ctx, CURRENT, RATE_LIMITED) == []
+    assert open_rows(ctx) == []
+
+
+def test_a_refusal_inside_the_rate_limit_retires_an_open_row(tmp_path):
+    ctx = _ctx(tmp_path)
+    run_pass(ctx, CURRENT, FAILED)
+    run_pass(ctx, CURRENT, RATE_LIMITED)
+    assert open_rows(ctx) == []
+
+
+@pytest.mark.parametrize("every", [12 * 3600, 6 * 3600, 15 * 60, 30])
+def test_every_window_the_worker_names_reads_as_a_rate_limit(every):
+    """Built from the worker's own wording (`elevated_worker.window`), so a change there
+    cannot quietly start filing the limit again."""
+    import elevated_worker
+
+    detail = f"WSLService is stuck, inside its {elevated_worker.window(every)} rate limit"
+    assert fix_elevated.rate_limited(detail)
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "its request could not be deleted",
+        "its rate limit could not be saved",
+        "its spool or a parent is missing or a reparse point",
+    ],
+)
+def test_every_other_refusal_is_still_a_defect(detail):
+    assert not fix_elevated.rate_limited(detail)
 
 
 @pytest.mark.parametrize("outcomes", [FAILED, REFUSED], ids=["failed", "refused"])
