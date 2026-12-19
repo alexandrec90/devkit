@@ -1,0 +1,42 @@
+request = """
+Dashboards seem to be offline like http://127.0.0.1:8790/#overview Why?
+
+(Follow-up, same day, choosing among the fixes offered.) please do "gateway to start its
+replacement before it exits"
+
+(Follow-up, same day, on the alert listener, `notify-listen.py`, which stopped for merged
+code the same way.) "Do you want the same fix applied there" - yes please
+"""
+symptom = """
+When merged code replaced the dashboard gateway's own, the gateway stopped and left every
+dashboard port refusing connections until the `devkit-dashboards` task's next 15-minute
+fire started the merged code: on 2026-12-18 it stopped at 22:04:14 and nothing listened
+on 8790 until it was started by hand at 22:06, with the next fire not due until 22:15.
+The alert listener (`devkit-notify`) stopped for merged code the same way, leaving
+alerts untoasted on this PC until its task's next fire.
+"""
+asked = "2026-12-18"
+# The PC the owner found the dashboards down on. Every PC's gateway restarts this way.
+on = "DESKTOP-ML5F3PJ"
+run = [
+    "{python} {checkout}/scripts/dashboards.py gaps",
+    "{python} {checkout}/scripts/notify-listen.py gaps",
+]
+# The symptom shows only when a merge changes the gateway's own code, which no test brings
+# about on this machine: wait for one.
+case = "restarts"
+
+# The case: restarts for merged code the log records.
+[measure.restarts]
+min = 1
+
+# From the line saying the gateway is handing over to the first port listening again. A
+# restart is an interpreter start and a bind, so this is seconds; the old wait was minutes.
+[measure.longest_gap_seconds]
+max = 30
+
+# The listener's handovers, from its handover line to its successor's starting line. It
+# hands over only between stream rounds, so there may be none by the time the gateway's
+# case is met; then this reads 0.
+[measure.notify_longest_gap_seconds]
+max = 30

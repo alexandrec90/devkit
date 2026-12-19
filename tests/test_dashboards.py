@@ -3,6 +3,7 @@ forwarding over real loopback sockets."""
 
 from __future__ import annotations
 
+import datetime as _dt
 import http.client
 import json
 import socket
@@ -989,11 +990,6 @@ def test_spawn_writes_its_output_and_kill_tree_stops_it(tmp_path):
     assert process.poll() is not None
 
 
-def test_die_with_me_is_a_no_op_off_windows(monkeypatch):
-    monkeypatch.setattr(dashboards, "WINDOWS", False)
-    assert dashboards.die_with_me() == ""
-
-
 def test_read_state_tolerates_a_missing_or_broken_file(tmp_path):
     assert dashboards.read_state(tmp_path / "none.json") == {}
     broken = tmp_path / "broken.json"
@@ -1101,10 +1097,84 @@ def test_the_gateway_stops_for_merged_code_once_nothing_is_awake(tmp_path):
     backend = Machine().backend(HOST_DASHBOARD, tmp_path)
     gateway = quiet_gateway(backend, lambda: True, lines)
     try:
-        gateway.run(tick_seconds=0)  # returns rather than looping: that is the assertion
+        assert gateway.run(tick_seconds=0)  # returns rather than looping, saying it is merged
     finally:
         gateway.close()
-    assert any("stopping for the scheduled restart" in line for line in lines)
+    assert dashboards.HANDOVER_LINE in lines
+
+
+def test_a_closed_gateway_says_it_was_not_replaced(tmp_path):
+    backend = Machine().backend(HOST_DASHBOARD, tmp_path)
+    gateway = quiet_gateway(backend, lambda: False)
+    gateway.closing.set()
+    try:
+        assert gateway.run(tick_seconds=0) is False
+    finally:
+        gateway.close()
+
+
+def test_serve_exits_restart_once_merged_code_replaced_it_and_keeps_the_log(
+    tmp_path, monkeypatch
+):
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    (tmp_path / "p").mkdir()
+    (devkit / dashboards.ARTIFACT).write_text("2026-12-18T22:00:00-05:00 earlier\n", "utf-8")
+    monkeypatch.setattr(dashboards.resident, "die_with_me", lambda: "")
+    monkeypatch.setattr(dashboards.Gateway, "run", lambda self: True)  # binds nothing
+    dashboard = Dashboard(project="p", port=9100, command=("s", "{port}"))
+    restart = dashboards.resident.RESTART_EXIT
+    assert dashboards.serve(devkit, [dashboard], [], fresh=False) == restart
+    log = (devkit / dashboards.ARTIFACT).read_text(encoding="utf-8")
+    assert log.startswith("2026-12-18T22:00:00-05:00 earlier\n") and "gateway stopped" in log
+    monkeypatch.setattr(dashboards.Gateway, "run", lambda self: False)
+    assert dashboards.serve(devkit, [dashboard], []) == 0
+    assert "earlier" not in (devkit / dashboards.ARTIFACT).read_text(encoding="utf-8")
+
+
+def test_supervised_starts_the_log_over_and_supervises_the_merged_gateway(tmp_path, monkeypatch):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / dashboards.ARTIFACT).write_text("old\n", encoding="utf-8")
+    monkeypatch.setattr(dashboards.resident, "die_with_me", lambda: "no job objects here")
+    handed: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        dashboards.resident, "supervise", lambda name, log, argv: handed.append((name, argv)) or 7
+    )
+    assert dashboards.supervised(tmp_path) == 7
+    script = Path(dashboards.__file__).resolve()
+    assert handed == [("gateway", dashboards.resident.child_argv(script, "gateway"))]
+    log = (tmp_path / dashboards.ARTIFACT).read_text(encoding="utf-8")
+    assert "old" not in log and "may outlive this supervisor: no job objects here" in log
+
+
+HANDED = f"2026-12-18T22:04:14-05:00 {dashboards.HANDOVER_LINE}"
+
+
+def test_a_handover_ends_at_the_first_port_listening_again():
+    now = _dt.datetime.fromisoformat("2026-12-18T23:00:00-05:00")
+    lines = [
+        "2026-12-18T18:45:04-05:00 devkit: listening on http://127.0.0.1:8790/",
+        HANDED,
+        "2026-12-18T22:04:14-05:00 gateway stopped",
+        "2026-12-18T22:04:15-05:00 starting the merged gateway",
+        "2026-12-18T22:04:17-05:00 devkit: listening on http://127.0.0.1:8790/",
+        "2026-12-18T22:04:18-05:00 data-lake: listening on http://127.0.0.1:8791/",
+    ]
+    gaps = dashboards.resident.restart_gaps(
+        lines, now, dashboards.HANDOVER_LINE, dashboards.listening
+    )
+    assert gaps == [3.0]
+    assert not dashboards.listening("gateway stopped")
+
+
+def test_main_gaps_prints_the_checks_numbers(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    assert dashboards.main(["gaps"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["restarts = 0", "longest_gap_seconds = 0"]
+    (tmp_path / "logs").mkdir()
+    listening = "2026-12-18T22:04:44-05:00 devkit: listening on http://127.0.0.1:8790/"
+    (tmp_path / dashboards.ARTIFACT).write_text(f"{HANDED}\n{listening}\n", encoding="utf-8")
+    assert dashboards.main(["gaps"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["restarts = 1", "longest_gap_seconds = 30"]
 
 
 def test_the_gateway_never_retires_while_a_dashboard_is_awake(tmp_path):
@@ -1168,7 +1238,7 @@ def test_home_prefers_devkit_dir(tmp_path, monkeypatch):
 
 def test_serve_with_no_checkout_on_this_pc_serves_nothing(tmp_path, monkeypatch):
     devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
-    monkeypatch.setattr(dashboards, "die_with_me", lambda: "")
+    monkeypatch.setattr(dashboards.resident, "die_with_me", lambda: "")
     dashboard = Dashboard(project="p", port=9100, command=("s", "{port}"))
     monkeypatch.setattr(dashboards, "checkout_of", lambda project, root: tmp_path / "absent")
     assert dashboards.serve(devkit, [dashboard], ["a note"]) == 0
@@ -1567,7 +1637,7 @@ def test_status_says_where_a_remote_dashboard_runs():
 
 def test_serve_forwards_a_remote_dashboard_with_no_checkout_here(tmp_path, monkeypatch):
     devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
-    monkeypatch.setattr(dashboards, "die_with_me", lambda: "")
+    monkeypatch.setattr(dashboards.resident, "die_with_me", lambda: "")
     monkeypatch.setattr(dashboards, "names_here", lambda: ("pc-a",))
     monkeypatch.setattr(dashboards, "checkout_of", lambda project, root: tmp_path / "absent")
     made: list[dashboards.Gateway] = []
