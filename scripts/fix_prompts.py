@@ -525,6 +525,7 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
             "marker in any file, not only the code -- and leave the merge uncommitted: the fix "
             "pass concludes it with the hooks running, and whatever the gate says after "
             f"that is the next pass's business, not this session's."
+            f"{_still_open(failure.number)}"
             f"{_squashed_too(tree.squashed, failure.base)}{tree_notes} {FINISH}"
         )
     if failure.kind == COMMIT:
@@ -543,6 +544,17 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
         + _described(failure.number)
         + " Fix what the gate is failing on, and nothing else about "
         f"the PR.{_obsolete(failure.number, failure.base)}{tree_notes} {FINISH}"
+    )
+
+
+def _still_open(number: int) -> str:
+    """A conflicted PR can land while its resolver works: #1124 merged mid-resolve, and
+    the resolver found out only from a budget overrun its own merge could not explain.
+    The send reads the state once, minutes earlier; only the session can read it again."""
+    return (
+        f" Read gh pr view {number} --json state before the merge and again before you "
+        "finish: a PR no longer OPEN has nothing left to resolve, so stop there, leave no "
+        "merge in the tree, and say in the intent that it merged or closed while you worked."
     )
 
 
