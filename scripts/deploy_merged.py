@@ -17,8 +17,15 @@ So `e2e-pass.py run --due` calls `deploy_all` **before** its idle check, on ever
   whose sweep belongs to the medium tier running beside this one.
 - **Once per tip** (`is_due`). The verdict is `logs/deploy/<project>/result.json`, the
   script's output beside it; a red one is tried again after `RETRY`, sooner if the tip
-  moves. A red deploy is not filed here: the e2e tier's own run of the same project
-  reads the installed state and is red for it, which is the fix pass's channel.
+  moves.
+- **A red deploy reaches a fixer** (`collect`): a `fix_plan.LOCAL` of workflow
+  `fix_plan.DEPLOY`, which the fix pass reads beside the local tiers. It once relied on
+  the e2e tier reading the installed state and going red, which pathswitch's does not:
+  its deploy, which needs an administrator, failed on every fire from 2026-12-16 with
+  nothing sent at it, and robo QA was sent to use an install three merges old
+  (26344b11). Robo QA waits on a red deploy for the same reason (`robo_qa.tier_shas`).
+  A deploy that needs an administrator is installed by that fixer over SSH, whose login
+  is one: this job never runs merged code elevated.
 - **Optional.** A project with no `scripts/deploy.py` on origin is not asked for one.
 
 The contract runs under the machine's console Python with `DEVKIT_DEPLOY=1`, cwd the
@@ -44,12 +51,13 @@ from typing import Protocol
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import disposable_tree
 import e2e_results
+import fix_plan
 import sweep
 import task_branch as tb
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-CONTRACT = "scripts/deploy.py"
+CONTRACT = e2e_results.DEPLOY_CONTRACT
 ENV_FLAG = "DEVKIT_DEPLOY"
 RUN_ENV = {ENV_FLAG: "1", "PYTHONUTF8": "1"}
 # Every devkit task is registered at Task Scheduler priority 7, below normal, and a
@@ -191,6 +199,58 @@ class Seams(Protocol):
     def runner(self) -> Runner: ...
     @property
     def now(self) -> Callable[[], _dt.datetime]: ...
+
+
+def signature_of(result: Deployed) -> tuple[str, ...]:
+    """The one line a red deploy is grouped and deduped by: the project and the kind of
+    failure, never the commit or anything the script printed, which change per run."""
+    return (f"{result.project}: {CONTRACT} failed ({result.reason or 'exit non-zero'})",)
+
+
+def to_failure(
+    result: Deployed, base: str, tip: str, root: Path = REPO_ROOT
+) -> fix_plan.Failure | None:
+    """A red deploy as the fix pass's `Failure`; None for anything else. `tip` is
+    origin/`base` now, so a red at a commit since moved past is held for the next deploy
+    (`fix_plan.is_stale_local`), which this job runs within the half hour."""
+    if result.status != FAILED:
+        return None
+    evidence = result_path(result.project, root).parent
+    return fix_plan.Failure(
+        kind=fix_plan.LOCAL,
+        project=result.project,
+        number=0,
+        title=f"Deploy red on {base}",
+        url="",
+        base=base,
+        sha=result.sha,
+        workflow=fix_plan.DEPLOY,
+        signature=signature_of(result),
+        evidence=str(evidence) if evidence.is_dir() else "",
+        tip=tip,
+    )
+
+
+def collect(
+    projects_root: Path,
+    projects: Iterable[str],
+    git_for: Callable[[Path], Git],
+    root: Path | None = None,
+) -> list[fix_plan.Failure]:
+    """Every project's red deploy on this machine, read against origin's tip now."""
+    devkit = root or projects_root / "devkit"
+    found: list[fix_plan.Failure] = []
+    for project in projects:
+        result = read(project, devkit)
+        checkout = projects_root / project
+        if result is None or result.status != FAILED or not checkout.is_dir():
+            continue
+        git = git_for(checkout)
+        base = tb.detect_default_branch(git, fallback="main")
+        failure = to_failure(result, base, e2e_results.origin_tip(git, base), devkit)
+        if failure is not None:
+            found.append(failure)
+    return found
 
 
 def deploy_all(root: Path, names: Iterable[str], seams: Seams) -> list[Deployed]:

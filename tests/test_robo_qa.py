@@ -14,6 +14,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import acceptance  # noqa: E402 - after the sys.path insert, as every script test
+import deploy_merged  # noqa: E402 - after the sys.path insert, as every script test
 import e2e_results  # noqa: E402 - after the sys.path insert, as every script test
 import qa_state  # noqa: E402 - after the sys.path insert, as every script test
 import robo_qa  # noqa: E402 - after the sys.path insert, as every script test
@@ -676,6 +677,19 @@ def test_tier_shas_skips_a_skipped_tier_and_a_red_one_holds_qa(tmp_path):
     passed(tmp_path, SHA[4], e2e_results.HEALTH, e2e_results.FAILED)
     shas, why = robo_qa.tier_shas("tv", tmp_path)
     assert shas == [] and SHA[4][:9] in why and "red" in why
+
+
+def test_a_red_deploy_holds_qa_and_a_green_one_caps_it_at_what_is_installed(tmp_path):
+    """26344b11: QA was told the deploy had run while every deploy since had failed."""
+    passed(tmp_path, SHA[4], e2e_results.E2E)
+    deploy_merged.write(
+        deploy_merged.Deployed("tv", SHA[3], deploy_merged.PASSED, "t"), "", tmp_path
+    )
+    assert robo_qa.tier_shas("tv", tmp_path) == ([SHA[4], SHA[3]], "")
+    red = deploy_merged.Deployed("tv", SHA[4], deploy_merged.FAILED, "t", "exit 1")
+    deploy_merged.write(red, "", tmp_path)
+    shas, why = robo_qa.tier_shas("tv", tmp_path)
+    assert shas == [] and why == f"the deploy is red at {SHA[4][:9]}"
 
 
 def test_gate_sha_reads_the_newest_run_with_a_verdict(tmp_path):

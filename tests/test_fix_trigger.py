@@ -214,6 +214,13 @@ def test_a_red_local_run_is_a_signal_whichever_tier_found_it(tmp_path):
     assert trigger.local_signals(tmp_path, ["p"]) == found, "the same red, re-run"
 
 
+def test_a_red_deploy_is_a_signal_and_a_green_one_is_not(tmp_path):
+    dm = trigger.deploy_merged
+    dm.write(dm.Deployed("p", "abc123", dm.FAILED, "t", "exit 1"), "", tmp_path)
+    dm.write(dm.Deployed("q", "abc123", dm.PASSED, "t"), "", tmp_path)
+    assert trigger.local_signals(tmp_path, ["p", "q", "absent"]) == {"local:deploy/p@abc123"}
+
+
 def tree(root: Path, name="t1", project="p") -> Path:
     logs = root / project / ".claude" / "worktrees" / name / "logs"
     logs.mkdir(parents=True)
