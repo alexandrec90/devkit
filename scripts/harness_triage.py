@@ -108,6 +108,10 @@ PERSON_STEP = "a person's step:"
 PERSON_ONLY = (
     # A sign-in through a browser, with the owner's own account and second factor.
     re.compile(r"\bauth login\b"),
+    # The same, for a site that challenged the owner's account: a captcha is by design a
+    # human's, and its code goes to the owner's phone or mail. social-scraper files
+    # "run `uv run social-scraper login x` ... (a captcha or a code)" (106238c3).
+    re.compile(r"\bcaptcha\b", re.IGNORECASE),
     # A PC that is off: no process on the tailnet can switch it on.
     re.compile(r"\bpower on\b"),
     # Money: the GitHub account's billing.
