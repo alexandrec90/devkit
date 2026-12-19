@@ -313,6 +313,10 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         # intent while the check stayed red.
         "owner switched off what the check measures",
         "give the check an owner_switch",
+        # fea7f503: every red was the checker's does-not-measure kind, and the general
+        # never-edit rule pointed the fixer the wrong way until it read output.log.
+        "the fault is the check, not the system",
+        "make the check measure it",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
@@ -525,7 +529,8 @@ def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
     overtaken is fixed by closing it, never by leaving it open."""
     red = failure()
     text = fix_prompts.pr_prompt(red)
-    assert f"gh pr close {red.number} --delete-branch" in text
+    assert f"gh pr close {red.number} --comment" in text
+    assert "--delete-branch" not in text, "c5500a3e: ship-intent.md says leave the branch"
     assert f"origin/{red.base} already holds its change" in text
     assert text.endswith(fix_prompts.STOP)
     conflicted = fix_prompts.pr_prompt(failure(signature=(fix_plan.CONFLICT,)))
@@ -554,6 +559,17 @@ def test_a_conflicted_pr_gets_the_resolver_prompt_which_names_no_failure():
     assert "merge conflict with origin/main" in text
     assert "tests/t.py::a" not in text and "Failing" not in text
     assert "next pass" in text
+
+
+def test_a_resolver_rereads_the_pr_state_because_it_can_merge_mid_resolve():
+    """739ba173: #1124 merged while its resolver worked, and the resolver learned it only
+    from a budget overrun; the prompt has it read the state before merging and finishing."""
+    conflicted = failure(signature=(fix_plan.CONFLICT,))
+    text = fix_prompts.pr_prompt(conflicted)
+    assert f"gh pr view {conflicted.number} --json state before the merge and again" in text
+    assert "no longer OPEN" in text and "leave no merge in the tree" in text
+    assert text.endswith(fix_prompts.STOP)
+    assert "--json state" not in fix_prompts.pr_prompt(failure()), "a red PR's fixer has _obsolete"
 
 
 def test_a_pr_prompt_says_when_its_tree_holds_what_an_earlier_session_left():

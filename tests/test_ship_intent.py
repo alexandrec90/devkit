@@ -1264,6 +1264,128 @@ def test_a_persons_pr_is_not_closed_and_its_resolution_ships(tmp_path):
     assert settled is None and ("pr", "close") not in [a[:2] for a in asked]
 
 
+def _squashed_under(tmp_path) -> tuple[Path, Callable, str]:
+    """devkit #1124 as a real repository. `feat` set `f` = "b", the trunk set "c", and a
+    resolver merged the trunk in with "r". That merge was squashed onto the trunk, and the
+    trunk then moved `f` on to "s". The tree is left clean at "b", the commit the squash
+    resolved. Returns the repository, its `git` and the merged PR's head."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+
+    def commit(message, text):
+        (repo / "f").write_text(f"{text}\n", encoding="utf-8")
+        git("add", "f")
+        git("commit", "-qm", message)
+
+    git("init", "-q", "-b", "main")
+    for key, value in (
+        ("user.email", "a@b"),
+        ("user.name", "t"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", str(tmp_path / "no-hooks")),
+    ):
+        git("config", key, value)
+    commit("a", "a")
+    git("switch", "-qc", "feat")
+    commit("b", "b")
+    original = git("rev-parse", "HEAD").stdout.strip()
+    git("switch", "-q", "main")
+    commit("c", "c")
+    git("switch", "-q", "feat")
+    assert git("merge", "main").returncode != 0, "the conflict the resolver took"
+    commit("resolve", "r")
+    merged = git("rev-parse", "HEAD").stdout.strip()
+    git("switch", "-q", "main")
+    commit("the squash of #1124", "r")
+    commit("a later change", "s")
+    git("update-ref", "refs/remotes/origin/main", "main")
+    git("switch", "-q", "feat")
+    git("reset", "-q", "--hard", original)
+    (repo / "logs").mkdir()
+    (repo / ".git" / "info" / "exclude").write_text("logs/\n", encoding="utf-8")
+    (repo / ship_intent.INTENT_FILE).write_text("Nothing to ship\n\nIt merged.\n", "utf-8")
+    return repo, git, merged
+
+
+def _gh_merged(head: str, asked: list, code: int = 0):
+    """A `gh_for` whose branch has one merged PR, #1124, headed at `head`, and none open."""
+
+    def gh_for(_tree):
+        def gh(*args):
+            asked.append(args)
+            merged = "--state" in args and args[args.index("--state") + 1] == "merged"
+            out = f'[{{"number": 1124, "headRefOid": "{head}"}}]' if merged else "[]"
+            return subprocess.CompletedProcess(args, code, out, "")
+
+        return gh
+
+    return gh_for
+
+
+def test_a_tree_left_at_the_commit_a_merged_pr_squashed_is_nothing_to_ship(tmp_path, monkeypatch):
+    """devkit #1140: #1124 merged as a squash, and its tree was left at the pre-squash
+    commit, which conflicts with its own squash. `lands_nothing` read that as new work,
+    so the pass pushed the commit under the deleted branch name and opened a PR whose
+    intent said "Nothing to ship"."""
+    plans = capture_plans(monkeypatch)
+    repo, _git, merged = _squashed_under(tmp_path)
+    assert not ship_intent.lands_nothing(repo, "main", ship_intent.run_quiet), "the gap"
+    one = ship_intent.Intent("r", repo, "feat", "Nothing to ship", "It merged.")
+    asked: list = []
+    out = ship_intent.ship_one(
+        one, "py", "main", ship_intent.run_quiet, _gh_merged(merged, asked), NOW
+    )
+    assert out.stage == ship_intent.EMPTY and plans == [], out.detail
+    assert "already on origin/main" in out.detail
+    assert ship_intent.read_state(repo)["stage"] == ship_intent.EMPTY
+    assert not (repo / ship_intent.INTENT_FILE).exists()
+
+
+def test_work_past_a_merged_prs_head_is_not_held_by_it(tmp_path):
+    """A branch name reused after its PR merged: the new commit is in no merged PR."""
+    repo, git, merged = _squashed_under(tmp_path)
+    git("reset", "-q", "--hard", merged)
+    (repo / "g").write_text("new\n", encoding="utf-8")
+    git("add", "g")
+    git("commit", "-qm", "new work")
+    gh = _gh_merged(merged, [])(repo)
+    assert not ship_intent.merged_from_here(repo, "feat", ship_intent.run_quiet, gh)
+    git("reset", "-q", "--hard", merged)
+    assert ship_intent.merged_from_here(repo, "feat", ship_intent.run_quiet, gh), "its head"
+
+
+def test_merged_from_here_is_false_whenever_gh_or_git_cannot_say(tmp_path):
+    repo, _git, merged = _squashed_under(tmp_path)
+    run = ship_intent.run_quiet
+    assert not ship_intent.merged_from_here(repo, "feat", run, _gh_merged(merged, [], 1)(repo))
+    assert not ship_intent.merged_from_here(repo, "feat", run, _gh_merged("f" * 40, [])(repo))
+
+    def garbled(*args):
+        return subprocess.CompletedProcess(args, 0, "not json", "")
+
+    assert not ship_intent.merged_from_here(repo, "feat", run, garbled)
+    assert not ship_intent.merged_from_here(tmp_path, "feat", run, _gh_merged(merged, [])(repo))
+
+
+def test_a_merged_head_the_tree_lacks_is_fetched_from_its_pull_ref(tmp_path):
+    """GitHub deletes a merged branch, so its head may be in no ref this tree has."""
+    ran: list = []
+    answers = iter([128, 0])
+
+    def run(argv, cwd, env=None):
+        ran.append(argv[:3])
+        code = next(answers) if argv[1] == "merge-base" else 0
+        return subprocess.CompletedProcess(argv, code, "", "")
+
+    assert ship_intent._contains(tmp_path, "a" * 40, "b" * 40, 1124, run)
+    assert ["git", "fetch", "--quiet"] in ran
+    fetch = [argv for argv in ran if argv[1] == "fetch"]
+    assert len(fetch) == 1
+
+
 def test_a_close_github_refused_is_a_failure_the_next_pass_retries(tmp_path):
     one, repo, git = _landed(tmp_path, "dependabot/npm_and_yarn/x")
     head = git("rev-parse", "HEAD").stdout.strip()

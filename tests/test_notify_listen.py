@@ -294,20 +294,60 @@ def test_the_job_stops_when_merged_code_replaces_it(tmp_path):
         own_code=(own,),
     )
     code = listen.run(tmp_path, wiring, rounds=5)
-    assert code == 0
+    assert code == listen.resident.RESTART_EXIT  # the supervisor starts the merged one
     assert slept == []
-    assert "merged code replaced" in (tmp_path / listen.ARTIFACT).read_text(encoding="utf-8")
+    log = (tmp_path / listen.ARTIFACT).read_text(encoding="utf-8").splitlines()
+    assert [line.partition(" ")[2] for line in (log[0], log[-1])] == [
+        listen.STARTING,
+        listen.HANDOVER_LINE,
+    ]
 
 
 def test_the_lines_end_where_the_stream_does():
     assert list(listen.lines_of(FakeResponse(200, [OPEN, KEEPALIVE]))) == [OPEN, KEEPALIVE]
 
 
-def test_main_runs_the_listener_in_this_checkout(monkeypatch):
+def test_main_listen_runs_the_listener_in_this_checkout(monkeypatch):
     seen = []
     monkeypatch.setattr(listen, "run", lambda root, *_rest: seen.append(root) or 0)
+    assert listen.main(["listen"]) == 0
+    assert seen == [listen.REPO_ROOT]
+
+
+def test_main_bare_supervises_the_listener_in_this_checkout(monkeypatch):
+    seen = []
+    monkeypatch.setattr(listen, "supervised", lambda root: seen.append(root) or 0)
     assert listen.main([]) == 0
     assert seen == [listen.REPO_ROOT]
+
+
+def test_supervised_runs_listen_under_the_supervisor_in_a_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(listen.resident, "die_with_me", lambda: "no job objects here")
+    handed = []
+    monkeypatch.setattr(
+        listen.resident, "supervise", lambda name, log, argv: handed.append((name, argv)) or 0
+    )
+    assert listen.supervised(tmp_path) == 0
+    script = listen.Path(listen.__file__).resolve()
+    assert handed == [("listener", listen.resident.child_argv(script, "listen"))]
+    log = (tmp_path / listen.ARTIFACT).read_text(encoding="utf-8")
+    assert "may outlive this supervisor: no job objects here" in log
+
+
+def test_main_gaps_reads_the_listeners_handovers(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(listen, "REPO_ROOT", tmp_path)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / listen.ARTIFACT).write_text(
+        f"2026-12-18T22:04:14-05:00 {listen.HANDOVER_LINE}\n"
+        "2026-12-18T22:04:15-05:00 following the topic after x\n"
+        f"2026-12-18T22:04:16-05:00 {listen.STARTING}\n",
+        encoding="utf-8",
+    )
+    assert listen.main(["gaps"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "notify_restarts = 1",
+        "notify_longest_gap_seconds = 2",
+    ]
 
 
 def test_the_log_starts_over_past_its_limit(tmp_path):

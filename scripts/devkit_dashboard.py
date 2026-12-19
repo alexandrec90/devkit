@@ -27,6 +27,7 @@ What each PC reads, all of it on that PC. Reading writes nothing but its cache:
 | collectors | `collectors.status_rows`, and which collectors this PC is told to run (`collectors_config.ASSIGNMENT`) |
 | dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
 | robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
+| notices | `logs/notices.jsonl`: what devkit's jobs used to push to a phone or a toast (`notices.view`) |
 | resources | `logs/resources.jsonl`, a memory and disk sample every 5 minutes, written by `devkit-resources` (`host_resources.view`) |
 | changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py` (`change_log.view`) |
 
@@ -89,6 +90,7 @@ import fleet
 import harness_triage
 import host_resources
 import change_log
+import notices
 import qa_state
 import schedule_health
 
@@ -780,7 +782,7 @@ def _section(build: Callable[[], Any]) -> Any:
 # is not one of them: every PC's after-merge pass already copies its peers' shards here
 # (`ledger_mirror.py`), so it is read whole on this PC (`fleet_items`). The dashboards
 # section is this PC's gateway, which serves them.
-MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "assignment", "resources")
+MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "notices", "assignment", "resources")
 # How often each other PC is asked, and how long one may take to answer. A peer's first
 # answer can read every new fixer transcript there, and later ones only what changed.
 PEER_SECONDS = 120
@@ -853,14 +855,36 @@ def pass_verdict(ran: Parts) -> tuple[str, str]:
     return level, "; ".join(f"{host}: {part.get('verdict', '')}" for host, part in loud or ran)
 
 
+def owed_on(said: str, reporter: str, fleet: list[str]) -> tuple[str, list[str]]:
+    """`(step, PCs it is owed on)` from one PC's wording of it.
+
+    Every PC's pass reads the pooled ledger, so one group reaches the page once per PC,
+    worded two ways (`harness_triage.where_owed`): bare from a PC that filed it, led by
+    `on <PCs>: ` from one that only mirrors it. Keyed on the wording, one `claude auth
+    login` on two PCs was two rows, each naming the PCs that *read* it (2026-12-18). A
+    bare step that names a PC itself says where it is owed already: no PCs beside it."""
+    if lead := OWED_LEAD.match(said):
+        return said[lead.end() :], lead.group(1).split(", ")
+    return said, [] if any(host in said for host in fleet) else [reporter]
+
+
+# `harness_triage.where_owed`'s lead on a peer's step.
+OWED_LEAD = re.compile(r"^on ([^:\s][^:]*): ")
+
+
 def merged_person_steps(readable: Parts) -> list[dict]:
-    """A person's steps across PCs: one row per step, its counts added, its PCs named."""
+    """A person's steps across PCs: one row per step, named by the PCs it is owed on.
+
+    Its count is the most any PC saw, never their sum: each PC reads the same pooled
+    groups, so a sum counts one group once per PC that reads it."""
+    fleet = [host for host, _part in readable]
     steps: dict[str, dict] = {}
     for host, part in readable:
         for step in tagged(part.get("person"), host):
-            entry = steps.setdefault(step.get("step", ""), {**step, "count": 0, "hosts": []})
-            entry["count"] += int(step.get("count") or 0)
-            entry["hosts"].append(host)
+            said, owed = owed_on(str(step.get("step", "")), host, fleet)
+            entry = steps.setdefault(said, {**step, "step": said, "count": 0, "hosts": []})
+            entry["count"] = max(entry["count"], int(step.get("count") or 0))
+            entry["hosts"] = sorted({*entry["hosts"], *owed})
     return list(steps.values())
 
 
@@ -963,6 +987,21 @@ def merge_qa(parts: Parts) -> Any:
     return {"projects": [best[name] for name in sorted(best)], "reports": reports}
 
 
+def merge_notices(parts: Parts) -> Any:
+    """Every PC's notices, newest first, each saying which PC kept it. A PC whose
+    checkout predates notices answers with none, which is no notice at all."""
+    readable = _readable(parts, "notices")
+    if not readable:
+        errors = [part for _host, part in parts if isinstance(part, dict) and "error" in part]
+        return errors[0] if errors else {"notices": [], "attention": 0}
+    rows = sorted(
+        (row for host, part in readable for row in tagged(part.get("notices"), host)),
+        key=lambda row: str(row.get("at", "")),
+        reverse=True,
+    )
+    return {"notices": rows, "attention": sum(bool(row.get("attention")) for row in rows)}
+
+
 def merge_assignment(parts: Parts) -> dict[str, dict[str, str]]:
     """`{PC: {project: mode}}`: what each PC that reported was told to do with each
     collector (`collectors_config.ASSIGNMENT`). A PC whose checkout predates the section
@@ -1003,6 +1042,7 @@ MERGERS: dict[str, Callable[[Parts], Any]] = {
     "fixers": merge_fixers,
     "jobs": merge_jobs,
     "qa": merge_qa,
+    "notices": merge_notices,
     "assignment": merge_assignment,
     "resources": merge_resources,
 }
@@ -1230,6 +1270,9 @@ def judged(state: dict) -> list[Verdict]:
     qa = state.get("qa")
     if isinstance(qa, dict) and qa.get("reports"):
         verdicts.append((WARN, f"robo QA: {len(qa['reports'])} report(s) to read"))
+    notes = state.get("notices")
+    if isinstance(notes, dict) and notes.get("attention"):
+        verdicts.append((WARN, f"{notes['attention']} notice(s) need you on the Notices tab"))
     changes = state.get("changes")
     if isinstance(changes, dict) and changes.get("attention"):
         verdicts.append((WARN, f"{changes['attention']} change(s) flagged on the Changes tab"))
@@ -1312,6 +1355,7 @@ def machine_snapshot(
         ),
         "jobs": section("jobs", lambda: _jobs(root, failures, now)),
         "qa": _section(lambda: qa_state.view(root)),
+        "notices": _section(lambda: notices.view(root, now)),
         "assignment": _section(
             lambda: collectors_config.load_assignment(
                 collectors_config.home(root) / collectors_config.ASSIGNMENT

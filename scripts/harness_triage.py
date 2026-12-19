@@ -888,22 +888,23 @@ def not_carried(base: Path) -> set[str]:
     return {name for name in names if not (home / name).is_dir()}
 
 
-def peer_items(root: Path | None = None, peers: bool = False) -> list[Item]:
+def peer_items(root: Path | None = None, peers: bool = False, every: bool = False) -> list[Item]:
     """What the mirrored peer shards add: every resolution and reopening on them, so a
     group a peer retired is retired here too; and, with `peers`, every row of a peer
     that drains nothing (`undrained`) about a project this PC carries (`not_carried`),
-    so this machine's pass sends at it."""
+    so this machine's pass sends at it. `every` reads every peer's rows as one that
+    drains nothing: what a resolution looks its ids up in (`main`)."""
     where = peers_dir(root)
     if where is None:
         return []
-    owed = undrained(where) if peers else set()
-    base = harness_events.ledger_root(root)
-    elsewhere = not_carried(base) if owed and base is not None else set()
     found: list[Item] = []
     try:
         shards = sorted(p for p in where.glob(harness_events.LEDGER_GLOB) if p.is_file())
     except OSError:
         return []
+    owed = rows_read(where, shards, peers, every)
+    base = harness_events.ledger_root(root)
+    elsewhere = not_carried(base) if owed and base is not None else set()
     for path in shards:
         try:
             items = read_items(path.read_text(encoding="utf-8"))
@@ -920,6 +921,14 @@ def peer_items(root: Path | None = None, peers: bool = False) -> list[Item]:
     return found
 
 
+def rows_read(where: Path, shards: list[Path], peers: bool, every: bool) -> set[str]:
+    """The names of the peer `shards` whose every row is read, not only their verdicts:
+    all of them with `every`, those that drain nothing with `peers`, else none."""
+    if every:
+        return {path.name for path in shards}
+    return undrained(where) if peers else set()
+
+
 def adopted(item: Item, whole: bool, elsewhere: set[str]) -> bool:
     """Whether a peer shard's `item` is read here: a verdict always; any other row only
     from a peer that drains nothing (`whole`) and about a project this PC carries."""
@@ -928,7 +937,7 @@ def adopted(item: Item, whole: bool, elsewhere: set[str]) -> bool:
     return whole and item.project not in elsewhere
 
 
-def load(root: Path | None = None, peers: bool = False) -> list[Item]:
+def load(root: Path | None = None, peers: bool = False, every: bool = False) -> list[Item]:
     """Every event on every shard in reach, oldest first; empty when there is none.
 
     The mirrored peers' shards add what `peer_items` says: their verdicts always, and
@@ -961,7 +970,7 @@ def load(root: Path | None = None, peers: bool = False) -> list[Item]:
             continue
     # A pooled shard and its mirror are one line twice: the id is the line's.
     seen = {item.id for item in items}
-    items.extend(item for item in peer_items(root, peers) if item.id not in seen)
+    items.extend(item for item in peer_items(root, peers, every) if item.id not in seen)
     items.sort(key=lambda item: item.stamp)
     return items
 
@@ -1134,10 +1143,15 @@ def write_artifact(text: str, root: Path | None = None) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read and retire the harness-events backlog.")
     parser.add_argument("--all", action="store_true", help="list resolved items too")
-    parser.add_argument("--resolve", nargs="+", metavar="ID", help="mark these ids resolved")
+    # `extend`, so a repeated flag adds its ids: with the default `store` the last one
+    # alone was kept, and four of a sweep's groups stayed open with nothing said.
+    parser.add_argument(
+        "--resolve", nargs="+", action="extend", metavar="ID", help="mark these ids resolved"
+    )
     parser.add_argument(
         "--resolve-like",
         nargs="+",
+        action="extend",
         metavar="ID",
         help="mark these ids and every open item with the same signature resolved",
     )
@@ -1155,16 +1169,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"harness-triage: {refused}")
         return 2
     if args.resolve or args.resolve_like:
+        # Every peer's rows, not only those this PC's pass sends at: a peer's `drains`
+        # flips between the pass handing a fixer its id and the fixer resolving it, and
+        # 4965658f, desktop-900mt6f's, was then "no row on the ledger has this id".
+        lookup = load(peers=True, every=True)
         ids = list(args.resolve or [])
         if args.resolve_like:
-            ids += expand_like(list(args.resolve_like), items)
+            ids += expand_like(list(args.resolve_like), lookup)
         try:
             written = resolve(sorted(set(ids)), args.note, args.pr)
         except ValueError as exc:
             print(f"harness-triage: {exc}")
             return 2
         print(f"harness-triage: resolved {len(written)} item(s): {' '.join(written)}")
-        for line in unmatched_report(list(args.resolve_like or []), items):
+        for line in unmatched_report(list(args.resolve_like or []), lookup):
             print(f"harness-triage: {line}")
         items = load(peers=True)
 

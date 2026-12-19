@@ -967,6 +967,14 @@ def test_not_carried_keeps_every_row_when_the_registry_is_unreadable(tmp_path):
     assert triage.not_carried(tmp_path) == set()
 
 
+def test_rows_read_is_every_shard_with_every_else_the_undrained_with_peers(tmp_path):
+    (tmp_path / triage.DRAINS).write_text('{"a.log": false, "b.log": true}', "utf-8")
+    shards = [tmp_path / "a.log", tmp_path / "b.log"]
+    assert triage.rows_read(tmp_path, shards, peers=False, every=True) == {"a.log", "b.log"}
+    assert triage.rows_read(tmp_path, shards, peers=True, every=False) == {"a.log"}
+    assert triage.rows_read(tmp_path, shards, peers=False, every=False) == set()
+
+
 def test_undrained_names_only_the_peers_that_said_they_drain_nothing(tmp_path):
     (tmp_path / triage.DRAINS).write_text('{"a.log": false, "b.log": true}', encoding="utf-8")
     assert triage.undrained(tmp_path) == {"a.log"}
@@ -1147,6 +1155,21 @@ def test_main_resolves_a_whole_group(tmp_path, monkeypatch, capsys):
     assert "0 open" in capsys.readouterr().out
 
 
+def test_a_repeated_resolve_flag_adds_its_ids_rather_than_replacing_them(
+    tmp_path, monkeypatch, capsys
+):
+    """A sweep passed `--resolve-like A --resolve-like B ...` and only the last group was
+    retired: argparse's default `store` kept the last flag, and nothing said so."""
+    a = _line("agent-report", stamp=_STAMPS[0], message="first")
+    b = _line("agent-report", stamp=_STAMPS[1], message="second")
+    c = _line("agent-report", message="third")
+    monkeypatch.setenv("DEVKIT_DIR", str(_ledger(tmp_path, a, b, c)))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+    argv = ["--resolve-like", triage.item_id(a), "--resolve-like", triage.item_id(b)]
+    assert triage.main([*argv, "--resolve", triage.item_id(c), "--note", "fixed"]) == 0
+    assert "resolved 3 item(s)" in capsys.readouterr().out
+
+
 def test_a_resolution_prints_its_lines_and_not_the_backlog(tmp_path, monkeypatch, capsys):
     """4f483cb6: twelve resolutions in one call printed the whole backlog twelve times."""
     a = _line("agent-report", message="fixed one")
@@ -1157,6 +1180,26 @@ def test_a_resolution_prints_its_lines_and_not_the_backlog(tmp_path, monkeypatch
     out = capsys.readouterr().out
     assert "resolved 1 item(s)" in out and "1 open" in out and "still here" not in out
     assert "still here" in (tmp_path / triage.ARTIFACT).read_text(encoding="utf-8")
+
+
+def test_a_peers_row_resolves_after_that_peer_starts_draining_its_own(
+    tmp_path, monkeypatch, capsys
+):
+    """4965658f: the pass sent desktop-900mt6f's row while that peer drained nothing; by
+    the time the fixer resolved it the peer drained its own, the backlog no longer read
+    its rows, and `--resolve-like` answered "no row on the ledger has this id"."""
+    monkeypatch.setenv("DEVKIT_HOST", "pc-a")
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
+    monkeypatch.setattr(triage, "REPO_ROOT", tmp_path)
+    _shard(tmp_path, "pc-a", _line("agent-report", host="pc-a", message="mine"))
+    theirs = _line("agent-report", host="pc-b", message="theirs")
+    _peer(tmp_path, "pc-b", True, theirs)
+    assert triage.item_id(theirs) in {i.id for i in triage.load(peers=True, every=True)}
+    assert triage.item_id(theirs) not in {i.id for i in triage.load(peers=True)}
+    assert triage.main(["--resolve-like", triage.item_id(theirs), "--note", "fixed"]) == 0
+    out = capsys.readouterr().out
+    assert f"resolved 1 item(s): {triage.item_id(theirs)}" in out
+    assert triage.UNKNOWN_ID not in out
 
 
 def test_main_with_no_ledger_anywhere_still_exits_zero(tmp_path, monkeypatch, capsys):

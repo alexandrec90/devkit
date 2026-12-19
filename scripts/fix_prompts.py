@@ -525,6 +525,7 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
             "marker in any file, not only the code -- and leave the merge uncommitted: the fix "
             "pass concludes it with the hooks running, and whatever the gate says after "
             f"that is the next pass's business, not this session's."
+            f"{_still_open(failure.number)}"
             f"{_squashed_too(tree.squashed, failure.base)}{tree_notes} {FINISH}"
         )
     if failure.kind == COMMIT:
@@ -546,14 +547,25 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
     )
 
 
+def _still_open(number: int) -> str:
+    """A conflicted PR can land while its resolver works: #1124 merged mid-resolve, and
+    the resolver found out only from a budget overrun its own merge could not explain.
+    The send reads the state once, minutes earlier; only the session can read it again."""
+    return (
+        f" Read gh pr view {number} --json state before the merge and again before you "
+        "finish: a PR no longer OPEN has nothing left to resolve, so stop there, leave no "
+        "merge in the tree, and say in the intent that it merged or closed while you worked."
+    )
+
+
 def _obsolete(number: int, base: str) -> str:
     """The one way a red PR ends without a fix. A PR whose change has no reason left to
     land was otherwise either fixed for nothing or left open and red forever."""
     return (
         f" If the PR is obsolete -- origin/{base} already holds its change, or a newer PR "
-        f"supersedes it -- close it instead (gh pr close {number} --delete-branch --comment "
-        "with why, naming what superseded it) and say so in the intent; never leave it open "
-        "and red."
+        f"supersedes it -- close it instead (gh pr close {number} --comment with why, naming "
+        "what superseded it; leave its branch, which reconcile reaps with the tree behind it) "
+        "and say so in the intent; never leave it open and red."
     )
 
 
@@ -792,7 +804,10 @@ ACCEPTANCE_NOTE = (
     "this machine by a checker that never saw the fix, and missed. Its output.log lines "
     "carry the request and the measured numbers. The defect is in the system the numbers "
     "measure, not in the check: never edit the check file to pass, since an edit sends it "
-    "back to the checker, which judges it against the words of the owner. Measure it "
+    "back to the checker, which judges it against the words of the owner. The one exception "
+    "is a line in output.log saying the fault is the check, not the system: the checker "
+    "judged that the check does not measure the request, so do what that line says and "
+    "make the check measure it, keeping or tightening every bound. Otherwise measure it "
     "yourself with python scripts/acceptance.py measure PROJECT ID --checkout TREE in the "
     "devkit checkout, TREE being the path of this worktree, once your change is in place: it "
     "runs this worktree with its own copy of the check and records nothing. A fix that has "

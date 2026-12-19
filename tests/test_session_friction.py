@@ -1087,6 +1087,27 @@ def test_a_quoted_regex_another_shell_split_at_its_pipe_is_not_a_missing_tool():
     assert not sf.split_alternative("vm", command), "the whole name, not a prefix"
 
 
+def test_a_quoted_path_split_at_its_space_is_not_a_missing_tool():
+    """3a0858a7: a path with a space, quoted for PowerShell, reached b9fc8vp's cmd.exe
+    unquoted, which ran its first half and said it was not recognized."""
+    command = (
+        'ssh -o ConnectTimeout=5 desktop-b9fc8vp "sc query rustdesk | findstr STATE & '
+        'if exist \\"C:\\Users\\alexa\\Documents\\RustDesk password.txt\\" echo present"'
+    )
+    said = (
+        "Exit code 1\n'C:\\Users\\alexa\\Documents\\RustDesk' is not recognized as an "
+        "internal or external command,\r\noperable program or batch file."
+    )
+    assert sf.split_path("C:\\Users\\alexa\\Documents\\RustDesk", command)
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    # A program's path run whole, arguments and all, is still a missing program.
+    gone = "'C:\\tools\\fmt.exe' is not recognized as an internal or external command,"
+    assert not sf.split_path("C:\\tools\\fmt.exe", "C:\\tools\\fmt.exe check")
+    assert not sf.split_path("C:\\Users\\alexa\\Documents\\RustDesk", "dir C:\\x")
+    assert not sf.split_path("uv", "uv sync"), "a bare name is no path"
+    assert sf._result_class(gone) == ("environment", "C:\\tools\\fmt.exe: command not found")
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,

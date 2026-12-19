@@ -514,6 +514,46 @@ def test_a_login_hold_files_nothing_when_memory_is_short_too(world):
     assert not world.done(task)
 
 
+def test_days_held_by_a_refused_login_are_not_counted_once_it_is_back(world):
+    """79893975, 9ab72d44, 8cd2d392, d36fd63d, 7230c8e7, 5055c2da: five tasks held three
+    days by desktop-b9fc8vp's refused login were filed stuck at the first memory hold
+    after it came back, and every one of them started within the hour. The clock measures
+    days a task could have run; a login hold is the person's, filed once already."""
+    fl = after_merge_pass.fix_loop
+    login = after_merge_pass.Finding(fl.LOGIN_KIND, "devkit", fl.LOGIN_DETAIL)
+    after_merge_pass.fix_findings.record_all([login], [], world.devkit, code=())
+    world.free_mb = 1000
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    rows = after_merge_pass.triage.load(world.devkit)
+    after_merge_pass.triage.resolve([row.id for row in rows], "logged in", root=world.devkit)
+    assert not after_merge_pass.login_refused_here(world.devkit)
+    world.run()
+    assert stuck(world) == []
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    assert len(stuck(world)) == 1
+
+
+def test_a_variable_unset_for_three_days_is_a_persons_step_and_sends_no_agent(world):
+    """1239fda7, 79893975, 5173fd4b: d2-trader's devkit-notify-1202 needed the PC's
+    DEVKIT_NTFY_TOPIC, ran three sessions that each found it unset, and failed for good,
+    so the containers would never be recreated once a person set it. `env:` waits instead."""
+    task = world.queue('agent = "recreate"\nwhen = "env:DEVKIT_NTFY_TOPIC"\n')
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run()
+    world.run()
+    [row] = [row for row in after_merge_pass.triage.load(world.devkit) if "stuck" in row.detail]
+    assert "DEVKIT_NTFY_TOPIC" in row.detail
+    assert after_merge_pass.triage.person_step(row)
+    assert world.launches == [] and not world.done(task)
+    world.run(env=lambda name: name == "DEVKIT_NTFY_TOPIC")
+    assert len(world.launches) == 1
+
+
 def test_a_spool_unwritable_for_three_days_is_filed(world):
     world.spool.mkdir()
     (world.spool / "restart-wsl-service.request").mkdir()

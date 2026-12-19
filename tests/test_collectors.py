@@ -2930,6 +2930,45 @@ def test_status_reports_the_services_own_age_not_a_one_off_runs(tmp_path):
     assert report.lines == ["ibkr_trader: assigned `run` -- `app` Up 16 hours"]
 
 
+def test_status_says_which_machine_holds_a_failover_collectors_claim(tmp_path):
+    """2026-12-18, desktop-b9fc8vp: `status` read "assigned `run` -- `collector` Exited
+    (137)" while `maintain` said desktop-900mt6f ran it, so a standing-by PC read as a
+    collector that had died."""
+    shared = collectors.Target(
+        config.Collector("sports_betting", "collector", failover=True),
+        RUN,
+        tmp_path / "sports_betting",
+    )
+    lease = collectors.lease
+    record = {"sports_betting": {lease.HELD: False, lease.HOLDER: "pc-b", lease.AT: 0.0}}
+    lease.save(tmp_path / lease.RECORD, record)
+    report = collectors.Report()
+    collectors.status([shared.collector], [shared], FakeDocker([]), report, tmp_path)
+    held = {"sports_betting": {lease.HELD: True, lease.HOLDER: "here", lease.AT: 0.0}}
+    no_claim_yet = collectors.container_line(shared, [], {})
+    assert [*report.lines, collectors.container_line(shared, [], held), no_claim_yet] == [
+        "sports_betting: assigned `run` -- `collector` no container"
+        " -- pc-b runs it -- standing by here",
+        "sports_betting: assigned `run` -- `collector` no container"
+        " -- this machine holds the claim",
+        "sports_betting: assigned `run` -- `collector` no container",
+    ]
+
+
+def test_container_line_names_no_claim_without_failover_or_off_run(tmp_path):
+    plain = target(tmp_path)
+    stopped = collectors.Target(
+        config.Collector("sports_betting", "collector", failover=True), STOP, tmp_path / "sb"
+    )
+    lease = collectors.lease
+    record = {lease.HELD: False, lease.HOLDER: "pc-b", lease.AT: 0.0}
+    claims = {"ibkr_trader": record, "sports_betting": record}
+    assert [collectors.container_line(t, None, claims) for t in (plain, stopped)] == [
+        "ibkr_trader: assigned `run` -- `app` docker not answering",
+        "sports_betting: assigned `stop` -- `collector` docker not answering",
+    ]
+
+
 def test_status_with_nothing_declared_says_where_to_declare_it():
     report = collectors.Report()
     collectors.status([], [], FakeDocker(), report)

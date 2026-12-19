@@ -303,13 +303,19 @@ def test_the_release_pr_is_found_by_its_branch_namespace(monkeypatch, tmp_path):
     assert fix_release.release_pr_in_flight(tmp_path) == 0
 
 
-def test_an_unreadable_pr_list_is_no_release_in_flight(monkeypatch, tmp_path):
+def test_an_unreadable_pr_list_starts_no_release(monkeypatch, tmp_path):
+    """d428e8a4: a `gh` that could not list PRs read as none in flight, so the pass
+    started a release over #1114, open for seven hours, and its push was refused."""
     monkeypatch.setattr(
         fix_release.sweep,
         "gh_for",
         lambda _d: lambda *a: subprocess.CompletedProcess(a, 1, stdout="", stderr="auth"),
     )
-    assert fix_release.release_pr_in_flight(tmp_path) == 0
+    assert fix_release.release_pr_in_flight(tmp_path) == fix_release.UNKNOWN_IN_FLIGHT
+    why = fix_release.release_refusal(
+        OWED, "v0.11.25", True, fix_release.UNKNOWN_IN_FLIGHT, None, NOW
+    )
+    assert "could not list" in why
 
 
 def test_the_start_stamp_is_the_cooldown_clock(tmp_path):

@@ -37,6 +37,9 @@ header button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius
 header button:disabled { cursor: progress; color: var(--text-secondary); }
 header .machines { display: flex; gap: 6px; flex-wrap: wrap; }
 td.host { white-space: nowrap; color: var(--text-secondary); font-size: 12px; }
+/* A PC named inside a sentence: set apart so the eye finds which machine. */
+.pc { font-family: var(--mono); font-size: 0.92em; font-weight: 600; color: var(--series-1);
+  background: color-mix(in srgb, var(--series-1) 12%, transparent); padding: 0 5px; border-radius: 4px; white-space: nowrap; }
 header .links { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 header .links a { text-decoration: none; }
 header .links a:hover .pill { background: var(--surface-1); }
@@ -137,6 +140,7 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
   <button type="button" data-view="issues">Issues<span class="count" id="count-issues"></span></button>
   <button type="button" data-view="jobs">Scheduled jobs<span class="count" id="count-jobs"></span></button>
   <button type="button" data-view="qa">Robo QA<span class="count" id="count-qa"></span></button>
+  <button type="button" data-view="notices">Notices<span class="count" id="count-notices"></span></button>
   <button type="button" data-view="resources">Resources<span class="count" id="count-resources"></span></button>
   <button type="button" data-view="dashboards">Dashboards<span class="count" id="count-dashboards"></span></button>
 </nav>
@@ -205,6 +209,12 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
     <p class="sub">Once what merged passes every tier, a session checks it really does what each PR promised. A batch whose proof needs time waits on an acceptance check. A batch that fails twice, or whose check fails, is reported here; <span class="mono">robo_qa.py dismiss &lt;project&gt;</span> clears it.</p>
     <div id="qa-reports"></div>
     <div class="tablewrap"><table id="qa"></table></div>
+  </section>
+
+  <section data-view="notices">
+    <h2>Notices</h2>
+    <p class="sub">What devkit's own jobs have to tell you, kept here instead of sent to a phone or a toast (<span class="mono">notices.py</span>): an acceptance check that passed, waits for its case or was handed back to you, a robo QA report, the daily workspace report. Every PC's, newest first, for the last 14 days. One marked <b>needs you</b> keeps the page amber until it ages out.</p>
+    <div class="tablewrap"><table id="notices"></table></div>
   </section>
 
   <section data-view="resources">
@@ -306,6 +316,9 @@ function bars(el, days, series, fmt = n) {
   });
 }
 
+// PC names in running text, each one highlighted; the result is HTML.
+function pcNames(hosts) { return hosts.map((h) => `<span class="pc">${esc(h)}</span>`).join(", "); }
+
 function sum(rows, key) { return (rows || []).reduce((a, r) => a + (Number(r[key]) || 0), 0); }
 
 function renderTop(s) {
@@ -332,17 +345,20 @@ function renderTop(s) {
     ["Issues resolved", sum(week(lg), "resolved"), "last 7 days"],
     ["Issues registered", sum(week(lg), "registered"), "last 7 days"],
     ["Open on the ledger", s.ledger?.open_count ?? "—", Object.entries(s.ledger?.open_by_kind || {}).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing open"],
-    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? jobs.filter((j) => j.state !== "ok").map((j) => j.host ? `${j.name} on ${j.host}` : j.name).slice(0, 3).join(", ") : "all healthy"],
+    ["Jobs needing attention", jobsWait ? "…" : `${bad} / ${jobs.length}`, jobsWait ? "asking the scheduler" : bad ? {html: jobs.filter((j) => j.state !== "ok").map((j) => j.host ? `${esc(j.name)} on ${pcNames([j.host])}` : esc(j.name)).slice(0, 3).join(", ")} : "all healthy"],
   ];
-  $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${esc(note)}</div></div>`).join("");
+  // A note is text, or {html} already escaped, for one that highlights a PC.
+  $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${note?.html ?? esc(note)}</div></div>`).join("");
   const p = s.passes || {}, alerts = [];
   for (const step of p.person || [])
-    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${(step.hosts || []).length ? ` <span class="muted">on ${esc(step.hosts.join(", "))}</span>` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
+    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${(step.hosts || []).length ? ` <span class="muted">on</span> ${pcNames(step.hosts)}` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
   if (p.state && p.state !== "ok") alerts.push(`<div class="alert warn">${pill("warn", "fixers")} <span class="what">${esc(p.verdict)}</span></div>`);
   for (const m of pcs.filter((m) => m.error && !m.offline))
     alerts.push(`<div class="alert warn">${pill("warn", m.host)} <span class="what">${esc(m.error)}</span>${m.generated ? ` <span class="muted">(showing its answer from ${esc(ago(m.generated))})</span>` : ""}</div>`);
   for (const h of (s.resources?.hosts || []).filter((h) => h.state === "warn" || h.state === "fail"))
     alerts.push(`<div class="alert ${h.state === "fail" ? "" : "warn"}">${pill(h.state, h.host)} <span class="what">${esc(h.detail)}</span> <span class="muted">(Resources tab)</span></div>`);
+  for (const r of (s.notices?.notices || []).filter((r) => r.attention).slice(0, 5))
+    alerts.push(`<div class="alert warn">${pill("warn", r.source)} <span class="what">${esc(r.title)}</span> <span class="muted">(${esc(ago(r.at))}, Notices tab)</span></div>`);
   for (const c of (s.changes?.changes || []).filter((c) => c.flags.length).slice(0, 8))
     alerts.push(`<div class="alert warn">${pill("warn", c.project)} <span class="what">${esc(c.key)} ${esc(c.title)}: ${esc(c.flags[0])}</span>${c.flags.length > 1 ? ` <span class="muted">(+${c.flags.length - 1} more on the Changes tab)</span>` : ""}</div>`);
   $("alerts").innerHTML = alerts.join("");
@@ -637,7 +653,7 @@ function renderQa(s) {
   if (q.error) { $("qa").innerHTML = errorOf(q); $("qa-reports").innerHTML = ""; $("count-qa").textContent = ""; return; }
   const rows = q.projects || [], reports = q.reports || [];
   $("count-qa").textContent = reports.length ? `(${reports.length} to read)` : "";
-  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b>${r.host ? ` on ${esc(r.host)}` : ""} · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
+  $("qa-reports").innerHTML = reports.map((r) => `<div class="error"><b>${esc(r.project)}</b>${r.host ? ` on ${pcNames([r.host])}` : ""} · ${esc(when(r.at))} · ${esc((r.prs || []).map((p) => "#" + p.number).join(", "))}<br>${esc(r.why)}</div>`).join("");
   const label = {idle: "QA'd", qa: "QA running", fixing: "fix in the tiers"};
   $("qa").innerHTML = `<thead><tr><th>Project</th><th>State</th><th>QA'd through</th><th>PRs</th><th>Last round</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
@@ -647,6 +663,21 @@ function renderQa(s) {
       <td>${esc((r.prs || []).map((n) => "#" + n).join(", "))}</td>
       <td class="muted">${r.last && r.last.result ? `${esc(r.last.result)} ${esc(ago(r.last.at))}: ${esc(r.last.why)}` : ""}</td></tr>`).join("")
     : `<tr><td colspan="5" class="muted">No project has been QA'd yet.</td></tr>`) + "</tbody>";
+}
+
+// What devkit's jobs used to push to a phone or a toast, every PC's, newest first.
+function renderNotices(s) {
+  const q = s.notices || {};
+  if (pending(q) || q.error) { $("notices").innerHTML = pendingOf(q) || errorOf(q); $("count-notices").textContent = ""; return; }
+  const rows = q.notices || [];
+  $("count-notices").textContent = q.attention ? `(${q.attention} need you)` : rows.length ? `(${rows.length})` : "";
+  $("notices").innerHTML = `<thead><tr><th>When</th><th>PC</th><th>From</th><th>Notice</th></tr></thead><tbody>` +
+    (rows.length ? rows.map((r) => `<tr>
+      <td class="when">${when(r.at)}<div class="muted">${esc(ago(r.at))}</div></td>
+      <td class="host">${esc(r.host || "")}</td>
+      <td>${esc(r.source)}</td>
+      <td class="wrap">${r.attention ? pill("warn", "needs you") + " " : ""}<b>${esc(r.title)}</b><div class="muted" style="white-space:pre-wrap">${esc(r.message)}</div></td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No notices in the last 14 days.</td></tr>`) + "</tbody>";
 }
 
 // Every PC's memory and disks: now, and peak / average over the picked window.
@@ -710,7 +741,7 @@ window.addEventListener("hashchange", () => VIEWS.includes(location.hash.slice(1
 function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
-  renderControls(s); renderCollectors(s); renderDashboards(s); renderQa(s); renderResources(s);
+  renderControls(s); renderCollectors(s); renderDashboards(s); renderQa(s); renderNotices(s); renderResources(s);
   renderChanges(s); renderCounts(s);
 }
 

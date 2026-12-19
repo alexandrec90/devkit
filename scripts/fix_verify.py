@@ -33,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_trigger
 import harness_triage as triage
+import sweep
 
 # What a resolution in flight *is* lives in `harness_triage`, below this module, because
 # the triage CLI shows those groups as pending too and importing this module from there
@@ -51,6 +52,9 @@ UNLANDED_AFTER = _dt.timedelta(days=2)
 LANDED = "MERGED"
 CLOSED = "CLOSED"
 OPEN = "OPEN"
+# A signed-out or refused `gh` says nothing about any PR (`unanswered`); a missing PR is
+# an answer (`gh api` exits 1 on its 404), so it is not one of these.
+_NOT_AN_ANSWER = ("auth login", "HTTP 401", "Bad credentials", "HTTP 403")
 
 
 @dataclass(frozen=True)
@@ -359,9 +363,10 @@ def gh_lookup(
     about every resolution spends (2026-12-19), and REST's is separate -- a session that
     met "GraphQL: API rate limit already exceeded" had every one of these answered by
     REST (f28b2d0d). A project with no checkout here is asked by its slug when `remote`
-    names it (`elsewhere`). A `gh` that cannot answer raises `Unanswered` unless another
-    answer already settles it (`_answered`): an outage neither retires a group nor
-    reopens one.
+    names it (`elsewhere`). A `gh` that could not answer (`_failed`) raises `Unanswered`
+    unless another answer already settles it (`_answered`): an outage, or a pass past
+    its deadline, neither retires a group nor reopens one. A 404 for a PR that does not
+    exist is an answer, so a wrong number still reopens its group.
     """
     remote = remote or {}
 
@@ -370,8 +375,9 @@ def gh_lookup(
         found: list[Pr] = []
         failed = False
         for gh, repo in _askers(root, list(dict.fromkeys(where)), gh_for, remote):
-            answer = _json(gh("api", rest_endpoint(what, repo)))
-            failed |= answer is None
+            done = gh("api", rest_endpoint(what, repo))
+            answer = _json(done)
+            failed |= _failed(done, answer)
             rows = [answer] if isinstance(answer, dict) else answer
             listed = rows if isinstance(rows, list) else []
             found += [_from_rest(r) for r in listed if isinstance(r, dict)]
@@ -405,14 +411,37 @@ def gh_mentions(
         failed = False
         names = list(dict.fromkeys([*projects, *remote]))
         for gh, repo in _askers(root, names, gh_for, remote):
-            answer = _json(
-                gh("pr", "list", "--state", "merged", "--search", ref, *repo, "--json", PR_FIELDS)
+            done = gh(
+                "pr", "list", "--state", "merged", "--search", ref, *repo, "--json", PR_FIELDS
             )
-            failed |= answer is None
+            answer = _json(done)
+            failed |= _failed(done, answer)
             found += _rows(answer)
         return _answered(found, failed)
 
     return prs
+
+
+def unanswered(done: object) -> bool:
+    """Whether a `gh` run failed without saying anything about the PR it was asked for:
+    never started past a deadline or timed out (`sweep.TIMED_OUT`), GitHub or the network
+    failing (`sweep.transient`), or `gh` signed out or refused. A run that exits 1
+    because the PR does not exist did answer, and so did every run that exited 0."""
+    code = getattr(done, "returncode", 1)
+    if code == 0:
+        return False
+    said = f"{getattr(done, 'stderr', '') or ''}\n{getattr(done, 'stdout', '') or ''}"
+    return (
+        code == sweep.TIMED_OUT
+        or sweep.transient(said)
+        or any(word.lower() in said.lower() for word in _NOT_AN_ANSWER)
+    )
+
+
+def _failed(done: object, answer: object) -> bool:
+    """Whether one `gh` call left its question open: `unanswered`, or exited 0 with
+    output that did not parse. A refusal that is an answer -- a 404 -- is not."""
+    return answer is None and (getattr(done, "returncode", 1) == 0 or unanswered(done))
 
 
 def _answered(found: list[Pr], failed: bool) -> list[Pr]:
