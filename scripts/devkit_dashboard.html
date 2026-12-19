@@ -108,6 +108,12 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
   background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
 .tabs button.on { background: var(--surface-2); color: var(--text-primary); font-weight: 600; }
 .error { color: var(--critical-ink); font-size: 13px; padding: 10px 0; }
+button.switch, select.runs-on { font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface-1); color: var(--text-primary); }
+button.switch { cursor: pointer; white-space: nowrap; }
+button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(--text-tertiary); }
+.controls { display: grid; gap: 6px; margin-bottom: 12px; }
+.control { font-size: 12.5px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; }
 #tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
   border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12);
   display: none; z-index: 5; white-space: nowrap; }
@@ -184,8 +190,13 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
 
   <section data-view="jobs">
     <h2>Scheduled jobs</h2>
-    <p class="sub">Each PC's scheduler: every devkit job and collector, worst first. Click a row for its runs.</p>
+    <p class="sub">Each PC's scheduler: every devkit job and collector, worst first. Click a row for its runs. A job's switch runs <span class="mono">harness-switch.py --on/--off --job</span> on its PC, so its installer keeps it the way you left it.</p>
+    <div class="controls" id="controls"></div>
     <div class="tablewrap"><table id="jobs"></table></div>
+    <h2 style="margin-top:22px">Collectors</h2>
+    <p class="sub">Each collector in <span class="mono">devkit.collectors</span> and the PC that runs it. Choosing a PC runs <span class="mono">collectors.py</span> there: <span class="mono">run-here</span> from off, <span class="mono">stop-here</span> for off, and <span class="mono">move</span>, data and all, from another PC. Only a collector that declares a <span class="mono">handoff</span> can move; turn any other off first, then on where you want it.</p>
+    <div class="tablewrap"><table id="collectors"></table></div>
+    <div id="collector-notes"></div>
   </section>
 
   <section data-view="qa">
@@ -387,7 +398,7 @@ function runBars(runs) {
 
 function renderJobs(s) {
   if (!Array.isArray(s.jobs)) { $("jobs").innerHTML = pendingOf(s.jobs) || errorOf(s.jobs); return; }
-  const head = `<thead><tr><th>Job</th><th>PC</th><th>Last run</th><th class="num">Ran</th><th class="num">Output</th><th>Next</th><th class="num">Every</th><th class="num">Failed (7d)</th><th>Recent runs</th></tr></thead>`;
+  const head = `<thead><tr><th>Job</th><th>PC</th><th>Switch</th><th>Last run</th><th class="num">Ran</th><th class="num">Output</th><th>Next</th><th class="num">Every</th><th class="num">Failed (7d)</th><th>Recent runs</th></tr></thead>`;
   const body = s.jobs.map((j, i) => {
     const r0 = (j.runs || [])[0];
     const failed = j.failures_7d ? `<span class="fail">${esc(j.failures_7d)}</span>${j.open_failures ? ` <span class="muted">(${esc(j.open_failures)} open)</span>` : ""}` : '<span class="muted">0</span>';
@@ -396,6 +407,7 @@ function renderJobs(s) {
     let row = `<tr class="job" data-name="${esc(key)}">
       <td>${pill(j.state, j.name)}${j.detail ? `<div class="muted" style="margin-top:3px">${esc(j.detail)}</div>` : ""}</td>
       <td class="host">${esc(j.host)}</td>
+      <td>${switchOf(j)}</td>
       <td class="when">${j.last_run ? `${when(j.last_run)}<div class="muted">${esc(ago(j.last_run))}</div>` : (j.event_only ? '<span class="muted">at logon</span>' : '<span class="muted">—</span>')}</td>
       <td class="num">${r0 ? esc(dur(r0.seconds)) : '<span class="muted">—</span>'}${j.median_seconds ? `<div class="muted">median ${esc(dur(j.median_seconds))}</div>` : ""}</td>
       <td class="num">${r0 ? `${esc(bytes(r0.output_bytes))}<div class="muted">${esc(r0.output_lines)} lines</div>` : '<span class="muted">—</span>'}</td>
@@ -405,7 +417,7 @@ function renderJobs(s) {
       <td>${(j.runs || []).length ? runBars(j.runs) : '<span class="muted">none recorded</span>'}</td></tr>`;
     if (open.has(key)) {
       const lf = j.last_failure;
-      row += `<tr class="more"><td colspan="9">
+      row += `<tr class="more"><td colspan="10">
         <div class="muted" style="margin-bottom:6px">${j.artifact ? `record: <span class="mono">${esc(j.artifact)}</span> · ` : ""}${j.label ? `runs as <span class="mono">${esc(j.label)}</span> · ` : ""}${j.status ? `scheduler: ${esc(j.status)} · ` : ""}${j.enabled === false ? '<span class="fail">disabled</span> · ' : ""}last result ${esc(j.last_result ?? "—")}</div>
         ${lf ? `<div style="margin-bottom:8px"><b>Last failure</b> ${when(lf.when)} ${lf.open ? pill("fail", "open") : pill("ok", "resolved")}<div class="mono" style="margin-top:3px">${esc(lf.cause || lf.detail)}</div></div>` : ""}
         ${(j.runs || []).length ? `<table><thead><tr><th>Started</th><th class="num">Ran</th><th class="num">Exit</th><th class="num">Output</th><th>Cause</th></tr></thead><tbody>${j.runs.map((r) => `<tr><td class="when">${when(r.started)}</td><td class="num">${esc(dur(r.seconds))}</td><td class="num ${r.exit ? "fail" : ""}">${esc(r.exit)}</td><td class="num">${esc(bytes(r.output_bytes))} · ${esc(r.output_lines)} lines</td><td class="mono">${esc(r.cause)}</td></tr>`).join("")}</tbody></table>` : '<span class="muted">No runs recorded yet: a job is recorded from its first run under log-wrap.py.</span>'}
@@ -419,6 +431,96 @@ function renderJobs(s) {
     open.has(name) ? open.delete(name) : open.add(name);
     renderJobs(last);
   });
+  $("jobs").querySelectorAll("button.switch").forEach((b) => b.onclick = (event) => {
+    event.stopPropagation();
+    control({kind: "job", name: b.dataset.job, host: b.dataset.host, on: b.dataset.on === "1"});
+  });
+}
+
+// --- controls: what the page may change (scripts/dashboard_controls.py) ---------------
+// Written in by the server when the page is asked for on 127.0.0.1; empty otherwise.
+const TOKEN = "__DEVKIT_CONTROL_TOKEN__";
+const controlOf = (key) => ((last && last.controls) || []).find((c) => c.key === key);
+const running = (key) => controlOf(key)?.state === "running";
+
+// The same test as `dashboard_controls.switchable_job`: a devkit job a PC's scheduler reported.
+function switchOf(j) {
+  if (j.kind !== "job" || typeof j.enabled !== "boolean" || !j.host || !String(j.name).startsWith("devkit-")) return "";
+  const key = `job:${j.host}/${j.name}`;
+  if (running(key)) return '<button type="button" class="switch" disabled>switching…</button>';
+  return `<button type="button" class="switch" data-job="${esc(j.name)}" data-host="${esc(j.host)}" data-on="${j.enabled ? "0" : "1"}"
+    title="${j.enabled ? "Disable" : "Enable"} ${esc(j.name)} on ${esc(j.host)}">${j.enabled ? "On · turn off" : "Off · turn on"}</button>`;
+}
+
+function renderControls(s) {
+  const rows = (s.controls || []).slice(0, 8);
+  const label = {running: "running", done: "done", failed: "failed"}, tone = {running: "warn", done: "ok", failed: "fail"};
+  $("controls").innerHTML = rows.map((c) => `<div class="control">${pill(tone[c.state] || "idle", label[c.state] || c.state)}
+    <span class="mono">${esc(c.doing)}</span> <span class="muted">${esc(ago(c.ended || c.started))}</span>
+    ${c.state === "failed" && c.said ? `<div class="mono fail" style="margin-top:4px;white-space:pre-wrap">${esc(c.said)}</div>` : ""}</div>`).join("");
+}
+
+function renderCollectors(s) {
+  const v = s.collectors || {};
+  if (v.error || pending(v)) { $("collectors").innerHTML = errorOf(v) || pendingOf(v); return; }
+  const rows = v.collectors || [], hosts = v.hosts || [], blind = v.blind || [];
+  $("collectors").innerHTML = `<thead><tr><th>Collector</th><th>Runs on</th><th>Moves its data</th><th>Stopped on</th></tr></thead><tbody>` +
+    (rows.length ? rows.map((c) => {
+      const now = c.runs_on || [], key = `collector:${c.project}`, busy = running(key);
+      const one = now.length === 1 ? now[0] : "";
+      // A PC it cannot be moved to straight from where it runs is offered, but disabled, with why.
+      const why = (h) => now.length > 1 ? "it runs on several PCs: turn it off first"
+        : now.length && !c.handoff && !now.includes(h) ? "no handoff: turn it off first" : "";
+      const options = [`<option value=""${now.length ? "" : " selected"}>off</option>`]
+        .concat(now.length > 1 ? [`<option value="*" selected disabled>${esc(now.join(", "))}</option>`] : [])
+        .concat([...new Set([...hosts, ...now])].map((h) => {
+          const off = !hosts.includes(h) ? "not answering" : why(h);
+          return `<option value="${esc(h)}"${h === one ? " selected" : ""}${off ? ` disabled title="${esc(off)}"` : ""}>${esc(h)}${off && h !== one ? ` (${esc(off)})` : ""}</option>`;
+        }));
+      const locked = busy || blind.length > 0;
+      const title = busy ? "a control for it is running" : blind.length ? `${blind.join(", ")} has not reported its collectors yet` : "";
+      return `<tr><td><b>${esc(c.project)}</b>${c.scheduled ? ' <span class="muted">scheduled</span>' : ""}</td>
+        <td><select class="runs-on" data-project="${esc(c.project)}"${locked ? ` disabled title="${esc(title)}"` : ""}>${options.join("")}</select>${busy ? ' <span class="muted">changing…</span>' : ""}</td>
+        <td>${c.handoff ? "yes" : '<span class="muted">no</span>'}</td>
+        <td class="muted">${esc((c.stopped_on || []).join(", "))}</td></tr>`;
+    }).join("") : `<tr><td colspan="4" class="muted">No collectors declared.</td></tr>`) + "</tbody>";
+  $("collector-notes").innerHTML = (v.notes || []).map((note) => `<div class="error">${esc(note)}</div>`).join("") +
+    (blind.length ? `<div class="muted">Waiting for ${esc(blind.join(", "))} to report what it runs before anything can change.</div>` : "");
+  $("collectors").querySelectorAll("select.runs-on").forEach((sel) => sel.onchange = () =>
+    control({kind: "collector", name: sel.dataset.project, host: sel.value}));
+}
+
+// Start a control and follow it: the request returns at once, and the state's
+// `controls` say when it ends. Poll quickly while any runs, then read once more.
+const CONTROL_POLL_MS = 3000;
+let following = false;
+async function control(body) {
+  try {
+    const res = await fetch("/api/control", {method: "POST", cache: "no-store",
+      headers: {"Content-Type": "application/json", "x-devkit-token": TOKEN}, body: JSON.stringify(body)});
+    const said = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(said.error || `HTTP ${res.status}`);
+  } catch (e) {
+    $("meta").textContent = "not changed: " + e.message;
+  }
+  follow();
+}
+async function follow() {
+  if (following) return;
+  following = true;
+  try {
+    let s = await fetchState("");
+    render(s);
+    while ((s.controls || []).some((c) => c.state === "running")) {
+      await sleep(CONTROL_POLL_MS);
+      s = await fetchState("");
+      render(s);
+    }
+  } catch (e) {
+    $("meta").textContent = "could not follow the change: " + e.message;
+  } finally {
+    following = false;
+  }
 }
 
 // Every other dashboard the gateway serves: links in the header, details on their tab.
@@ -555,7 +657,7 @@ window.addEventListener("hashchange", () => VIEWS.includes(location.hash.slice(1
 function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
-  renderDashboards(s); renderQa(s); renderChanges(s); renderCounts(s);
+  renderControls(s); renderCollectors(s); renderDashboards(s); renderQa(s); renderChanges(s); renderCounts(s);
 }
 
 async function fetchState(query) {
@@ -577,6 +679,8 @@ async function load() {
     s = await fetchState("");
     render(s);
   }
+  // A control started before this load, from this tab or another: follow it to its end.
+  if ((s.controls || []).some((c) => c.state === "running")) follow();
 }
 
 // `?fresh=1` asks the worker for a read now and answers with the state it already had,
