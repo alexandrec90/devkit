@@ -1177,7 +1177,10 @@ in six hours (`RESTART_EVERY`, kept in the admin-only folder). A run that fails 
 refused reaches the pass through `elevated_request.results`, and is filed for a fixer.
 
 **Installing takes an administrator, once per PC, and cannot be automated.** That is why
-`installers.py` holds this one out of its pass. From an elevated terminal:
+`installers.py` holds this one out of its pass. From an elevated terminal, in devkit's
+static checkout fast-forwarded to `origin/main`: `--yes` refuses a worktree or a box ("is a
+temporary checkout, whose work has not landed"), because what runs as admin comes only
+from work that merged.
 
 ```bash
 python scripts/install-elevated-worker.py                 # the plan, changing nothing
