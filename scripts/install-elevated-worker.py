@@ -48,7 +48,8 @@ sits under `HKCU` and so is also the user's to write.
   descriptor back.
 - `devkit_schtasks.logged` would run `log-wrap.py` from the checkout, as admin. So this job
   is off the ledger: `elevated_request.results` is how its outcomes reach the pass, and its
-  account is `ARTIFACT`, outside `logs/` because it may write nowhere else.
+  account is `ARTIFACT`, outside `logs/` because it may write nowhere else. A new copy
+  starts with no results (`install_files`): the old copy's failure is not the new one's.
 - `os.mkdir` then `icacls` leaves a gap in which the user can plant `HOME` or `requests`
   and keep owning them, because `C:\\ProgramData` lets any user create a folder and an
   owner can rewrite any DACL. `make_protected` creates `ROOT` with its descriptor in one
@@ -132,6 +133,7 @@ SPOOL = elevated_request.SPOOL
 HOME = elevated_request.HOME
 SCRATCH = HOME + r"\tmp"
 WORKER_NAME = elevated_request.WORKER_NAME
+RESULTS_NAME = ntpath.basename(elevated_request.RESULTS)
 SENTINEL = "spool.keep"
 
 ARTIFACT = "C:/ProgramData/devkit/elevated/worker.log"
@@ -485,7 +487,13 @@ def install_files(source: Path, who: str, run: installer_cli.Runner) -> str:
     if os.path.isdir(INTERPRETER):
         shutil.rmtree(INTERPRETER, onexc=_clear_and_retry)
     copy_interpreter(source, Path(INTERPRETER))
-    shutil.copyfile(REPO_ROOT / "scripts" / WORKER_NAME, home / WORKER_NAME)
+    fresh, installed = REPO_ROOT / "scripts" / WORKER_NAME, home / WORKER_NAME
+    if installed.is_file() and elevated_request.copy_differs(fresh, installed):
+        # The old copy's results are not the new copy's: a failure it recorded outlived the
+        # reinstall that fixed it, and the pass filed the current worker for it (5f4ad58c).
+        # Each subject is recorded again at its next run.
+        (home / RESULTS_NAME).unlink(missing_ok=True)
+    shutil.copyfile(fresh, installed)
     return _each(run, (own_argv(ROOT), spool_argv(SPOOL, who)))
 
 

@@ -157,6 +157,24 @@ def test_a_malformed_file_becomes_an_agent_task_saying_so(text, said):
     assert text[:20] in found.agent, "the prompt quotes the file, for a session with no other view"
 
 
+def test_a_condition_word_a_newer_devkit_added_waits_instead_of_failing():
+    """23e62622: a pass on an older devkit read d2-trader's `when = "env:..."` the day
+    `env:` merged, called it malformed and burned the task. An unknown `<word>:` waits."""
+    found = parsed('run = "x"\nwhen = "deployed:carameli"')
+    assert not found.malformed and found.when == "deployed:carameli" and found.run == "x"
+    assert am.unknown_word(found.when) == "deployed"
+    assert not am.met(found, facts(), NOW), "unknown is not yet true"
+    fresh = am.judge(found, am.Marks(), facts(), NOW - DAYS, NOW)
+    assert fresh.action == am.WAIT
+    late = am.judge(found, am.Marks(), facts(), NOW - 10 * DAYS, NOW)
+    assert late.action == am.NOTE and "deployed:" in late.why and "older" in late.why
+
+
+@pytest.mark.parametrize("when", ["env:DEVKIT_NTFY_TOPIC", "pr:x#1", "merged", "soon", "Env:X"])
+def test_only_an_unknown_lowercase_word_before_a_colon_is_unknown(when):
+    assert am.unknown_word(when) == ""
+
+
 def test_another_projects_task_of_the_same_name_is_not_waiting_on_itself():
     assert not parsed('run = "x"\nwhen = "task:other/rebuild"').malformed
 

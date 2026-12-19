@@ -28,7 +28,9 @@ its own session went.
 **A malformed file becomes an agent task saying so.** The operator will never look, so
 parsing cannot end in a dropped file: `parse` is total, and anything it cannot read,
 anything else sitting in the directory included, is due at once on any machine, with a
-prompt quoting the file and what is wrong with it.
+prompt quoting the file and what is wrong with it. One exception: a `<word>:` condition
+whose word this copy does not know is a newer devkit's, judged by an older pass, so it
+waits rather than failing (`unknown_word`), and a late wait sends an agent saying so.
 
 **A task is open, handed, done or failed, and only done means finished.** Those states are
 refs on GitHub, so every PC reads the same one (`Marks`). A command that passed is done.
@@ -154,6 +156,13 @@ ADOPTED_WHEN = re.compile(r"adopted:(?P<commit>[0-9a-f]{7,40})$")
 # `devkit-notify-1202` each found `DEVKIT_NTFY_TOPIC` unset and stopped (1239fda7).
 ENV_WHEN = re.compile(r"env:(?P<name>[A-Za-z_]\w*)$")
 AFTER = "after:"
+# A `<word>:` condition, and the words this copy knows. One spelled so but unknown here is a
+# condition a newer devkit added, which an older pass is judging: it waits, and is never
+# malformed, or that pass burns a task its own next release would have run. d2-trader's
+# `devkit-notify-1218` (`env:`, #1136) was judged the day `env:` merged and failed for
+# good (23e62622).
+CONDITION_WORD = re.compile(r"(?P<word>[a-z][a-z-]*):")
+KNOWN_WORDS = frozenset({"pr", "task", "adopted", "env", "after", "inside", "outside"})
 HOSTNAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 TASK_NAME = re.compile(r"[A-Za-z0-9][\w.-]*$")
 # A fix-pass revert's task (`fix_revert.Commit.task`) and the trailer its re-land carries.
@@ -369,10 +378,17 @@ def _check_when(when: str, name: str) -> None:
         return
     named = TASK_WHEN.match(when)
     shaped = named or PR_WHEN.match(when) or ADOPTED_WHEN.match(when) or ENV_WHEN.match(when)
-    if when not in (GREEN, MERGED, RELEASED) and not shaped:
+    if when not in (GREEN, MERGED, RELEASED) and not shaped and not unknown_word(when):
         raise _Malformed(f"when = {when!r} is not a condition this queue knows")
     if named and not named["repo"] and named["name"] == name:
         raise _Malformed("it waits on itself")
+
+
+def unknown_word(when: str) -> str:
+    """The word of a `<word>:` condition this copy does not know, or "": `met` reads it as
+    not yet true, so the task waits for a pass that knows it."""
+    found = CONDITION_WORD.match(when)
+    return found["word"] if found and found["word"] not in KNOWN_WORDS else ""
 
 
 def not_before(when: str) -> float:
@@ -514,6 +530,13 @@ def _unmet(task: Task, marks: Marks, overdue: bool, now: float) -> Verdict:
         return Verdict(UNSET, f"when = {task.when}: {name} is not set for this user here")
     moment = task.when.startswith(AFTER)
     if overdue and not moment and (last is None or now - last >= UNCLAIMED_SECONDS):
+        if word := unknown_word(task.when):
+            return Verdict(
+                NOTE,
+                f"when = {task.when} names {word}:, a condition the devkit judging it does "
+                "not know: either this PC runs a devkit older than the one the file was "
+                "written for, or the word is misspelled and the file needs correcting",
+            )
         return Verdict(NOTE, f"when = {task.when} has not come true")
     if queue_window.is_window(task.when):
         clock = queue_window.local_time(queue_window.parse(task.when), now)
