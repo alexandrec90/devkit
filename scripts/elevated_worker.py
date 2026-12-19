@@ -112,6 +112,11 @@ asks for this verb by name.
 - **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
   the system can write, never through the user's `%LOCALAPPDATA%` alias or `PATH`.
   Installers are downloaded into `SCRATCH` and checked against the manifest's hash by winget.
+- **Two things winget does wrong under SYSTEM or `--scope` are set right here.** Its shell
+  extraction fails under SYSTEM, so its own settings in SYSTEM's profile, which only an
+  administrator writes, say `tar` (`extract_by_tar`); and a manifest naming no `Scope`
+  matches no `--scope machine`, so that upgrade is asked again unscoped
+  (`WINGET_NO_INSTALLER`), the app having been read off the machine listing.
 - **Docker Desktop is never upgraded, and WSL never updated, while Docker's backend runs**
   (`docker_running`, asked of `tasklist`). An upgrade stops Docker and so every container,
   and this cannot count containers: Docker's CLI loads plugins from the user's `~/.docker`,
@@ -350,6 +355,21 @@ BUSY_WAIT = 60
 # the app as behind for ever whatever is installed, so nothing is owed and nothing failed.
 WINGET_NEEDS_FOLDER = 0x8A15005F
 UNKNOWN_VERSION = "Unknown"
+# No installer in the manifest fits what was asked. A manifest naming no `Scope` fits no
+# `--scope` at all, so Microsoft.XNARedist's machine install failed every night from
+# 2026-12-15: the upgrade is asked again unscoped, where winget keeps the installed scope.
+WINGET_NO_INSTALLER = 0x8A150010
+# winget's settings for the account this runs as, SYSTEM (`install-elevated-worker`), in a
+# profile only SYSTEM and administrators write. Its default archive extraction is the
+# shell's, which throws 0x80010105 under SYSTEM, so every zip-packaged app failed
+# 0x8a15005c (Microsoft.GameInput, 2026-12-15 to 12-18); `tar` extracts it.
+WINGET_SETTINGS = (
+    SYSTEM32 + r"\config\systemprofile\AppData\Local\Microsoft\WinGet\Settings"
+    r"\defaultState\settings.json"
+)
+INSTALL_BEHAVIOR = "installBehavior"
+ARCHIVE_EXTRACTION = "archiveExtractionMethod"
+EXTRACT_BY_TAR = "tar"
 APPS_EVERY = 12 * 60 * 60
 LISTING_TIMEOUT = 120
 # One upgrade, download included. winget downloads through Delivery Optimization, which
@@ -402,6 +422,7 @@ class Layout:
     home: str = HOME
     ssh: str = SSH_DIR
     users: str = USERS
+    winget_settings: str = WINGET_SETTINGS
 
     @property
     def trash(self) -> str:
@@ -997,7 +1018,34 @@ def apps_unhealthy(machine: Machine, _layout: Layout) -> str:
     return ""
 
 
-def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
+def extract_by_tar(path: str) -> str:
+    """Set winget's archive extraction in the settings at `path` to `tar`, keeping every
+    other setting: "" once it says so, else why it could not. A file that is not a JSON
+    object is no settings winget reads, so it is replaced."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            settings = json.load(handle)
+    except (FileNotFoundError, ValueError):
+        settings = {}
+    except OSError as error:
+        return f"winget's settings could not be read: {error}"
+    if not isinstance(settings, dict):
+        settings = {}
+    behavior = settings.get(INSTALL_BEHAVIOR)
+    if not isinstance(behavior, dict):
+        behavior = {}
+    if behavior.get(ARCHIVE_EXTRACTION) == EXTRACT_BY_TAR:
+        return ""
+    settings[INSTALL_BEHAVIOR] = {**behavior, ARCHIVE_EXTRACTION: EXTRACT_BY_TAR}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_json(path, settings)
+    except OSError as error:
+        return f"winget's settings could not be written: {error}"
+    return ""
+
+
+def apps_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
     """Upgrade each app the plan names, then WSL, inside `APPS_BUDGET`; `(none failed,
     lines)`. Held back is not failed: a busy Docker or Git and an exhausted budget are
     each waiting for another night."""
@@ -1006,6 +1054,11 @@ def apps_recover(machine: Machine, _layout: Layout) -> tuple[bool, list[str]]:
     if plan.error:
         return False, [plan.error]
     lines = [f"held {app} {old} -> {new}: {why}" for app, old, new, why in plan.held]
+    # Not a failure by itself: only an archive-packaged app needs it, and that app's
+    # upgrade then fails and says so.
+    unset = extract_by_tar(layout.winget_settings)
+    if unset:
+        lines.append(unset)
     busy_apps = apps_busy(machine, plan)
     ok = True
     for app, old, new in plan.upgrades:
@@ -1068,6 +1121,9 @@ def run_upgrade(machine: Machine, argv: Sequence[str]) -> int:
 def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
     """Run one pinned per-machine upgrade: `(it went fine, the line saying so)`."""
     code = run_upgrade(machine, upgrade_argv(winget, app, new, MACHINE_SCOPE))
+    if code & 0xFFFFFFFF == WINGET_NO_INSTALLER and app not in PACKAGED_APPS:
+        # A `PACKAGED_APPS` one is installed, never upgraded, so it has no unscoped retry.
+        code = run_upgrade(machine, upgrade_argv(winget, app, new))
     if code == TIMED_OUT:
         minutes = UPGRADE_TIMEOUT // 60
         return False, f"FAILED (timed out after {minutes} minutes) {app} {old} -> {new}"
