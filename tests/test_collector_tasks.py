@@ -29,6 +29,13 @@ log_wrap = load_script("scripts/log-wrap.py")
 config = tasks.config
 devkit_schtasks = tasks.devkit_schtasks
 
+
+@pytest.fixture(autouse=True)
+def no_reboot_owed(monkeypatch):
+    """`reboot_pending` reads this PC's registry; a test that wants one owed says so."""
+    monkeypatch.setattr(tasks, "reboot_pending", lambda: False)
+
+
 SCRAPER = config.Collector(
     "social-scraper", command=("uv", "run", "social-scraper", "scrape"), minutes=30, needs=("db",)
 )
@@ -1007,6 +1014,34 @@ def test_a_fire_on_a_running_wsl_service_still_blames_the_engine(tmp_path, monke
     _code, lines = tasks.fire(SCRAPER, checkout(tmp_path), spawn)
     assert spawn.wsl_asked == 1 and tasks.WSL_STUCK_STEP not in lines
     assert lines[-1] == "error: the Docker engine did not answer"
+
+
+def test_a_fire_on_a_pc_owing_a_reboot_names_the_reboot_beside_the_engine(
+    tmp_path, monkeypatch, instant
+):
+    """0e3de90b: WSL2 would not start until Windows took the reboot `Component Based
+    Servicing` had pending, and nothing in devkit said so. The engine stays the cause --
+    a reboot is owed for many reasons -- and the line before it names the step a fixer
+    takes over SSH, never a person's (`PERSON_STEP`)."""
+    monkeypatch.setattr(tasks.os, "name", "nt")
+    monkeypatch.setattr(tasks, "reboot_pending", lambda: True)
+    spawn = FakeSpawn(UNABLE, *SILENT_THROUGH_WAIT, wsl=(WSL_RUNNING,))
+    _code, lines = tasks.fire(SCRAPER, checkout(tmp_path), spawn)
+    assert lines[-2] == tasks.REBOOT_STEP and tasks.PERSON_STEP not in lines[-2]
+    assert lines[-1] == "error: the Docker engine did not answer"
+
+
+def test_a_stuck_service_is_named_ahead_of_a_reboot_owed(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks.os, "name", "nt")
+    monkeypatch.setattr(tasks, "reboot_pending", lambda: True)
+    monkeypatch.setattr(tasks, "wsl_stuck", lambda ask, sleep: True)
+    assert tasks.wsl_said(SILENT, tmp_path, FakeSpawn()) == [tasks.WSL_STUCK_STEP]
+
+
+def test_reboot_pending_is_false_off_windows(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(tasks.sys, "platform", "linux")
+    assert tasks.reboot_pending() is False
 
 
 @pytest.mark.parametrize(

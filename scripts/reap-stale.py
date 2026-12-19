@@ -231,8 +231,17 @@ def assess_dev_servers(plan: Plan) -> list[Finding]:
     return findings
 
 
+# Why an orphaned docker CLI with no readable command line is kept. The table reads one
+# with the least access Windows has (`win_process_table`), so a row without one is a
+# process this token may not open, and so may not stop: on 2026-12-19 an administrator's
+# SSH login left a `docker` whose `taskkill` answered "Access is denied" and failed the
+# job every pass (c503a7ee). Ending it is an elevated step, not this unelevated job's.
+OUT_OF_REACH = "runs elevated or as another user, which this job cannot stop"
+
+
 def assess_docker_clis(plan: Plan) -> list[Finding]:
-    """Orphaned docker CLIs past their minimum age, every one reapable, as dev servers are."""
+    """Orphaned docker CLIs past their minimum age, reapable as dev servers are, bar one
+    this job could not even read (`OUT_OF_REACH`)."""
     if not plan.settings.docker_clis:
         return []
     findings = []
@@ -241,7 +250,11 @@ def assess_docker_clis(plan: Plan) -> list[Finding]:
         shown = " ".join([row.name, *(token.strip('"') for token in argv[1:5])])
         minutes = int((plan.now - row.created) // 60)
         label = f"docker cli pid {row.pid} `{shown}`"
-        findings.append(Finding(row, label, f"no living owner above it, {minutes} min old", True))
+        reason = f"no living owner above it, {minutes} min old"
+        if not row.cmdline.strip():
+            findings.append(Finding(row, label, f"{reason}, but {OUT_OF_REACH}", False))
+            continue
+        findings.append(Finding(row, label, reason, True))
     return findings
 
 

@@ -669,5 +669,17 @@ def test_a_force_that_complains_reports_only_what_survived():
     assert "41" in reap_machine.stop_tree(41, run, sleep=lambda s: None, windows=True)
 
 
+def test_the_parent_a_taskkill_complaint_names_is_not_a_survivor():
+    """2026-12-19 04:00 (c503a7ee): "The process with PID 3328 (child process of PID 6416)"
+    named the root's living parent, which the pass never asked to stop, and the report
+    said "still running: pid 3328, 6416". Only the pids taskkill failed to end count."""
+    run, _ = _force_complains(alive_after_force={9256})
+    assert reap_machine.stop_tree(41, run, sleep=lambda s: None, windows=True) == ""
+
+    run, _ = _force_complains(alive_after_force={20512, 9256})
+    error = reap_machine.stop_tree(41, run, sleep=lambda s: None, windows=True)
+    assert "pid 20512 --" in error and "9256," not in error
+
+
 def test_stop_off_windows_says_so_rather_than_pretending():
     assert "Windows" in reap_machine.stop_tree(41, lambda argv: completed(), windows=False)

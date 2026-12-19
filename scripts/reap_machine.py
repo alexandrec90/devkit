@@ -144,7 +144,9 @@ STOP_GRACE_SECONDS = 5
 # therefore not the verdict: what is still running a moment later is. Every pid its
 # errors name is probed, the root included, so a real survivor is still reported.
 FORCE_SETTLE_SECONDS = 2
-_TASKKILL_PID = re.compile(r"\bPID (\d+)")
+# Not the "(child process of PID <parent>)" each error also names: that parent is the
+# root's own when the root is the pid refused, alive and never asked to stop (c503a7ee).
+_TASKKILL_PID = re.compile(r"(?<!child process of )\bPID (\d+)")
 
 PS_QUERY = (
     "Get-CimInstance Win32_Process | "

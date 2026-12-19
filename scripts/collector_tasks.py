@@ -122,6 +122,22 @@ WSL_STUCK_STEP = (
     "WSL's service has been stopping since before this run (WSLService STOP_PENDING), and "
     f"only an administrator can end it: {WSL_REMEDY}"
 )
+# The registry keys Windows sets while a reboot it needs is owed. 2026-12-19 (0e3de90b):
+# WSL had been reinstalled, `wsl --status` said "WSL2 is unable to start since
+# virtualization is not enabled" until the reboot `Component Based Servicing` was waiting
+# for, and nothing in devkit said so, so a fixer spent its turns finding it. A reboot is
+# a fixer's step, not a person's (`harness_triage.PERSON_ONLY`): every PC's SSH login is
+# an administrator's.
+REBOOT_KEYS = (
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
+)
+REBOOT_STEP = (
+    "Windows has a reboot pending (Component Based Servicing or Windows Update), and WSL2 "
+    "and Docker's engine may not start until it is taken: reboot this PC over an "
+    "administrator's SSH login (`shutdown /r /t 60`) once no agent session or scheduled "
+    "job is mid-run"
+)
 # How long a fire whose `compose up` failed or timed out on a silent engine waits for it, and how
 # often it asks, before trying once more (`start_needs`). The collectors pass restarts a
 # wedged Docker Desktop (`collectors.revive_engine`), which took four to five minutes on
@@ -575,13 +591,30 @@ def wsl_stuck(ask: Callable[[], tuple[int, str]], sleep: Callable[[float], None]
     return True
 
 
+def reboot_pending() -> bool:
+    """Whether any of `REBOOT_KEYS` exists; False off Windows and where none can be read."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    for name in REBOOT_KEYS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, name):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def wsl_said(engine: tuple[int, str], checkout: Path, run: Spawner) -> list[str]:
-    """`WSL_STUCK_STEP` for a silent `engine` whose WSL service is stuck (`wsl_stuck`);
-    none where it answers, where the service is not stuck, and off Windows."""
+    """`WSL_STUCK_STEP` for a silent `engine` whose WSL service is stuck (`wsl_stuck`),
+    else `REBOOT_STEP` where Windows owes a reboot (`reboot_pending`, looked up when called
+    so a test can stand it in); none where it answers, and off Windows."""
     if engine[0] == 0 or os.name != "nt":
         return []
-    stuck = wsl_stuck(lambda: run(list(WSL_QUERY), checkout, PROBE), _time.sleep)
-    return [WSL_STUCK_STEP] if stuck else []
+    if wsl_stuck(lambda: run(list(WSL_QUERY), checkout, PROBE), _time.sleep):
+        return [WSL_STUCK_STEP]
+    return [REBOOT_STEP] if reboot_pending() else []
 
 
 def updater_listed(listing: str) -> bool:
@@ -876,7 +909,7 @@ def fire(
             *failed, cause = needs_failed(collector.needs, checkout, code, out, run, engine)
             said = desktop_said(engine, checkout, run, desktop_logs)
             stuck = wsl_said(engine, checkout, run)
-            cause = f"error: {WSL_STUCK}" if stuck else cause
+            cause = f"error: {WSL_STUCK}" if WSL_STUCK_STEP in stuck else cause
             return code, [*lines, *failed, *said, *stuck, cause]
         lines.append(f"started: {', '.join(collector.needs)} in {int(_time.monotonic() - began)}s")
     if int(until - _time.monotonic()) < LEAST_COMMAND:
