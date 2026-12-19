@@ -435,13 +435,25 @@ def is_unstarted(sig: tuple[str, ...]) -> bool:
 # #91 were each red on `Tests / Initialize containers` alone -- public ECR answered the
 # postgres service image's pull with `toomanyrequests` -- and each was sent a fixer.
 RUNNER_STEPS = ("Set up job", "Initialize containers")
+# The name GitHub gives an unnamed `uses: actions/checkout@<ref>` step. It fetches the
+# commit before any line of it runs, so its red is the network's: personal-website's
+# run 50486206525 failed it with "Failed to connect to github.com port 443" on every
+# retry, and the pass reverted #60 for it (adbeb045).
+CHECKOUT_STEP = "Run actions/checkout@"
+
+
+def is_runner_step(step: str) -> bool:
+    """A step no line of the repo takes part in: the runner's own (`RUNNER_STEPS`), or
+    the checkout that fetches the commit (`CHECKOUT_STEP`)."""
+    return step in RUNNER_STEPS or step.startswith(CHECKOUT_STEP)
 
 
 def is_runner_side(sig: tuple[str, ...]) -> bool:
     """Every entry is a job none of whose workflow steps ran: one that never started a
-    step (`is_unstarted`), or one that failed in a step of the runner's (`RUNNER_STEPS`)."""
+    step (`is_unstarted`), or one that failed in a step of the runner's (`is_runner_step`)."""
     return bool(sig) and all(
-        entry.endswith(UNSTARTED) or entry.rpartition(" / ")[2] in RUNNER_STEPS for entry in sig
+        entry.endswith(UNSTARTED) or (" / " in entry and is_runner_step(entry.rpartition(" / ")[2]))
+        for entry in sig
     )
 
 
