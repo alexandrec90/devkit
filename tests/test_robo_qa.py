@@ -13,6 +13,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import acceptance  # noqa: E402 - after the sys.path insert, as every script test
 import e2e_results  # noqa: E402 - after the sys.path insert, as every script test
 import qa_state  # noqa: E402 - after the sys.path insert, as every script test
 import robo_qa  # noqa: E402 - after the sys.path insert, as every script test
@@ -113,10 +114,14 @@ class Harness:
         qa_state.save("tv", state, self.root)
         return state, line
 
-    def verdict(self, result: str, why: str, at: _dt.datetime | None = None) -> None:
+    def verdict(
+        self, result: str, why: str, at: _dt.datetime | None = None, checks: list[str] | None = None
+    ) -> None:
         state = qa_state.load("tv", self.root)
         at = at or self.now
         record = {"result": result, "why": why, "target": state.target, "at": at.isoformat()}
+        if checks is not None:
+            record["checks"] = checks
         qa_state.write_verdict("tv", record, self.root)
 
 
@@ -359,6 +364,191 @@ def test_a_machine_dispatches_only_when_its_fix_pass_does(tmp_path, monkeypatch)
     assert robo_qa.dispatches_here(tmp_path)
     monkeypatch.setattr(robo_qa.project_registry, "setting", lambda *a, **k: "plan")
     assert not robo_qa.dispatches_here(tmp_path)
+
+
+# --- defer: evidence that does not exist yet ----------------------------------------------------
+
+
+def deferred(checks: list[str], since: _dt.datetime = NOW, round_: int = 1) -> qa_state.State:
+    """A project QA'd through #4, its batch deferred to `checks` at `since`."""
+    entry = {
+        "target": SHA[4],
+        "prs": [{"number": 4, "title": PRS[4]["title"]}],
+        "checks": checks,
+        "since": since.isoformat(timespec="seconds"),
+        "why": "the collector's next run is at 03:00",
+        "round": round_,
+    }
+    return qa_state.State(qa_through=SHA[4], deferred=[entry])
+
+
+def check_is(root: Path, ident: str, status: str, why: str = "") -> None:
+    acceptance.save_state("tv", ident, acceptance.State(status=status, why=why), root)
+
+
+def test_a_defer_qas_the_batch_through_and_waits_on_its_checks(tmp_path):
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    harness.tend()
+    harness.verdict("defer", "rows appear after the 03:00 run", checks=["nightly-rows"])
+    state, line = harness.tend()
+    assert state.status == qa_state.IDLE and state.qa_through == SHA[4] and state.round == 0
+    assert "deferred to nightly-rows" in line
+    [entry] = state.deferred
+    assert entry["target"] == SHA[4] and entry["checks"] == ["nightly-rows"]
+    assert [pr["number"] for pr in entry["prs"]] == [4] and entry["round"] == 1
+    assert state.history[-1]["result"] == "defer" and harness.notified == []
+
+
+def test_a_later_batch_is_not_held_behind_a_deferred_one(tmp_path):
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    harness.tend()
+    harness.verdict("defer", "waits for the 03:00 run", checks=["nightly-rows"])
+    harness.tend()
+    harness.repo.tip, harness.repo.runs = 5, [gate(SHA[5])]
+    state, line = harness.tend()
+    assert state.status == qa_state.QA and state.target == SHA[5] and "QA sent" in line
+    assert [pr["number"] for pr in state.prs] == [5], "the deferred batch is not QA'd again"
+    assert len(state.deferred) == 1, "and still waits on its check"
+
+
+def test_the_deferred_batch_passes_once_its_check_does_whatever_else_is_out(tmp_path):
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    harness.tend()
+    harness.verdict("defer", "waits for the 03:00 run", checks=["nightly-rows"])
+    harness.tend()
+    harness.repo.tip, harness.repo.runs = 5, [gate(SHA[5])]
+    harness.tend()
+    check_is(tmp_path, "nightly-rows", acceptance.PASSED)
+    state, line = harness.tend()
+    assert state.deferred == [] and "deferred QA of" in line and "passed" in line
+    assert state.status == qa_state.QA and state.target == SHA[5], "the batch out is untouched"
+    assert [pr["number"] for pr in state.prs] == [5]
+    passes = [h for h in state.history if h["result"] == "pass"]
+    assert passes[-1]["target"] == SHA[4] and passes[-1]["prs"] == [4]
+    assert harness.notified == []
+
+
+def test_a_defer_that_names_no_check_is_a_failed_round(tmp_path):
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    harness.tend()
+    harness.verdict("defer", "later", checks=[])
+    state, _ = harness.tend()
+    assert state.status == qa_state.FIXING and state.round == 1 and state.deferred == []
+    assert "deferred to no check" in state.why
+
+
+def test_a_check_not_on_this_pc_yet_is_waited_for_then_failed_at_the_arrival_deadline(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    state, lines = robo_qa.settle("tv", deferred(["nightly-rows"]), harness.seams())
+    assert len(state.deferred) == 1 and lines == []
+    harness.now = NOW + robo_qa.DEFER_ARRIVAL
+    state, [line] = robo_qa.settle("tv", deferred(["nightly-rows"]), harness.seams())
+    assert state.deferred == [] and "failed; reported" in line
+    assert "never reached this PC's health run" in state.history[-1]["why"]
+    assert state.history[-1]["target"] == SHA[4] and state.history[-1]["prs"] == [4]
+    [report] = state.reports
+    assert report["target"] == SHA[4] and "nightly-rows" in report["why"]
+    [(title, _)] = harness.notified
+    assert "#4" in title
+
+
+@pytest.mark.parametrize("status", [acceptance.PENDING, acceptance.CHECKING, acceptance.FAILED])
+def test_a_check_still_being_judged_or_fixed_keeps_the_batch_waiting(tmp_path, status):
+    harness = Harness(tmp_path, Repo())
+    harness.now = NOW + robo_qa.DEFER_ARRIVAL * 3
+    check_is(tmp_path, "nightly-rows", status)
+    state, lines = robo_qa.settle("tv", deferred(["nightly-rows"]), harness.seams())
+    assert len(state.deferred) == 1 and lines == [] and harness.notified == []
+
+
+def test_a_check_waiting_for_the_owners_case_keeps_the_batch_until_the_deadline(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    check_is(tmp_path, "nightly-rows", acceptance.WAITING)
+    state, _ = robo_qa.settle("tv", deferred(["nightly-rows"]), harness.seams())
+    assert len(state.deferred) == 1
+    harness.now = NOW + robo_qa.DEFER_DEADLINE
+    state, [line] = robo_qa.settle("tv", deferred(["nightly-rows"]), harness.seams())
+    assert state.deferred == [] and "reported" in line
+    assert "no verdict in" in state.reports[0]["why"] and "nightly-rows waiting" in state.reports[0]["why"]
+
+
+def test_every_check_must_pass_before_the_batch_does(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    check_is(tmp_path, "latency", acceptance.CHECKING)
+    state, _ = robo_qa.settle("tv", deferred(["rows", "latency"]), harness.seams())
+    assert len(state.deferred) == 1, "one check has not said"
+    check_is(tmp_path, "latency", acceptance.PASSED)
+    state, [line] = robo_qa.settle("tv", deferred(["rows", "latency"], round_=2), harness.seams())
+    assert state.deferred == [] and "passed" in line
+    last = state.history[-1]
+    assert last["result"] == "pass" and last["round"] == 2 and "rows passed" in last["why"]
+    assert state.reports == [] and harness.notified == []
+
+
+def test_a_check_reported_to_the_owner_fails_the_batch_and_reports_it(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    check_is(tmp_path, "latency", acceptance.REPORTED, "still 4.1 s")
+    state, [line] = robo_qa.settle("tv", deferred(["rows", "latency"]), harness.seams())
+    assert state.deferred == [] and "failed; reported" in line
+    assert "reported to the owner: still 4.1 s" in state.reports[0]["why"]
+    assert state.history[-1]["result"] == "fail"
+
+
+def test_settle_leaves_the_batch_out_and_its_target_alone(tmp_path):
+    harness = Harness(tmp_path, Repo())
+    check_is(tmp_path, "rows", acceptance.REPORTED, "none")
+    out = replace(deferred(["rows"]), status=qa_state.QA, target=SHA[5], prs=[{"number": 5}])
+    state, _ = robo_qa.settle("tv", out, harness.seams())
+    assert (state.status, state.target, state.prs) == (qa_state.QA, SHA[5], [{"number": 5}])
+
+
+def test_the_brief_offers_a_defer_for_evidence_that_does_not_exist_yet(tmp_path):
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), tmp_path)
+    assert "verdict tv defer --check <id>" in prompt
+    assert "Defer only for evidence that does not" in prompt
+    assert "`case`" in prompt and "new <id>" in prompt
+
+
+def test_check_refusal_holds_a_defer_to_new_written_checks(tmp_path):
+    tree = tmp_path / "tree"
+    (tree / "checks").mkdir(parents=True)
+    (tree / "checks" / "rows.toml").write_text("", encoding="utf-8")
+    refuse = robo_qa.check_refusal
+    assert refuse("tv", "pass", [], str(tree), tmp_path) == ""
+    assert "goes with defer" in refuse("tv", "pass", ["rows"], str(tree), tmp_path)
+    assert "needs --check" in refuse("tv", "defer", [], str(tree), tmp_path)
+    assert "not a check id" in refuse("tv", "defer", ["Rows!"], str(tree), tmp_path)
+    assert "write it first" in refuse("tv", "defer", ["latency"], str(tree), tmp_path)
+    assert refuse("tv", "defer", ["rows"], str(tree), tmp_path) == ""
+    assert refuse("tv", "defer", ["latency"], "", tmp_path) == "", "no tree known: not asked"
+    check_is(tmp_path, "rows", acceptance.PASSED)
+    assert "give the check a new id" in refuse("tv", "defer", ["rows"], str(tree), tmp_path)
+
+
+def test_cmd_verdict_records_a_defer_with_its_checks(tmp_path, monkeypatch, capsys):
+    _state_files_in(tmp_path, monkeypatch)
+    monkeypatch.setattr(robo_qa.check_refusal, "__defaults__", (tmp_path,))
+    tree = tmp_path / "tree"
+    (tree / "checks").mkdir(parents=True)
+    for name in ("rows", "latency"):
+        (tree / "checks" / f"{name}.toml").write_text("", encoding="utf-8")
+    out = qa_state.State(status=qa_state.QA, target=SHA[4], tree=str(tree))
+    qa_state.save("tv", out, tmp_path)
+    argv = ["verdict", "tv", "defer", "--why", "03:00", "--check", "rows", "--check", "latency"]
+    assert robo_qa.main([*argv, "--check", "rows"]) == 0
+    verdict = qa_state.read_verdict("tv", tmp_path)
+    assert verdict["result"] == "defer" and verdict["checks"] == ["rows", "latency"]
+    assert robo_qa.main(["verdict", "tv", "defer", "--why", "03:00"]) == 2
+    assert "needs --check" in capsys.readouterr().err
+
+
+def test_cmd_list_prints_each_deferred_batch(tmp_path, monkeypatch, capsys):
+    _state_files_in(tmp_path, monkeypatch)
+    qa_state.save("tv", deferred(["rows"]), tmp_path)
+    assert robo_qa.cmd_list(robo_qa.build_parser().parse_args(["list"])) == 0
+    assert f"deferred {SHA[4][:12]} (#4) to rows" in capsys.readouterr().out
 
 
 # --- the CLI --------------------------------------------------------------------------------------

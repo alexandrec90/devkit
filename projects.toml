@@ -68,8 +68,14 @@ projects = [
 # node, and every run there failed "this PC is not in the pool" (fda89b28). It is
 # desktop-b9fc8vp, a pool node that stays on, so that ML5F3PJ, the desk PC, can be off
 # at night (2026-12-14); the pool's primary moves there with it.
-# Every other project's runs on the always-on background PC.
-hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj", data-lake = "desktop-b9fc8vp" }
+# alex-pc, a worker nobody uses, takes half the rest (2026-12-18), with their robo QA,
+# which follows this setting: book-scout and personal-website had no checkout on the
+# laptop and so were tested nowhere. None of its projects installs anything (no
+# `scripts/deploy.py`), so moving them moved no program.
+# pathswitch fails a game's connection over, so it runs on the PC the owner plays on,
+# ML5F3PJ (2026-12-18); the laptop it defaulted to has no checkout of it.
+# Every other project's runs on the always-on background PC, the laptop.
+hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj", pathswitch = "desktop-ml5f3pj", data-lake = "desktop-b9fc8vp", book-scout = "alex-pc", personal-website = "alex-pc", agent-terminal = "alex-pc", photolab = "alex-pc", radio = "alex-pc", roguelike = "alex-pc", skinamp = "alex-pc" }
 
 # Ingestion that runs with nobody connected, kept going by `devkit-collectors` -- see
 # README, "Ingestion collectors". Declared here for every machine; RUN on none until
