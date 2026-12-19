@@ -1759,6 +1759,20 @@ def test_a_yielded_release_exits_clean_and_a_failed_one_does_not(capsys):
     assert "prepare failed: boom" in capsys.readouterr().err
 
 
+def test_a_release_step_github_or_the_network_failed_is_retried_not_filed(capsys):
+    """019cb486: the push of green into the release branch timed out after 300 s and the
+    job exited 2, filing a harness defect no fixer could change."""
+    timed_out = (
+        "could not bring #1114 up to origin/green: `git push` of origin/green into "
+        "release/v0.11.145: fatal: unable to access 'https://github.com/o/devkit.git/': "
+        "Connection timed out after 300017 milliseconds"
+    )
+    assert rp.prepare_outcome(0, timed_out) == 0
+    said = capsys.readouterr()
+    assert "next pass tries again" in said.out and said.err == ""
+    assert rp.prepare_outcome(0, "prepare failed: release/v0.0.2 was closed") == 2
+
+
 def test_the_pipeline_exits_through_prepare_outcome():
     """`run_pipeline` reads no PR to drive -- a failure or a yield -- through
     `prepare_outcome`, so a yield is never mistaken for PR number -1. The read moved into

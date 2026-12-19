@@ -381,10 +381,74 @@ def test_elsewhere_names_each_uncarried_project_under_devkits_owner(tmp_path, mo
     assert fix_verify.elsewhere(devkit) == {"netlog": "o/netlog", "tvshell": "o/tvshell"}
 
 
-def test_a_gh_that_cannot_answer_answers_nothing(tmp_path):
+def test_a_gh_that_cannot_answer_is_unanswered_not_empty(tmp_path):
+    """2026-12-19 01:04Z: alex-pc's first dispatch pass, with no settled cache, asked
+    GitHub about every resolution while github.com timed out, read each failure as "no
+    PR", and reopened 186 resolutions whose fixes (#986, #997, #1002) had merged."""
     (tmp_path / "devkit").mkdir()
     failing = lambda _d: lambda *a: subprocess.CompletedProcess(a, 1, "", "HTTP 401")
-    assert fix_verify.gh_lookup(tmp_path, ["devkit"], failing)("devkit", "1") == []
+    garbled = lambda _d: lambda *a: subprocess.CompletedProcess(a, 0, "<html>", "")
+    for gh_for in (failing, garbled):
+        for ask in (
+            lambda g=gh_for: fix_verify.gh_lookup(tmp_path, ["devkit"], g)("devkit", "1"),
+            lambda g=gh_for: fix_verify.gh_lookup(tmp_path, ["devkit"], g)("", "agent/x"),
+            lambda g=gh_for: fix_verify.gh_mentions(tmp_path, ["devkit"], g)("aaaabbbb"),
+        ):
+            try:
+                ask()
+            except fix_verify.Unanswered:
+                continue
+            raise AssertionError("a failed gh call read as an empty answer")
+
+
+def test_one_repo_failing_does_not_hide_a_merge_another_answered(tmp_path):
+    for name in ("devkit", "carameli"):
+        (tmp_path / name).mkdir()
+    merged = {"state": "MERGED", "mergedAt": "2026-09-26T06:00:00Z", "url": "u/1"}
+    closed = {"state": "CLOSED", "mergedAt": None, "url": "u/2"}
+
+    def gh_for(found):
+        def gh_for_dir(where):
+            def gh(*args):
+                if where.name == "carameli":
+                    return subprocess.CompletedProcess(args, 1, "", "timed out")
+                return subprocess.CompletedProcess(args, 0, json.dumps([found]), "")
+
+            return gh
+
+        return gh_for_dir
+
+    lookup = fix_verify.gh_lookup(tmp_path, ["devkit", "carameli"], gh_for(merged))
+    assert lookup("", "agent/x") == [fix_verify.Pr("MERGED", "2026-09-26T06:00:00Z", "u/1")]
+    closed_only = fix_verify.gh_lookup(tmp_path, ["devkit", "carameli"], gh_for(closed))
+    try:
+        closed_only("", "agent/x")
+    except fix_verify.Unanswered:
+        return
+    raise AssertionError("a closed PR is no verdict while another repo went unasked")
+
+
+def test_an_unanswered_lookup_or_search_reopens_nothing_and_asks_again(tmp_path):
+    asked = []
+
+    def unanswered(*args):
+        asked.append(args)
+        raise fix_verify.Unanswered
+
+    cache = tmp_path / "v.json"
+    old = items(resolution("agent/x", days_ago=3))
+    two = old + items(resolution("agent/y", days_ago=3, ref="ccccdddd"))
+    assert fix_verify.verify(two, unanswered, cache, NOW) == fix_verify.Outcome()
+    assert len(asked) == 1, "a rate-limited pass spends nothing more on the rest"
+    assert triage.load_settled(cache) == set(), "not settled: asked again next pass"
+    closed = items(resolution("#7"))
+    outcome = fix_verify.verify(closed, lambda *_: [CLOSED], cache, NOW, unanswered)
+    assert outcome.reopen == [], "the search that might find the fix did not answer"
+    none = lambda *_: []
+    outcome = fix_verify.verify(old, none, cache, NOW, unanswered)
+    assert outcome.reopen == []
+    [(_, why)] = fix_verify.verify(old, none, cache, NOW, lambda _ref: []).reopen
+    assert why.startswith("no PR from agent/x"), "an answered silence still reopens"
 
 
 def test_a_merged_pr_naming_the_group_settles_a_branch_that_never_landed(tmp_path):
