@@ -462,6 +462,8 @@ def test_check_on_origin_reads_the_default_branch_and_refuses_an_unknown_id(tmp_
     refs: list[str] = []
 
     def git(*args):
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, 0, "5d994d4aaaa\n", "")
         ref, key = args[-1].split(":", 1)
         refs.append(ref)
         return subprocess.CompletedProcess(args, 0, files.get(key, ""), "")
@@ -481,6 +483,48 @@ def test_check_on_origin_reads_the_default_branch_and_refuses_an_unknown_id(tmp_
         assert "no checks/missing.toml on origin/trunk" in str(exc)
     else:
         raise AssertionError("an unknown check id must stop the command")
+
+
+def test_check_on_origin_refuses_a_checkout_not_yet_at_the_tip(tmp_path, monkeypatch):
+    """d8dde0d1: a checker dispatched at photolab's tip 5d994d4 measured the checkout
+    while it was still on 284a810, and judged the old code's error as the fix's fail."""
+    files = {"checks": "speaker-levels.toml\n", "checks/speaker-levels.toml": SPEAKER}
+    shas = {"HEAD^{commit}": "284a810bbbb", "origin/main^{commit}": "5d994d4aaaa"}
+
+    def git(*args):
+        if args[0] == "rev-parse":
+            sha = shas.get(args[-1], "")
+            return subprocess.CompletedProcess(args, 0 if sha else 128, sha + "\n", "")
+        return subprocess.CompletedProcess(args, 0, files.get(args[-1].split(":", 1)[1], ""), "")
+
+    monkeypatch.setattr(ac, "_checkout", lambda project, _root: tmp_path / project)
+    monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
+    monkeypatch.setattr(ac.tb, "detect_default_branch", lambda _git, fallback: "main")
+    with pytest.raises(SystemExit, match=r"at 284a810bb, not origin/main 5d994d4aa: nothing"):
+        ac.check_on_origin("photolab", "speaker-levels", tmp_path)
+    shas["HEAD^{commit}"] = ""
+    with pytest.raises(SystemExit, match="an unreadable commit"):
+        ac.check_on_origin("photolab", "speaker-levels", tmp_path)
+    shas["HEAD^{commit}"] = shas["origin/main^{commit}"]
+    assert ac.check_on_origin("photolab", "speaker-levels", tmp_path)[1].id == "speaker-levels"
+
+
+def test_off_tip_is_empty_only_when_head_and_origin_name_one_commit():
+    def git_at(head, tip):
+        def git(*args):
+            sha = head if args[-1].startswith("HEAD") else tip
+            return subprocess.CompletedProcess(args, 0 if sha else 128, sha, "")
+
+        return git
+
+    assert ac.off_tip(git_at("abc", "abc"), "main") == ""
+    assert "not origin/main abc" in ac.off_tip(git_at("old", "abc"), "main")
+    assert "(unreadable)" in ac.off_tip(git_at("abc", ""), "main")
+    assert ac.off_tip(git_at("", ""), "main") != ""
+
+
+def test_the_checker_brief_says_what_an_off_tip_refusal_means():
+    assert ac.OFF_TIP_RETRY in ac.brief("photolab", speaker(), "5d994d4aaaa")
 
 
 def test_cmd_measure_records_the_numbers_itself_and_exits_on_the_verdict(

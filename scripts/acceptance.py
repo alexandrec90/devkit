@@ -558,7 +558,8 @@ The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
    It runs the check's commands on this machine and records the numbers itself. Do not
    edit the check, its commands, the project or this machine's configuration. If a step
    failed for a reason outside the fix (a device asleep, a busy file), you may fix that
-   cause and run it again, and say so in your verdict.
+   cause and run it again, and say so in your verdict. If it says the checkout is not
+   at the tip, nothing ran: {OFF_TIP_RETRY}
 2. Judge, from the request alone, whether this check measures what the owner asked for:
    would a pass mean the owner's symptom is gone? A check of a neighbouring problem, or
    a proxy that can pass while the symptom stays, does not. Nor does a stand-in for the
@@ -835,14 +836,46 @@ def _checkout(project: str, root: Path) -> Path:
 
 
 def check_on_origin(project: str, ident: str, root: Path = REPO_ROOT) -> tuple[Path, Check]:
-    """The check as origin's default branch has it, and the checkout it is read from."""
+    """The check as origin's default branch has it, and the checkout it is read from.
+
+    Refused while that checkout is not at origin's tip: its commands run the checkout's
+    code, so a checkout still on an older commit measures code the check was not written
+    against, and a checker judged such a run as the fix's fail (photolab, d8dde0d1).
+    """
     checkout = _checkout(project, root)
     git = sweep.git_for(checkout)
     base = tb.detect_default_branch(git, fallback="main")
     for check in checks_at(git, f"origin/{base}"):
         if check.id == ident:
+            behind = off_tip(git, base)
+            if behind:
+                raise SystemExit(f"acceptance: {project}: {behind}")
             return checkout, check
     raise SystemExit(f"acceptance: {project} has no {CHECKS_DIR}/{ident}.toml on origin/{base}")
+
+
+def off_tip(git: Git, base: str) -> str:
+    """Why the checkout is not at `origin/<base>`'s tip, or "" when it is. An unreadable
+    commit on either side is not at the tip: never measure a tree nobody can name."""
+    shas = []
+    for ref in ("HEAD", f"origin/{base}"):
+        done = git("rev-parse", "--verify", f"{ref}^{{commit}}")
+        sha = str(getattr(done, "stdout", "") or "").strip()
+        shas.append(sha if getattr(done, "returncode", 1) == 0 and sha else "")
+    head, tip = shas
+    if head and head == tip:
+        return ""
+    return (
+        f"the checkout is at {head[:9] or 'an unreadable commit'}, not origin/{base} "
+        f"{tip[:9] or '(unreadable)'}: nothing measured or recorded. {OFF_TIP_RETRY}"
+    )
+
+
+# What a checker does with that refusal, said in the refusal and in its brief alike.
+OFF_TIP_RETRY = (
+    "The checkout has not reached the tip yet; run the measure again in a minute or two, "
+    "and judge nothing from this run."
+)
 
 
 def check_in_tree(tree: Path, ident: str) -> tuple[Path, Check]:
