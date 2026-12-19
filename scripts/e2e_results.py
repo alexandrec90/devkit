@@ -118,6 +118,10 @@ HEALTH = Tier(
     f"{HEALTH_CONTRACT} is missing: no runtime health check",
 )
 
+# What installs what merged on this machine (`deploy_merged.py`, which owns its results):
+# spelled here beside the tiers' contracts so a fixer's prompt can name it.
+DEPLOY_CONTRACT = "scripts/deploy.py"
+
 PASSED = "passed"
 FAILED = "failed"
 SKIPPED = "skipped"

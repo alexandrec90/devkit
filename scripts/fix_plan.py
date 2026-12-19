@@ -84,6 +84,9 @@ MEDIUM_TIER = "Medium Tier"
 # The `workflow` of a `LOCAL` from the runtime health check (`runtime_health.py`): what
 # the project's installed programs crashed on or logged as an error on this machine.
 RUNTIME_HEALTH = "Runtime Health"
+# The `workflow` of a `LOCAL` from a red deploy (`deploy_merged.py`): what merged is not
+# installed on this machine, so nothing downstream of the install is about the code now.
+DEPLOY = "Deploy"
 # The harness-defect ledger's open backlog (`harness_triage.py`), as one failure for the
 # devkit session: every entry on it is a devkit defect, whichever project filed it.
 LEDGER = "ledger"
@@ -615,6 +618,8 @@ def local_name(failure: Failure) -> str:
         return "medium tier"
     if failure.workflow == RUNTIME_HEALTH:
         return "runtime health"
+    if failure.workflow == DEPLOY:
+        return "deploy"
     return LOCAL_E2E_NAME
 
 

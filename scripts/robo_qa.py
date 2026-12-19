@@ -12,8 +12,9 @@ of `devkit-local-e2e` calls `tend`:
 
 1. **Wait for green** (`green_target`). The commit to QA is the newest one every tier has
    passed at or past: the default branch's PR Gate, and each local tier with a result
-   here (`e2e_results.E2E`, `MEDIUM`, `HEALTH`). A tier that is red holds QA: its fixer
-   goes first. A tier with no result for the project does not apply to it.
+   here (`e2e_results.E2E`, `MEDIUM`, `HEALTH`), and the deploy that installed it here
+   (`deploy_merged`). A tier or deploy that is red holds QA: its fixer goes first. One
+   with no result for the project does not apply to it.
 2. **Gather what merged** since the last QA'd commit (`merged_prs`), each PR by its
    squash subject's `(#N)`, less bookkeeping: tidy commits, releases, devkit adoptions,
    Dependabot (`bookkeeping`). A batch of only those is QA'd by moving on.
@@ -69,6 +70,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance
+import deploy_merged
 import e2e_results
 import gate_evidence
 import notices
@@ -125,7 +127,11 @@ def _out(done: object) -> str:
 
 
 def tier_shas(project: str, root: Path = REPO_ROOT) -> tuple[list[str], str]:
-    """`(the commits each local tier passed, why QA waits)`: a red tier holds it."""
+    """`(the commits each local tier passed, why QA waits)`: a red tier holds it.
+
+    So does a red deploy: QA uses what is installed, and pathswitch's QA was sent at an
+    install three merges old while every deploy since had failed (26344b11). A green one
+    counts like a tier, so the commit QA'd is one this machine has installed."""
     shas = []
     for tier in TIERS:
         result = e2e_results.read(project, root, tier)
@@ -134,6 +140,11 @@ def tier_shas(project: str, root: Path = REPO_ROOT) -> tuple[list[str], str]:
         if result.status == e2e_results.FAILED:
             return [], f"{tier.workflow} is red at {result.sha[:9]}"
         shas.append(result.sha)
+    deployed = deploy_merged.read(project, root)
+    if deployed is not None and deployed.status == deploy_merged.FAILED:
+        return [], f"the deploy is red at {deployed.sha[:9]}"
+    if deployed is not None:
+        shas.append(deployed.sha)
     return shas, ""
 
 

@@ -76,16 +76,20 @@ host_name = fix_findings.harness_events.host_name
 
 
 def on_this_machine(decision: fix_plan.Decision) -> bool:
-    """Whether `decision` is a runtime health red, which no worker is waited for on.
+    """Whether `decision` is a runtime health or deploy red, which no worker is waited for on.
 
     Its evidence -- the logs its programs wrote, the result this machine recorded -- is
     on the machine that ran the check, so a fixer on another PC cannot read it, and a
     worker never sees it to claim. tvshell's red sat "held for a worker" half an hour
-    while a person's mark waited on it (32cf95b6)."""
+    while a person's mark waited on it (32cf95b6). A deploy installs on this PC, so only
+    a fixer here can install it."""
     return bool(decision.failures) and all(
-        f.kind == fix_plan.LOCAL and f.workflow == fix_plan.RUNTIME_HEALTH
-        for f in decision.failures
+        f.kind == fix_plan.LOCAL and f.workflow in MACHINE_BOUND for f in decision.failures
     )
+
+
+# The `LOCAL` workflows whose evidence and remedy are on the machine that recorded them.
+MACHINE_BOUND = frozenset({fix_plan.RUNTIME_HEALTH, fix_plan.DEPLOY})
 
 
 def claim_of(decision: fix_plan.Decision, host: str = "") -> tuple[str, str]:

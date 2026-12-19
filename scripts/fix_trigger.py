@@ -56,6 +56,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import deploy_merged
 import devkit_project
 import e2e_results
 import fix_switch
@@ -300,8 +301,9 @@ def _text(path: Path) -> str:
 
 
 def local_signals(devkit: Path, projects: Iterable[str]) -> set[str]:
-    """Each local tier's red, at its commit and signature: the run that finished is the
-    event, so the fixer goes while that commit is still the tip."""
+    """Each local tier's red, at its commit and signature, and each red deploy at its
+    commit: the run that finished is the event, so the fixer goes while that commit is
+    still the tip."""
     found = set()
     for tier in (e2e_results.E2E, e2e_results.MEDIUM, e2e_results.HEALTH):
         for project in projects:
@@ -309,6 +311,10 @@ def local_signals(devkit: Path, projects: Iterable[str]) -> set[str]:
             if result is not None and result.status == e2e_results.FAILED:
                 what = _digest("\n".join(result.signature))
                 found.add(f"local:{tier.results_dir.name}/{project}@{result.sha[:12]}:{what}")
+    for project in projects:
+        deployed = deploy_merged.read(project, devkit)
+        if deployed is not None and deployed.status == deploy_merged.FAILED:
+            found.add(f"local:deploy/{project}@{deployed.sha[:12]}")
     return found
 
 
