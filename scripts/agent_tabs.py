@@ -269,6 +269,40 @@ SERVICE_UNREACHABLE = "Couldn't reach the background service"
 LAUNCH_ATTEMPTS = 2
 
 
+# Windows caps one whole command line at 32,767 characters, and `CreateProcess` refuses
+# a longer one with `[WinError 206] The filename or extension is too long` before any
+# session exists. The robo QA brief for devkit quotes every merged PR's description, and
+# on 2026-12-19 two of its launches raised that: no launch record, the tree left behind,
+# and the dispatch filed as "never started" (30a39729). A prompt that would not fit is
+# written into the tree, and the argument carries its opening and a pointer to the rest.
+COMMAND_LINE_LIMIT = 30_000  # under 32,767, for the margin the CLI's own shim may add
+PROMPT_FILE = Path("logs") / "fix-prompt.md"
+PROMPT_HEAD = 2_000
+PROMPT_POINTER = (
+    "\n\n[This prompt is too long for a command line, so all of it, this opening "
+    "included, is in {path} in this tree. Read that whole file now and follow it as "
+    "your prompt.]"
+)
+
+
+def fitted_prompt(tree: Path, argv: list[str]) -> list[str]:
+    """`argv` with its prompt, the last argument, short enough for one command line.
+
+    A prompt that fits is left alone; one that does not is written to `PROMPT_FILE` in
+    `tree` and replaced by its first `PROMPT_HEAD` characters -- so a fixer still reads
+    its first sentence, which says what kind of session it is -- and the pointer."""
+    if len(subprocess.list2cmdline(argv)) <= COMMAND_LINE_LIMIT:
+        return argv
+    prompt = argv[-1]
+    path = tree / PROMPT_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(prompt, encoding="utf-8")
+    head = prompt[:PROMPT_HEAD]
+    cut = head.rfind("\n")
+    head = head[:cut] if cut > 0 else head
+    return [*argv[:-1], head + PROMPT_POINTER.format(path=PROMPT_FILE.as_posix())]
+
+
 def service_unreachable(done: object) -> bool:
     said = f"{getattr(done, 'stdout', '') or ''}{getattr(done, 'stderr', '') or ''}"
     return getattr(done, "returncode", 0) != 0 and SERVICE_UNREACHABLE in said
@@ -345,6 +379,7 @@ def launch_background(
         print(f"agent-tabs: {cli} is not on PATH; run this yourself:\n  cd {tree}\n  {cli} --bg")
         return EXIT_FAILED
     argv = background_argv(exe, launch, prompt, session_name(tree), system_rules(tree))
+    argv = fitted_prompt(tree, argv)
     if is_elevated():
         fix_reports.record_launch(tree, argv, subprocess.CompletedProcess(argv, 1, "", ELEVATED))
         print(f"agent-tabs: {ELEVATED}", file=sys.stderr)
@@ -357,15 +392,20 @@ def launch_background(
     # pass's reached it (565bf960).
     tree_provision.provision(tree)
     for _attempt in range(LAUNCH_ATTEMPTS):
-        done = runner(
-            argv,
-            cwd=str(tree),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-        )
+        try:
+            done = runner(
+                argv,
+                cwd=str(tree),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+            )
+        except OSError as error:
+            # Raised past every caller, it left no record and no cleanup (30a39729): a
+            # spawn the OS refused is a refused launch, said in its own words.
+            done = subprocess.CompletedProcess(argv, 1, "", f"the launch could not run: {error}")
         if not service_unreachable(done):
             break
     diagnosis = daemon_status(exe, tree, runner) if service_unreachable(done) else ""
