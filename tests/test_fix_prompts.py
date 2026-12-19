@@ -457,6 +457,20 @@ def test_the_exit_names_its_blockers_what_is_not_one_and_asks_for_evidence():
     assert not set("\"'`") & set(fix_prompts.STOP)
 
 
+def test_the_hop_back_names_this_pc_as_every_peer_knows_it():
+    """A fixer sent through a peer had to guess what the peer calls this PC: no fleet block
+    lists its own host, and the exit said only to ssh back here (friction 6a6b5049). Every
+    peer's block (`fleet_ssh.render_block`) names it by `harness_events.host_name`."""
+    import harness_events
+
+    name = harness_events.host_name()
+    assert f"then ssh {name}" in fix_prompts.STOP
+    assert "ssh back here" not in fix_prompts.STOP
+    assert fix_prompts.hop_back("desktop-x1") == (
+        "ssh to the peer, then ssh desktop-x1, the name every peer gives this PC"
+    )
+
+
 def test_the_nightly_prompt_names_the_workflow_the_issue_and_the_fresh_branch():
     nightly = failure(
         kind=fix_plan.NIGHTLY, workflow="Nightly", number=7, url="u/7", signature=("tests/t.py::a",)

@@ -16,7 +16,8 @@ current: nothing to do. Exit 1 means it is outdated or missing: run the installe
 administrator. `python scripts/install-elevated-worker.py`, with no flag, ends on the
 exact command, naming this PC's real interpreter and checkout; run that line. Every PC's
 SSH login is an administrator's at High integrity, so run it over `ssh` to this PC through
-a fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Never
+a fleet peer (`ssh <peer>`, then `ssh` this PC's hostname in lower case, the name every
+peer's fleet block gives it), never by asking a person. Never
 replace the interpreter it names with `python`: over SSH that is uv's shim in
 `~\\.local\\bin`, which fails there with "uv trampoline failed to spawn Python child
 process", and no interpreter path is the same on every PC.
