@@ -17,13 +17,22 @@ the task is registered on every PC, and elsewhere it says so and exits. With no 
 set (`DEVKIT_NTFY_TOPIC`, see `devkit_notify.py`) it says that and exits. Either way the
 task's 15-minute repetition asks again, so setting either one needs no reinstall.
 
-It stops itself once merged code replaces any file it runs, and the next fire starts
-that code. It writes `logs/notify-listen.log` itself, appending as it goes.
+It stops itself once merged code replaces any file it runs (`OWN_CODE`), exiting
+`resident.RESTART_EXIT`. What the task runs, the script bare, only supervises
+(`resident.supervise`): it starts the merged listener the moment that one exits, rather
+than leave alerts untoasted until the task's next fire. It writes
+`logs/notify-listen.log` itself, appending as it goes.
+
+    notify-listen.py         # the listener, supervised: what `devkit-notify` runs
+    notify-listen.py listen  # one listener, until merged code replaces it
+    notify-listen.py gaps    # how long each handover to merged code left it down
+
 Tested in `tests/test_notify_listen.py`.
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime as _dt
 import hashlib
 import http.client
@@ -41,8 +50,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_notify
 import machine_role
 import notify
+import resident
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Logged as a listener hands over to merged code, and the line its successor logs on
+# starting: `resident.restart_gaps` reads the gap between them.
+HANDOVER_LINE = "merged code replaced the listener; handing over to it"
+STARTING = "listener starting"
 
 ARTIFACT = Path("logs/notify-listen.log")
 STATE = Path("logs/notify-listen.json")
@@ -268,7 +283,8 @@ class Wiring:
 
 
 def run(root: Path, wiring: Wiring | None = None, rounds: int | None = None) -> int:
-    """Follow the topic until the code is replaced; 0 when there is nothing to do here.
+    """Follow the topic until the code is replaced, then `resident.RESTART_EXIT`; 0 when
+    there is nothing to do here.
 
     `rounds` bounds the loop for a test; the job passes None and runs until stale.
     """
@@ -281,6 +297,7 @@ def run(root: Path, wiring: Wiring | None = None, rounds: int | None = None) -> 
     if not topic:
         log(f"{devkit_notify.TOPIC_ENV} is not set on this PC; nothing to follow")
         return 0
+    log(STARTING)
     started = fingerprint(wired.own_code)
 
     def stale() -> bool:
@@ -300,15 +317,37 @@ def run(root: Path, wiring: Wiring | None = None, rounds: int | None = None) -> 
         listener.one_round()
         done += 1
         if stale():
-            log("merged code replaced the listener; the next fire starts it")
-            return 0
+            log(HANDOVER_LINE)
+            return resident.RESTART_EXIT
         wired.sleep(listener.pause())
     return 0
 
 
+def supervised(root: Path) -> int:
+    """The bare run: the job object, then `resident.supervise` over `listen`."""
+    log = Log(root / ARTIFACT)
+    why = resident.die_with_me()  # `schtasks /End` then takes the listener too
+    if why:
+        log(f"note: the listener may outlive this supervisor: {why}")
+    argv = resident.child_argv(Path(__file__).resolve(), "listen")
+    return resident.supervise("listener", log, argv)
+
+
 def main(argv: list[str] | None = None) -> int:
-    del argv  # no options: the task runs it bare
-    return run(REPO_ROOT)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("verb", nargs="?", choices=("listen", "gaps"))
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.verb == "listen":
+        return run(REPO_ROOT)
+    if args.verb == "gaps":
+        now = _dt.datetime.now().astimezone()
+        # Prefixed: `checks/dashboard-restart-gap.toml` reads the gateway's gaps beside these.
+        lines = resident.gap_lines(
+            REPO_ROOT / ARTIFACT, now, HANDOVER_LINE, lambda text: text == STARTING, "notify_"
+        )
+        print("\n".join(lines))
+        return 0
+    return supervised(REPO_ROOT)
 
 
 if __name__ == "__main__":
