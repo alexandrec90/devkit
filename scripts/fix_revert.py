@@ -186,15 +186,16 @@ def judged_runs(runs: list[dict]) -> dict[str, tuple[bool, str]]:
 
 def failed_jobs(jobs: list[dict]) -> frozenset[str]:
     """The names of the jobs that failed on something the repo did: a job GitHub refused
-    or never gave a runner ran no step, and one red in `fix_plan.RUNNER_STEPS` failed
-    to be stood up. Empty for a run with no such job, which says nothing about its commit."""
+    or never gave a runner ran no step, and one red only in a `fix_plan.is_runner_step`
+    failed to be stood up or fetched. Empty for a run with no such job, which says nothing
+    about its commit."""
     names = set()
     for job in jobs:
         if str(job.get("conclusion", "")).lower() != "failure":
             continue
         steps = [step for step in job.get("steps", []) or [] if isinstance(step, dict)]
         red = [s for s in steps if str(s.get("conclusion", "")).lower() == "failure"]
-        if steps and not (red and all(s.get("name") in fix_plan.RUNNER_STEPS for s in red)):
+        if steps and not (red and all(fix_plan.is_runner_step(str(s.get("name"))) for s in red)):
             names.add(str(job.get("name", "?")))
     return frozenset(names)
 

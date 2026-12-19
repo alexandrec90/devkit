@@ -406,6 +406,18 @@ def test_a_job_red_in_the_runners_own_setup_ran_no_workflow_step():
     assert not fix_plan.is_runner_side(())
 
 
+def test_a_job_red_only_in_its_checkout_is_runner_side():
+    """The checkout fetches the commit before any line of it runs: personal-website's run
+    50486206525 failed it on "Failed to connect to github.com port 443" (adbeb045)."""
+    assert fix_plan.is_runner_side(("Tests / Run actions/checkout@v7",))
+    assert fix_plan.is_runner_side(("Tests / Run actions/checkout@v4", "Lint / Set up job"))
+    assert not fix_plan.is_runner_side(("Tests / Run actions/checkout@v7", "Lint / Ruff"))
+    assert not fix_plan.is_runner_side(("Run actions/checkout@v7",)), "a job, not a step"
+    assert fix_plan.is_runner_step("Run actions/checkout@v7")
+    assert fix_plan.is_runner_step("Set up job")
+    assert not fix_plan.is_runner_step("Run pytest")
+
+
 def test_a_first_attempt_red_in_the_runners_setup_is_re_run_in_place_not_fixed():
     """#90 and #91 were each sent a fixer, which could only have found the registry's
     refusal; `gh run rerun --failed` asks the registry again and costs no session."""
