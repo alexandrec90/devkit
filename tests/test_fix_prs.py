@@ -740,9 +740,13 @@ def test_an_upstream_fix_with_no_test_id_is_named_for_the_workflow():
     assert fix_prs.fix_branch(decision, NOW) == "agent/fix-pr-gate-0918"
 
 
-def fresh_with(monkeypatch, tmp_path, taken: tuple[str, ...] = ()):
+def fresh_with(monkeypatch, tmp_path, taken: tuple[str, ...] = (), merged: tuple[str, ...] = ()):
     """`cut_fresh_tree` over a checkout whose refs in the branch's family are `taken`,
-    each spelled as `for-each-ref --format=%(refname:short)` prints it."""
+    each spelled as `for-each-ref --format=%(refname:short)` prints it, and whose
+    origin has merged a PR from each name in `merged`."""
+    monkeypatch.setattr(
+        fix_trees.worktree, "retired_branch_probe", lambda _path: lambda name: name in merged
+    )
     checkout = tmp_path / "carameli"
     (checkout / ".claude" / "worktrees").mkdir(parents=True, exist_ok=True)
     stem = "agent/fix-nightly-0918"
@@ -797,10 +801,48 @@ def test_a_gap_in_the_family_is_not_refilled(monkeypatch, tmp_path):
     assert branch == "agent/fix-nightly-0918-9"
 
 
+def test_a_name_another_pc_merged_and_deleted_is_not_cut_again(monkeypatch, tmp_path):
+    """Another PC's fixer branch merged and GitHub deleted it before this checkout ever
+    fetched it, so no ref here names it: this PC cut `agent/fix-harness-ledger-1219-12`,
+    the head of merged #1165, a second time (ledger group 7aef2a5e)."""
+    (path, branch), _run = fresh_with(
+        monkeypatch,
+        tmp_path,
+        taken=("origin/agent/fix-nightly-0918-2",),
+        merged=("agent/fix-nightly-0918-3", "agent/fix-nightly-0918-4"),
+    )
+    assert branch == "agent/fix-nightly-0918-5"
+    assert path.name == "fix-nightly-0918-5"
+
+
+def test_a_merged_bare_stem_gets_a_counter(monkeypatch, tmp_path):
+    (_path, branch), _run = fresh_with(monkeypatch, tmp_path, merged=("agent/fix-nightly-0918",))
+    assert branch == "agent/fix-nightly-0918-2"
+
+
+def test_a_probe_that_raises_leaves_the_name_to_the_commit_policy():
+    """Fails open, as `worktree._unretired_branch` does: an outage must not stop a cut."""
+
+    def broken(_name):
+        raise OSError("gh unreachable")
+
+    assert fix_trees._free_name("agent/x-0918", set(), broken) == "agent/x-0918"
+
+
+def test_a_probe_that_calls_every_name_merged_gives_up_after_its_attempts():
+    name = fix_trees._free_name("agent/x-0918", set(), lambda _name: True)
+    assert name == f"agent/x-0918-{fix_trees.worktree.MAX_RETIRED_ATTEMPTS + 1}"
+
+
+def test_no_probe_keeps_the_ref_count():
+    assert fix_trees._free_name("agent/x-0918", {"agent/x-0918"}, None) == "agent/x-0918-2"
+
+
 def test_a_git_refusal_on_a_fresh_branch_names_the_branch(monkeypatch, tmp_path):
     checkout = tmp_path / "carameli"
     (checkout / ".claude" / "worktrees").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(fix_prs.sweep, "git_for", lambda _path: fake_git({}))
+    monkeypatch.setattr(fix_trees.worktree, "retired_branch_probe", lambda _path: None)
 
     def runner(argv, **kwargs):
         code = 0 if "fetch" in [str(a) for a in argv] else 128

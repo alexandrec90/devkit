@@ -16,9 +16,11 @@ Every function here is tested in `tests/test_fix_prs.py` (see `COVERED_BY` in
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import agent_worktrees as aw
@@ -309,8 +311,32 @@ def base_lag(tree: Path, base: str, git_for=sweep.git_for) -> str:
     return f"origin/{base} has {n} commit{'s' * (n != 1)} it does not" if n else ""
 
 
+def _free_name(branch: str, taken: set[str], retired) -> str:
+    """`branch`, or the next `-N` in its family, past every name in `taken` and every
+    name `retired` says a merged PR already used. A `retired` that raises, or runs out
+    of `worktree.MAX_RETIRED_ATTEMPTS`, leaves the last candidate: the commit policy
+    still carries a retired name off at commit time."""
+    taken = set(taken)
+    name = branch
+    for _attempt in range(worktree.MAX_RETIRED_ATTEMPTS + 1):
+        family = ship_intent.next_free_name(branch, taken)
+        name = branch if family == f"{branch}-2" and branch not in taken else family
+        spent = False
+        if retired is not None:
+            with contextlib.suppress(Exception):
+                spent = bool(retired(name))
+        if not spent:
+            return name
+        taken.add(name)
+    return name
+
+
 def cut_fresh_tree(
-    project_dir: Path, branch: str, base: str, runner=sweep.run_windowless
+    project_dir: Path,
+    branch: str,
+    base: str,
+    runner=sweep.run_windowless,
+    retired: Callable[[str], bool] | None = None,
 ) -> tuple[Path | None, str]:
     """Cut a default-tier worktree on a new `branch` off `origin/<base>`.
 
@@ -319,6 +345,13 @@ def cut_fresh_tree(
     branches, and git would otherwise refuse the second with the first's name. Origin
     counts because the reaper deletes a merged tree's local branch and leaves origin's,
     so a local-only probe cut #589's merged head a second time (fix-harness-ledger-1009).
+
+    Refs are not enough either: another PC's fixer branch merges and GitHub deletes it
+    before this checkout ever fetched it, so this PC counts to the same `-N` and cuts
+    the merged PR's head again (`agent/fix-harness-ledger-1219-12`, #1165, ledger group
+    7aef2a5e). So each candidate is also put to `retired` -- "has a PR from this name
+    merged?", `worktree.retired_branch_probe`'s question and the commit policy's -- and
+    re-rolled past one that has, failing open as `worktree._unretired_branch` does.
     """
     git = sweep.git_for(project_dir)
     runner(["git", "-C", str(project_dir), "fetch", "--quiet", "origin"], check=False)
@@ -329,8 +362,9 @@ def cut_fresh_tree(
         f"refs/remotes/origin/{branch}*",
     )
     branches = {ref.removeprefix("origin/") for ref in (listed.stdout or "").split()}
-    family = ship_intent.next_free_name(branch, branches)
-    name = branch if family == f"{branch}-2" and branch not in branches else family
+    if retired is None:
+        retired = worktree.retired_branch_probe(project_dir)
+    name = _free_name(branch, branches, retired)
     root = aw.default_root(project_dir)
     taken = [entry.name for entry in root.iterdir()] if root.is_dir() else []
     path = root / aw.tree_name(name, taken)
