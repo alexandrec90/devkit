@@ -54,6 +54,16 @@ def pc(tmp_path):
     return one
 
 
+def test_standing_says_what_the_last_pass_learned():
+    def rec(held, holder):
+        return {"sports": {lease.HELD: held, lease.HOLDER: holder, lease.AT: NOW}}
+
+    assert lease.standing("sports", {}) == ""
+    assert lease.standing("sports", rec(True, "a")) == "this machine holds the claim"
+    assert lease.standing("sports", rec(False, "b")) == "b runs it -- standing by here"
+    assert lease.standing("sports", rec(False, "")) == "no claim could be made"
+
+
 def test_exactly_one_machine_runs_it(pc):
     assert pc("a", NOW) == config.RUN
     assert pc("b", NOW + 5) == config.STOP
