@@ -356,6 +356,52 @@ def test_a_health_red_folded_upstream_is_told_how_its_check_is_run():
     assert fix_prompts._rerun(_health_red()) is fix_prompts.HEALTH_RERUN
 
 
+def _acceptance_red(*signature: str):
+    return local_red(
+        project="data-lake",
+        workflow=fix_plan.RUNTIME_HEALTH,
+        signature=signature,
+        evidence="x",
+    )
+
+
+def test_an_acceptance_only_red_is_never_told_to_run_a_health_script():
+    """data-lake 2026-12-19 (aa34480c): a fixer sent at a failed checks/ file was told to
+    run scripts/health.py "the same way", in a project that has none: acceptance.py
+    measured the check, so the prompt names that instead."""
+    red = _acceptance_red("health::check::data-lake::dashboard-hypertable")
+    body = fix_prompts.health_body(red, "b")
+    assert fix_prompts.HEALTH_CONTRACT not in body.replace(
+        f"do not look for {fix_prompts.HEALTH_CONTRACT}", ""
+    )
+    assert fix_prompts.ACCEPTANCE_RERUN in body
+    assert "scripts/acceptance.py measure PROJECT ID --checkout TREE" in body
+    assert "Never quiet the check instead. " in body
+    assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
+    assert fix_prompts._rerun(red) is fix_prompts.ACCEPTANCE_RERUN
+
+
+def test_a_red_mixing_a_script_finding_with_an_acceptance_check_keeps_the_script():
+    red = _acceptance_red("health::check::data-lake::x", "data-lake::health::crash::y")
+    body = fix_prompts.health_body(red, "b")
+    assert fix_prompts.HEALTH_RERUN in body
+    assert f"change what {fix_prompts.HEALTH_CONTRACT} reports" in body
+    assert "acceptance check" in body
+    assert fix_prompts._rerun(red) is fix_prompts.HEALTH_RERUN
+
+
+def test_acceptance_only_needs_every_finding_to_be_a_check():
+    assert fix_prompts.acceptance_only(("health::check::p::a", "health::check::p::b"))
+    assert not fix_prompts.acceptance_only(("health::check::p::a", "p::health::crash::b"))
+    assert not fix_prompts.acceptance_only(())
+
+
+def test_health_rerun_names_the_script_unless_every_finding_is_a_check():
+    assert fix_prompts.health_rerun(("health::check::p::a",)) is fix_prompts.ACCEPTANCE_RERUN
+    assert fix_prompts.health_rerun(("p::health::crash::b",)) is fix_prompts.HEALTH_RERUN
+    assert fix_prompts.health_rerun(()) is fix_prompts.HEALTH_RERUN
+
+
 def test_each_tiers_prompt_names_the_environment_to_reproduce_it_under():
     medium = fix_prompts.local_prompt(local_red(workflow=fix_plan.MEDIUM_TIER), "b")
     local = fix_prompts.local_prompt(local_red(), "b")
