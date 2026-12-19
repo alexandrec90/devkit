@@ -34,7 +34,22 @@ of `devkit-local-e2e` calls `tend`:
 A QA session that records nothing within `QA_DEADLINE` has failed its round. Sessions
 are sent only where `devkit.fixPass` is `dispatch`, the machine's consent to spend them.
 
+**Evidence that does not exist yet is deferred, not failed** (`defer`). Some promises
+show only over time: a collector's next scheduled run, logs that build up through the
+owner's use, a day of real data. A session that could only fail those would send a
+fixer at a change that is right, so it may instead write the acceptance check that will
+see it (`checks/<id>.toml`, `.claude/rules/local-e2e.md`), ship it, and record
+`verdict defer --check <id>`. The batch is then QA'd through, so later merges are not
+held behind a wait of days, and it moves to `State.deferred`. Every fire reads each
+check's state off `acceptance.py` on this machine (`settle`): all passed is the batch's
+pass; one reported to the owner, which is acceptance's own `MAX_FAILS` with its fixer
+loop in between, is the batch's fail, reported. Two clocks keep the wait from being a
+silent forever: a check that has not reached this machine's health run within
+`DEFER_ARRIVAL` (its PR never merged, or `on` names another PC), and any batch still
+unjudged at `DEFER_DEADLINE`, are reported fails.
+
     robo_qa.py verdict <project> pass|fail --why "..."   # the QA session's last step
+    robo_qa.py verdict <project> defer --check <id> --why "..."
     robo_qa.py list                                      # every project's QA
     robo_qa.py dismiss <project>                         # clear its reports
 
@@ -53,6 +68,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acceptance
 import devkit_notify
 import e2e_results
 import gate_evidence
@@ -72,8 +88,13 @@ TIERS = (e2e_results.E2E, e2e_results.MEDIUM, e2e_results.HEALTH)
 SUBJECT_PR = re.compile(r"\(#(\d+)\)\s*$")
 PR_FIELDS = "number,title,body,url,headRefName,author"
 BODY_LIMIT = 2000
-PASS, FAIL = "pass", "fail"
+PASS, FAIL, DEFER = "pass", "fail", "defer"
 DISPATCH = "dispatch"
+# A deferred check must reach this machine's health run within this: its PR merged, the
+# tiers passed, and a fire read it.
+DEFER_ARRIVAL = _dt.timedelta(days=2)
+# The backstop past acceptance's own clocks (`CASE_DEADLINE`, `MAX_FAILS`): a wait must end.
+DEFER_DEADLINE = acceptance.CASE_DEADLINE + _dt.timedelta(days=7)
 
 Git = sweep.Git
 # `(project, checkout, base, prompt)` -> `(exit code, the tree, what it said)`.
@@ -249,9 +270,19 @@ machine, for real.
    have caught it, then logs/ship-intent.md, its body ending with a Follows: #N line
    for each PR that failed. Your fix goes through every test tier and
    then to a new QA session; your judgement of your own fix does not count.
+5. If nothing failed but a promise can only show over time (a scheduled job's next
+   run, logs that build up through the owner's use, a day of real data), defer it
+   rather than guess. Write checks/<id>.toml that measures that promise on real data
+   (.claude/rules/local-e2e.md: `case` for what only the owner's use brings about;
+   leave `on` unset or name this PC), with a new <id>. Then logs/ship-intent.md, its
+   body saying QA deferred to that check, then record:
+   "{python}" "{tool}" verdict {project} defer --check <id> --why "<per PR: what you saw now, and what the check waits for>"
+   (--check once per check). The health run measures each check from then on; all of
+   them passing passes the batch, and one reported to the owner fails it.
 
-"Could not verify" and "should work" are fails. Record a verdict before anything else
-ends the session.
+"Could not verify" and "should work" are fails. Defer only for evidence that does not
+exist yet: a change you could have exercised now and did not is a fail. Record a
+verdict before anything else ends the session.
 """
 
 
@@ -338,7 +369,16 @@ def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
         result, why = FAIL, "the QA session recorded no verdict"
     else:
         return state, f"{project}: QA of {state.target[:9]} in progress"
+    checks = [str(c) for c in verdict.get("checks", [])] if result == DEFER else []
+    if result == DEFER and not checks:
+        result, why = FAIL, f"the QA session deferred to no check: {why}"
     state = _round(state, result, why, now)
+    if result == DEFER:
+        entry = {"target": state.target, "prs": state.prs, "checks": checks}
+        entry |= {"since": _stamp(now), "why": why, "round": state.round + 1}
+        state = replace(state, deferred=[*state.deferred, entry])
+        state = replace(state, qa_through=state.target, status=IDLE, round=0, why="", tree="")
+        return state, f"{project}: QA at {state.target[:9]} deferred to {', '.join(checks)}"
     if result == PASS:
         state = replace(state, qa_through=state.target, status=IDLE, round=0, why="", tree="")
         return state, f"{project}: QA passed at {state.target[:9]}"
@@ -351,9 +391,64 @@ def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
     return state, f"{project}: QA failed at {state.target[:9]}; its fix goes through the tiers"
 
 
+def check_outcome(project: str, ident: str, since: _dt.datetime, seams: Seams) -> tuple[str, str]:
+    """`(PASS, FAIL or "" for not yet, why)` for one deferred check, read off
+    `acceptance.py`'s state on this machine."""
+    where = acceptance.check_dir(project, ident, seams.root) / acceptance.STATE_FILE
+    if not where.is_file():
+        if seams.now() - since >= DEFER_ARRIVAL:
+            days = DEFER_ARRIVAL.days
+            return FAIL, f"checks/{ident}.toml never reached this PC's health run in {days} days"
+        return "", f"{ident} not on origin yet"
+    found = acceptance.load_state(project, ident, seams.root)
+    if found.status == acceptance.PASSED:
+        return PASS, f"{ident} passed"
+    if found.status == acceptance.REPORTED:
+        return FAIL, f"checks/{ident}.toml was reported to the owner: {found.why}"
+    return "", f"{ident} {found.status}"
+
+
+def settle(project: str, state: State, seams: Seams) -> tuple[State, list[str]]:
+    """Judge each deferred batch whose checks have all said: `(state, lines to print)`.
+    A batch still waiting stays, unless it is past `DEFER_DEADLINE`."""
+    kept, lines, now = [], [], seams.now()
+    for entry in state.deferred:
+        since = _time(str(entry.get("since", ""))) or now
+        said = [check_outcome(project, ident, since, seams) for ident in entry.get("checks", [])]
+        failed = [why for result, why in said if result == FAIL]
+        waiting = [why for result, why in said if not result]
+        if waiting and not failed:
+            if now - since < DEFER_DEADLINE:
+                kept.append(entry)
+                continue
+            failed = [f"no verdict in {DEFER_DEADLINE.days} days ({'; '.join(waiting)})"]
+        # The batch as its own state, so `report` and `_round` name its commit and PRs.
+        batch = replace(
+            state,
+            target=str(entry.get("target", "")),
+            prs=entry.get("prs", []),
+            round=max(int(entry.get("round", 1)) - 1, 0),
+        )
+        if failed:
+            why = f"deferred QA failed: {'; '.join(failed)}"
+            batch = _round(report(project, batch, why, seams), FAIL, why, now)
+            lines.append(f"{project}: deferred QA of {batch.target[:9]} failed; reported")
+        else:
+            batch = _round(batch, PASS, "; ".join(why for _, why in said), now)
+            lines.append(f"{project}: deferred QA of {batch.target[:9]} passed")
+        state = replace(state, history=batch.history, reports=batch.reports)
+    return replace(state, deferred=kept), lines
+
+
 def tend(project: str, checkout: Path, seams: Seams) -> tuple[State, str]:
-    """Move one project's QA on by one fire: `(its state, the line to print)`."""
-    state = qa_state.load(project, seams.root)
+    """Move one project's QA on by one fire: `(its state, the line to print)`. Deferred
+    batches are settled first, whatever the rest of the fire finds."""
+    state, notes = settle(project, qa_state.load(project, seams.root), seams)
+    state, line = _tend(project, checkout, state, seams)
+    return state, "; ".join([*notes, line])
+
+
+def _tend(project: str, checkout: Path, state: State, seams: Seams) -> tuple[State, str]:
     git, gh = seams.git_for(checkout), seams.gh_for(checkout)
     if not _ok(git("fetch", "--quiet", "origin")):
         return state, f"{project}: origin unread"
@@ -445,6 +540,29 @@ def tend_all(checkouts: Path, names: Iterable[str], seams: Seams) -> list[str]:
 # --- the CLI -----------------------------------------------------------------------------------
 
 
+def check_refusal(
+    project: str, result: str, checks: list[str], tree: str, root: Path = acceptance.REPO_ROOT
+) -> str:
+    """Why `checks` cannot go with a `result` verdict, "" when they can.
+
+    A defer names at least one check, each a valid id, written in the QA's tree when the
+    tree is known, and new to this PC: a check that already has a state here would
+    settle the batch on a verdict given before it existed.
+    """
+    if result != DEFER:
+        return f"--check goes with defer, not {result}" if checks else ""
+    if not checks:
+        return "defer needs --check <id>, the acceptance check that will judge it"
+    for ident in checks:
+        if not acceptance.ID.match(ident):
+            return f"{ident!r} is not a check id (lowercase letters, digits and dashes)"
+        if tree and not (Path(tree) / acceptance.CHECKS_DIR / f"{ident}.toml").is_file():
+            return f"no {acceptance.CHECKS_DIR}/{ident}.toml in {tree}: write it first"
+        if (acceptance.check_dir(project, ident, root) / acceptance.STATE_FILE).is_file():
+            return f"checks/{ident}.toml already has a verdict on this PC: give the check a new id"
+    return ""
+
+
 def cmd_verdict(args: argparse.Namespace) -> int:
     state = qa_state.load(args.project)
     if state.status != QA:
@@ -453,12 +571,19 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     if not args.why.strip():
         print("robo QA: --why is required", file=sys.stderr)
         return 2
+    checks = list(dict.fromkeys(args.check or []))
+    refused = check_refusal(args.project, args.result, checks, state.tree)
+    if refused:
+        print(f"robo QA: {refused}", file=sys.stderr)
+        return 2
     verdict = {
         "result": args.result,
         "why": args.why.strip(),
         "target": state.target,
         "at": _stamp(_dt.datetime.now()),
     }
+    if checks:
+        verdict["checks"] = checks
     qa_state.write_verdict(args.project, verdict)
     print(f"{args.project}: QA {args.result} recorded for {state.target[:12]}")
     return 0
@@ -468,6 +593,9 @@ def cmd_list(_args: argparse.Namespace) -> int:
     seen = qa_state.view()
     for row in seen["projects"]:
         print(f"{row['project']}: {row['status']} (QA'd through {row['qa_through']}) {row['why']}")
+        for entry in row.get("deferred", []):
+            numbers = ", ".join(f"#{n}" for n in entry["prs"])
+            print(f"  deferred {entry['target']} ({numbers}) to {', '.join(entry['checks'])}")
     for item in seen["reports"]:
         print(f"REPORT {item['project']} {item['at']}: {item['why']}")
     return 0
@@ -485,8 +613,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     verdict = sub.add_parser("verdict", help="the QA session records what it found")
     verdict.add_argument("project")
-    verdict.add_argument("result", choices=(PASS, FAIL))
+    verdict.add_argument("result", choices=(PASS, FAIL, DEFER))
     verdict.add_argument("--why", required=True)
+    verdict.add_argument(
+        "--check",
+        action="append",
+        metavar="ID",
+        help="with defer: the checks/<id>.toml whose acceptance verdict judges the batch",
+    )
     sub.add_parser("list", help="every project's QA, and the open reports")
     dismiss = sub.add_parser("dismiss", help="clear a project's reports from the dashboard")
     dismiss.add_argument("project")

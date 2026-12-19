@@ -191,7 +191,7 @@ tr.more td { background: var(--surface-2); padding: 12px 16px; }
 
   <section data-view="qa">
     <h2>Robo QA</h2>
-    <p class="sub">Once what merged passes every tier, a session checks it really does what each PR promised. A batch that fails twice is reported here; <span class="mono">robo_qa.py dismiss &lt;project&gt;</span> clears it.</p>
+    <p class="sub">Once what merged passes every tier, a session checks it really does what each PR promised. A batch whose proof needs time waits on an acceptance check. A batch that fails twice, or whose check fails, is reported here; <span class="mono">robo_qa.py dismiss &lt;project&gt;</span> clears it.</p>
     <div id="qa-reports"></div>
     <div class="tablewrap"><table id="qa"></table></div>
   </section>
@@ -534,7 +534,7 @@ function renderQa(s) {
   $("qa").innerHTML = `<thead><tr><th>Project</th><th>State</th><th>QA'd through</th><th>PRs</th><th>Last round</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
       <td><b>${esc(r.project)}</b>${r.host ? `<div class="muted">${esc(r.host)}</div>` : ""}</td>
-      <td>${pill(r.status === "idle" ? "ok" : "warn", label[r.status] ?? r.status)}${r.round ? ` <span class="muted">round ${esc(r.round + 1)}</span>` : ""}</td>
+      <td>${pill(r.status === "idle" ? "ok" : "warn", label[r.status] ?? r.status)}${r.round ? ` <span class="muted">round ${esc(r.round + 1)}</span>` : ""}${(r.deferred || []).map((d) => `<div class="muted">waits on ${esc((d.checks || []).join(", "))} for ${esc((d.prs || []).map((n) => "#" + n).join(", "))} since ${esc(ago(d.since))}</div>`).join("")}</td>
       <td class="mono">${esc(r.qa_through)}</td>
       <td>${esc((r.prs || []).map((n) => "#" + n).join(", "))}</td>
       <td class="muted">${r.last && r.last.result ? `${esc(r.last.result)} ${esc(ago(r.last.at))}: ${esc(r.last.why)}` : ""}</td></tr>`).join("")

@@ -76,3 +76,25 @@ def test_the_view_has_a_row_per_project_and_every_report_newest_first(tmp_path):
         ("photolab", "new"),
         ("tv", "old"),
     ]
+    assert tv["deferred"] == [] and seen["projects"][0]["deferred"] == []
+
+
+def test_a_deferred_batch_survives_a_save_and_is_on_the_page(tmp_path):
+    entry = {
+        "target": "c" * 40,
+        "prs": [{"number": 4, "title": "x"}, {"number": 5, "title": "y"}],
+        "checks": ["nightly-rows"],
+        "since": "2026-12-17T10:00:00",
+        "why": "rows appear after the 03:00 run",
+    }
+    qa_state.save("tv", qa_state.State(qa_through="c" * 40, deferred=[entry]), tmp_path)
+    assert qa_state.load("tv", tmp_path).deferred == [entry]
+    [row] = qa_state.view(tmp_path)["projects"]
+    assert row["deferred"] == [
+        {
+            "target": "c" * 12,
+            "prs": [4, 5],
+            "checks": ["nightly-rows"],
+            "since": "2026-12-17T10:00:00",
+        }
+    ]
