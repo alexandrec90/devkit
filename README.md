@@ -1113,8 +1113,9 @@ SessionStart line, every document here called it one, and **nothing ever ran it*
 missing `uv`, an unset git identity and a stranded checkout were all reported to nobody.
 It is not an agent
 hook now either, and deliberately: the pass is nine seconds, which as a per-session tax is
-the kind that gets a check disabled. `--notify` toasts only when there is something to
-report, so a healthy workspace is silent.
+the kind that gets a check disabled. `--notify` keeps the report as a notice on devkit's
+dashboard (the Notices tab) only when there is something to report, so a healthy
+workspace is silent.
 
 The first three are the branch-delivery half, and are the ones
 `scripts/harness-switch.py --off --group jobs` disables: they exist to move agent
@@ -1410,6 +1411,10 @@ asleep. The topic is a **per-PC user environment variable**, never a repo's or a
 setx DEVKIT_NTFY_TOPIC <topic>            # once per PC; DEVKIT_NTFY_SERVER defaults to ntfy.sh
 python scripts/install-notify.py --yes    # register the listener (installers.py does it daily)
 ```
+
+**devkit itself sends nothing here.** Its own jobs -- acceptance checks, robo QA, the
+daily workspace report -- keep a notice for the dashboard's Notices tab instead
+(`scripts/notices.py`); the owner turned devkit's notifications off on 2026-12-19.
 
 An app in a container passes the variable through its compose file, as
 `DEVKIT_NTFY_TOPIC: ${DEVKIT_NTFY_TOPIC:-}` under `environment:`. A process started
@@ -1784,7 +1789,7 @@ being remembered.
 One failure none of these jobs can mend is WSL's own service stuck stopping — a Windows
 Update WSL install that cannot stop it leaves it there, every `wsl` call hangs, and
 Docker's engine cannot start. The jobs run unelevated and may not end a service, so they
-detect it and name a person's step, which surfaces in the morning toast:
+detect it and name a person's step, which surfaces on the dashboard:
 `docker-maint.py recover-wsl`. It ends the service
 through one UAC prompt, installs the pending WSL update so the failed install has
 nothing left to retry, and restarts Docker Desktop as the signed-in user, never

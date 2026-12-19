@@ -27,9 +27,9 @@ work was also the one judging it. So the judging moves out of that session:
    measurement, a step that failed, or no verdict by `CHECKER_DEADLINE` are all fails.
    A fail goes back to the project's fixer as a runtime health red, with the numbers in
    its output. Once origin's tip moves (the fixer's fix merged and deployed), the
-   checker runs again. The `MAX_FAILS`th fail is reported to the owner
-   (`devkit_notify`), not retried: the check then stays `reported` until the owner runs
-   `reopen`.
+   checker runs again. The `MAX_FAILS`th fail is reported to the owner on the
+   dashboard's Notices tab (`notices.py`, amber), not retried: the check then stays
+   `reported` until the owner runs `reopen`.
 4. **A passed check keeps running.** Every health run measures it again, with no agent,
    and a later change that breaks it is red as `health::check::<project>::<id>`
    (`finding_id`). That is one end-to-end test per fix, and it also reaches machine
@@ -46,9 +46,9 @@ work was also the one judging it. So the judging moves out of that session:
    until the case happens and the numbers pass or fail by themselves. A symptom seen in
    the meantime is a fail at once, and so is a case not seen by `CASE_DEADLINE`, since a
    wait must end: the check may be unable to see it.
-6. **The owner sees the numbers.** A pass, a wait's start or a reported fail goes to the owner as the
-   checker's verdict and the measured values (`owner_message`), never as the fixer's
-   summary.
+6. **The owner sees the numbers.** A pass, a wait's start or a reported fail is a notice
+   on the dashboard (`notices.py`; nothing is pushed to a device), as the checker's
+   verdict and the measured values (`owner_message`), never as the fixer's summary.
 
 State is per machine, under `logs/acceptance/<project>/<id>/`: the check measures this
 machine (`on`, a hostname, pins it to one), and the fail count lives there too, so
@@ -76,7 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_tabs
-import devkit_notify
+import notices
 import projects_root
 import sweep
 import task_branch as tb
@@ -616,11 +616,12 @@ def launch_checker(cwd: Path, name: str, prompt: str, runner: Runner = sweep.run
 
 
 Launch = Callable[[Path, str, str], str]
-Notify = Callable[[str, str], object]
+# `(title, message, attention=)`: kept for the dashboard's Notices tab, never pushed.
+Notify = Callable[..., object]
 
 
-def _notify(title: str, message: str) -> object:
-    return devkit_notify.notify(title, message, tags=("white_check_mark",))
+def _notify(title: str, message: str, attention: bool = False) -> object:
+    return notices.record("acceptance", title, message, attention=attention)
 
 
 @dataclass(frozen=True)
@@ -745,7 +746,7 @@ def _fail(
     state = replace(state, fails=state.fails + 1, why=why)
     if state.fails >= MAX_FAILS:
         state = replace(state, status=REPORTED)
-        seams.notify(*owner_message(project, check, state))
+        seams.notify(*owner_message(project, check, state), attention=True)
         print(f"acceptance {project}/{check.id}: reported to the owner -- {why}", flush=True)
         return state, []
     state = replace(state, status=FAILED)

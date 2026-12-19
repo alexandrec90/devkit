@@ -31,9 +31,10 @@ Two things make the run legible, the same two `install-docker-prune.py` learned:
 - `<WorkingDirectory>` on the task, so `logs/` resolves to this checkout rather than to
   `system32`, a scheduled task's default cwd.
 
-And `--notify` is what reaches a human between one log and the next. It toasts only when
-there is something to report, which is why it is a flag on the runner rather than a
-wrapper around it: a wrapper toasts on every run and reads pass from fail off the exit
+And `--notify` is what reaches a human between one log and the next. It keeps a notice
+on devkit's dashboard (`notices.py`; no toast since 2026-12-19) only when there is
+something to report, which is why it is a flag on the runner rather than a wrapper
+around it: a wrapper would report every run and read pass from fail off the exit
 code it propagates, and for a scheduled task that code **is** its `Last Result`.
 Findings would then be reported by `schedule_health` as a broken job, every day the
 workspace had anything to say.
@@ -72,8 +73,7 @@ GROUP = "maintenance"
 
 # 09:00: the report is about what a working day should start by knowing, and every other
 # devkit job holds a small-hours slot (03:00 upgrade, 04:00 prune) precisely so they do
-# not collide. A toast raised at 04:00 is one read from the Action Center hours later,
-# next to no context about which morning it belongs to.
+# not collide.
 DEFAULT_AT = "09:00"
 
 # The wrapper's title, and the artifact path it therefore writes. Kept as a pair here
@@ -267,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             f"  daily at   {args.at}\n"
             f"  in         {REPO_ROOT}\n"
             f"  records    {ARTIFACT} (every run, pass or fail)\n"
-            f"  toasts     only when there is something to report -- silent otherwise\n"
+            f"  notices    a dashboard notice only when there is something to report\n"
             f"  on battery runs anyway, and catches up a fire it slept through\n\n"
             f"Dry run -- re-run with --yes."
         )
