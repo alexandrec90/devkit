@@ -120,6 +120,12 @@ SETTLE_MAX = 30  # seconds: longer than a run takes to attach is a wait, not a s
 # recurred 23 times on one long person's session doing that against a remote PC, each
 # fix retiring one line of it while the next such line fired (`settle_read`).
 ONE_WAIT = re.compile(r"\A\s*sleep\s+(?P<seconds>\d+)\s*(?:&&|;)(?P<read>.*)\Z", re.S)
+# Its own bound, not `SETTLE_MAX`: that is how long a run takes to attach, and a stack a
+# session just started on another PC takes longer to answer. `sleep 60; ssh pc "docker
+# ps; curl .../api/release"` after a `compose up -d` was one ask, filed as a poll
+# (ac8b347c). Under the 180 s at which Claude Code moves a call to the background, so a
+# wait that long still files: it is one the session should have backgrounded.
+READ_ONCE_MAX = 120
 # Only a read of what no notice reaches: another host, a service, a URL. A sleep before
 # `tail` of the session's own output is waiting on what its completion notice would say.
 OUTSIDE_READ = re.compile(
@@ -951,18 +957,22 @@ def settles(command: str) -> bool:
 
 
 def settle_read(command: str) -> str | None:
-    """What `command` reads once after one short sleep, or None when it is not that shape.
+    """What `command` reads once after one bounded sleep, or None when it is not that shape.
 
-    The shape is `ONE_WAIT`: the call opens with one sleep of at most `SETTLE_MAX`
+    The shape is `ONE_WAIT`: the call opens with one sleep of at most `READ_ONCE_MAX`
     seconds and goes on to a single `OUTSIDE_READ` with no loop and no second sleep. A session
     is excused one of these for each distinct read. Asking once is not a poll; asking the
     same thing again is (`fixer.md`, the *second* identical poll).
     """
     found = ONE_WAIT.match(command)
-    if found is None or int(found["seconds"]) > SETTLE_MAX:
+    if found is None:
         return None
     read = found["read"].strip()
     if not OUTSIDE_READ.match(read) or _loops(command):
+        return None
+    # A `gh` read asks GitHub, whose settle is a run attaching: `SETTLE_MAX`.
+    bound = SETTLE_MAX if re.match(r"gh\b", read) else READ_ONCE_MAX
+    if int(found["seconds"]) > bound:
         return None
     if re.search(r"\b(?:sleep|Start-Sleep|until|while)\b", read):
         return None
