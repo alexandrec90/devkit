@@ -130,6 +130,11 @@ HOLD_WHY = "machine-apps.py stopped it for its upgrade"
 # What Windows says when a per-user app may be updated by an administrator alone. The
 # worker upgrades those it knows by name (`elevated_worker.PACKAGED_APPS`).
 NEEDS_ADMIN = "0x80073d28"
+# What winget says of a listed upgrade it has no installer for on this machine: the
+# Windows App Runtime frameworks (Microsoft.WindowsAppRuntime.1.5, .1.6) on alex-pc,
+# 2026-12-16 to 12-18, failed every night. Windows ships them with the apps that use them,
+# so nothing here can take the upgrade, and nothing is owed (234d3473).
+NO_INSTALLER = "no applicable installer found"
 QUICK_TIMEOUT = 60
 # A user app whose install Windows refuses while its own program runs, by the images that
 # block it. uv is a portable install: winget deletes `uv.exe` and puts the new one in its
@@ -450,6 +455,8 @@ def report_upgrade(
     elif NEEDS_ADMIN in f"{done.stdout}{done.stderr}".lower():
         report.say(f"  held {app} {old} -> {new}: only an administrator may update it")
         return True
+    elif NO_INSTALLER in f"{done.stdout}{done.stderr}".lower():
+        report.say(f"  skipped {app} {old} -> {new}: winget has no installer for it here")
     else:
         line = f"  FAILED {app} {old} -> {new}: {last_line(done)}"
         report.say(line, failed=True, cause=f"{app} did not upgrade")

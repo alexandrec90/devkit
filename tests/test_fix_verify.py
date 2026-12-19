@@ -381,10 +381,66 @@ def test_elsewhere_names_each_uncarried_project_under_devkits_owner(tmp_path, mo
     assert fix_verify.elsewhere(devkit) == {"netlog": "o/netlog", "tvshell": "o/tvshell"}
 
 
-def test_a_gh_that_cannot_answer_answers_nothing(tmp_path):
+def test_a_gh_that_cannot_answer_says_so_and_a_missing_pr_answers_nothing(tmp_path):
     (tmp_path / "devkit").mkdir()
-    failing = lambda _d: lambda *a: subprocess.CompletedProcess(a, 1, "", "HTTP 401")
-    assert fix_verify.gh_lookup(tmp_path, ["devkit"], failing)("devkit", "1") == []
+    unanswered = [fix_verify.Pr(fix_verify.UNANSWERED)]
+    for said in ("HTTP 401: Bad credentials", "To get started with GitHub CLI, run: gh auth login"):
+        failing = lambda _d, said=said: lambda *a: subprocess.CompletedProcess(a, 1, "", said)
+        assert fix_verify.gh_lookup(tmp_path, ["devkit"], failing)("devkit", "1") == unanswered
+    missing = "GraphQL: Could not resolve to a PullRequest with the number of 1. (repository)"
+    gone = lambda _d: lambda *a: subprocess.CompletedProcess(a, 1, "", missing)
+    assert fix_verify.gh_lookup(tmp_path, ["devkit"], gone)("devkit", "1") == []
+
+
+def test_a_pass_past_its_deadline_reopens_nothing(tmp_path):
+    """alex-pc, 2026-12-19 01:04Z: the pass had run past its deadline, so `run_bounded`
+    started no `gh` call, and each empty answer read as "no PR from it" -- 186
+    resolutions reopened in one second, social-scraper #184 and devkit #1001 among them,
+    every one merged. A lookup GitHub never answered leaves the resolution for the next
+    pass: neither reopened nor settled."""
+    (tmp_path / "devkit").mkdir()
+    said = "not started: past the caller's deadline"
+    refused = lambda _d: (
+        lambda *a: subprocess.CompletedProcess(a, fix_verify.sweep.TIMED_OUT, "", said)
+    )
+    outage = lambda _d: lambda *a: subprocess.CompletedProcess(a, 1, "", "HTTP 502: Bad Gateway")
+    lines = items(
+        resolution("https://github.com/o/devkit/pull/1001", ref="11111111"),
+        resolution("agent/fix-harness-ledger-1211-6", ref="22222222"),
+    )
+    cache = tmp_path / "v.json"
+    for gh_for in (refused, outage):
+        lookup = fix_verify.gh_lookup(tmp_path, ["devkit"], gh_for)
+        mentions = fix_verify.gh_mentions(tmp_path, ["devkit"], gh_for)
+        assert fix_verify.verify(lines, lookup, cache, NOW, mentions) == fix_verify.Outcome()
+    assert json.loads(cache.read_text(encoding="utf-8")) == [], "nothing settled"
+    assert fix_verify.in_flight(lines, cache, NOW) == {
+        "11111111": "https://github.com/o/devkit/pull/1001",
+        "22222222": "agent/fix-harness-ledger-1211-6",
+    }, "still in flight, so the next pass asks again"
+    # The same branch after GitHub answers that no PR ever came from it: reopened.
+    answered = lambda _d: lambda *a: subprocess.CompletedProcess(a, 0, "[]", "")
+    lookup = fix_verify.gh_lookup(tmp_path, ["devkit"], answered)
+    [(ref, _)] = fix_verify.verify(lines[1:], lookup, cache, NOW).reopen
+    assert ref == "22222222"
+
+
+def test_unanswered_is_a_failed_ask_never_an_answer():
+    run = lambda code, err: subprocess.CompletedProcess([], code, "", err)
+    assert fix_verify.unanswered(run(fix_verify.sweep.TIMED_OUT, "not started"))
+    assert fix_verify.unanswered(run(1, "HTTP 503: Service Unavailable"))
+    assert fix_verify.unanswered(run(4, "gh auth login"))
+    assert not fix_verify.unanswered(run(0, ""))
+    assert not fix_verify.unanswered(run(1, "Could not resolve to a PullRequest"))
+    assert not fix_verify.unanswered(run(1, "no pull requests found for branch"))
+
+
+def test_judge_leaves_a_resolution_github_did_not_answer_for():
+    unanswered = fix_verify.Pr(fix_verify.UNANSWERED)
+    old = fix_verify.Resolution("r", (NOW - _dt.timedelta(days=5)).isoformat(), "agent/x", "")
+    assert fix_verify.judge(old, [unanswered], NOW) == ""
+    assert fix_verify.judge(old, [CLOSED, unanswered], NOW) == "", "the other repo may hold it"
+    assert fix_verify.judge(old, [MERGED, unanswered], NOW) == fix_verify.LANDED
 
 
 def test_a_merged_pr_naming_the_group_settles_a_branch_that_never_landed(tmp_path):

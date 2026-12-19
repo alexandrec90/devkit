@@ -32,6 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_trigger
 import harness_triage as triage
+import sweep
 
 # What a resolution in flight *is* lives in `harness_triage`, below this module, because
 # the triage CLI shows those groups as pending too and importing this module from there
@@ -50,6 +51,14 @@ UNLANDED_AFTER = _dt.timedelta(days=2)
 LANDED = "MERGED"
 CLOSED = "CLOSED"
 OPEN = "OPEN"
+# Not a PR state: an ask `gh` could not answer, so the PR it was looking for may exist.
+# alex-pc, 2026-12-19 01:04Z: a pass already past its deadline had every `gh` call
+# refused unstarted (`sweep.run_bounded`), read each empty answer as "no PR", and reopened
+# 186 resolutions whose PRs had merged -- social-scraper #184, devkit #1001 and #1009.
+UNANSWERED = "UNANSWERED"
+# A signed-out or refused `gh` says nothing about any PR either; a missing PR is an
+# answer (`gh pr view` exits 1 on it), so it is not one of these.
+_NOT_AN_ANSWER = ("auth login", "HTTP 401", "Bad credentials", "HTTP 403")
 
 
 @dataclass(frozen=True)
@@ -127,8 +136,8 @@ def judge(resolution: Resolution, prs: list[Pr], now: _dt.datetime) -> str:
     states = {pr.state for pr in relevant(resolution, prs)}
     if LANDED in states:
         return LANDED
-    if OPEN in states:
-        return ""
+    if OPEN in states or UNANSWERED in states:
+        return ""  # in flight, or GitHub did not say: the next pass asks again
     if CLOSED in states:
         return f"the PR it names ({resolution.pr}) was closed without merging"
     if _within(resolution.stamp, now, UNLANDED_AFTER):
@@ -317,9 +326,10 @@ def gh_lookup(
     """The real `Lookup`: `gh pr view` for a number, `gh pr list --head` for a branch.
 
     A project with no checkout here is asked by `--repo` when `remote` names it
-    (`elsewhere`). A `gh` that cannot answer answers nothing, which `judge` reads as
-    "no PR yet" -- so an outage can at worst reopen a group after `UNLANDED_AFTER`,
-    never retire one.
+    (`elsewhere`). A `gh` that could not answer (`unanswered`) is an `UNANSWERED` row,
+    which `judge` leaves for the next pass rather than reading as "no PR yet": read that
+    way, one pass past its deadline reopened 186 merged fixes at once. Any other failure
+    answers nothing, so a PR that does not exist still reopens its group.
     """
     remote = remote or {}
 
@@ -328,12 +338,14 @@ def gh_lookup(
         found: list[Pr] = []
         for gh, repo in _askers(root, list(dict.fromkeys(where)), gh_for, remote):
             if what.isdigit():
-                answer: object = [_json(gh("pr", "view", what, *repo, "--json", PR_FIELDS))]
+                done = gh("pr", "view", what, *repo, "--json", PR_FIELDS)
+                answer: object = [_json(done)]
             else:
-                answer = _json(
-                    gh("pr", "list", "--head", what, "--state", "all", *repo, "--json", PR_FIELDS)
+                done = gh(
+                    "pr", "list", "--head", what, "--state", "all", *repo, "--json", PR_FIELDS
                 )
-            found += _rows(answer)
+                answer = _json(done)
+            found += [Pr(UNANSWERED)] if unanswered(done) else _rows(answer)
         return found
 
     return prs
@@ -371,6 +383,22 @@ def gh_mentions(
         return found
 
     return prs
+
+
+def unanswered(done: object) -> bool:
+    """Whether a `gh` run failed without saying anything about the PR it was asked for:
+    never started past a deadline or timed out (`sweep.TIMED_OUT`), GitHub or the network
+    failing (`sweep.transient`), or `gh` signed out or refused. A run that exits 1
+    because the PR does not exist did answer, and so did every run that exited 0."""
+    code = getattr(done, "returncode", 1)
+    if code == 0:
+        return False
+    said = f"{getattr(done, 'stderr', '') or ''}\n{getattr(done, 'stdout', '') or ''}"
+    return (
+        code == sweep.TIMED_OUT
+        or sweep.transient(said)
+        or any(word.lower() in said.lower() for word in _NOT_AN_ANSWER)
+    )
 
 
 def _rows(answer: object) -> list[Pr]:

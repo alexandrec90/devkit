@@ -474,6 +474,11 @@ def test_report_upgrade_says_how_each_one_ended():
     assert refused and not report.failed
     refused, report = ended(1, "boom")
     assert not refused and report.lines == ["  FAILED A.App 1 -> 2: boom"]
+    # 234d3473: alex-pc's Windows App Runtime frameworks, every night from 2026-12-16.
+    said = "No applicable installer found; see logs for more details."
+    refused, report = ended(0x8A150010, said)
+    assert not refused and not report.failed
+    assert report.lines == ["  skipped A.App 1 -> 2: winget has no installer for it here"]
 
 
 @pytest.mark.parametrize(
