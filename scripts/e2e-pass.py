@@ -94,6 +94,7 @@ import ctypes
 import datetime as _dt
 import json
 import os
+import re
 import sys
 import time
 import tomllib
@@ -290,7 +291,25 @@ def engine_silence(project_dir: Path, run=collector_tasks.spawn) -> str:
     code, out = collector_tasks.probe(project_dir, run)
     if code != 0:
         code, out = collector_tasks.await_engine(project_dir, run)
-    return "" if code == 0 else f"{ENGINE_SILENT}: {collector_tasks.first(out)}"
+    if code == 0:
+        return ""
+    why = f"{ENGINE_SILENT}: {collector_tasks.first(out)}"
+    # 0e3de90b: a reboot Windows owes kept WSL2, and so the engine, down for a night.
+    return f"{why} -- {collector_tasks.REBOOT_STEP}" if collector_tasks.reboot_pending() else why
+
+
+# The skip's reason when a provisioning step's program could not even start
+# (`worktree.run_steps`' "could not run"): a tool this PC lacks, which no change to the
+# project can supply, so never the project's red (2e470ddb). A step that ran and failed
+# is still the project's, and its own red says why.
+TOOL_MISSING = "a tool the checkout's provisioning runs is missing on this PC"
+_COULD_NOT_RUN = re.compile(r"FAILED provision: (.+?) could not run \((.*)\)")
+
+
+def missing_tool(unready: str) -> str:
+    """`TOOL_MISSING` and the step, when `unready` says a step could not start; else ""."""
+    found = _COULD_NOT_RUN.search(unready)
+    return f"{TOOL_MISSING}: `{found[1]}` ({found[2]})" if found else ""
 
 
 def machine_unready(project_dir: Path) -> str:
@@ -386,7 +405,10 @@ def run_project(
         return record_skip(result, why, seams)
     clear_skip(name, seams.root)
     # A failure still runs the contract: its own red is the honest verdict, and says why.
+    # A step that could not start is a tool this PC lacks, so a skip like a silent engine.
     unready = unprovisioned(project_dir, seams.runner)
+    if missing_tool(unready):
+        return record_skip(result, missing_tool(unready), seams)
     done = run_contract(project_dir, timeout, seams.runner)
     output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
     if unready:

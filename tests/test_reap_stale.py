@@ -234,6 +234,20 @@ def test_an_orphaned_docker_cli_is_reaped_and_labelled_by_what_it_runs(tmp_path,
     assert findings[0].reason == "no living owner above it, 180 min old"
 
 
+def test_a_docker_cli_this_token_cannot_read_is_kept_not_failed(tmp_path, store):
+    """2026-12-19 04:00 (c503a7ee): an orphaned `docker` an administrator's SSH login had
+    started was matched by image alone, and its `taskkill` answered "Access is denied",
+    failing the job every half hour. A row with no command line is one this unelevated
+    token could not even open, so it cannot stop it either: report it, keep it."""
+    plan = docker_plan(tmp_path, store)
+    plan.table = [*plan.table, P(73, 6416, "docker", "", created=NOW - 3 * 3600)]
+    findings = {finding.row.pid: finding for finding in reap.assess_docker_clis(plan)}
+    assert findings[70].reap
+    assert not findings[73].reap
+    assert "elevated" in findings[73].reason
+    assert findings[73].label == "docker cli pid 73 `docker`"
+
+
 def test_docker_clis_can_be_switched_off(tmp_path, store):
     assert reap.assess_docker_clis(docker_plan(tmp_path, store, docker_clis=False)) == []
 

@@ -214,9 +214,21 @@ def test_a_stack_on_a_silent_engine_is_waited_for_then_named(tmp_path, monkeypat
         "await_engine",
         lambda checkout, run: waited.append(checkout) or (1, said + "\nmore"),
     )
+    monkeypatch.setattr(e2e_pass.collector_tasks, "reboot_pending", lambda: False)
     why = e2e_pass.engine_silence(tmp_path, lambda *_a, **_k: (1, said))
     assert why == f"{e2e_pass.ENGINE_SILENT}: {said}"
     assert waited == [tmp_path]
+
+
+def test_a_silent_engine_on_a_pc_owing_a_reboot_names_the_reboot(tmp_path, monkeypatch):
+    """0e3de90b: WSL2 would not start until Windows took the reboot it had pending, and
+    nothing said so: the fixer found `RebootPending` by hand."""
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    monkeypatch.setattr(e2e_pass.collector_tasks, "await_engine", lambda c, r: (1, "down"))
+    monkeypatch.setattr(e2e_pass.collector_tasks, "reboot_pending", lambda: True)
+    why = e2e_pass.engine_silence(tmp_path, lambda *_a, **_k: (1, "down"))
+    assert why == f"{e2e_pass.ENGINE_SILENT}: down -- {e2e_pass.collector_tasks.REBOOT_STEP}"
+    assert "shutdown /r" in why
 
 
 def test_an_engine_that_comes_up_while_waited_for_runs(tmp_path, monkeypatch):
@@ -1063,6 +1075,36 @@ def test_a_failed_provision_is_said_ahead_of_the_tiers_own_red(tmp_path, monkeyp
     output = results.result_dir("carameli", tmp_path / "devkit") / results.OUTPUT_FILE
     said = output.read_text(encoding="utf-8")
     assert said.startswith("provisioning the checkout's .venv failed:") and "no network" in said
+
+
+def test_a_provision_whose_tool_is_missing_is_a_skip_never_the_projects_red(tmp_path, monkeypatch):
+    """2e470ddb: photolab's provisioning said `npm ci (frontend) could not run ([WinError
+    2] ...)` on a PC with no Node, and the tier ran anyway, so its red was signed by a test
+    rather than by the missing tool and went to photolab's fixer."""
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    (tmp_path / "photolab").mkdir()
+    (tmp_path / "photolab" / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    err = (
+        "FAILED provision: npm ci (frontend) could not run "
+        "([WinError 2] The system cannot find the file specified)"
+    )
+    runner, calls = _calls(code=1, err=err)
+    seams = e2e_pass.Seams(
+        root=tmp_path / "devkit", now=lambda: NIGHT, git_for=lambda _p: fake_git(), runner=runner
+    )
+    result = e2e_pass.run_project("photolab", tmp_path / "photolab", 60, seams)
+    assert result.status == results.SKIPPED
+    assert result.reason == (
+        f"{e2e_pass.TOOL_MISSING}: `npm ci (frontend)` "
+        "([WinError 2] The system cannot find the file specified)"
+    )
+    assert not any(call[-1].endswith("e2e.py") for call in calls), "the tier never ran"
+
+
+def test_only_a_step_that_could_not_start_is_a_missing_tool():
+    assert e2e_pass.missing_tool("") == ""
+    assert e2e_pass.missing_tool("uv: no network") == ""
+    assert e2e_pass.missing_tool("FAILED provision: uv sync exited 1: no network") == ""
 
 
 def test_run_contract_hands_the_runner_the_timeout_it_was_given(tmp_path):
