@@ -632,9 +632,7 @@ def test_a_workstation_seen_yesterday_is_alive_though_it_never_beats_as_a_worker
     assert jc.hosts_alive(tmp_path, NOW, "me") is None
 
 
-def test_another_machine_reads_the_daily_heartbeat_off_origin_and_none_from_nowhere(
-    pcs, tmp_path
-):
+def test_another_machine_reads_the_daily_heartbeat_off_origin_and_none_from_nowhere(pcs, tmp_path):
     a, b, _ = pcs
     jc.heartbeat(a, [], "pc-a", NOW)
     seen = jc.read_host_refs(b)
