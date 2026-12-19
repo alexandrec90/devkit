@@ -406,6 +406,12 @@ PROVISION_TIMEOUT = 600
 # on 0.12.9 a fresh sync of this repo printed no extra line. So the quoted last line
 # says which lock, and so whose process held it.
 UV_LOG_VAR, UV_LOG_LEVEL = "RUST_LOG", "info"
+# What a sync killed at the bound having said nothing at all means. At `UV_LOG_LEVEL` uv
+# names a held lock the moment it starts waiting (`INFO Waiting to acquire exclusive lock
+# for .venv`, checked on 0.13.16), so silence is no lock: the sync never got that far. On
+# 2026-12-18 that was desktop-b9fc8vp stalled whole, every scheduled job running five to
+# twenty times its length and a bare `git worktree add` past 300 s (de16c769).
+SILENT_SYNC = "it said nothing, so no lock held it: the machine was too slow to start it"
 SKIP_PROVISION_VAR = "DEVKIT_SKIP_WORKTREE_PROVISION"
 # The worktree's own vendored copy of the manifest reader -- this hook is installed
 # machine-wide with no repo of its own, so the project's `[python]` table is read through
@@ -911,10 +917,13 @@ def provision(
         )
     except subprocess.TimeoutExpired as stopped:
         said = last_said(stopped.stderr, stopped.output)
+        heard = f" (it last said: {said})" if said else ""
+        if not said and not tool.install_command:
+            heard = f" ({SILENT_SYNC})"
         return _trouble(
             here,
-            f"devkit: `{spelled}` did not finish in {PROVISION_TIMEOUT}s"
-            f"{f' (it last said: {said})' if said else ''}; run it here by hand",
+            f"devkit: `{spelled}` did not finish in {PROVISION_TIMEOUT}s{heard}; "
+            "run it here by hand",
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return _trouble(here, f"devkit: could not run `{spelled}` ({exc}); run it here by hand")

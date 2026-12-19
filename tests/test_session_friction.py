@@ -46,9 +46,15 @@ def transcript(path: Path, rows: list[dict], cwd: str) -> Path:
     return path
 
 
-def classes(rows: list[dict]) -> list[str]:
+def classes(rows: list[dict], besides: tuple[str, ...] = ()) -> list[str]:
+    """What `detect` files for `rows`, less the `besides` classes a test is not about."""
     events = [e for n, row in enumerate(rows, 1) for e in st.claude_events(row, n)]
-    return sorted(cls for cls, _, _ in sf.detect(events))
+    return sorted(cls for cls, _, _ in sf.detect(events) if cls not in besides)
+
+
+# For a test whose example command happens to provision -- `uv sync` as the call a missing
+# `uv` fails, or as an environment change -- and is about some other class.
+NOT_PROVISIONING = ("hand-provision",)
 
 
 # --- the detectors ------------------------------------------------------------------------
@@ -549,6 +555,35 @@ def test_one_settle_before_reading_a_fresh_runs_is_the_ask_again_not_a_poll():
     assert not sf.settles("gh run list; sleep 20"), "the sleep must come before the read"
 
 
+REMOTE_READ = (
+    'sleep 15; ssh -o ConnectTimeout=15 alexa@desktop-900mt6f "powershell -NoProfile -Command '
+    '\\"Get-Content C:\\Windows\\Temp\\ts-unatt.txt\\"" 2>&1 | grep -v -e WARNING'
+)
+
+
+def test_one_wait_then_one_read_of_another_host_is_asking_once_not_a_poll():
+    """5c0a088a: a person's session started a task on another PC, then `sleep 15; ssh ...`
+    read what it wrote, once. Filed 23 times over one long transcript, each fix retiring a
+    line while the next fired. The same read asked again is still the poll."""
+    restart = 'sleep 25; ssh alexa@desktop-900mt6f "tailscale status --self"'
+    assert classes([call(REMOTE_READ, "1"), call(restart, "2")]) == []
+    assert classes([call(REMOTE_READ, "1"), call(REMOTE_READ, "2")]) == ["poll"]
+
+
+def test_settle_read_is_one_short_sleep_then_one_outside_read():
+    assert sf.settle_read(REMOTE_READ) is not None
+    assert sf.settle_read("sleep 20 && curl -s http://localhost:8080/health") == (
+        "curl -s http://localhost:8080/health"
+    )
+    assert sf.settle_read("sleep 31; ssh h true") is None, "past SETTLE_MAX it is a wait"
+    assert sf.settle_read("sleep 20; tail -5 logs/run.out") is None, "its own notice says that"
+    assert sf.settle_read("ssh h true; sleep 20") is None, "the sleep comes first"
+    assert sf.settle_read("sleep 10; ssh h 'sleep 5; cat x'") is None, "a second wait"
+    loop = "sleep 20; for i in $(seq 1 9); do ssh h true; done"
+    assert sf.settle_read(loop) is None, "a loop"
+    assert sf.settle_read("echo hi") is None
+
+
 def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     """The supervisor's `until [ -f done ]; do sleep 60; done` on a detached run, and a
     fixer's one `sleep 25; claude agents` probe, both run in the background: one call and
@@ -972,7 +1007,8 @@ def test_cmd_s_spelling_of_a_missing_host_probe_is_not_a_toolchain_gap():
     )
     assert classes([call(command, "1"), result(said, "1")]) == []
     gap = "'uv' is not recognized as an internal or external command,"
-    assert classes([call("uv sync", "1"), result(gap, "1")]) == ["environment"]
+    rows = [call("uv sync", "1"), result(gap, "1")]
+    assert classes(rows, besides=NOT_PROVISIONING) == ["environment"]
 
 
 def _cmd_lost(tool: str) -> list[st.Event]:
@@ -1044,7 +1080,8 @@ def test_a_quoted_regex_another_shell_split_at_its_pipe_is_not_a_missing_tool():
     # A pipe the session meant, at its own shell's command position, is still a gap.
     gap = "'uv' is not recognized as an internal or external command,"
     assert not sf.split_alternative("uv", "echo x | uv sync")
-    assert classes([call("echo x | uv sync", "1"), result(gap, "1")]) == ["environment"]
+    rows = [call("echo x | uv sync", "1"), result(gap, "1")]
+    assert classes(rows, besides=NOT_PROVISIONING) == ["environment"]
     # Spaced, it is a pipe in the remote shell, not an alternative.
     assert not sf.split_alternative("uv", "ssh pc 'echo x | uv sync'")
     assert not sf.split_alternative("vm", command), "the whole name, not a prefix"
@@ -1076,8 +1113,12 @@ def test_the_rules_every_session_reads_answer_the_two_frictions_they_file():
     and got a `.venv` with no pytest. Both answers lead their own sentence now.
 
     The second answer was once "run `run-tests.py` bare, it builds the `.venv`", and
-    sessions then spent their turns provisioning trees. A project session now runs no
-    tests and provisions nothing; that work, and the instructions for it, are a fixer's."""
+    sessions then spent their turns provisioning trees (#806): the rule made the tree's
+    readiness the session's job, `uv run pytest` built a `.venv` with no dev extras, and
+    a failed install ended on an import error the session read as its own. So tests left
+    project sessions altogether. They are back (2026-12-17) on three conditions this
+    pins: the runner is the only entry point, the session installs nothing by hand, and
+    a runner that cannot provision is the harness's defect, filed for the fix pass."""
     rules = Path(__file__).resolve().parents[1] / ".claude" / "rules"
     engineering = (rules / "engineering.md").read_text(encoding="utf-8")
     assert (
@@ -1085,8 +1126,14 @@ def test_the_rules_every_session_reads_answer_the_two_frictions_they_file():
     )
     assert "`python -` patch script" in engineering
     scope = " ".join((rules / "session-scope.md").read_text(encoding="utf-8").split())
-    assert "run any tests at all, or the linter by hand" in scope
-    assert "A `claude --worktree` tree arrives bare and stays bare;" in scope
+    for clause in (
+        "**Run the tests for your change through the project's runner, and only through it.**",
+        "Never `pytest`, `uv run pytest` or another checkout's `.venv` directly",
+        "provision the tree by hand: no `uv sync`, `uv venv`, `pip install`, `npm ci`",
+    ):
+        assert clause in scope, clause
+    assert "that is the harness's defect, and it is already in `logs/friction.md`" in scope
+    assert "run the linter by hand" in scope
     for told_to_provision in ("run it bare", 'worktree.py" provision', "is part of the fix"):
         assert told_to_provision not in scope, f"session-scope.md still says {told_to_provision!r}"
     fixer = " ".join((rules.parent / "fixer.md").read_text(encoding="utf-8").split())
@@ -1557,7 +1604,8 @@ def test_a_suite_wide_change_excuses_one_whole_run_and_nothing_else():
     assert classes([floors, again]) == ["full-suite"], "twice in one command is twice"
     for path in ("scripts/x.py", "docs/pyproject.toml.md", "tests/test_uv.lock.py"):
         assert classes([_tool("Edit", "e", file_path=path), call(whole, "1")]) == ["full-suite"]
-    assert classes([call("uv sync", "s"), call(whole, "1")]) == ["full-suite"], "not a change"
+    synced = [call("uv sync", "s"), call(whole, "1")]
+    assert classes(synced, besides=NOT_PROVISIONING) == ["full-suite"], "not a change"
     gate = call("python scripts/hooks/run_push_gate.py", "g")
     assert classes([floors, gate]) == ["full-suite"], "the push gate is still the gate's job"
 
@@ -1848,6 +1896,129 @@ def test_a_heredoc_write_is_friction_only_where_the_rule_bans_it(tmp_path):
     assert sf.bans_shell_writes(str(REPO_ROOT), tmp_path, "devkit"), (
         "devkit's own rule carries the ban in the spelling the detector reads"
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv sync --all-extras",
+        "cd ../tree && uv venv .venv",
+        "uv pip install -e .[dev]",
+        ".venv/Scripts/python.exe -m pip install -e .[dev]",
+        "pip install pytest",
+        "python -m venv .venv",
+        "npm ci --prefix frontend",
+        "npm install",
+        'python "$DEVKIT_DIR/scripts/worktree.py" provision . --yes',
+    ],
+)
+def test_provisioning_a_tree_by_hand_is_friction(command):
+    """The turns #806 took tests off project sessions to save. `run-tests.py` does all of
+    it since they came back, so a session doing it itself is the signal to watch."""
+    assert classes([call(command, "1"), result("ok", "1", error=False)]) == ["hand-provision"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm install -D vitest",  # a dependency added: the change, not provisioning
+        'grep -n "uv sync" README.md',
+        'git commit -m "uv sync now runs in the runner"',
+        'cd "$TMP/probe" && uv venv',  # research in a scratch directory
+        "python scripts/run-tests.py tests/test_x.py",
+    ],
+)
+def test_what_only_names_provisioning_or_does_it_elsewhere_is_not(command):
+    assert classes([call(command, "1"), result("ok", "1", error=False)]) == []
+
+
+def test_hand_provisioning_is_friction_only_where_the_scope_rule_bans_it(tmp_path):
+    """A fixer is told to provision (`.claude/fixer.md`), and a project on a rule from
+    before tests came back was told nothing; neither is filed."""
+
+    def kinds(cwd: Path, opening: str = "add the overlay") -> list[str]:
+        chunk = st.Chunk(((1, user(opening)), (2, call("uv sync", "1"))), 0)
+        return [
+            f.kind for f in sf.session_findings(tmp_path / "s.jsonl", chunk, str(cwd), tmp_path)
+        ]
+
+    held, current = tmp_path / "sports_betting", tmp_path / "carameli"
+    for checkout in (held, current):
+        (checkout / ".claude" / "rules").mkdir(parents=True)
+    (held / sf.SCOPE_RULE).write_text("- run any tests at all\n", encoding="utf-8")
+    (current / sf.SCOPE_RULE).write_text(f"- {sf.HAND_PROVISION_BAN}: no\n", encoding="utf-8")
+    assert kinds(held) == []
+    assert kinds(current) == ["hand-provision"]
+    assert kinds(current, f"You are a fixer. ... {sf.DISPATCHED} ...") == []
+    assert kinds(tmp_path) == [], "the workspace root has no rule to break"
+    assert sf.bans_hand_provisioning(str(REPO_ROOT), tmp_path, "devkit"), (
+        "devkit's own rule carries the ban in the spelling the detector reads"
+    )
+
+
+# --- measuring the sessions' own test runs: `measure` ----------------------------------------
+
+
+def _session(ws: Path, name: str, cwd: Path, began: _dt.datetime, *rows: dict) -> Path:
+    stamp = began.isoformat().replace("+00:00", "Z")
+    stamped = [{**row, "timestamp": stamp} for row in rows]
+    return transcript(ws / ".t" / f"{name}.jsonl", stamped, str(cwd))
+
+
+def test_measure_counts_the_windows_project_sessions_by_how_their_tests_went(tmp_path):
+    """What `checks/session-test-runs.toml` reads: sessions that tested, sessions that
+    provisioned by hand, and sessions whose test run broke on the tree, not on a test."""
+    ws = tmp_path / "ws"
+    proj = ws / "carameli"
+    (proj / ".claude" / "rules").mkdir(parents=True)
+    (proj / sf.SCOPE_RULE).write_text(f"- {sf.HAND_PROVISION_BAN}\n", encoding="utf-8")
+    new, old = NOW - _dt.timedelta(hours=1), NOW - _dt.timedelta(days=5)
+    tests = call("python scripts/run-tests.py tests/test_x.py", "1")
+    sync = call("uv sync", "2")
+    ok = result("ok", "1", error=False)
+    unprovisioned = result("toolchain: could not give this tree a pytest to run x.py with", "1")
+    fixer = user(f"You are a fixer. ... {sf.DISPATCHED} ...")
+    go = user("go")
+    paths = [
+        _session(ws, "green", proj, new, go, tests, ok),
+        _session(ws, "hand", proj, new, go, sync),
+        _session(ws, "broke", proj, new, go, tests, unprovisioned),
+        _session(ws, "fixer", proj, new, fixer, sync, tests),
+        _session(ws, "old", proj, old, go, sync, tests),
+        _session(ws, "root", ws, new, go, tests),
+    ]
+    found = sf.measure(ws, NOW - _dt.timedelta(days=30), NOW, paths)
+    assert found == sf.ProjectTestRuns(sessions_tested=2, hand_provisions=1, broken_test_runs=1)
+    assert found.lines() == ["sessions_tested = 2", "hand_provisions = 1", "broken_test_runs = 1"]
+    assert sf.measure(ws, NOW, NOW, paths) == sf.ProjectTestRuns(), "nothing began after since"
+
+
+def test_measure_reads_a_missing_pytest_on_a_test_run_as_broken(tmp_path):
+    ws = tmp_path / "ws"
+    proj = ws / "carameli"
+    proj.mkdir(parents=True)
+    tests = "python scripts/run-tests.py tests/test_x.py"
+    path = _session(
+        ws,
+        "s",
+        proj,
+        NOW - _dt.timedelta(hours=1),
+        user("go"),
+        call(tests, "1"),
+        result("Exit code 1\nModuleNotFoundError: No module named 'pytest'", "1"),
+    )
+    found = sf.measure(ws, NOW - _dt.timedelta(days=1), NOW, [path])
+    assert found.broken_test_runs == 1
+
+
+def test_the_measure_cli_prints_name_value_lines(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sf.st, "transcripts", lambda: [])
+    assert sf.main(["--measure", "--root", str(tmp_path), "--since", "2026-12-17"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "sessions_tested = 0",
+        "hand_provisions = 0",
+        "broken_test_runs = 0",
+    ]
 
 
 def test_a_poll_is_friction_only_where_the_rules_say_how_to_wait(tmp_path):
@@ -2502,7 +2673,7 @@ def test_a_rerun_after_changing_the_environment_is_not_a_rerun():
     assert classes(rows) == []
     for change in ("npm ci --prefix frontend", "uv sync", 'psql -c "CREATE DATABASE x"'):
         rows = [call(run, "1"), call(change, "2"), call(run, "3"), call(run, "4")]
-        assert classes(rows) == [], change
+        assert classes(rows, besides=NOT_PROVISIONING) == [], change
     rows = [call(run, "1"), call("docker ps -a", "2"), call(run, "3"), call(run, "4")]
     assert classes(rows) == ["rerun-unchanged"], "looking at docker changes nothing"
 
@@ -2612,13 +2783,17 @@ def test_a_uv_run_outside_every_project_is_the_sessions_directory_not_the_enviro
         "C:\\Users\\a\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\"
         "python.exe: No module named alembic\r\nrev exit=1"
     )
-    assert classes([call(command, "1"), result(out, "1")]) == []
+
+    def found(said: str) -> list[str]:
+        return classes([call(command, "1"), result(said, "1")], besides=NOT_PROVISIONING)
+
+    assert found(out) == []
     # Inside a project, the same missing module is still the environment.
-    inside = out.split("error: No `pyproject")[0] + "python.exe: No module named alembic"
-    assert classes([call(command, "1"), result(inside, "1")]) == ["environment"]
+    assert found(out.split("error: No `pyproject")[0] + "python.exe: No module named alembic") == [
+        "environment"
+    ]
     # And uv's own complaint excuses only the interpreter it ran, not a shell's.
-    missing = out + "\nbash: ruff: command not found"
-    assert classes([call(command, "1"), result(missing, "1")]) == ["environment"]
+    assert found(out + "\nbash: ruff: command not found") == ["environment"]
 
 
 def _git_tree(root: Path, files: dict[str, str]) -> Path:

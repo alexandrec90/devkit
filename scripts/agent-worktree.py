@@ -292,7 +292,7 @@ def create(
     # `.venv` and no line saying why, and no test could run in it. The hook's mark covers
     # the `.venv` alone, so a frontend tree is provisioned for its `node_modules` too.
     if tree_provision.needs_provision(path):
-        tree_provision.provision(path, runner)
+        tree_provision.provision(path)  # bounded and captured, whatever `runner` is
     opened = agent_tabs.open_agent(launch, path, branch, runner)
     # Last, so a caller reading the tail of the output still sees it.
     for line in prior_work(source, taken, runner):

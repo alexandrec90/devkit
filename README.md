@@ -972,7 +972,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-docker-stop-idle` | `scripts/install-docker-stop-idle.py` | daily 03:30 | `logs/scheduled-docker-stop-idle.log` |
 | `devkit-docker-prune` | `scripts/install-docker-prune.py` | daily 04:00 | `logs/scheduled-docker-prune.log` |
 | `devkit-global-tools` | `scripts/install-global-tools.py` | daily 04:30 | `logs/global-tools.log` |
-| `devkit-machine-apps` | `scripts/install-machine-apps.py` | daily 05:00; Docker and WSL only while the PC is idle and no container runs, the per-machine apps through `devkit-elevated` | `logs/machine-apps.log` |
+| `devkit-machine-apps` | `scripts/install-machine-apps.py` | daily from 05:00, retried every 15 minutes until an idle PC lets Docker and WSL move; the per-machine apps through `devkit-elevated` | `logs/machine-apps.log` |
 | `devkit-rc-servers` | `scripts/install-rc-schedule.py` | every 15 min | `logs/rc-servers.log` |
 | `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min | `logs/reap-stale.log` |
 | `devkit-installers` | `scripts/install-installers-schedule.py` | daily 08:45, and at logon | `logs/installers.log` |
@@ -986,6 +986,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-notify` | `scripts/install-notify.py` | at logon, resident, on every PC; follows the alert topic only on the workstation | `logs/notify-listen.log` |
 | `devkit-elevated` | `scripts/install-elevated-worker.py` | every 5 min, elevated; installed once per PC by an administrator, never by a job | `C:\ProgramData\devkit\elevated\worker.log` |
 | `devkit-after-merge` | `scripts/install-after-merge-schedule.py` | every 5 min, on every PC | `logs/scheduled-after-merge.log`, each task under `logs/after-merge/` |
+| `devkit-resources` | `scripts/install-resource-sampler.py` | every 5 min, on every PC; one memory and disk sample, a week kept, which the dashboard's Resources tab sums into peaks and averages (`scripts/host_resources.py`) | `logs/scheduled-resources.log`, the samples in `logs/resources.jsonl` |
 
 #### What happens after a merge, with nobody remembering
 
@@ -1741,20 +1742,19 @@ python scripts/agent_clis.py --yes                # the agent CLIs alone
 python scripts/agent_clis.py --agent codex --doctor
 ```
 
-**The apps under both move at 05:00, in `devkit-machine-apps`.** Docker Desktop, WSL,
-Git, the GitHub CLI, Node, uv and the VC++ runtimes were installed once and moved by
-nothing. `scripts/machine-apps.py` reads `winget upgrade` and moves only the apps on
-`elevated_worker`'s lists, and only within their major version; a new major is reported as
-held. uv is a per-user install and is upgraded in the job itself. The rest install per
-machine, so the job asks the [elevated worker](#the-elevated-worker-one-admin-action-per-pc)
-to upgrade them. **Docker is stopped for its upgrade only when the PC has been idle half an
-hour and no container runs**: the job stops Docker Desktop, waits for the worker's answer
-and starts it again. A busy night holds Docker and WSL for the next one, and the rest
-still move. Each move is recorded in `logs/machine-apps.log` with the `winget install
---version` that undoes it.
+**The apps under both move from 05:00, in `devkit-machine-apps`.** `scripts/machine-apps.py`
+moves every app `winget upgrade` lists, new majors included, and uv's Pythons. The per-user
+installs are upgraded in the job itself; the per-machine ones and WSL by the
+[elevated worker](#the-elevated-worker-one-admin-action-per-pc). **Docker is stopped for
+its upgrade only when the PC has been idle half an hour**: the job stops Docker Desktop and
+its containers, waits for the worker's answer and starts them again. The task fires every
+15 minutes after the day's pass too, and `--when-due` exits at once unless that pass held
+Docker for someone who has since been away half an hour: a PC shut down at night runs
+its catch-up at boot, with someone at it. Each move is recorded in `logs/machine-apps.log`
+with the `winget install --version` that undoes it.
 
 ```bash
-python scripts/install-machine-apps.py --yes      # daily 05:00
+python scripts/install-machine-apps.py --yes      # daily from 05:00, idle retries after
 python scripts/machine-apps.py                    # what is behind, upgrading nothing
 ```
 

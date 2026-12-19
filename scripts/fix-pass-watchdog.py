@@ -173,6 +173,14 @@ _SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
 FETCH_FAILED = "could not fetch"
 FETCH_STREAK = "fetch_failures"
 FETCH_FIRES = 6
+# A checkout off its branch or holding edits is a session at work there, most often for
+# minutes: `land.py` run from the main checkout switches it to a `land/` branch until the
+# merge, and a session whose worktree was reaped carries on in the main checkout. 55b2de76
+# was filed four minutes after one such session's `git switch -c`, its work live and the
+# pass right to leave it. Filed once it outlasts two hours of fires, like a fetch.
+BUSY = "the checkout the pass runs from "
+BUSY_STREAK = "busy_fires"
+BUSY_FIRES = 4
 
 # The branch `dependabot-automerge.yml` keeps at the newest commit whose gate passed.
 GREEN = "green"
@@ -216,7 +224,14 @@ def worth_filing(
 
     A fetch that failed because this machine has no network (`cut_off`, by default
     `harness_events.cut_off`) neither counts nor files: fc172488 was filed on 2026-11-12
-    after six fires of a night without DNS, which no session could act on."""
+    after six fires of a night without DNS, which no session could act on.
+
+    A checkout busy with a session's work (`BUSY`) counts the same way, to `BUSY_FIRES`."""
+    if not ok and what.startswith(BUSY):
+        state.pop(FETCH_STREAK, None)
+        state[BUSY_STREAK] = state.get(BUSY_STREAK, 0) + 1
+        return state[BUSY_STREAK] >= BUSY_FIRES
+    state.pop(BUSY_STREAK, None)
     if ok or not what.startswith(FETCH_FAILED):
         state.pop(FETCH_STREAK, None)
         return not ok
@@ -294,9 +309,9 @@ def self_update(root: Path) -> tuple[bool, str]:
     base = default_branch(root)
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     if branch != base:
-        return False, f"the checkout the pass runs from is on {branch or '?'}, not {base}"
+        return False, f"{BUSY}is on {branch or '?'}, not {base}"
     if git(root, "status", "--porcelain", "--untracked-files=no").stdout.strip():
-        return False, "the checkout the pass runs from has uncommitted changes"
+        return False, f"{BUSY}has uncommitted changes"
     if failed := fetch(root, base):
         return False, f"{FETCH_FAILED} origin/{base} -- {failed}"
     before = git(root, "rev-parse", "HEAD").stdout.strip()

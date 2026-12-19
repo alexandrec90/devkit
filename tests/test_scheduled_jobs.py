@@ -380,6 +380,7 @@ UNATTENDED: dict[str, str] = {
     "scripts/log-wrap.py": "the wrapper nearly every job is launched through",
     "scripts/e2e-pass.py": "devkit-local-e2e runs it every half hour; it spawns each project's e2e.py",
     "scripts/after-merge-pass.py": "devkit-after-merge runs it every 5 min; it spawns queued commands",
+    "scripts/host_resources.py": "devkit-resources runs it every 5 min; it spawns nothing",
     "scripts/fleet_ssh.py": "the ssh-keygen, tailscale, whoami and icacls the pass's fleet join makes",
     "scripts/e2e.py": "the pass spawns devkit's own; it spawns pytest over the local tier",
     "scripts/tier-pass.py": "devkit-medium-tier runs it every 15 minutes; it spawns each suite",
@@ -441,6 +442,14 @@ DELEGATES_ITS_SPAWNS: dict[str, str] = {
     "scripts/fleet-audit.py": "scripts/fleet.py",
 }
 
+# An entry point a job launches that spawns nothing and delegates to no module that
+# does: listed in `UNATTENDED` because the job runs it, and here so its empty scan is a
+# claim someone wrote down rather than a pass by default. It leaves this map the moment
+# it gains a spawn, which the test below enforces.
+SPAWNS_NOTHING: dict[str, str] = {
+    "scripts/host_resources.py": "reads memory through ctypes and disks through shutil",
+}
+
 SPAWN_ATTRS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
 
 
@@ -487,11 +496,15 @@ def names_the_no_window_flag(value: ast.expr) -> bool:
 def test_every_spawn_a_scheduled_job_can_reach_suppresses_its_console(rel):
     source = (REPO_ROOT / rel).read_text(encoding="utf-8")
     sites = spawn_sites(source)
+    assert not (sites and rel in SPAWNS_NOTHING), (
+        f"{rel} spawns now: take it out of SPAWNS_NOTHING, so this test checks its spawns."
+    )
     if not sites:
-        assert rel in DELEGATES_ITS_SPAWNS, (
+        assert rel in DELEGATES_ITS_SPAWNS or rel in SPAWNS_NOTHING, (
             f"{rel} spawns nothing, so this test passes without checking anything. "
             f"Either it gained a spawn that this scan cannot see, or it belongs in "
-            f"DELEGATES_ITS_SPAWNS naming the module that spawns for it."
+            f"DELEGATES_ITS_SPAWNS naming the module that spawns for it, or in "
+            f"SPAWNS_NOTHING saying why a job's entry point needs no spawn at all."
         )
         return
     for site in sites:

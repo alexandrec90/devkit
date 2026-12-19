@@ -691,18 +691,28 @@ def behind_in(run: str) -> set[str]:
 
 
 def nights_behind(previous: str) -> dict[str, int]:
-    """How many of the newest runs in a row left each app behind, newest first as
-    `write_artifact` keeps them. An app current on the newest run is not here."""
+    """How many pass days in a row the newest runs left each app behind, newest first as
+    `write_artifact` keeps them. An app current on the newest run is not here. A day
+    counts once however many runs it had: an idle retry (`due`) is not another night."""
     runs = previous.split(f"\n{RUN_MARKER}") if previous.strip() else []
     streak: dict[str, int] = {}
+    counted: dict[str, set[object]] = {}
     still = None
-    for run in runs:
+    for index, run in enumerate(runs):
         left = behind_in(run)
         still = left if still is None else still & left
         if not still:
             break
+        stamp_at = RUN_STAMP.search(run if index == 0 else RUN_MARKER + run)
+        day: object = (
+            day_start(_dt.datetime.strptime(stamp_at[1], "%Y-%m-%d %H:%M")).date()
+            if stamp_at
+            else index
+        )
         for app in still:
-            streak[app] = streak.get(app, 0) + 1
+            if day not in counted.setdefault(app, set()):
+                counted[app].add(day)
+                streak[app] = streak.get(app, 0) + 1
     return streak
 
 
@@ -713,6 +723,48 @@ def measure(previous: str) -> list[str]:
     worst = max(streak.values(), default=0)
     lines = [f"  {app}: {nights} night(s)" for app, nights in sorted(streak.items())]
     return [*lines, f"nights_behind = {worst}", f"apps_behind = {len(streak)}"]
+
+
+# --- when a scheduled fire runs the pass ------------------------------------------
+
+# The hour the day's pass is due from: `install-machine-apps.DEFAULT_TIME`'s, which
+# `tests/test_install_machine_apps.py` holds them to.
+DAY_STARTS = 5
+HELD_FOR_USE = f"{HELD_FOR}someone is using this PC"
+RUN_STAMP = re.compile(rf"^{re.escape(RUN_MARKER)}(\d{{4}}-\d\d-\d\d \d\d:\d\d)", re.M)
+
+
+def day_start(moment: _dt.datetime) -> _dt.datetime:
+    """When the pass day holding `moment` began: `DAY_STARTS` today, or yesterday's."""
+    start = moment.replace(hour=DAY_STARTS, minute=0, second=0, microsecond=0)
+    return start if moment >= start else start - _dt.timedelta(days=1)
+
+
+def last_run(previous: str) -> tuple[_dt.datetime, str] | None:
+    """The newest run in the artifact, `write_artifact` keeping it first: when, and its lines."""
+    match = RUN_STAMP.search(previous)
+    if match is None:
+        return None
+    end = previous.find(f"\n{RUN_MARKER}", match.end())
+    body = previous[match.end() : end if end >= 0 else len(previous)]
+    return _dt.datetime.strptime(match[1], "%Y-%m-%d %H:%M"), body
+
+
+def due(previous: str, moment: _dt.datetime, idle: float | None) -> str:
+    """Why a scheduled fire at `moment` runs the pass, "" when it leaves it.
+
+    The task fires every `install-machine-apps.RETRY_MINUTES` as well as at the day's
+    hour, so a PC shut down at night -- whose catch-up runs at boot with someone at it,
+    holding Docker -- still finds a moment nobody is. Due once per day, and again only
+    when the newest run held Docker for someone who has since been away `IDLE_FOR`; so
+    at most twice a day, and an idle retry never holds Docker for use again.
+    """
+    newest = last_run(previous)
+    if newest is None or newest[0] < day_start(moment):
+        return "the day's pass"
+    if HELD_FOR_USE in newest[1] and idle is not None and idle >= IDLE_FOR:
+        return "Docker was held for someone, and the PC is idle now"
+    return ""
 
 
 def read_artifact(root: Path | None = None) -> str:
@@ -743,11 +795,24 @@ def main(
         action="store_true",
         help="print how many nights in a row apps were left behind, from the artifact",
     )
+    parser.add_argument(
+        "--when-due",
+        action="store_true",
+        help="the scheduled fire: run only when the day's pass, or a retry of what it held, is due",
+    )
     options = parser.parse_args(list(argv) if argv is not None else None)
     if options.measure:
         print("\n".join(measure(read_artifact(root))))
         return 0
-    report = run_pass(options.yes, host or Host(), windows)
+    host = host or Host()
+    if options.when_due:
+        why = due(read_artifact(root), now(), host.idle())
+        if not why:
+            # No artifact write: a fire that does nothing must not count as a run.
+            print("machine-apps: not due")
+            return 0
+        print(f"machine-apps: due: {why}")
+    report = run_pass(options.yes, host, windows)
     block = "\n".join([f"{RUN_MARKER}{now().strftime('%Y-%m-%d %H:%M')}", *report.lines]) + "\n"
     path = write_artifact(block, root)
     print(f"machine-apps: {'FAILED' if report.failed else 'done'}; see {path}")

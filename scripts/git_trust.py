@@ -39,6 +39,13 @@ address with 403, not 401, and git only asks its credential helper after a 401, 
 helper) went through: the watchdog's self-update (902dad3f) and the release pass's
 upgrade boxes for roguelike and social-scraper. `basic` makes git ask the helper before
 the first request; scoped to GitHub's URL, it touches no other remote.
+
+**Except inside an SSH session, where `basic` makes every fetch fail.** A key-auth SSH
+login on Windows has no credential store, so Git Credential Manager answers the proactive
+ask with `Unable to persist credentials with the 'wincredman' credential store` and git
+ends `remote helper 'https' aborted session` (2026-12-18, desktop-b9fc8vp, a fetch of
+public devkit). Anonymous is all such a session can do, so the command scope there
+carries `none` (`auth_for`), and `anonymous_args` gives one git call the same.
 """
 
 from __future__ import annotations
@@ -56,6 +63,9 @@ import worktree_tiers
 KEY = "safe.directory"
 AUTH_SETTING = "http.https://github.com/.proactiveAuth"
 AUTH = "basic"
+# The value inside an SSH session, which has no credential store to ask.
+ANONYMOUS = "none"
+SSH_MARKERS = ("SSH_CONNECTION", "SSH_CLIENT")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # The first git whose `safe.directory` reads `<dir>/*` as a leading path.
 LEADING_PATH = (2, 46)
@@ -88,9 +98,24 @@ def reads_leading_path(git: Runner) -> bool:
     return found is not None and found >= LEADING_PATH
 
 
+def ssh_session(environ: Mapping[str, str]) -> bool:
+    """`environ` is an SSH login's, as OpenSSH marks it on every platform."""
+    return any(environ.get(name) for name in SSH_MARKERS)
+
+
+def auth_for(environ: Mapping[str, str]) -> str:
+    """GitHub's `proactiveAuth` for a process in `environ`: `none` inside SSH, else `basic`."""
+    return ANONYMOUS if ssh_session(environ) else AUTH
+
+
+def anonymous_args() -> list[str]:
+    """git's `-c` for one call that must not ask a credential helper first."""
+    return ["-c", f"{AUTH_SETTING}={ANONYMOUS}"]
+
+
 def trusted_env(environ: Mapping[str, str], root: Path, value: str | None = None) -> dict[str, str]:
     """`environ` plus a command-scope `safe.directory` for `root`'s tree and GitHub's
-    `proactiveAuth`. `value` is the entry, `pattern(root)` unless the caller's git cannot
+    `proactiveAuth` (`auth_for`). `value` is the entry, `pattern(root)` unless the caller's git cannot
     read that (`reads_leading_path`), when `adopt` passes `EVERYTHING`.
 
     Appended after any entries already there, and not twice; a `proactiveAuth` already
@@ -113,7 +138,7 @@ def trusted_env(environ: Mapping[str, str], root: Path, value: str | None = None
     if EVERYTHING not in trusted and value not in trusted:
         wanted.append((KEY, value))
     if not any(key.lower() == AUTH_SETTING.lower() for key, _ in scoped):
-        wanted.append((AUTH_SETTING, AUTH))
+        wanted.append((AUTH_SETTING, auth_for(environ)))
     for key, value in wanted:
         env[f"GIT_CONFIG_KEY_{count}"] = key
         env[f"GIT_CONFIG_VALUE_{count}"] = value

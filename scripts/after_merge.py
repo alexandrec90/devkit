@@ -641,11 +641,19 @@ def missed(
 # `scripts/land.py`, and its session had to guess which to obey (6ddfc47e). The task's words
 # win, because one tree's intent is one PR, and the intent still ends it: it is what
 # `_outcome` reads. Not `/ship`, which only a person can start.
+#
+# A task also repeats the rules of the project session that wrote it -- "no test or lint run
+# by the session", "ship with /land" -- which read as a contradiction of the checks below:
+# the session sent at offline-ai's `claude-code-window.toml` filed exactly that (84a9ccb6).
+# The checks are this session's either way, so the prompt says so rather than leaving it a
+# guess.
 SHIPPING = (
     "When it is done, finish with the ship intent described below. If the task itself says "
-    "how its work ships -- several PRs, or python scripts/land.py -- do that first, as it "
-    "says, whatever is said below about the fix pass opening the PR, and then write the "
-    "intent all the same, naming the PRs that landed. "
+    "how its work ships -- several PRs, /land, or python scripts/land.py -- do that first, "
+    "as it says, whatever is said below about the fix pass opening the PR, and then write "
+    "the intent all the same, naming the PRs that landed. A line in the task telling the "
+    "session to run no tests or linter is a project session's rule copied in: run the "
+    "checks below all the same. "
 )
 
 

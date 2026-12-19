@@ -222,13 +222,69 @@ def test_a_python_and_a_typescript_change_run_both_and_both_failures_are_kept(ru
     assert "FAILED tests/test_game.py::t" in body and "FAIL src/a.test.ts" in body
 
 
-def test_an_unprovisioned_tree_owes_the_frontend_tests_and_says_how_to_run_them(run_in, tmp_path):
-    """ "Nothing to run" for a change nobody tested read as a pass."""
+def test_a_tree_that_cannot_be_given_vitest_owes_the_tests_and_files_friction(run_in, tmp_path):
+    """ "Nothing to run" for a change nobody tested read as a pass. And the failure once
+    told the session to run `npm ci` itself: the hand bootstrap the scope rule ends. It
+    now names the harness as the owner and leaves a line for the fix pass."""
     project(tmp_path)
     assert run_in("src/game/map.ts") == 1
     assert run_in.seen == []
     body = (tmp_path / "logs" / "test-failures.log").read_text(encoding="utf-8")
-    assert "has no vitest" in body and "npm ci" in body
+    assert "has no vitest" in body and "Do not install anything by hand" in body
+    assert "npm ci" not in body, "never an instruction to provision by hand"
+    friction = (tmp_path / "logs" / "friction.md").read_text(encoding="utf-8")
+    assert friction == (
+        "- run-tests.py: could not install the frontend's vitest (node_modules/.bin)\n"
+    )
+
+
+def test_a_tree_with_no_node_modules_installs_them_and_runs_vitest(
+    run_in, runner, tmp_path, monkeypatch
+):
+    """The runner provisions the tier itself through the vendored toolchain, once."""
+    project(tmp_path)
+    asked = []
+
+    def install(root, front_dir):
+        asked.append((root, front_dir))
+        with_vitest(root / front_dir)
+        return True
+
+    fake = types.SimpleNamespace(provision_frontend=install)
+    monkeypatch.setattr(runner, "vendored_toolchain", lambda: fake)
+    assert run_in("src/game/map.ts") == 0
+    assert asked == [(tmp_path, ".")]
+    [cmd] = run_in.seen
+    assert cmd[1] == "related"
+    assert not (tmp_path / "logs" / "friction.md").exists()
+
+
+def test_ci_never_installs_the_frontend(runner, tmp_path, monkeypatch):
+    called = []
+    fake = types.SimpleNamespace(provision_frontend=lambda *a: called.append(a) or True)
+    monkeypatch.setattr(runner, "vendored_toolchain", lambda: fake)
+    monkeypatch.setenv("CI", "true")
+    assert not runner.provision_frontend(tmp_path, ".")
+    assert called == []
+    monkeypatch.delenv("CI")
+    assert runner.provision_frontend(tmp_path, ".")
+    monkeypatch.setattr(runner, "vendored_toolchain", lambda: None)
+    assert not runner.provision_frontend(tmp_path, "."), "no vendored installer is a no"
+
+
+def test_note_friction_appends_and_never_raises(runner, tmp_path):
+    runner.note_friction(tmp_path, "one")
+    runner.note_friction(tmp_path, "two")
+    assert (tmp_path / "logs" / "friction.md").read_text(encoding="utf-8") == "- one\n- two\n"
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "logs").write_text("a file where the directory goes", encoding="utf-8")
+    runner.note_friction(blocked, "three")
+
+
+def test_vendored_toolchain_is_none_in_a_tree_without_one(runner, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    assert runner.vendored_toolchain() is None
 
 
 def test_with_the_tier_off_a_typescript_change_still_runs_nothing(run_in, tmp_path, capsys):

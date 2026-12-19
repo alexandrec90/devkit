@@ -581,6 +581,15 @@ def test_a_task_that_names_its_own_way_to_ship_is_told_which_one_wins():
         assert "/ship" not in prompt, "only a person can start /ship"
 
 
+def test_a_task_quoting_a_project_sessions_rules_is_told_the_checks_still_run():
+    """84a9ccb6: offline-ai's task said "no test or lint run by the session" and "Ship with
+    /land", while the prompt around it said to run both; its session reported the clash."""
+    asked = "Follow .claude/rules: no test or lint run by the session. Ship with /land."
+    prompt = am.task_prompt(task(run="", agent=asked))
+    assert "/land" in prompt.replace(asked, ""), "named as a way a task may ship"
+    assert "run the checks below all the same" in prompt
+
+
 def test_a_failed_command_goes_to_its_agent_with_the_command_and_output():
     prompt = am.failure_prompt(task(run="make db"), "boom at line 3", "logs/after-merge/x.json")
     assert "make db" in prompt and "boom at line 3" in prompt

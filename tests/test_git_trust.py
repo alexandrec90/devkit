@@ -57,6 +57,47 @@ def test_a_trusted_env_adds_nothing_twice_or_under_a_broken_count():
     assert git_trust.trusted_env(broken, ROOT) == broken
 
 
+@pytest.mark.parametrize("marker", ["SSH_CONNECTION", "SSH_CLIENT"])
+def test_a_trusted_env_inside_ssh_fetches_anonymously(marker):
+    """2026-12-18, desktop-b9fc8vp: a key-auth SSH login has no credential store, so with
+    `basic` Git Credential Manager failed and every fetch of public devkit ended `remote
+    helper 'https' aborted session`. `none` overrides the global `basic` for the session."""
+    env = git_trust.trusted_env({marker: "100.64.0.1 50000 100.64.0.2 22"}, ROOT)
+    assert (env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]) == (git_trust.AUTH_SETTING, "none")
+    assert git_trust.trusted_env({marker: ""}, ROOT)["GIT_CONFIG_VALUE_1"] == "basic"
+
+
+def test_auth_for_and_anonymous_args():
+    assert git_trust.ssh_session({"SSH_CLIENT": "x"}) and not git_trust.ssh_session({"PATH": "p"})
+    assert git_trust.auth_for({}) == "basic"
+    assert git_trust.auth_for({"SSH_CONNECTION": "x"}) == "none"
+    assert git_trust.anonymous_args() == ["-c", "http.https://github.com/.proactiveAuth=none"]
+
+
+def test_git_reads_the_anonymous_args_as_overriding_a_global_basic(tmp_path):
+    """The one-call form wins over the global entry devkit persists."""
+    config = tmp_path / "gitconfig"
+    config.write_text('[http "https://github.com/"]\n\tproactiveAuth = basic\n', encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1"}
+    said = subprocess.run(
+        [
+            "git",
+            *git_trust.anonymous_args(),
+            "config",
+            "--get-urlmatch",
+            "http.proactiveAuth",
+            "https://github.com/alexandrec90/devkit.git",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert said.stdout.strip() == "none"
+
+
 def test_a_trusted_env_asks_github_s_credentials_up_front_unless_already_set():
     """902dad3f: GitHub answered this machine's anonymous fetches 403, which git never
     takes to its credential helper. An operator's own value, any spelling, is kept."""
@@ -277,7 +318,11 @@ def test_git_reads_the_proactive_auth_the_env_carries(tmp_path):
     resolves it for a GitHub remote and for no other host."""
     empty = tmp_path / "gitconfig"
     empty.write_text("", encoding="utf-8")
-    base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_") and k not in git_trust.SSH_MARKERS
+    }
     base |= {"GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"}
     env = git_trust.trusted_env(base, tmp_path)
 

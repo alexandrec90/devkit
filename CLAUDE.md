@@ -25,16 +25,14 @@ clauses, because a second copy is not drift-checked.
 
 ## The docs are vibe-coded too
 
-Every file here was written by an agent, this one included. Prose has no compiler, and
-an instruction file is read as *authority*, so a stale paragraph talks the next agent out
-of a correct change.
+Every file here was written by an agent. Prose has no compiler and is read as
+*authority*, so a stale paragraph talks the next agent out of a correct change.
 
 **The code decides.** Where a document and the repo disagree, the document is the defect:
 fix it in the same change as the work that found it, and never let it veto a change you
 can otherwise see is right. Prefer naming the file that owns a value to copying its
 current one. [`tests/test_doc_claims.py`](tests/test_doc_claims.py) gates the checkable
-half — every cited path exists, and instruction prose pins no version — across every
-`CLAUDE.md`, rule and skill in the repo.
+half: every cited path exists, and no instruction prose pins a version.
 
 ## Nothing but the standard library, by contract
 
@@ -42,12 +40,11 @@ Read the interpreter version and the dev tools off [`pyproject.toml`](pyproject.
 What is not readable there is that the empty runtime dependency list is a **constraint,
 not a state**: the vendored scripts and the git and pre-commit hooks run before a
 virtualenv exists, in a repo devkit does not control, so an import of anything installed
-breaks them on exactly the fresh clones they exist to guard. It is also why there is no
-stack here, so CI needs no service containers and `.devkit.toml` turns both tiers off.
+breaks them on exactly the fresh clones they exist to guard.
 
 ## One bad commit here reddens every consumer
 
-Generated PR gates pin a devkit **tag**, never `@main`. When a change alters vendored
+When a change alters vendored
 behaviour, say so in the commit message: adopters find out by running
 `sync-devkit.py --pull`, and the message is the only changelog they get. A missing tag is
 the mirror-image failure and is easier to miss — **an untagged feature does not exist as

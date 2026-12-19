@@ -144,8 +144,64 @@ def test_remote_script_uses_the_same_place_under_the_other_machine_s_home(here: 
 
 def test_remote_script_follows_the_checkout_a_peer_published(here: Path):
     """The logins differ, so the homes do: the peer's record says where its devkit is."""
-    argv = fleet.remote_script(FAR, here, "fleet.py", "probe", devkit="src/devkit")
+    record = fleet.fleet_ssh.Record(FAR, "", "ssh-ed25519 AAAA", devkit="src/devkit")
+    argv = fleet.remote_script(FAR, here, "fleet.py", "probe", record=record)
     assert argv[len(fleet.SSH) :] == [FAR, "python", "src/devkit/scripts/fleet.py", "probe"]
+
+
+def test_remote_for_starts_the_interpreter_a_peer_published(here: Path):
+    """alex-pc, 2026-12-18 (3e6e51f8): its `python` is uv's trampoline, which an SSH login
+    cannot start through uv's junction, so a peer names its real interpreter instead."""
+    published = "AppData/Roaming/uv/python/cpython-3.15.1-windows-x86_64-none/python.exe"
+    record = fleet.fleet_ssh.Record(FAR, "alexa", "ssh-ed25519 AAAA", python=published)
+    facts = fleet.fleet_ssh.Known(records={FAR: record})
+    argv = fleet.remote_for(FAR, here, "fleet.py", "probe", facts=facts)
+    assert argv[len(fleet.SSH) :] == [
+        "-l",
+        "alexa",
+        FAR,
+        published.replace("/", "\\"),
+        "vs-code/devkit/scripts/fleet.py",
+        "probe",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("python", "program"),
+    [("", "python"), ("py/bin/python3.12", "py/bin/python3.12"), ("a/python.exe", "a\\python.exe")],
+)
+def test_remote_program_is_path_python_unless_a_peer_named_one(python: str, program: str):
+    assert fleet.remote_program(python) == program
+
+
+PULL = ["-c", "http.https://github.com/.proactiveAuth=none", "pull", "--ff-only"]
+
+
+def test_pull_argv_fetches_anonymously_where_the_peer_keeps_devkit(here: Path):
+    """2026-12-18: a bare `git pull` over SSH on desktop-b9fc8vp died in `remote helper
+    'https' aborted session`, the global `proactiveAuth=basic` asking a credential store an
+    SSH login does not have."""
+    argv = fleet.pull_argv(FAR, here)
+    assert argv[: len(fleet.SSH)] == list(fleet.SSH)
+    assert argv[len(fleet.SSH) :] == [FAR, "git", "-C", "vs-code/devkit", *PULL]
+    record = fleet.fleet_ssh.Record(FAR, "alexa", "ssh-ed25519 AAAA", devkit="src/devkit")
+    facts = fleet.fleet_ssh.Known(records={FAR: record})
+    published = fleet.pull_argv(FAR, here, facts)
+    assert published[len(fleet.SSH) :] == ["-l", "alexa", FAR, "git", "-C", "src/devkit", *PULL]
+
+
+def test_main_pull_runs_the_pull_and_returns_its_exit(here: Path, monkeypatch: pytest.MonkeyPatch):
+    ran: list[list[str]] = []
+    monkeypatch.setattr(fleet, "REPO_ROOT", here)
+    monkeypatch.setattr(fleet, "known_here", lambda root: fleet.fleet_ssh.Known())
+
+    def inherit(argv: Sequence[str]) -> int:
+        ran.append(list(argv))
+        return 3
+
+    monkeypatch.setattr(fleet, "inherit", inherit)
+    assert fleet.main(["pull", FAR]) == 3
+    assert ran == [fleet.pull_argv(FAR, here)]
 
 
 def test_remote_for_passes_the_login_a_peer_published(here: Path):

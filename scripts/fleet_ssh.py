@@ -8,7 +8,8 @@ is, and each PC configures itself from what the others said:
 
 - **The record.** `refs/devkit/fleet/<host>` in devkit's repository, one commit of the
   empty tree whose message carries a JSON line (`Record`): the login name, its ed25519
-  public key, its tailnet address and where its devkit checkout sits under its home. A
+  public key, its tailnet address, and where its devkit checkout and its real interpreter
+  sit under its home (`interpreter_under_home` says why not `python` on PATH). A
   ref only, as `job_claims.py` keeps its claims, so no branch moves and every PC reads it
   with the fetch it already makes. Nothing secret goes there: a public key and a host
   name are what any peer is shown on connecting anyway. It is pushed only when it
@@ -82,6 +83,7 @@ _HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _USER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _KEY = re.compile(rf"^{KEY_TYPE} [A-Za-z0-9+/]+={{0,3}}$")
 _PATH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+_INTERPRETER = re.compile(r"^python[0-9.]*(\.exe)?$", re.IGNORECASE)
 
 
 def spawn(argv: Sequence[str], timeout: int = TIMEOUT) -> tuple[int, str]:
@@ -114,6 +116,7 @@ class Record:
     key: str
     address: str = ""
     devkit: str = ""  # its devkit checkout, relative to its home, POSIX-spelled
+    python: str = ""  # its real interpreter, likewise (`interpreter_under_home`)
 
     def payload(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
@@ -134,6 +137,12 @@ def valid(record: Record) -> str:
             return f"address {record.address!r} is not an IP address"
     if record.devkit and (not _PATH.match(record.devkit) or ".." in record.devkit.split("/")):
         return f"devkit path {record.devkit!r} is not a plain relative path"
+    if record.python and (
+        not _PATH.match(record.python)
+        or ".." in record.python.split("/")
+        or not _INTERPRETER.match(record.python.rsplit("/", 1)[-1])
+    ):
+        return f"interpreter {record.python!r} is not a plain relative path to a python"
     return ""
 
 
@@ -155,6 +164,7 @@ def parse_record(body: str) -> Record | None:
                 key=raw["key"],
                 address=raw.get("address", ""),
                 devkit=raw.get("devkit", ""),
+                python=raw.get("python", ""),
             )
         except KeyError:
             return None
@@ -299,8 +309,35 @@ def devkit_under_home(devkit_dir: Path, home: Path) -> str:
         return ""
 
 
+def interpreter_under_home(home: Path, executable: str = "") -> str:
+    """The console interpreter this one runs on, every link and junction resolved,
+    relative to `home`; "" when it is not under it or cannot be resolved.
+
+    A peer runs devkit's scripts here through it rather than through `python` on PATH.
+    On alex-pc that `python` is uv's trampoline in `~/.local/bin`, which starts the
+    interpreter through uv's minor-version junction (`cpython-3.15-windows-x86_64-none`),
+    and an SSH login refuses to traverse a junction an unelevated user made: "The path
+    cannot be traversed because it contains an untrusted mount point" (os error 448), so
+    every `fleet.remote_for` call failed there (3e6e51f8). A venv's own `python.exe` is a
+    launcher reading the same junction from `pyvenv.cfg`, hence the base interpreter."""
+    raw = executable or getattr(sys, "_base_executable", "")
+    if not raw:
+        return ""
+    base = Path(raw)
+    if base.name.lower() == "pythonw.exe":
+        base = base.with_name("python.exe")
+    try:
+        return base.resolve(strict=True).relative_to(home.resolve()).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return ""
+
+
 def local_record(
-    devkit_dir: Path, run: Runner = spawn, home: Path | None = None, host: str = ""
+    devkit_dir: Path,
+    run: Runner = spawn,
+    home: Path | None = None,
+    host: str = "",
+    executable: str = "",
 ) -> tuple[Record | None, list[str]]:
     """This PC's record, and what was done or why there is none."""
     home = Path.home() if home is None else home
@@ -310,7 +347,14 @@ def local_record(
     notes = [note] if note else []
     if not key:
         return None, notes
-    record = Record(host, user, key, tailnet_address(run), devkit_under_home(devkit_dir, home))
+    record = Record(
+        host,
+        user,
+        key,
+        tailnet_address(run),
+        devkit_under_home(devkit_dir, home),
+        interpreter_under_home(home, executable),
+    )
     if why := valid(record):
         return None, [*notes, f"not published: {why}"]
     return record, notes

@@ -137,6 +137,7 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
   <button type="button" data-view="issues">Issues<span class="count" id="count-issues"></span></button>
   <button type="button" data-view="jobs">Scheduled jobs<span class="count" id="count-jobs"></span></button>
   <button type="button" data-view="qa">Robo QA<span class="count" id="count-qa"></span></button>
+  <button type="button" data-view="resources">Resources<span class="count" id="count-resources"></span></button>
   <button type="button" data-view="dashboards">Dashboards<span class="count" id="count-dashboards"></span></button>
 </nav>
 </div>
@@ -204,6 +205,13 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
     <p class="sub">Once what merged passes every tier, a session checks it really does what each PR promised. A batch that fails twice is reported here; <span class="mono">robo_qa.py dismiss &lt;project&gt;</span> clears it.</p>
     <div id="qa-reports"></div>
     <div class="tablewrap"><table id="qa"></table></div>
+  </section>
+
+  <section data-view="resources">
+    <h2>Resources</h2>
+    <p class="sub">Each PC's memory and disk space, from the sample <span class="mono">devkit-resources</span> takes every 5 minutes (<span class="mono">host_resources.py</span>). Peak and average are over the window picked here; a disk's worst is its lowest free space. Red: a disk below the free space heavy jobs need. Amber: a disk under 10% free, or memory below what a job leaves for you.</p>
+    <div class="tabs" id="resource-tabs"></div>
+    <div class="tablewrap"><table id="resources"></table></div>
   </section>
 
   <section data-view="dashboards">
@@ -327,6 +335,8 @@ function renderTop(s) {
   if (p.state && p.state !== "ok") alerts.push(`<div class="alert warn">${pill("warn", "fixers")} <span class="what">${esc(p.verdict)}</span></div>`);
   for (const m of pcs.filter((m) => m.error && !m.offline))
     alerts.push(`<div class="alert warn">${pill("warn", m.host)} <span class="what">${esc(m.error)}</span>${m.generated ? ` <span class="muted">(showing its answer from ${esc(ago(m.generated))})</span>` : ""}</div>`);
+  for (const h of (s.resources?.hosts || []).filter((h) => h.state === "warn" || h.state === "fail"))
+    alerts.push(`<div class="alert ${h.state === "fail" ? "" : "warn"}">${pill(h.state, h.host)} <span class="what">${esc(h.detail)}</span> <span class="muted">(Resources tab)</span></div>`);
   for (const c of (s.changes?.changes || []).filter((c) => c.flags.length).slice(0, 8))
     alerts.push(`<div class="alert warn">${pill("warn", c.project)} <span class="what">${esc(c.key)} ${esc(c.title)}: ${esc(c.flags[0])}</span>${c.flags.length > 1 ? ` <span class="muted">(+${c.flags.length - 1} more on the Changes tab)</span>` : ""}</div>`);
   $("alerts").innerHTML = alerts.join("");
@@ -633,6 +643,43 @@ function renderQa(s) {
     : `<tr><td colspan="5" class="muted">No project has been QA'd yet.</td></tr>`) + "</tbody>";
 }
 
+// Every PC's memory and disks: now, and peak / average over the picked window.
+let resourceWindow = "24";
+function gb(mb) { return mb == null ? "—" : (Number(mb) / 1024).toFixed(1) + " GB"; }
+function pct(part, whole) { return whole ? Math.round(100 * part / whole) + "%" : ""; }
+function hoursLabel(h) { h = Number(h); return h >= 24 && h % 24 === 0 ? h / 24 + (h === 24 ? " day" : " days") : h + (h === 1 ? " hour" : " hours"); }
+function usage(stat, total) {
+  if (!stat) return '<span class="muted">no samples</span>';
+  return `${esc(gb(stat.peak))} <span class="muted">${esc(pct(stat.peak, total))}</span><div class="muted">avg ${esc(gb(stat.avg))} ${esc(pct(stat.avg, total))}</div>`;
+}
+function renderResources(s) {
+  const r = s.resources || {};
+  const hours = (r.windows_hours || [1, 6, 24, 168]).map(String);
+  if (!hours.includes(resourceWindow)) resourceWindow = hours[Math.min(2, hours.length - 1)];
+  $("resource-tabs").innerHTML = hours.map((h) => `<button type="button" data-k="${esc(h)}" class="${h === resourceWindow ? "on" : ""}">Last ${esc(hoursLabel(h))}</button>`).join("");
+  $("resource-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { resourceWindow = b.dataset.k; renderResources(last); });
+  if (pending(r) || r.error) { $("resources").innerHTML = pendingOf(r) || errorOf(r); $("count-resources").textContent = ""; return; }
+  const rows = r.hosts || [];
+  const bad = rows.filter((h) => h.state === "warn" || h.state === "fail").length;
+  $("count-resources").textContent = bad ? `(${bad} need attention)` : "";
+  $("resources").innerHTML = `<thead><tr><th>PC</th><th>Memory now</th><th>Memory peak · avg</th><th>Commit peak · avg</th><th>Disks: free now · lowest · avg</th><th>Sampled</th></tr></thead><tbody>` +
+    (rows.length ? rows.map((h) => {
+      const now = h.latest || {}, w = (h.windows || {})[resourceWindow] || {};
+      const disks = (now.disks || []).map((d) => {
+        const lo = (w.disks || {})[d.path];
+        return `<div><b class="mono">${esc(d.path)}</b> ${esc(gb(d.free_mb))} <span class="muted">of ${esc(gb(d.total_mb))} (${esc(pct(d.free_mb, d.total_mb))} free)</span>${lo ? `<span class="muted"> · lowest ${esc(gb(lo.low))} · avg ${esc(gb(lo.avg))}</span>` : ""}</div>`;
+      }).join("");
+      return `<tr>
+      <td>${pill(h.state, h.host)}${h.detail ? `<div class="muted" style="margin-top:3px">${esc(h.detail)}</div>` : ""}</td>
+      <td class="num">${now.mem_total_mb ? `${esc(gb(now.mem_used_mb))} <span class="muted">of ${esc(gb(now.mem_total_mb))}</span><div class="muted">${esc(pct(now.mem_used_mb, now.mem_total_mb))} used</div>` : '<span class="muted">—</span>'}</td>
+      <td class="num">${h.latest ? usage(w.mem_used_mb, now.mem_total_mb) : '<span class="muted">—</span>'}</td>
+      <td class="num">${h.latest ? usage(w.commit_used_mb, now.commit_total_mb) : '<span class="muted">—</span>'}</td>
+      <td class="wrap">${disks || '<span class="muted">—</span>'}</td>
+      <td class="when">${now.at ? `${when(now.at)}<div class="muted">${esc(ago(now.at))}${w.samples != null ? ` · ${esc(w.samples)} in window` : ""}</div>` : '<span class="muted">—</span>'}</td></tr>`;
+    }).join("")
+    : `<tr><td colspan="6" class="muted">No PC has answered yet.</td></tr>`) + "</tbody>";
+}
+
 function renderCounts(s) {
   const open = s.ledger?.open_count;
   $("count-issues").textContent = open ? `(${open})` : "";
@@ -657,7 +704,8 @@ window.addEventListener("hashchange", () => VIEWS.includes(location.hash.slice(1
 function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
-  renderControls(s); renderCollectors(s); renderDashboards(s); renderQa(s); renderChanges(s); renderCounts(s);
+  renderControls(s); renderCollectors(s); renderDashboards(s); renderQa(s); renderResources(s);
+  renderChanges(s); renderCounts(s);
 }
 
 async function fetchState(query) {

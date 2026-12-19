@@ -27,6 +27,7 @@ What each PC reads, all of it on that PC. Reading writes nothing but its cache:
 | collectors | `collectors.status_rows`, and which collectors this PC is told to run (`collectors_config.ASSIGNMENT`) |
 | dashboards | `devkit.dashboards` (`dashboards.declared`) and the gateway's state file |
 | robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
+| resources | `logs/resources.jsonl`, a memory and disk sample every 5 minutes, written by `devkit-resources` (`host_resources.view`) |
 | changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py` (`change_log.view`) |
 
 **Every other dashboard is linked from here, read off the same registry the gateway
@@ -86,6 +87,7 @@ import dashboard_controls
 import dashboards
 import fleet
 import harness_triage
+import host_resources
 import change_log
 import qa_state
 import schedule_health
@@ -778,7 +780,7 @@ def _section(build: Callable[[], Any]) -> Any:
 # is not one of them: every PC's after-merge pass already copies its peers' shards here
 # (`ledger_mirror.py`), so it is read whole on this PC (`fleet_items`). The dashboards
 # section is this PC's gateway, which serves them.
-MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "assignment")
+MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "assignment", "resources")
 # How often each other PC is asked, and how long one may take to answer. A peer's first
 # answer can read every new fixer transcript there, and later ones only what changed.
 PEER_SECONDS = 120
@@ -972,12 +974,37 @@ def merge_assignment(parts: Parts) -> dict[str, dict[str, str]]:
     }
 
 
+def merge_resources(parts: Parts) -> Any:
+    """Each PC's memory and disks, one row per PC, worst first. A PC that answered with
+    no such section runs a devkit older than the sampler, and its row says so."""
+    if not parts:
+        return dict(PENDING)
+    rows = []
+    for host, part in parts:
+        if isinstance(part, dict) and "state" in part:
+            rows.append({**part, "host": host})
+        else:
+            said = part.get("error") if isinstance(part, dict) else None
+            rows.append(
+                {
+                    "host": host,
+                    "state": "idle",
+                    "detail": said or "its devkit checkout predates resource sampling -- pull it",
+                    "latest": None,
+                    "windows": {},
+                }
+            )
+    rows.sort(key=lambda row: (-host_resources.RANK.get(row["state"], 0), row["host"]))
+    return {"hosts": rows, "windows_hours": list(host_resources.WINDOWS_HOURS)}
+
+
 MERGERS: dict[str, Callable[[Parts], Any]] = {
     "passes": merge_passes,
     "fixers": merge_fixers,
     "jobs": merge_jobs,
     "qa": merge_qa,
     "assignment": merge_assignment,
+    "resources": merge_resources,
 }
 
 
@@ -1172,24 +1199,39 @@ def _jobs(root: Path, failures: dict[str, list[dict]], now: _dt.datetime) -> lis
 def overall(state: dict) -> str:
     """The page's colour: the worst job, the fixers, red for a person's step, and
     attention for a robo QA report or a change flagged in the trail."""
-    levels = [OK]
-    jobs = state.get("jobs")
-    if isinstance(jobs, list):
-        levels += [job["state"] for job in jobs]
-    passes = state.get("passes")
-    if isinstance(passes, dict) and "state" in passes:
-        levels.append(passes["state"])
-        levels += [FAIL] if passes.get("person") else []
+    levels = [OK, *_job_levels(state), *_pass_levels(state), *_machine_levels(state)]
     qa = state.get("qa")
     if isinstance(qa, dict) and qa.get("reports"):
         levels.append(WARN)
-    machines = state.get("machines")
-    if isinstance(machines, list):
-        levels += [m["state"] for m in machines if isinstance(m, dict) and m.get("state") in RANK]
     changes = state.get("changes")
     if isinstance(changes, dict) and changes.get("attention"):
         levels.append(WARN)
     return max(levels, key=lambda level: RANK[level])
+
+
+def _job_levels(state: dict) -> list[str]:
+    jobs = state.get("jobs")
+    return [job["state"] for job in jobs] if isinstance(jobs, list) else []
+
+
+def _pass_levels(state: dict) -> list[str]:
+    passes = state.get("passes")
+    if not isinstance(passes, dict) or "state" not in passes:
+        return []
+    return [passes["state"], FAIL] if passes.get("person") else [passes["state"]]
+
+
+def _machine_levels(state: dict) -> list[str]:
+    # One PC's own (`machine_level`); the page's merged section is coloured through
+    # `machines` instead, so a full disk counts once.
+    levels = []
+    resources = state.get("resources")
+    if isinstance(resources, dict) and resources.get("state") in RANK:
+        levels.append(resources["state"])
+    machines = state.get("machines")
+    if isinstance(machines, list):
+        levels += [m["state"] for m in machines if isinstance(m, dict) and m.get("state") in RANK]
+    return levels
 
 
 # The sections that can take seconds: the scheduler query, a first read of every new
@@ -1235,6 +1277,7 @@ def machine_snapshot(
                 collectors_config.home(root) / collectors_config.ASSIGNMENT
             )
         ),
+        "resources": _section(lambda: host_resources.view(root, now)),
     }
 
 

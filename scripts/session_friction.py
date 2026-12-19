@@ -115,6 +115,17 @@ SETTLE = re.compile(
     re.M,
 )
 SETTLE_MAX = 30  # seconds: longer than a run takes to attach is a wait, not a settle
+# The same ask, of anything: `sleep 15; ssh host "read the file a task just wrote"` is
+# one bounded wait for something the call before started, then one read. 5c0a088a
+# recurred 23 times on one long person's session doing that against a remote PC, each
+# fix retiring one line of it while the next such line fired (`settle_read`).
+ONE_WAIT = re.compile(r"\A\s*sleep\s+(?P<seconds>\d+)\s*(?:&&|;)(?P<read>.*)\Z", re.S)
+# Only a read of what no notice reaches: another host, a service, a URL. A sleep before
+# `tail` of the session's own output is waiting on what its completion notice would say.
+OUTSIDE_READ = re.compile(
+    r"\A(?:ssh|curl|wget|gh|docker|tailscale|ping|Invoke-WebRequest|Invoke-RestMethod|"
+    r"Test-NetConnection)\b"
+)
 # Claude Code taking a foreground call out of the foreground, which it does at 180 s
 # whatever the call's `timeout` said. A top-level session is told when it ends and can
 # stop; a subagent that stops has returned, so the rule has it run the job in the
@@ -233,6 +244,19 @@ ESCAPED_NEWLINE = re.compile(r"\\n[ \t]*(?:[\w.]+(?:Error|Exception): [^\\\n]*)?
 
 # Commands that are friction whatever they return, once they ran (`NEVER_RAN`).
 NO_VERIFY = re.compile(r"\bgit\b[^\n]*--no-verify")
+HAND_PROVISION = re.compile(
+    r"(?:^|&&?|\|\|?|;)\s*(?:"
+    r"uv(?:\.exe)?\s+(?:sync|venv|pip\s+install)\b|"
+    r"(?:\S*python\S*\s+-m\s+)?pip3?\s+install\b|"
+    r"\S*python\S*\s+-m\s+venv\b|"
+    r"npm\s+(?:ci|install|i)(?:\s+(?:--prefix\s+\S+|--?[\w-]+(?:=\S+)?))*\s*(?:$|[;&|])|"
+    r"\S*python\S*\s+[\"']?\S*worktree\.py[\"']?\s+provision\b"
+    r")",
+    re.M | re.I,
+)
+# The clause in `SCOPE_RULE` that tells a session not to, as written since tests came
+# back to project sessions. A tree whose copy predates it was never told.
+HAND_PROVISION_BAN = "provision the tree by hand"
 COMMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("no-verify", NO_VERIFY),
     # In command position, so a heredoc's text is not a poll; and not `gh pr checks
@@ -257,6 +281,11 @@ COMMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.M,
         ),
     ),
+    # A tree provisioned by hand: what project sessions spent their turns on until #806
+    # took tests off them, and what `run-tests.py` does for them since tests came back
+    # (2026-12-17). Read in command position (`_command_classes`); `npm install` only
+    # with no package named, since one naming a package changes the dependencies.
+    ("hand-provision", HAND_PROVISION),
     # A file written or patched through a shell heredoc: Claude Code's Bash tool collapses
     # backslashes in one. Retired three times as "use Write/Edit" and back each time,
     # since only the sessions that noticed the damage reported it -- so every write that
@@ -718,6 +747,7 @@ COMMAND_DETAIL = {
     "poll": "a session waited in a sleep or until loop",
     "no-verify": "a session committed with --no-verify",
     "heredoc-write": "a session wrote a file through a shell heredoc, which the Bash tool mangles",
+    "hand-provision": "a session provisioned its tree by hand, which run-tests.py does for it",
 }
 
 
@@ -890,13 +920,7 @@ def _command_classes(
     it is what checks the change. The push gate still is. `targeted_runner` as for
     `whole_runs`."""
     for cls, pattern in COMMAND_PATTERNS:
-        if cls == "heredoc-write" and not damageable_heredoc(command):
-            continue
-        if cls == "no-verify" and (
-            scratch_only(command) or taken_back(command) or claims_only(command)
-        ):
-            continue
-        if pattern.search(command):
+        if _fires(cls, pattern, command):
             yield cls, COMMAND_DETAIL[cls]
     seen = set(checked) if checked is not None else None
     for root in whole_runs(command, targeted_runner):
@@ -906,11 +930,43 @@ def _command_classes(
         seen.add(root)
 
 
+def _fires(cls: str, pattern: re.Pattern[str], command: str) -> bool:
+    """Whether the command class `cls` is what `command` did, less what each excuses."""
+    if cls == "heredoc-write" and not damageable_heredoc(command):
+        return False
+    if cls == "no-verify" and (
+        scratch_only(command) or taken_back(command) or claims_only(command)
+    ):
+        return False
+    if cls == "hand-provision":
+        return bool(pattern.search(command_position(command))) and not in_scratch(command)
+    return bool(pattern.search(command))
+
+
 def settles(command: str) -> bool:
     """`command` is one `SETTLE`: a sleep of at most `SETTLE_MAX` seconds, then a `gh`
     read of a PR's checks or runs."""
     found = SETTLE.search(command)
     return found is not None and int(found["seconds"]) <= SETTLE_MAX
+
+
+def settle_read(command: str) -> str | None:
+    """What `command` reads once after one short sleep, or None when it is not that shape.
+
+    The shape is `ONE_WAIT`: the call opens with one sleep of at most `SETTLE_MAX`
+    seconds and goes on to a single `OUTSIDE_READ` with no loop and no second sleep. A session
+    is excused one of these for each distinct read. Asking once is not a poll; asking the
+    same thing again is (`fixer.md`, the *second* identical poll).
+    """
+    found = ONE_WAIT.match(command)
+    if found is None or int(found["seconds"]) > SETTLE_MAX:
+        return None
+    read = found["read"].strip()
+    if not OUTSIDE_READ.match(read) or _loops(command):
+        return None
+    if re.search(r"\b(?:sleep|Start-Sleep|until|while)\b", read):
+        return None
+    return read
 
 
 def _loops(command: str) -> list[tuple[int, int, int, str]]:
@@ -1160,6 +1216,7 @@ class _Session:
     rejected: tuple[str, str] | None = None
     started: dict[str, str] = field(default_factory=dict)  # call id -> when it was made
     settled: bool = False  # it spent the one `SETTLE` a session is excused
+    read_once: set[str] = field(default_factory=set)  # each `settle_read` it was excused
     starved: bool = False  # Claude Code killed a background task of it for memory
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
@@ -1227,6 +1284,8 @@ class _Session:
                 continue
             if cls == "poll" and self._excused_wait(event):
                 continue
+            if cls == "hand-provision" and self.dispatched:
+                continue  # `.claude/fixer.md` tells a fixer to provision its tree
             self.note(cls, what, event)
 
     def _excused_wait(self, event: Event) -> bool:
@@ -1240,8 +1299,13 @@ class _Session:
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
+        read = settle_read(event.command)
         if not self.settled and settles(event.command):
             self.settled = True
+            self.read_once.add(read or "")
+            return True
+        if read is not None and read not in self.read_once:
+            self.read_once.add(read)
             return True
         return False
 
@@ -1453,6 +1517,12 @@ def _text_of(path: Path) -> str:
 def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
     """The session's rules carried `FILE_WRITES_BAN`, per `_engineering_says`."""
     return _engineering_says(FILE_WRITES_BAN, cwd, workspace_root, project)
+
+
+def bans_hand_provisioning(cwd: str, workspace_root: Path, project: str) -> bool:
+    """The session's `SCOPE_RULE` carried `HAND_PROVISION_BAN`, per `_engineering_says`: a
+    project still on a copy from before tests came back told its sessions nothing."""
+    return _engineering_says(HAND_PROVISION_BAN, cwd, workspace_root, project, (SCOPE_RULE,))
 
 
 # The vendored rule's section on waiting. A session started at the workspace root loads
@@ -1724,6 +1794,7 @@ def _untold(cwd: str, workspace_root: Path, project: str) -> set[str]:
     told = {
         "heredoc-write": bans_shell_writes(cwd, workspace_root, project),
         "poll": asks_for_backgrounded_waits(cwd, workspace_root, project),
+        "hand-provision": bans_hand_provisioning(cwd, workspace_root, project),
     }
     return {cls for cls, was in told.items() if not was}
 
@@ -1986,17 +2057,127 @@ def harvest(
     return found
 
 
-if __name__ == "__main__":
-    # A dry run for calibrating the detectors: what a first harvest would file, with no
-    # cursor written and nothing recorded.
+# --- measuring how project sessions' own test runs go ---------------------------------------
+
+# How a runner says it could not give its tree what it needs: the vendored toolchain's
+# `report_unprovisioned`, and the run-tests template's words for a frontend it could not
+# install. Either is a broken run whatever else the session did.
+UNPROVISIONED_SAID = re.compile(r"could not give this tree a \w+ to run|and installing it failed")
+# How far back `measure` reads. Short, so a fixed defect stops reading red within days
+# rather than holding the check red for good, as a count since a date would.
+MEASURE_WINDOW = _dt.timedelta(days=2)
+
+
+@dataclass
+class ProjectTestRuns:
+    """How the project sessions of `measure`'s window fared at running their tests.
+
+    The acceptance check `checks/session-test-runs.toml` reads these. The owner let project
+    sessions test again (2026-12-17) on condition it stops being a sink of turns, and the
+    two counts that would show it is are the provisioning they did by hand and the test
+    runs that broke on the environment rather than on a test.
+    """
+
+    sessions_tested: int = 0  # project sessions that ran a test at least once
+    hand_provisions: int = 0  # of all sessions, those that provisioned by hand
+    broken_test_runs: int = 0  # sessions whose test run broke on the environment
+
+    def lines(self) -> list[str]:
+        """One `name = value` line per count: the form `acceptance.py` reads."""
+        return [f"{name} = {value}" for name, value in asdict(self).items()]
+
+
+def measure(
+    workspace_root: Path, since: _dt.datetime, now: _dt.datetime, paths: list[Path] | None = None
+) -> ProjectTestRuns:
+    """`ProjectTestRuns` over every project session started in the last
+    `MEASURE_WINDOW`, never before `since`. A fixer is left out: its prompt, not the scope
+    rule, says how it tests and provisions. Each session is judged as the harvest judges
+    it (`judged`), so a row the harvest would excuse is not counted either."""
+    cutoff = max(since, now - MEASURE_WINDOW)
+    found = ProjectTestRuns()
+    for path in st.transcripts() if paths is None else paths:
+        read = _measured_session(path, cutoff, workspace_root)
+        if read is not None:
+            events, cwd = read
+            _tally(found, events, judged(events, cwd, workspace_root))
+    return found
+
+
+def _measured_session(
+    path: Path, cutoff: _dt.datetime, workspace_root: Path
+) -> tuple[list[Event], str] | None:
+    """`(events, cwd)` of the transcript at `path` when it is a project session `measure`
+    counts: begun at `cutoff` or later, and not dispatched. None otherwise."""
+    try:
+        if _dt.datetime.fromtimestamp(path.stat().st_mtime, _dt.UTC) < cutoff:
+            return None
+    except OSError:
+        return None
+    rows = st.read_new(path, 0).rows
+    cwd = next((st.cwd_of(row) for _, row in rows if st.cwd_of(row)), "")
+    events = st.events(path, rows)
+    began = next((when for when in map(_when, (e.at for e in events)) if when), None)
+    if began is None or began < cutoff or not _project_session(cwd, workspace_root):
+        return None
+    if any(e.kind == "user" and any(m in e.text for m in DISPATCHED_MARKS) for e in events):
+        return None
+    return events, cwd
+
+
+def _project_session(cwd: str, workspace_root: Path) -> bool:
+    """`cwd` is in a project under the workspace root, not the root itself."""
+    try:
+        return _under(cwd, workspace_root) and Path(cwd).resolve() != workspace_root.resolve()
+    except OSError:
+        return False
+
+
+def _tally(found: ProjectTestRuns, events: list[Event], rows: list[tuple[str, str, Event]]) -> None:
+    """Add one session's events and judged rows to `found`."""
+    if any(event.kind == "call" and runs_tests(event.command) for event in events):
+        found.sessions_tested += 1
+    if any(cls == "hand-provision" for cls, _, _ in rows):
+        found.hand_provisions += 1
+    said = any(e.kind == "result" and UNPROVISIONED_SAID.search(e.text) for e in events)
+    missing = any(cls == "environment" and runs_tests(e.command) for cls, _, e in rows)
+    if said or missing:
+        found.broken_test_runs += 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """A dry run for calibrating the detectors -- what a first harvest would file, with no
+    cursor written and nothing recorded -- or, with `--measure`, `ProjectTestRuns`' lines."""
+    global LOOKBACK
     import argparse
     import tempfile
 
     parser = argparse.ArgumentParser(description="Print the friction a harvest would file.")
-    parser.add_argument("--root", type=Path, required=True, help="the workspace root")
+    parser.add_argument("--root", type=Path, help="the workspace root (default: devkit's)")
     parser.add_argument("--days", type=float, default=LOOKBACK.days)
-    args = parser.parse_args()
+    parser.add_argument("--measure", action="store_true", help="print name = value counts")
+    parser.add_argument("--since", default="", help="with --measure: no session before this")
+    args = parser.parse_args(argv)
+    root = args.root or _workspace_root()
+    now = _dt.datetime.now(_dt.UTC)
+    if args.measure:
+        since = _dt.datetime.fromisoformat(args.since or "1970-01-01")
+        since = since if since.tzinfo else since.replace(tzinfo=_dt.UTC)
+        print("\n".join(measure(root, since, now).lines()))
+        return 0
     LOOKBACK = _dt.timedelta(days=args.days)
     with tempfile.TemporaryDirectory() as scratch:
-        for finding in harvest(args.root, Path(scratch) / CURSOR_NAME, _dt.datetime.now(_dt.UTC)):
+        for finding in harvest(root, Path(scratch) / CURSOR_NAME, now):
             print(f"{finding.project:14} {finding.headline[:120]}  <- {finding.evidence}")
+    return 0
+
+
+def _workspace_root() -> Path:
+    """The directory devkit's checkout sits in, beside the projects."""
+    import projects_root
+
+    return projects_root.projects_root()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

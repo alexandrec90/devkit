@@ -77,9 +77,8 @@ def provision(tree: Path, runner: Runner = sweep.run_bounded) -> str:
     heard: list[object] = []
 
     def bounded(argv: list[str], **kwargs: object) -> object:
-        # `tree_provision` speaks `subprocess.run`; `run_bounded` always captures.
-        kwargs.pop("check", None)
-        kwargs.pop("capture_output", None)
+        # `tree_provision` speaks `run_bounded`, with a ceiling of its own: this one's holds.
+        kwargs.pop("timeout", None)
         heard.append(runner(argv, PROVISION_TIMEOUT, **kwargs))
         return heard[-1]
 

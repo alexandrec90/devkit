@@ -1,0 +1,43 @@
+request = """
+How difficult would it be to provision worktrees with what they need to run tests? In the
+past, this has proved problematic. There were always issues with that, that systematically
+wasted turns in agent sessions. I think the default instinct of agents is always to test
+its changes. I want to go with whatever established convention is and not impose any
+hurdles but I also am worried given my experiences with that.
+
+(Follow-up, same day.) Let's test it out. Do make change but let's make sure it's
+supervised over the next few days. There should already be fixer and QA mechanisms for
+it. It's not the kind of thing I want changed and forgotten, silently causing errors
+again.
+"""
+symptom = """
+Until #806 (2026-11-24), project sessions in bare `claude --worktree` trees spent turns
+provisioning by hand so they could run tests: `uv sync`, `uv venv`, `npm ci`,
+`worktree.py provision`, and `uv run pytest`, which built a `.venv` without the dev
+extras and then failed on `No module named pytest`. #806 took tests off project sessions.
+They are back, run through `scripts/run-tests.py`, which provisions the tree itself. A
+regression shows as sessions provisioning by hand again, or as test runs breaking on the
+tree rather than on a test.
+"""
+asked = "2026-12-17"
+# The sessions are this PC's: the person's own sessions run here, and a PC that runs only
+# fixers would never see the case.
+on = "DESKTOP-ML5F3PJ"
+run = ["{python} {checkout}/scripts/session_friction.py --measure --since 2026-12-17"]
+# Counted over the project sessions of the last two days (`session_friction.MEASURE_WINDOW`),
+# so a fixed regression stops reading red within two days instead of for good.
+case = "sessions_tested"
+
+# The case: project sessions that ran a test through the runner. Until three have, there
+# is nothing to judge the other two counts by.
+[measure.sessions_tested]
+min = 3
+
+# Any session provisioning its tree by hand is the old waste back.
+[measure.hand_provisions]
+max = 0
+
+# Any test run that broke on the tree (`toolchain.report_unprovisioned`, or a missing
+# module on a test run) rather than on a test.
+[measure.broken_test_runs]
+max = 0
