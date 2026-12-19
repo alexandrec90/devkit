@@ -2130,10 +2130,14 @@ class PytestRig(Rig):
         self.users = tmp_path / "Users"
         self.temp = self.users / "alexa" / "AppData" / "Local" / "Temp"
         self.temp.mkdir(parents=True)
-        self.layout = worker.Layout(str(self.root), str(self.spool), str(self.home), "", str(self.users))
+        self.layout = worker.Layout(
+            str(self.root), str(self.spool), str(self.home), "", str(self.users)
+        )
         self.owners: dict[str, str] = {}
 
-    def root_of(self, name: str = "pytest-of-alexa", owner: str = "BA", age: float = 7 * 3600) -> Path:
+    def root_of(
+        self, name: str = "pytest-of-alexa", owner: str = "BA", age: float = 7 * 3600
+    ) -> Path:
         """A pytest root with a file and a nested folder in it, owned by `owner`."""
         path = self.temp / name
         (path / "pytest-0" / "test_x0").mkdir(parents=True)

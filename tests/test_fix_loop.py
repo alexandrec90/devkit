@@ -868,7 +868,9 @@ def test_retire_cleared_paths_retires_this_pcs_row_once_its_tree_is_gone(ctx, tm
     peers = rmdir_row("some-other-pc", gone)
     seed(ctx, mine, peers)
     asked: list[str] = []
-    still = fix_loop.retire_cleared_paths(ctx, lambda _path: False, lambda v: asked.append(v) or "x")
+    still = fix_loop.retire_cleared_paths(
+        ctx, lambda _path: False, lambda v: asked.append(v) or "x"
+    )
     assert asked == ["clear-pytest-roots"], "a pytest root still there is the worker's"
     assert still == [f"[{triage.item_id(mine)}] x"]
     [line] = fix_loop.retire_cleared_paths(ctx, ask=lambda _v: pytest.fail("cleared: no ask"))
