@@ -570,12 +570,30 @@ def test_one_wait_then_one_read_of_another_host_is_asking_once_not_a_poll():
     assert classes([call(REMOTE_READ, "1"), call(REMOTE_READ, "2")]) == ["poll"]
 
 
-def test_settle_read_is_one_short_sleep_then_one_outside_read():
+def test_one_minute_for_a_remote_stack_to_start_is_still_asking_once():
+    """ac8b347c: a QA session ran `docker compose up -d` on another PC, then one
+    `sleep 60; ssh ... "docker ps; ...; curl .../api/release"` to read the stack it had
+    started. One wait and one read is asking once, however long a stack takes to come
+    up; the gh settle's 30 s is how long a run takes to attach, not a stack to boot."""
+    stack = (
+        'sleep 60; ssh -o ConnectTimeout=10 desktop-ml5f3pj "docker ps --filter name=d2-trader;'
+        ' curl.exe -s http://127.0.0.1:8010/api/release" 2>&1 | grep -v "At line"'
+    )
+    assert classes([call(stack, "1")]) == []
+    assert classes([call(stack, "1"), call(stack, "2")]) == ["poll"], "the same read again"
+    assert classes([call("sleep 60; gh run list --branch x", "1")]) == ["poll"]
+
+
+def test_settle_read_is_one_bounded_sleep_then_one_outside_read():
     assert sf.settle_read(REMOTE_READ) is not None
     assert sf.settle_read("sleep 20 && curl -s http://localhost:8080/health") == (
         "curl -s http://localhost:8080/health"
     )
-    assert sf.settle_read("sleep 31; ssh h true") is None, "past SETTLE_MAX it is a wait"
+    assert sf.settle_read(f"sleep {sf.READ_ONCE_MAX}; ssh h true") == "ssh h true"
+    past = f"sleep {sf.READ_ONCE_MAX + 1}; ssh h true"
+    assert sf.settle_read(past) is None, "past READ_ONCE_MAX it is a wait"
+    gh = f"sleep {sf.SETTLE_MAX + 1}; gh pr view 5"
+    assert sf.settle_read(gh) is None, "a gh read keeps SETTLE_MAX"
     assert sf.settle_read("sleep 20; tail -5 logs/run.out") is None, "its own notice says that"
     assert sf.settle_read("ssh h true; sleep 20") is None, "the sleep comes first"
     assert sf.settle_read("sleep 10; ssh h 'sleep 5; cat x'") is None, "a second wait"
