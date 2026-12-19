@@ -566,7 +566,7 @@ def test_a_pr_prompt_sends_its_fixer_to_the_prs_own_description():
     resolver was not pointed there, and found out from tests that would not import."""
     for shape in (failure(), failure(signature=(fix_plan.CONFLICT,))):
         text = fix_prompts.pr_prompt(shape)
-        body = f"gh api repos/{{owner}}/{{repo}}/pulls/{shape.number} --jq .body"
+        body = f"gh api 'repos/{{owner}}/{{repo}}/pulls/{shape.number}' --jq .body"
         assert f"Read the PR's description first ({body})" in text
     commit = failure(kind=fix_plan.COMMIT, number=0, signature=("x refused",))
     assert "/pulls/" not in fix_prompts.pr_prompt(commit), "a refused commit has no PR yet"
@@ -622,7 +622,7 @@ def test_a_resolver_rereads_the_pr_state_because_it_can_merge_mid_resolve():
     from a budget overrun; the prompt has it read the state before merging and finishing."""
     conflicted = failure(signature=(fix_plan.CONFLICT,))
     text = fix_prompts.pr_prompt(conflicted)
-    state = f"gh api repos/{{owner}}/{{repo}}/pulls/{conflicted.number} --jq .state"
+    state = f"gh api 'repos/{{owner}}/{{repo}}/pulls/{conflicted.number}' --jq .state"
     assert f"Read {state} before the merge and again" in text
     assert "no longer open" in text and "leave no merge in the tree" in text
     assert text.endswith(fix_prompts.STOP)

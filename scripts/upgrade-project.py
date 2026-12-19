@@ -482,8 +482,9 @@ def commit_for(devkit: Path, rev: str) -> str:
 def names_commit(stamp: str, commit: str) -> bool:
     """True when `stamp` abbreviates (or equals) the full SHA `commit`.
 
-    A prefix test rather than an equality one because `DEVKIT_VERSION` holds
-    `git rev-parse --short`'s output, whose width varies with the repository.
+    A prefix test rather than an equality one because `DEVKIT_VERSION` held
+    `git rev-parse --short`'s output, whose width varies with the repository, until
+    `sync-devkit.git_head` stamped the full SHA; projects not pulled since keep one.
 
     Anything that is not a plausible SHA matches nothing -- the `<rev>-dirty` an
     `--allow-dirty` pull stamps, or the literal `unknown` -- which is the right

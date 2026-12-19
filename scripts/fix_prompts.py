@@ -484,8 +484,11 @@ def _pr_field(number: int, field: str) -> str:
     """The command that reads one field of a PR, on REST. `gh pr view` is GraphQL, whose
     quota the pass's own checks spend: a resolver's `gh pr view --json state` failed on
     "GraphQL: API rate limit already exceeded" while REST answered (504560ae). gh fills
-    `{owner}/{repo}` from the tree the session stands in."""
-    return f"gh api repos/{{owner}}/{{repo}}/pulls/{number} --jq .{field}"
+    `{owner}/{repo}` from the tree the session stands in. The path is single-quoted:
+    PowerShell reads a bare `{owner}` as a script block, and gh then refused with "The
+    command parameter was already specified" (8b0a3b68); single quotes are literal in
+    both shells a session has."""
+    return f"gh api 'repos/{{owner}}/{{repo}}/pulls/{number}' --jq .{field}"
 
 
 def _described(number: int) -> str:

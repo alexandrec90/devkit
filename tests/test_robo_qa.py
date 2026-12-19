@@ -567,6 +567,13 @@ def test_the_brief_says_how_to_wait_for_what_shows_within_minutes(tmp_path):
     assert "never in a foreground" in prompt
 
 
+def test_the_brief_says_a_background_command_wakes_the_session_itself(tmp_path):
+    """e6ab6b5a: a QA session backgrounded a probe, then polled that task's output file
+    in a foreground `until grep ... sleep 10` loop instead of ending its turn."""
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), tmp_path)
+    assert "never poll its output file" in prompt
+
+
 def test_check_refusal_holds_a_defer_to_new_written_checks(tmp_path):
     tree = tmp_path / "tree"
     (tree / "checks").mkdir(parents=True)
