@@ -1691,6 +1691,16 @@ mirrors, and marks every row with the PC it came from. A strip in the header col
 each PC. A PC that is off on Tailscale is grey, and one that stopped answering is amber,
 with its last answer still shown.
 
+**The jobs tab can also change things.** Each devkit job has a switch on each PC. The switch
+runs `harness-switch.py --on/--off --job <name>` on that PC, so the job's installer keeps
+it the way you left it. Each collector has a "Runs on" choice of a PC or off. Choosing
+off runs `collectors.py stop-here` on each PC that runs the collector. Choosing a PC when
+the collector is off runs `run-here` there. Choosing a different PC runs `move` from the
+PC that has it now, and the collector's data moves with it. Only a collector that
+declares a `handoff` can move; any other has to be turned off first. The page shows each
+control as it runs and why one failed, and `logs/devkit-dashboard.controls.jsonl` keeps
+a line per control. `scripts/dashboard_controls.py` says what is refused and why.
+
 ```bash
 python scripts/dashboards.py open devkit        # the page, which wakes it
 python scripts/devkit_dashboard.py --once       # the same state as JSON

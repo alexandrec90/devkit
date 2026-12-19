@@ -13,6 +13,7 @@ else.
 """
 
 import inspect
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -227,6 +228,9 @@ def test_only_a_rollup_with_nothing_running_counts_as_settled(tmp_path, monkeypa
     monkeypatch.setattr(rp, "pr_rollup", lambda _devkit, _number: [])
     assert rp.pr_rollup_settled(tmp_path, 256) is False
 
+    monkeypatch.setattr(rp, "pr_rollup", lambda _devkit, _number: None)
+    assert rp.pr_rollup_settled(tmp_path, 256) is False
+
     monkeypatch.setattr(
         rp, "pr_rollup", lambda _devkit, _number: [check("A", conclusion="", status="QUEUED")]
     )
@@ -236,6 +240,67 @@ def test_only_a_rollup_with_nothing_running_counts_as_settled(tmp_path, monkeypa
         rp, "pr_rollup", lambda _devkit, _number: [check(rp.GATE_TEST_JOB, conclusion="FAILURE")]
     )
     assert rp.pr_rollup_settled(tmp_path, 256) is True
+
+
+RATE_LIMITED = "GraphQL: API rate limit already exceeded for user ID 5193653."
+
+
+def gh_answers(monkeypatch, answers):
+    """Script `_run`'s `gh pr view` answers as `(returncode, stdout, stderr)` triples."""
+    replies = iter(answers)
+
+    def run(cmd, cwd=None, capture=True):
+        code, out, err = next(replies)
+        return subprocess.CompletedProcess(cmd, code, out, err)
+
+    monkeypatch.setattr(rp, "_run", run)
+
+
+def test_a_rollup_gh_cannot_read_is_not_an_empty_one(tmp_path, monkeypatch):
+    """#1114: a rate-limited read became [], which `gate_state` calls NONE, and the
+    release stopped blaming a token for a gate that had run. The read now says so."""
+    gh_answers(monkeypatch, [(1, "", RATE_LIMITED + "\n")])
+    assert rp.read_rollup(tmp_path, 1114) == (None, RATE_LIMITED)
+
+    gh_answers(monkeypatch, [(0, "not json", "")])
+    assert rp.read_rollup(tmp_path, 1114)[0] is None
+
+    gh_answers(monkeypatch, [(0, json.dumps({"statusCheckRollup": []}), "")])
+    assert rp.read_rollup(tmp_path, 1114) == ([], "")
+
+    payload = {"statusCheckRollup": [check("A"), "junk"]}
+    gh_answers(monkeypatch, [(0, json.dumps(payload), "")])
+    assert rp.read_rollup(tmp_path, 1114) == ([check("A")], "")
+
+
+def test_an_unreadable_rollup_is_retried_until_it_answers(tmp_path, monkeypatch):
+    gh_answers(
+        monkeypatch,
+        [(1, "", RATE_LIMITED), (0, json.dumps({"statusCheckRollup": [check("A")]}), "")],
+    )
+    monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
+    assert rp.settled_rollup(tmp_path, 1114) == ([check("A")], "")
+
+
+def test_an_unreadable_rollup_gives_up_at_the_deadline_with_ghs_words(tmp_path, monkeypatch):
+    gh_answers(monkeypatch, [(1, "", RATE_LIMITED)] * 3)
+    monkeypatch.setattr(rp.time, "sleep", lambda _seconds: None)
+    clock = iter([0.0, 1.0, rp.ROLLUP_READ_TIMEOUT + 1])
+    monkeypatch.setattr(rp.time, "monotonic", lambda: next(clock))
+    assert rp.settled_rollup(tmp_path, 1114) == (None, RATE_LIMITED)
+
+
+def test_the_merge_step_stops_on_an_unreadable_rollup_under_its_own_name(tmp_path, monkeypatch):
+    """The stop names gh's refusal, not the no-checks-at-all diagnosis."""
+    monkeypatch.setattr(rp, "prepare_pr", lambda *_a: (1114, ""))
+    monkeypatch.setattr(rp, "wait_for_checks", lambda *_a: None)
+    monkeypatch.setattr(rp, "settled_rollup", lambda *_a: (None, RATE_LIMITED))
+    stopped: list[str] = []
+    monkeypatch.setattr(rp, "_stop", lambda message: stopped.append(message) or 1)
+    monkeypatch.setattr(rp, "_run", lambda *_a, **_k: pytest.fail("must not merge"))
+
+    assert rp.prepare_and_merge(tmp_path, "v9.9.9", "origin/green") == 1
+    assert stopped == [f"not merging #1114 -- could not read its checks: {RATE_LIMITED}"]
 
 
 def test_the_retry_is_bounded_by_the_deadline(tmp_path, monkeypatch):
@@ -1692,6 +1757,20 @@ def test_a_yielded_release_exits_clean_and_a_failed_one_does_not(capsys):
     assert "its PR says which machine and job started it" in said
     assert rp.prepare_outcome(0, "prepare failed: boom") == 2
     assert "prepare failed: boom" in capsys.readouterr().err
+
+
+def test_a_release_step_github_or_the_network_failed_is_retried_not_filed(capsys):
+    """019cb486: the push of green into the release branch timed out after 300 s and the
+    job exited 2, filing a harness defect no fixer could change."""
+    timed_out = (
+        "could not bring #1114 up to origin/green: `git push` of origin/green into "
+        "release/v0.11.145: fatal: unable to access 'https://github.com/o/devkit.git/': "
+        "Connection timed out after 300017 milliseconds"
+    )
+    assert rp.prepare_outcome(0, timed_out) == 0
+    said = capsys.readouterr()
+    assert "next pass tries again" in said.out and said.err == ""
+    assert rp.prepare_outcome(0, "prepare failed: release/v0.0.2 was closed") == 2
 
 
 def test_the_pipeline_exits_through_prepare_outcome():

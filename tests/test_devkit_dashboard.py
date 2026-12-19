@@ -531,8 +531,11 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     monkeypatch.setattr(dash.schedule_health, "stood_down", lambda: frozenset())
     monkeypatch.setattr(dash.schedule_health, "awake_local", lambda: None)
     monkeypatch.setattr(dash.schedule_health, "problems", lambda *a, **k: [])
+    monkeypatch.setenv("DEVKIT_DIR", str(tmp_path))
     state = dash.snapshot(tmp_path, NOW)
     assert state["overall"] == dash.OK and state["generated"] == "2026-11-27T18:00:00+00:00"
+    assert state["collectors"]["collectors"] == [] and state["collectors"]["blind"] == []
+    assert state["assignment"] == {state["machines"][0]["host"]: {}}, "this PC runs none"
     assert [j["name"] for j in state["jobs"]] == ["devkit-a"]
     assert state["passes"]["last"]["mode"] == "dispatch"
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
@@ -725,7 +728,7 @@ def test_the_server_serves_the_page_the_state_and_nothing_else(tmp_path):
         server.shutdown()
         server.server_close()
     assert answers["/"][0] == 200 and b"devkit" in answers["/"][1]
-    assert json.loads(answers["/api/state"][1]) == {"ok": 1}
+    assert json.loads(answers["/api/state"][1]) == {"ok": 1, "controls": []}
     assert answers["/healthz"] == (200, b"ok")
     assert answers["/nope"][0] == 404
 

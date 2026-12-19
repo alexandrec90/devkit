@@ -262,32 +262,42 @@ def machine_from(payload: Mapping[str, Any]) -> Machine:
     )
 
 
+def remote_program(python: str) -> str:
+    """The interpreter to start on a peer: the one its record names (`fleet_ssh.Record.python`,
+    relative to its home), else `python` on its PATH. A Windows one is spelled with
+    backslashes, since sshd hands the line to `cmd.exe`, which reads a `/` as a switch."""
+    if not python:
+        return "python"
+    return python.replace("/", "\\") if python.lower().endswith(".exe") else python
+
+
 def remote_script(
-    host: str, root: Path, script: str, *args: str, devkit: str = "", user: str = ""
+    host: str, root: Path, script: str, *args: str, record: fleet_ssh.Record | None = None
 ) -> list[str]:
     """Run a devkit script on `host`, from its checkout under its home: where its record
-    says (`devkit`), else the same place as here -- the logins differ, so the homes do.
+    says (`devkit`), else the same place as here -- the logins differ, so the homes do --
+    with the interpreter its record names (`remote_program`).
 
-    `user` is the login the peer published, passed as `-l` because ssh reads a
-    hand-written `Host` entry above devkit's block first: the fleet audit of 2026-12-11
+    The record's `user` is the login the peer published, passed as `-l` because ssh reads
+    a hand-written `Host` entry above devkit's block first: the fleet audit of 2026-12-11
     logged into desktop-900mt6f as `administrator`, whose old checkout had no
     fleet-audit.py, and called the laptop behind while `alexa`'s was current."""
-    if devkit:
-        relative = f"{devkit}/scripts/{script}"
+    if record is not None and record.devkit:
+        relative = f"{record.devkit}/scripts/{script}"
     else:
         relative = (config.home(root) / "scripts" / script).relative_to(Path.home()).as_posix()
-    login = ["-l", user] if user else []
-    return [*SSH, *login, host, "python", relative, *args]
+    login = ["-l", record.user] if record is not None and record.user else []
+    program = remote_program(record.python if record is not None else "")
+    return [*SSH, *login, host, program, relative, *args]
 
 
 def remote_for(
     host: str, root: Path, script: str, *args: str, facts: fleet_ssh.Known | None = None
 ) -> list[str]:
-    """`remote_script` at the checkout and login `host`'s published record names."""
+    """`remote_script` at the checkout, login and interpreter `host`'s published record
+    names."""
     record = facts.records.get(host) if facts else None
-    if record is None:
-        return remote_script(host, root, script, *args)
-    return remote_script(host, root, script, *args, devkit=record.devkit, user=record.user)
+    return remote_script(host, root, script, *args, record=record)
 
 
 def pull_argv(host: str, root: Path, facts: fleet_ssh.Known | None = None) -> list[str]:

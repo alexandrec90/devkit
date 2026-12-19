@@ -46,6 +46,8 @@ SECTIONS = (
     "dashboards",
     "qa",
     "changes",
+    "collectors",
+    "controls",
     "overall",
 )
 # How long the real script may take to listen, and then to finish its first full read.
@@ -86,6 +88,13 @@ def full_state(slow: bool) -> dict:
         "dashboards": {"dashboards": [], "notes": []},
         "qa": {"projects": [], "reports": []},
         "changes": dict(dash.PENDING) if slow else {"projects": [], "changes": [], "attention": 0},
+        "machines": [{"host": "pc", "here": True}],
+        "collectors": {
+            "collectors": [{"project": "lake", "handoff": True, "runs_on": [], "stopped_on": []}],
+            "hosts": ["pc"],
+            "blind": [],
+            "notes": [],
+        },
     }
     state["overall"] = dash.overall(state)
     return state
@@ -168,6 +177,90 @@ def test_a_refresh_request_does_not_wait_for_the_read_it_asks_for(served):
     assert not said, said
 
 
+# --- the controls: a request starts one and returns -------------------------------------
+
+ctl = load_script("scripts/dashboard_controls.py")
+
+
+def post(base: str, path: str, body: dict, token: str) -> tuple[int, dict, float]:
+    """`(status, body, seconds)` of one control request, as the page sends it."""
+    parts = urllib.parse.urlsplit(base)
+    connection = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port, timeout=10)
+    started = time.monotonic()
+    try:
+        connection.request(
+            "POST",
+            path,
+            body=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", ctl.TOKEN_HEADER: token},
+        )
+        response = connection.getresponse()
+        answer = json.loads(response.read() or b"{}")
+        return response.status, answer, time.monotonic() - started
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def controlled(monkeypatch, tmp_path) -> Iterator[tuple[str, str, threading.Event]]:
+    """The real handler with real `Controls`, whose one command waits for the event it
+    hands back, as a collector's move waits on its export."""
+    release = threading.Event()
+
+    def run(_argv, _timeout):
+        release.wait(30)
+        return 0, "done"
+
+    monkeypatch.setattr(ctl.sweep, "console_python", lambda: sys.executable)
+    state = dash.State(lambda: full_state(slow=False))
+    state.prime()
+    controls = ctl.Controls(
+        lambda: ctl.known_from(state.get()),
+        run=run,
+        here="pc",
+        facts=ctl.fleet.fleet_ssh.Known,
+        root=tmp_path,
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), dash.handler(state, controls=controls))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", controls.token, release
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.dashboard_e2e
+def test_a_control_from_the_page_runs_and_its_end_shows_in_the_state(controlled):
+    base, token, release = controlled
+    status, page = get(base + "/")
+    assert status == 200 and token.encode() in page
+    ask = {"kind": "collector", "name": "lake", "host": "pc"}
+    status, said, _seconds = post(base, ctl.CONTROL_PATH, ask, token)
+    assert status == 202 and said["doing"] == "collectors.py run-here lake on pc"
+    assert state_at(base)["controls"][0]["state"] == ctl.RUNNING
+    release.set()
+    deadline = time.monotonic() + 10
+    while state_at(base)["controls"][0]["state"] == ctl.RUNNING and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert state_at(base)["controls"][0]["state"] == ctl.DONE
+
+
+@pytest.mark.dashboard_perf
+def test_a_control_request_and_every_read_are_within_budget_while_it_runs(controlled):
+    """The control's command is held for the whole test: a request that waited on it
+    would take the fixture's 30 s, not milliseconds."""
+    base, token, _release = controlled
+    ask = {"kind": "collector", "name": "lake", "host": "pc"}
+    status, _said, seconds = post(base, ctl.CONTROL_PATH, ask, token)
+    assert status == 202 and seconds <= BUDGET, f"POST {ctl.CONTROL_PATH} took {seconds:.3f}s"
+    for path in TIMED:
+        said = dt.too_slow(base + path, BUDGET)
+        assert not said, said
+    assert state_at(base)["controls"][0]["state"] == ctl.RUNNING, "it ran throughout"
+
+
 # --- the real script on this workstation ------------------------------------------------
 
 
@@ -222,6 +315,6 @@ def test_the_real_dashboard_serves_every_section_and_finishes_reading(running):
         state = state_at(running)
     assert state["partial"] is False, f"no full read within {SETTLE_SECONDS}s"
     assert not state.get("worker_error"), state.get("worker_error")
-    for name in ("passes", "fixers", "ledger", "jobs", "dashboards", "qa", "changes"):
+    for name in ("passes", "fixers", "ledger", "jobs", "dashboards", "qa", "changes", "collectors"):
         section = state[name]
         assert not (isinstance(section, dict) and "error" in section), f"{name}: {section}"

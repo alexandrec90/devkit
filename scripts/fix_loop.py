@@ -1048,7 +1048,10 @@ def _fix_merged_at(fix: triage.Item, lookup: fix_verify.Lookup) -> _dt.datetime 
     project, what = fix_verify.target(pr)
     if not what:
         return None
-    merge = fix_verify.landed(resolution, lookup(project, what))
+    try:
+        merge = fix_verify.landed(resolution, lookup(project, what))
+    except fix_verify.Unanswered:
+        return None
     # `landed` returns only a merge whose `merged_at` it could read, so this parse holds.
     return None if merge is None else _dt.datetime.fromisoformat(merge.merged_at)
 

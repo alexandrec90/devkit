@@ -696,13 +696,19 @@ def prepare_outcome(number: int, failure: str) -> int:
     """`run_pipeline`'s exit code when `prepare_pr` returned no PR to drive.
 
     0 when another run owns the release -- driving its PR too would merge and tag twice
-    -- and 2, the failed step, otherwise.
+    -- or when GitHub or the network failed the step (`sweep.transient`): the next pass
+    is the retry, and `fix_stall` files a pipeline that stops releasing. 019cb486: a
+    `git push` of green into release/v0.11.145 that timed out after 300 s, filed as a
+    harness defect no fixer could change. 2, the failed step, otherwise.
     """
     if number == ANOTHER_RUN:
         _say(
             f"{failure}; that run carries the release, so this one stops here -- its PR "
             "says which machine and job started it"
         )
+        return 0
+    if sweep.transient(failure):
+        _say(f"{failure}; GitHub or the network failed it, so the next pass tries again")
         return 0
     print(f"release-pipeline: {failure}", file=sys.stderr)
     return 2
@@ -815,17 +821,54 @@ def wait_for_checks(devkit: Path, number: int) -> None:
 def pr_rollup_settled(devkit: Path, number: int) -> bool:
     """True when `number` reports checks and none of them is still running."""
     rollup = pr_rollup(devkit, number)
-    return bool(rollup) and gate_state(rollup).state != "PENDING"
+    return rollup is not None and bool(rollup) and gate_state(rollup).state != "PENDING"
 
 
-def pr_rollup(devkit: Path, number: int) -> list[dict]:
-    data = _gh_json(["pr", "view", str(number), "--json", "statusCheckRollup"], devkit)
+def read_rollup(devkit: Path, number: int) -> tuple[list[dict] | None, str]:
+    """`(rollup, "")`, or `(None, gh's words)` when `gh` could not answer.
+
+    An unreadable rollup is not an empty one. On 2026-12-18 GitHub's GraphQL rate limit
+    refused this read after #1114's gate had run, and the empty list it used to become
+    was judged NONE: "a PR opened by a token gets no gate", about a gate that had run.
+    """
+    argv = ["gh", "pr", "view", str(number), "--json", "statusCheckRollup"]
+    result = _run(argv, cwd=devkit)
+    words = (result.stderr or result.stdout or "").strip()
+    if result.returncode != 0:
+        return None, words.splitlines()[-1] if words else f"gh exit {result.returncode}"
+    try:
+        data = json.loads(result.stdout or "null")
+    except json.JSONDecodeError:
+        return None, "gh printed no JSON"
     if not isinstance(data, dict):
-        return []
+        return None, "gh printed no JSON object"
     rollup = data.get("statusCheckRollup")
-    return (
-        [entry for entry in rollup if isinstance(entry, dict)] if isinstance(rollup, list) else []
-    )
+    if not isinstance(rollup, list):
+        return [], ""
+    return [entry for entry in rollup if isinstance(entry, dict)], ""
+
+
+def pr_rollup(devkit: Path, number: int) -> list[dict] | None:
+    """The PR's checks; None when `gh` could not read them (see `read_rollup`)."""
+    return read_rollup(devkit, number)[0]
+
+
+# How long the read after the wait is retried when `gh` cannot answer: long enough for a
+# network blip, short enough not to hold a scheduled job. A rate limit that outlasts it
+# stops the release under its own name, and the next run resumes the open PR.
+ROLLUP_READ_TIMEOUT = 300.0
+ROLLUP_READ_INTERVAL = 30.0
+
+
+def settled_rollup(devkit: Path, number: int) -> tuple[list[dict] | None, str]:
+    """`read_rollup`, retried until it answers or `ROLLUP_READ_TIMEOUT` passes."""
+    deadline = time.monotonic() + ROLLUP_READ_TIMEOUT
+    while True:
+        rollup, error = read_rollup(devkit, number)
+        if rollup is not None or time.monotonic() > deadline:
+            return rollup, error
+        _say(f"could not read #{number}'s checks ({error}); retrying")
+        time.sleep(ROLLUP_READ_INTERVAL)
 
 
 def failed_run_id(devkit: Path, rollup: Sequence[dict], job: str = GATE_TEST_JOB) -> int:
@@ -1005,7 +1048,9 @@ def prepare_and_merge(devkit: Path, version: str, base: str) -> int | None:
 
     _say(f"waiting for the gate on #{number} (one blocking call; this takes minutes)")
     wait_for_checks(devkit, number)
-    rollup = pr_rollup(devkit, number)
+    rollup, error = settled_rollup(devkit, number)
+    if rollup is None:
+        return _stop(f"not merging #{number} -- could not read its checks: {error}")
     gate = gate_state(rollup)
     failing = (
         download_failing_tests(devkit, failed_run_id(devkit, rollup))
