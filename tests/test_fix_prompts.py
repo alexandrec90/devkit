@@ -556,6 +556,17 @@ def test_a_conflicted_pr_gets_the_resolver_prompt_which_names_no_failure():
     assert "next pass" in text
 
 
+def test_a_resolver_rereads_the_pr_state_because_it_can_merge_mid_resolve():
+    """739ba173: #1124 merged while its resolver worked, and the resolver learned it only
+    from a budget overrun; the prompt has it read the state before merging and finishing."""
+    conflicted = failure(signature=(fix_plan.CONFLICT,))
+    text = fix_prompts.pr_prompt(conflicted)
+    assert f"gh pr view {conflicted.number} --json state before the merge and again" in text
+    assert "no longer OPEN" in text and "leave no merge in the tree" in text
+    assert text.endswith(fix_prompts.STOP)
+    assert "--json state" not in fix_prompts.pr_prompt(failure()), "a red PR's fixer has _obsolete"
+
+
 def test_a_pr_prompt_says_when_its_tree_holds_what_an_earlier_session_left():
     """#422's resolver was sent into a tree with 21 files unstaged from an earlier
     session and told nothing of it (f7167792); the pass knew, and only printed it."""

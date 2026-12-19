@@ -87,12 +87,14 @@ PowerShell tool is the answer for a compound statement, not a workaround.
 | `sh -c "…"` in a container, either tool | a script file, run there by `sh` |
 
 **The last two rows waste turns.** An irreducible line is tested whole for `git` as a
-substring (`.gitignore`, `github.com`, `digit`): split it. PowerShell reads any
-path-shaped word in a `Remove-Item` call as its target: give it a call of its own and
-spell the path out. Reproductions: [`.claude/engineering-evidence.md`](../engineering-evidence.md).
+substring (`.gitignore`, `github.com`, `digit`): split it. PowerShell reads a
+container's `rm` as a "protected" host path, and any path-shaped word in a `Remove-Item`
+call as its target: give it a call of its own and spell the path out. Reproductions:
+[`.claude/engineering-evidence.md`](../engineering-evidence.md).
 
-**Git Bash rewrites POSIX-looking arguments into Windows paths** (a `rev:path`, a
-container's `/tmp/x`); the evidence file has the spellings that survive.
+**Git Bash rewrites POSIX-looking arguments into Windows paths**: `rev:path` into git's
+`ambiguous argument`. `MSYS2_ARG_CONV_EXCL` exempts revs opening `origin/`; spell another
+`feature/x:./.devkit.toml`, and prefix `docker exec` with `MSYS_NO_PATHCONV=1`.
 
 ## Scripts
 
