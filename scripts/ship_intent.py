@@ -510,6 +510,9 @@ def _settled(
     clean = not porcelain.strip() and not mid_merge
     if clean and commits_ahead(intent.tree, base, runner) == 0:
         return _empty(intent, when, "nothing changed or committed: no PR to open; set aside")
+    if clean and (number := closed_at_head(intent.tree, intent.branch, runner, gh)):
+        why = f"#{number} was closed unmerged at this very commit: no PR to open; set aside"
+        return _empty(intent, when, why)
     landed = lands_nothing(intent.tree, base, runner) or (
         clean and merged_from_here(intent.tree, intent.branch, runner, gh)
     )
@@ -564,6 +567,35 @@ def open_pr_at_head(tree: Path, branch: str, runner: Runner, gh) -> str:
     sha = (head.stdout or "").strip() if head.returncode == 0 else ""
     for row in rows if isinstance(rows, list) and sha else []:
         if isinstance(row, dict) and row.get("headRefOid") == sha and row.get("number"):
+            return str(row["number"])
+    return ""
+
+
+def closed_at_head(tree: Path, branch: str, runner: Runner, gh) -> str:
+    """The number of a PR from `branch` closed unmerged with the tree's HEAD as its head;
+    "" for none, or when `gh` or git cannot say. The caller asks only of a clean tree.
+
+    Someone closed that exact commit on purpose, so opening it again undoes the close.
+    tvshell #161 was an adoption #160 had already landed; its fixer closed it naming #160
+    and wrote an intent saying the tree was unchanged. The branch's commit was still
+    ahead of `main` and conflicted with #160's squash, so `lands_nothing` read it as new
+    work, the pass opened #162 from the same commit, and a resolver was sent at that.
+    """
+    listed = gh(
+        "pr", "list", "--head", branch, "--state", "closed", "--json", "number,headRefOid,state"
+    )
+    if getattr(listed, "returncode", 1) != 0:
+        return ""
+    try:
+        rows = json.loads(listed.stdout or "[]")
+    except ValueError:
+        return ""
+    head = runner(["git", "rev-parse", "HEAD"], cwd=tree)
+    sha = (head.stdout or "").strip() if head.returncode == 0 else ""
+    for row in rows if isinstance(rows, list) and sha else []:
+        if not isinstance(row, dict) or row.get("state") != "CLOSED":
+            continue  # `--state closed` lists merged PRs too, which `merged_from_here` reads
+        if row.get("headRefOid") == sha and row.get("number"):
             return str(row["number"])
     return ""
 
