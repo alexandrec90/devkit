@@ -308,6 +308,11 @@ def open_session(project: str, checkout: Path, base: str, prompt: str) -> tuple[
 
     if agent_tabs.is_elevated():
         return 1, "", agent_tabs.ELEVATED
+    # Answered as the fix pass answers it for a fixer (`fix_loop.judge_machine_death`): on
+    # alex-pc, 2026-12-19, personal-website's QA died on "Workspace not trusted" every fire,
+    # each in a fresh tree, while nothing here ever trusted the checkout above them.
+    if not fix_reports.trust(checkout):
+        return 1, "", f"Claude Code does not trust {checkout}, and it could not be answered"
     name = tb.branch_name(tb.slugify(f"qa {project}"), set())
     tree, branch = fix_trees.cut_fresh_tree(checkout, name, base)
     if tree is None:

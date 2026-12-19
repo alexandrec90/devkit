@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import acceptance  # noqa: E402 - after the sys.path insert, as every script test
 import deploy_merged  # noqa: E402 - after the sys.path insert, as every script test
 import e2e_results  # noqa: E402 - after the sys.path insert, as every script test
+import fix_reports  # noqa: E402 - after the sys.path insert, as every script test
 import qa_state  # noqa: E402 - after the sys.path insert, as every script test
 import robo_qa  # noqa: E402 - after the sys.path insert, as every script test
 
@@ -779,6 +780,32 @@ def test_open_session_leaves_nothing_when_no_tree_can_be_cut(tmp_path, monkeypat
     import fix_trees
 
     monkeypatch.setattr(agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(fix_reports, "trust", lambda _c: True)
     monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda _c, name, _b: (None, name))
     code, tree, said = robo_qa.open_session("tv", tmp_path, "main", "p")
     assert (code, tree) == (1, "") and "could not cut" in said and "off origin/main" in said
+
+
+def test_open_session_trusts_the_checkout_before_it_launches(tmp_path, monkeypatch):
+    """alex-pc, 2026-12-19: personal-website's QA was refused "Workspace not trusted" on
+    every fire, in a fresh tree under a checkout nothing here had trusted."""
+    import agent_tabs
+    import fix_trees
+
+    asked = []
+    monkeypatch.setattr(agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(fix_reports, "trust", lambda c: asked.append(c) or True)
+    monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda _c, name, _b: (None, name))
+    robo_qa.open_session("tv", tmp_path, "main", "p")
+    assert asked == [tmp_path]
+
+
+def test_open_session_cuts_nothing_in_a_checkout_it_cannot_trust(tmp_path, monkeypatch):
+    import agent_tabs
+    import fix_trees
+
+    monkeypatch.setattr(agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(fix_reports, "trust", lambda _c: False)
+    monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda *_a: pytest.fail("a tree was cut"))
+    code, tree, said = robo_qa.open_session("tv", tmp_path, "main", "p")
+    assert (code, tree) == (1, "") and "does not trust" in said

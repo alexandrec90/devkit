@@ -76,7 +76,7 @@ TTL. Either way, no run starts below the disk floor (`job_claims.disk_refusal`).
 starts on a PATH rebuilt from the registry, since the job's own can be missing what has
 been installed or put back since it started. A checkout with a compose file runs only
 once Docker's engine answers. A silent engine is a skip that names it, so after
-`SKIP_CEILING` it is a failure of this job and goes to the ledger as the machine's
+`SKIP_CEILING` -- `REBOOT_CEILING` when a reboot Windows owes is why -- it is a failure of this job and goes to the ledger as the machine's
 problem, not as a red for that project's fixer.
 
 Exits 0 whenever every project reached a verdict, red included; non-zero only when the
@@ -434,6 +434,18 @@ SKIP_CEILING = _dt.timedelta(days=1)
 # The job's last line when one has: `log-wrap.py` files it on the events ledger, whose
 # devkit session puts the checkout back. Names the kind first, for the ledger's grouping.
 STUCK = "error: the local e2e tier could not run for a day"
+# A skip whose reason is a reboot Windows owes (`collector_tasks.REBOOT_STEP`) has a remedy
+# a fixer takes over SSH, so it is not left the day a person's dirty checkout gets: on
+# alex-pc, 2026-12-19, photolab skipped from 04:40 on a silent engine behind a pending
+# reboot while the fix pass held its red for "the next scheduled local run" all day. An
+# hour rides out one silent fire; after it the job fails, naming the reboot first.
+REBOOT_CEILING = _dt.timedelta(hours=1)
+REBOOT_STUCK = "error: the local e2e tier waits on a reboot this PC owes"
+
+
+def ceiling(why: str) -> _dt.timedelta:
+    """How long a skip for `why` may last before the job fails on it."""
+    return REBOOT_CEILING if collector_tasks.REBOOT_STEP in why else SKIP_CEILING
 
 
 def record_skip(result: e2e_results.Result, why: str, seams: Seams) -> e2e_results.Result:
@@ -478,21 +490,23 @@ def skipped_since(name: str, root: Path) -> tuple[_dt.datetime | None, str]:
 
 
 def stuck(names: Iterable[str], root: Path, now: _dt.datetime) -> list[str]:
-    """`<name> (<reason>)` for each of `names` refused the tier for `SKIP_CEILING`."""
+    """`<name> (<reason>)` for each of `names` refused the tier for its `ceiling`."""
     found = []
     for name in names:
         since, why = skipped_since(name, root)
-        if since is not None and now - since >= SKIP_CEILING:
+        if since is not None and now - since >= ceiling(why):
             found.append(f"{name} ({why}, since {since.isoformat(timespec='minutes')})")
     return found
 
 
 def exit_for(names: Iterable[str], root: Path, now: _dt.datetime) -> int:
-    """0, or 1 with `STUCK` said when a checkout has refused the tier for a day."""
+    """0, or 1 with `STUCK` said when a checkout has refused the tier past its `ceiling`:
+    `REBOOT_STUCK` when a reboot is what it waits on, so the ledger groups it by that."""
     found = stuck(names, root, now)
     if not found:
         return 0
-    print(f"{STUCK}: {'; '.join(found)}", file=sys.stderr, flush=True)
+    kind = REBOOT_STUCK if any(collector_tasks.REBOOT_STEP in line for line in found) else STUCK
+    print(f"{kind}: {'; '.join(found)}", file=sys.stderr, flush=True)
     return 1
 
 

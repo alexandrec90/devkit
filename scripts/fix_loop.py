@@ -508,6 +508,25 @@ def judge_machine_death(
     return [f"{where} -- {state}; sent again"]
 
 
+def queue_let_go(stamp: dict, now: _dt.datetime) -> bool:
+    """Whether an after-merge tree's dead session is past every read-back the queue would
+    give it: sent `after_merge.UNCLAIMED_AFTER_DAYS` ago or more, the queue's own clock.
+
+    The queue marks a tree dead itself when it reads the attempt back (`_bury`), and the
+    reaper takes only a marked one (`session_trees.stillborn`). An attempt superseded by a
+    later one that finished is never read back, so its tree stayed unmarked: on
+    desktop-b9fc8vp four trees of two tasks done since 2026-12-14 were reported "the
+    after-merge queue offers it again" on every pass for days. Marked sooner, a tree the
+    queue still holds would read back as no outcome rather than as its real death.
+    Unreadable reads as held.
+    """
+    try:
+        sent = _dt.datetime.fromisoformat(str(stamp.get("when", "")))
+        return (now - sent).total_seconds() >= after_merge.UNCLAIMED_SECONDS
+    except (ValueError, TypeError):  # TypeError: a stamp with no offset, against an aware now
+        return False
+
+
 def judge_dead(
     ctx: Context,
     tree: fix_reports.Tree,
@@ -524,6 +543,9 @@ def judge_dead(
         # The queue's attempts, not this ledger's: the pass reads its own trees back on the
         # machine that holds them, whatever `devkit.fixPass` says there. Nothing here could
         # re-send one, and a record saying so would lose the task.
+        if ctx.writes and queue_let_go(tree.stamp, ctx.now):
+            fix_reports.note_on_stamp(tree.path, "dead", state)
+            return [f"{where} -- {state}; the after-merge queue let it go, left to the reaper"]
         return [f"{where} -- {state}; the after-merge queue offers it again"]
     if ctx.writes:
         fix_reports.note_on_stamp(tree.path, "dead", state)

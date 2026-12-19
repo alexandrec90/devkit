@@ -7,12 +7,14 @@ a slow or second PC may do on a board read minutes ago.
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import session_trees
 from after_merge_world import (
     TOUCH,
     after_merge_pass,
@@ -890,8 +892,70 @@ def test_fix_loop_leaves_an_after_merge_tree_to_the_queue(world, tmp_path):
         writes = True
         ledger_path = ledger
         root = tmp_path
+        now = _dt.datetime.now(_dt.UTC)
 
     journal = after_merge_pass.fix_findings.Journal(tmp_path)
     lines = fix_loop.judge_dead(Context, found, "w", fix_reports.INTERRUPTED, "t", journal)
     assert journal.findings == [] and "sent again" not in " ".join(lines)
     assert fix_reports.read_stamp(tree).get("dead") is None
+
+
+def _after_merge_tree(tmp_path, sent: _dt.datetime):
+    tree = tmp_path / "tree"
+    (tree / "logs").mkdir(parents=True)
+    key = f"{am.SESSION_KEY}agent-terminal/83ec45df91a7"
+    fix_reports.stamp(tree, key, "after-merge", problem=key, agent="claude-bg")
+    fix_reports.note_on_stamp(tree, "when", sent.isoformat())
+    return tree, fix_reports.Tree("agent-terminal", tree, "b", fix_reports.read_stamp(tree), [])
+
+
+@pytest.mark.parametrize(
+    ("age_days", "marked"),
+    [(am.UNCLAIMED_AFTER_DAYS + 2, True), (am.UNCLAIMED_AFTER_DAYS, True), (1, False)],
+)
+def test_an_after_merge_tree_the_queue_let_go_is_left_to_the_reaper(tmp_path, age_days, marked):
+    """desktop-b9fc8vp, 2026-12-19: four trees of tasks done since 12-14 were never read
+    back, so never marked, so never reaped -- and reported on every pass for days."""
+    fix_loop = after_merge_pass.fix_send.fix_loop
+    now = _dt.datetime(2026, 12, 19, 12, tzinfo=_dt.UTC)
+    tree, found = _after_merge_tree(tmp_path, now - _dt.timedelta(days=age_days))
+
+    class Context:
+        writes = True
+        ledger_path = tmp_path / "dispatch.json"
+        root = tmp_path
+
+    Context.now = now
+    journal = after_merge_pass.fix_findings.Journal(tmp_path)
+    lines = fix_loop.judge_dead(Context, found, "w", fix_reports.LOGGED_OUT, "t", journal)
+    assert journal.findings == []
+    assert (fix_reports.read_stamp(tree).get("dead") == fix_reports.LOGGED_OUT) is marked
+    assert ("reaper" in " ".join(lines)) is marked
+    # And the reaper takes what was marked: nothing of the tree's is only here.
+    pushed = subprocess.CompletedProcess([], 0, stdout="0\n", stderr="")
+    reaper = session_trees.Tree(tree, "b", "HEAD", locked=False)
+    assert session_trees.stillborn(reaper, lambda *_a, **_k: pushed, now) is marked
+
+
+def test_a_dry_pass_never_marks_an_after_merge_tree(tmp_path):
+    fix_loop = after_merge_pass.fix_send.fix_loop
+    now = _dt.datetime(2026, 12, 19, 12, tzinfo=_dt.UTC)
+    tree, found = _after_merge_tree(tmp_path, now - _dt.timedelta(days=10))
+
+    class Context:
+        writes = False
+        ledger_path = tmp_path / "dispatch.json"
+        root = tmp_path
+
+    Context.now = now
+    journal = after_merge_pass.fix_findings.Journal(tmp_path)
+    fix_loop.judge_dead(Context, found, "w", fix_reports.LOGGED_OUT, "t", journal)
+    assert fix_reports.read_stamp(tree).get("dead") is None
+
+
+def test_an_unreadable_stamp_time_keeps_the_tree_held():
+    fix_loop = after_merge_pass.fix_send.fix_loop
+    now = _dt.datetime(2026, 12, 19, 12, tzinfo=_dt.UTC)
+    assert not fix_loop.queue_let_go({"when": "not a time"}, now)
+    assert not fix_loop.queue_let_go({"when": "2026-12-01T00:00:00"}, now)  # no offset
+    assert not fix_loop.queue_let_go({}, now)
