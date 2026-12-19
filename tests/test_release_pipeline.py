@@ -12,6 +12,7 @@ than by mocking a subprocess tree, which would pin `gh`'s flag spellings and not
 else.
 """
 
+import datetime as _dt
 import inspect
 import json
 import os
@@ -1865,6 +1866,25 @@ def test_a_release_that_failed_gives_its_claim_back(tmp_path):
     with pytest.raises(OSError, match="boom"):
         rp.claimed(a, "v0.0.2", "pc-a", dies)
     assert rp.claimed(b, "v0.0.2", "pc-b", lambda: 1) == 1, "pc-b had its turn"
+
+
+def test_the_fix_pass_reads_a_run_as_alive_only_while_it_holds_its_claim(tmp_path):
+    """c7bfb3c9: the pass waited on a release PR whose run had died. It reads the run off
+    `release_claim_id`'s claim, which a live run holds and a failed one gives back."""
+    fix_release = load_script("scripts/fix_release.py")
+    a, b = _two_pcs(tmp_path)
+    assert rp.release_claim_id("v0.0.2") == "release-v0.0.2"
+    now = _dt.datetime.now(_dt.UTC)
+    assert not fix_release.release_run_alive(b, "v0.0.2", now), "no run, no claim"
+    seen = []
+
+    def cut() -> int:
+        seen.append(fix_release.release_run_alive(b, "v0.0.2", now))
+        return 2
+
+    assert rp.claimed(a, "v0.0.2", "pc-a", cut) == 2
+    assert seen == [True], "pc-b sees pc-a's run while it runs"
+    assert not fix_release.release_run_alive(b, "v0.0.2", now), "the failed run gave it back"
 
 
 def test_a_claim_that_cannot_be_made_does_not_hold_the_release(tmp_path, capsys):

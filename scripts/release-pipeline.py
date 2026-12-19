@@ -1228,6 +1228,12 @@ def run_pipeline(
     )
 
 
+def release_claim_id(version: str) -> str:
+    """The job claim a run cutting `version` holds (`claimed`), which the fix pass reads to
+    tell a release PR with a live run from one whose run died (`fix_release`)."""
+    return f"release-{version}"
+
+
 def claimed(devkit: Path, version: str, host: str, cut: Callable[[], int]) -> int:
     """`cut()`'s exit code, run only where `host` holds `version`'s claim; 0 when another
     PC holds it.
@@ -1240,7 +1246,7 @@ def claimed(devkit: Path, version: str, host: str, cut: Callable[[], int]) -> in
     finish gives its claim back, so the next one, on any PC, need not wait out the TTL.
     """
     git = sweep.git_for(devkit)
-    claim_id = f"release-{version}"
+    claim_id = release_claim_id(version)
     attempt = job_claims.claim(git, claim_id, job_claims.RELEASE, host)
     if attempt.outcome == job_claims.LOST:
         _say(f"{attempt.holder or 'another PC'} is already cutting {version}; leaving it to that")

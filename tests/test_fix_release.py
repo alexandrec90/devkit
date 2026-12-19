@@ -295,12 +295,92 @@ def test_a_recent_start_waits_out_the_cooldown_and_an_old_one_does_not():
 def test_the_release_pr_is_found_by_its_branch_namespace(monkeypatch, tmp_path):
     rows = [
         {"number": 7, "headRefName": "agent/x-0926"},
-        {"number": 9, "headRefName": "release/v0.11.26"},
+        {"number": 9, "headRefName": "release/v0.11.26", "createdAt": "2026-09-26T00:50:00Z"},
     ]
     monkeypatch.setattr(fix_release.sweep, "gh_for", gh_returning(rows))
-    assert fix_release.release_pr_in_flight(tmp_path) == 9
+    assert fix_release.release_pr_in_flight(tmp_path, NOW) == 9
     monkeypatch.setattr(fix_release.sweep, "gh_for", gh_returning(rows[:1]))
-    assert fix_release.release_pr_in_flight(tmp_path) == 0
+    assert fix_release.release_pr_in_flight(tmp_path, NOW) == 0
+
+
+OLD_RELEASE_PR = [
+    {"number": 1175, "headRefName": "release/v0.11.148", "createdAt": "2026-09-25T19:00:00Z"}
+]
+
+
+def test_a_release_pr_whose_run_died_is_not_in_flight(monkeypatch, tmp_path):
+    """c7bfb3c9: #1175 sat open three hours after its pipeline died, and every pass
+    refused to start the run that resumes it, as "already in flight"."""
+    monkeypatch.setattr(fix_release.sweep, "gh_for", gh_returning(OLD_RELEASE_PR))
+    asked = []
+    monkeypatch.setattr(
+        fix_release, "release_run_alive", lambda d, v, now: asked.append(v) or False
+    )
+    assert fix_release.release_pr_in_flight(tmp_path, NOW) == 0
+    assert asked == ["v0.11.148"]
+    assert fix_release.release_refusal(OWED, "v0.11.147", True, 0, None, NOW) == ""
+
+
+def test_an_old_release_pr_with_a_live_run_is_in_flight(monkeypatch, tmp_path):
+    monkeypatch.setattr(fix_release.sweep, "gh_for", gh_returning(OLD_RELEASE_PR))
+    monkeypatch.setattr(fix_release, "release_run_alive", lambda d, v, now: True)
+    assert fix_release.release_pr_in_flight(tmp_path, NOW) == 1175
+
+
+def test_a_release_pr_younger_than_a_run_is_in_flight_without_a_claim(monkeypatch, tmp_path):
+    """A run that could not claim its version cuts it unclaimed, so a young PR is held."""
+    young = [dict(OLD_RELEASE_PR[0], createdAt="2026-09-26T00:30:00Z")]
+    monkeypatch.setattr(fix_release.sweep, "gh_for", gh_returning(young))
+    monkeypatch.setattr(fix_release, "release_run_alive", lambda d, v, now: False)
+    assert fix_release.release_pr_in_flight(tmp_path, NOW) == 1175
+
+
+def test_an_unreadable_pr_age_reads_as_young():
+    assert fix_release.opened_within_run("", NOW)
+    assert fix_release.opened_within_run("not a date", NOW)
+    assert not fix_release.opened_within_run("2026-09-25T19:00:00Z", NOW)
+
+
+def _claim(subject: str, age: _dt.timedelta):
+    at = (NOW - age).timestamp()
+    return fix_release.job_claims.Ref("refs/devkit/claim/release-v0.11.148", "abc", at, subject)
+
+
+def test_a_claim_is_live_only_unfinished_and_inside_its_ttl():
+    ttl = fix_release.job_claims.ttl_of(fix_release.job_claims.RELEASE)
+    minute = _dt.timedelta(minutes=1)
+    assert fix_release.claim_live(_claim("claim release by pc-a", minute), NOW)
+    assert not fix_release.claim_live(_claim("claim release by pc-a", ttl + minute), NOW)
+    assert not fix_release.claim_live(_claim("finished release by pc-a", minute), NOW)
+    assert not fix_release.claim_live(None, NOW)
+
+
+def _claims_on_origin(monkeypatch, there, held=None):
+    monkeypatch.setattr(fix_release.sweep, "git_for", lambda _d: object())
+    monkeypatch.setattr(fix_release.job_claims, "on_server", lambda git, ref: there)
+    monkeypatch.setattr(fix_release.job_claims, "holder", lambda git, ref: held)
+
+
+def test_the_run_is_read_off_its_version_claim_on_origin(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(fix_release.sweep, "git_for", lambda _d: object())
+    monkeypatch.setattr(
+        fix_release.job_claims, "on_server", lambda git, ref: seen.append(ref) or ""
+    )
+    assert not fix_release.release_run_alive(tmp_path, "v0.11.148", NOW)
+    assert seen == ["refs/devkit/claim/release-v0.11.148"]
+
+
+def test_a_held_claim_is_judged_and_an_unsure_origin_reads_as_alive(monkeypatch, tmp_path):
+    live = _claim("claim release by pc-a", _dt.timedelta(minutes=5))
+    _claims_on_origin(monkeypatch, "abc", live)
+    assert fix_release.release_run_alive(tmp_path, "v0.11.148", NOW)
+    _claims_on_origin(monkeypatch, "abc", _claim("claim release by pc-a", _dt.timedelta(hours=3)))
+    assert not fix_release.release_run_alive(tmp_path, "v0.11.148", NOW)
+    _claims_on_origin(monkeypatch, None)
+    assert fix_release.release_run_alive(tmp_path, "v0.11.148", NOW)
+    _claims_on_origin(monkeypatch, "abc", None)
+    assert fix_release.release_run_alive(tmp_path, "v0.11.148", NOW)
 
 
 def test_an_unreadable_pr_list_starts_no_release(monkeypatch, tmp_path):
@@ -391,7 +471,7 @@ def devkit(tmp_path, monkeypatch):
         "release_needed",
         lambda d, tag, base="": table["owed"] if base == table["base"] else [],
     )
-    monkeypatch.setattr(fix_release, "release_pr_in_flight", lambda d: table["in_flight"])
+    monkeypatch.setattr(fix_release, "release_pr_in_flight", lambda d, now=None: table["in_flight"])
     table["tag_run"] = 0
     monkeypatch.setattr(
         fix_release.release_pipeline, "tag_run_in_flight", lambda d: table["tag_run"]
