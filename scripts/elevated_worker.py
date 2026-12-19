@@ -112,6 +112,8 @@ asks for this verb by name.
 - **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
   the system can write, never through the user's `%LOCALAPPDATA%` alias or `PATH`.
   Installers are downloaded into `SCRATCH` and checked against the manifest's hash by winget.
+  winget's own logs are not there: as SYSTEM it writes them to `WINGET_LOGS`, which the
+  failed result names, since `worker.log` keeps only each upgrade's exit code.
 - **Two things winget does wrong under SYSTEM or `--scope` are set right here.** Its shell
   extraction fails under SYSTEM, so its own settings in SYSTEM's profile, which only an
   administrator writes, say `tar` (`extract_by_tar`); and a manifest naming no `Scope`
@@ -367,6 +369,10 @@ WINGET_SETTINGS = (
     SYSTEM32 + r"\config\systemprofile\AppData\Local\Microsoft\WinGet\Settings"
     r"\defaultState\settings.json"
 )
+# Where winget writes its own logs when run as SYSTEM: its temp folder is the system's,
+# never the `TEMP` in `CHILD_ENV`. worker.log keeps only each upgrade's exit code, and the
+# cause behind one (`Archive.cpp(48) 80010105`, 2026-12-18) is only here.
+WINGET_LOGS = CHILD_ENV["SystemRoot"] + r"\SystemTemp\WinGet\defaultState"
 INSTALL_BEHAVIOR = "installBehavior"
 ARCHIVE_EXTRACTION = "archiveExtractionMethod"
 EXTRACT_BY_TAR = "tar"
@@ -1276,7 +1282,10 @@ VERBS: dict[str, Verb] = {
         apps_recover,
         APPS_EVERY,
         fixed="every app it could reach is upgraded; worker.log says what was held",
-        unfixed="an upgrade failed; worker.log says which",
+        unfixed=(
+            f"an upgrade failed; worker.log says which, and winget's own logs in "
+            f"{WINGET_LOGS} say why"
+        ),
     ),
     "clear-pytest-roots": Verb(
         pytest_unhealthy,

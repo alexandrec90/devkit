@@ -693,7 +693,23 @@ def test_the_re_exec_comes_before_anything_of_ours_is_imported():
 
 def test_the_person_is_told_the_isolated_command():
     """Isolation has to start with the first interpreter: `site` runs before any script."""
-    assert request.install_command(Path("C:/d")).startswith("python -I -S ")
+    assert " -I -S " in request.install_command(Path("C:/d"))
+
+
+def test_the_install_command_names_the_real_interpreter_by_path(tmp_path, monkeypatch):
+    """4c8edeeb: over SSH, a bare `python` was uv's shim in `~/.local/bin`, which failed
+    with "uv trampoline failed to spawn Python child process". The step names the base
+    interpreter a virtualenv stands in for, quoted, and never a PATH lookup."""
+    said = request.install_command(Path("C:/d"), "", python=r"C:\Py\python.exe")
+    assert said.startswith('"C:\\Py\\python.exe" -I -S ')
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "python.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(request.sys, "base_prefix", str(base))
+    assert request.real_python() == str(base / "python.exe")
+    assert request.install_command(Path("C:/d"), "").startswith(f'"{base / "python.exe"}" -I -S ')
+    monkeypatch.setattr(request.sys, "base_prefix", str(tmp_path / "none"))
+    assert request.real_python() == "python", "no base python.exe: off Windows"
 
 
 def test_the_install_command_names_the_job_user_for_an_administrator_to_run(monkeypatch):
