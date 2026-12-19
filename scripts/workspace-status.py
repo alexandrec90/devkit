@@ -63,6 +63,7 @@ import machine_clock
 import notify as _notify
 import project_registry
 import schedule_health
+import self_retiring
 import sweep
 import toolchain
 import worktree
@@ -923,7 +924,9 @@ def events_line(source: Path = SOURCE_ROOT) -> str:
         return ""
     count = sum(1 for item in items if item.signature not in awaiting)
     person = [
-        f"a person's step is owed: {step} -- then retire it: python devkit/scripts/"
+        f"a person's step is owed: {step}"
+        if self_retiring.retires_itself(bucket)
+        else f"a person's step is owed: {step} -- then retire it: python devkit/scripts/"
         f"harness_triage.py --resolve-like {bucket[0].id} --note '<the step taken>'"
         for _, bucket in _triage.groups(items)
         if (step := awaiting.get(bucket[0].signature))

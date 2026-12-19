@@ -1072,6 +1072,13 @@ def test_an_old_event_still_counts_until_someone_retires_it(tmp_path):
     assert "1 harness defect(s) open" in ws.events_line(source=tmp_path)
 
 
+def test_a_step_the_fix_pass_retires_itself_names_no_resolve_command(tmp_path):
+    """2026-12-18: the toast told the person to retire a step the pass retires itself."""
+    step = harness_triage.PERSON_STEP
+    _ledger(tmp_path, (3600, "fix-pass-finding", f"detail=disk-held: held -- {step} cleanmgr"))
+    assert ws.events_line(source=tmp_path).splitlines()[0] == "a person's step is owed: cleanmgr"
+
+
 def test_a_group_awaiting_a_person_is_named_with_its_step_not_counted(tmp_path):
     """aa6a9022, 28a97046: the fix pass sends no fixer at a step only a person can take,
     so this line, and the morning toast it rides in, is what reaches that person."""
