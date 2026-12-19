@@ -1777,6 +1777,16 @@ def test_an_app_no_installer_fits_even_unscoped_is_a_failure(tmp_path):
     assert len(rig.ran) == 2
 
 
+def test_a_failed_upgrade_names_where_winget_logged_why():
+    """6e7dbce1: worker.log holds only exit codes, and as SYSTEM winget logs to the
+    system's temp folder, not the `TEMP` the worker hands it, so finding the cause behind
+    an exit took a SYSTEM reproduction. The failed result names that folder."""
+    unfixed = worker.VERBS["upgrade-machine-apps"].unfixed
+    assert worker.WINGET_LOGS == r"C:\Windows\SystemTemp\WinGet\defaultState"
+    assert worker.WINGET_LOGS in unfixed and "worker.log" in unfixed
+    assert worker.WINGET_LOGS != worker.SCRATCH and not worker.WINGET_LOGS.startswith(worker.ROOT)
+
+
 def test_a_packaged_app_no_installer_fits_is_not_asked_again_unscoped(tmp_path):
     """`upgrade` unscoped is the user's verb for it, which `upgrade_argv` never builds."""
     rig = AppsRig(tmp_path)
