@@ -190,15 +190,20 @@ LEDGER_STEPS = (
 # No quotes or backticks, for the same reason as above.
 STOP = (
     "Stopping without a fix is for three blockers only: a refusal by the harness or a "
-    "tool (quote the exact command), a credential, admin right or paid service only a "
-    "person has -- never a decision, which is yours -- or a fix that must land outside "
-    "this repository. An obstacle a session can clear itself "
+    "tool (quote the exact command), a step only the owner can take -- a sign-in in a "
+    "browser with their account, a PC that is powered off, a payment, or making a private "
+    "repository public; never a decision, which is yours -- or a fix that must land "
+    "outside this repository. An admin right is not one of them: the SSH login to every PC is "
+    "an administrator login, so run an elevated command yourself with ssh to that PC, and on "
+    "this PC through a peer (ssh to the peer, then ssh back here). Nor is a setting or "
+    "secret another PC already has: copy it over ssh without printing it. An obstacle a "
+    "session can clear itself "
     "is not one of them: adding a worktree on another branch, fetching or merging a ref, "
     "reproducing the failure, reading code outside the diff, reshaping code to fit a "
     f"limit. If you write {BLOCKED_FILE.as_posix()}, name which of the three it is and "
-    "what you tried first. For an admin right, end it with "
-    f"a line {PROMPT_PERSON_STEP} and the exact command to run elevated: the pass then "
-    "hands it to a person and sends no further fixer at the same wall. A fix that waits on another open PR, in any repository, is "
+    "what you tried first. For a step only the owner can take, end it with "
+    f"a line {PROMPT_PERSON_STEP} and that step: the pass hands it to the owner only if "
+    "it is one of those four, and sends the next fixer at anything else. A fix that waits on another open PR, in any repository, is "
     "none of the three and not yours to merge: put a line Waits on: and the full "
     "github.com URL of that PR in the same file, and the pass holds this until it closes. "
     "Nor is a failure that is only an outage at a site this repository reads: put Waits on: "
@@ -461,12 +466,20 @@ def _locked_too(locked: dict[str, str] | None) -> str:
     )
 
 
+def _pr_field(number: int, field: str) -> str:
+    """The command that reads one field of a PR, on REST. `gh pr view` is GraphQL, whose
+    quota the pass's own checks spend: a resolver's `gh pr view --json state` failed on
+    "GraphQL: API rate limit already exceeded" while REST answered (504560ae). gh fills
+    `{owner}/{repo}` from the tree the session stands in."""
+    return f"gh api repos/{{owner}}/{{repo}}/pulls/{number} --jq .{field}"
+
+
 def _described(number: int) -> str:
     """Where a PR's own account of itself is. ibkr_trader #98's body said it needed an
     unmerged data-lake branch; its resolver was told nothing of it, and found out from
     its targeted tests failing to import (42482fc1)."""
     return (
-        f" Read the PR's description first (gh pr view {number}): a dependency it names -- "
+        f" Read the PR's description first ({_pr_field(number, 'body')}): a dependency it names -- "
         "an unmerged branch of another repository, say -- is one the pinned or shared copy "
         "here lacks."
     )
@@ -525,6 +538,7 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
             "marker in any file, not only the code -- and leave the merge uncommitted: the fix "
             "pass concludes it with the hooks running, and whatever the gate says after "
             f"that is the next pass's business, not this session's."
+            f"{_still_open(failure.number)}{_obsolete(failure.number, failure.base)}"
             f"{_squashed_too(tree.squashed, failure.base)}{tree_notes} {FINISH}"
         )
     if failure.kind == COMMIT:
@@ -546,14 +560,25 @@ def pr_prompt(failure: Failure, tree: TreeNotes | None = None) -> str:
     )
 
 
+def _still_open(number: int) -> str:
+    """A conflicted PR can land while its resolver works: #1124 merged mid-resolve, and
+    the resolver found out only from a budget overrun its own merge could not explain.
+    The send reads the state once, minutes earlier; only the session can read it again."""
+    return (
+        f" Read {_pr_field(number, 'state')} before the merge and again before you "
+        "finish: a PR no longer open has nothing left to resolve, so stop there, leave no "
+        "merge in the tree, and say in the intent that it merged or closed while you worked."
+    )
+
+
 def _obsolete(number: int, base: str) -> str:
     """The one way a red PR ends without a fix. A PR whose change has no reason left to
     land was otherwise either fixed for nothing or left open and red forever."""
     return (
         f" If the PR is obsolete -- origin/{base} already holds its change, or a newer PR "
-        f"supersedes it -- close it instead (gh pr close {number} --delete-branch --comment "
-        "with why, naming what superseded it) and say so in the intent; never leave it open "
-        "and red."
+        f"supersedes it -- close it instead (gh pr close {number} --comment with why, naming "
+        "what superseded it; leave its branch, which reconcile reaps with the tree behind it) "
+        "and say so in the intent; never leave it open and red."
     )
 
 
@@ -792,7 +817,10 @@ ACCEPTANCE_NOTE = (
     "this machine by a checker that never saw the fix, and missed. Its output.log lines "
     "carry the request and the measured numbers. The defect is in the system the numbers "
     "measure, not in the check: never edit the check file to pass, since an edit sends it "
-    "back to the checker, which judges it against the words of the owner. Measure it "
+    "back to the checker, which judges it against the words of the owner. The one exception "
+    "is a line in output.log saying the fault is the check, not the system: the checker "
+    "judged that the check does not measure the request, so do what that line says and "
+    "make the check measure it, keeping or tightening every bound. Otherwise measure it "
     "yourself with python scripts/acceptance.py measure PROJECT ID --checkout TREE in the "
     "devkit checkout, TREE being the path of this worktree, once your change is in place: it "
     "runs this worktree with its own copy of the check and records nothing. A fix that has "

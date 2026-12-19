@@ -361,6 +361,8 @@ def _instruction_files() -> list:
 # the reason it is exempt, and an entry that stops being true fails the last test in
 # this file rather than lingering.
 ALLOWED_MISSING = {
+    "feature/x:./.devkit.toml": "a git revision spec, not a path: engineering.md spells "
+    "it out because Git Bash rewrites the bare `rev:path` form into a Windows path list",
     "package.json": "a generated frontend's own file (devkit ships it only as "
     "`templates/features/electron/frontend/package.json.tmpl`): devkit has no frontend, "
     "and the README names it as what a consumer's Node pin and Electron recipe read",

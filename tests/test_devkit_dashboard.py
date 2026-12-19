@@ -917,7 +917,8 @@ def test_one_persons_step_on_two_pcs_is_one_step_naming_both():
     a = passes(person=[step])
     merged = dash.merge_passes([("pc-a", a), ("pc-b", passes(person=[step]))])
     assert len(merged["person"]) == 1
-    assert merged["person"][0]["count"] == 2 and merged["person"][0]["hosts"] == ["pc-a", "pc-b"]
+    # One pooled group, read by both PCs: counted once, owed on both.
+    assert merged["person"][0]["count"] == 1 and merged["person"][0]["hosts"] == ["pc-a", "pc-b"]
 
 
 def test_fixers_merge_newest_first_with_their_pc_and_add_their_tokens():
@@ -980,8 +981,39 @@ def test_merged_person_steps_are_one_row_per_step_across_pcs():
     a = {"person": [{"step": "reboot", "count": 1}]}
     b = {"person": [{"step": "reboot", "count": 2}, {"step": "elevate", "count": 1}]}
     steps = {s["step"]: s for s in dash.merged_person_steps([("pc-a", a), ("pc-b", b)])}
-    assert steps["reboot"]["count"] == 3 and steps["reboot"]["hosts"] == ["pc-a", "pc-b"]
+    assert steps["reboot"]["count"] == 2 and steps["reboot"]["hosts"] == ["pc-a", "pc-b"]
     assert steps["elevate"]["hosts"] == ["pc-b"]
+
+
+def test_a_step_mirrored_by_peers_is_one_row_named_by_the_pcs_that_owe_it():
+    # The dashboard of 2026-12-18: one login group, worded bare by the two PCs that filed
+    # it and led by `on <PCs>: ` by the two that mirror it, was two rows naming readers.
+    login = "run `claude auth login` on this machine"
+    bare = {"person": [{"step": login, "count": 1}]}
+    led = {"person": [{"step": f"on desktop-900mt6f, desktop-b9fc8vp: {login}", "count": 1}]}
+    parts = [
+        ("desktop-b9fc8vp", bare),
+        ("desktop-900mt6f", bare),
+        ("alex-pc", led),
+        ("desktop-ml5f3pj", led),
+    ]
+    [row] = dash.merged_person_steps(parts)
+    assert row["step"] == login and row["count"] == 1
+    assert row["hosts"] == ["desktop-900mt6f", "desktop-b9fc8vp"]
+
+
+def test_owed_on_reads_the_lead_else_the_reporter_unless_the_step_names_a_pc():
+    fleet = ["pc-a", "pc-b"]
+    assert dash.owed_on("on pc-a, pc-c: reboot", "pc-b", fleet) == ("reboot", ["pc-a", "pc-c"])
+    assert dash.owed_on("reboot", "pc-b", fleet) == ("reboot", ["pc-b"])
+    assert dash.owed_on("on pc-a, reboot", "pc-b", fleet) == ("on pc-a, reboot", [])
+
+
+def test_a_step_that_names_its_pc_adds_no_reporters():
+    step = 'on desktop-ml5f3pj, from an elevated terminal, run `rmdir /s /q "x"`'
+    parts = [(h, {"person": [{"step": step, "count": 1}]}) for h in ("desktop-ml5f3pj", "alex-pc")]
+    [row] = dash.merged_person_steps(parts)
+    assert row["hosts"] == [] and row["count"] == 1
 
 
 def machine(host, jobs=None, **sections):
@@ -1124,6 +1156,44 @@ def test_each_pc_answers_with_its_resources(tmp_path, monkeypatch):
     snap = dash.machine_snapshot(tmp_path, NOW, skip=dash.SLOW)
     assert "resources" in dash.MACHINE_SECTIONS
     assert snap["resources"]["latest"] == taken
+
+
+def test_each_pc_answers_with_its_notices(tmp_path, monkeypatch):
+    """What devkit's jobs used to push to a phone or a toast is on the page instead."""
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    dash.notices.record("acceptance", "tv: fix passed", "Passed.", root=tmp_path, now=NOW)
+    snap = dash.machine_snapshot(tmp_path, NOW, skip=dash.SLOW)
+    assert "notices" in dash.MACHINE_SECTIONS
+    [notice] = snap["notices"]["notices"]
+    assert (notice["source"], notice["title"]) == ("acceptance", "tv: fix passed")
+
+
+def test_every_pcs_notices_are_merged_newest_first():
+    a = {"notices": [{"at": "2026-11-27T10:00:00+00:00", "title": "a"}], "attention": 0}
+    b = {"notices": [{"at": "2026-11-27T12:00:00+00:00", "title": "b", "attention": True}]}
+    merged = dash.merge_notices([("pc-a", a), ("pc-b", b), ("pc-c", None)])
+    assert [(r["title"], r["host"]) for r in merged["notices"]] == [("b", "pc-b"), ("a", "pc-a")]
+    assert merged["attention"] == 1
+
+
+def test_a_pc_predating_notices_has_none_and_an_unreadable_one_says_so():
+    assert dash.merge_notices([("pc-a", None)]) == {"notices": [], "attention": 0}
+    assert dash.merge_notices([("pc-a", {"error": "OSError: x"})]) == {"error": "OSError: x"}
+
+
+def test_a_notice_that_needs_the_owner_turns_the_page_amber_and_says_why():
+    quiet = machine("pc-a", notices={"notices": [{"title": "x"}], "attention": 0})
+    assert dash.overall(dash.merge_machines(quiet, {})) == dash.OK
+    loud = machine("pc-a", notices={"notices": [{"title": "x", "attention": True}]})
+    merged = dash.merge_machines(loud, {})
+    assert dash.overall(merged) == dash.WARN
+    assert "1 notice(s) need you on the Notices tab" in dash.why(merged)
+
+
+def test_the_notices_tab_is_drawn():
+    text = dash.PAGE.read_text(encoding="utf-8")
+    assert 'data-view="notices"' in text and "renderNotices(s)" in text
+    assert 'id="notices"' in text and 'id="count-notices"' in text
 
 
 def test_the_resources_tab_is_drawn_with_a_window_picker():

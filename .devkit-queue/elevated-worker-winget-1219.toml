@@ -1,0 +1,23 @@
+# The elevated worker runs a copy in C:\ProgramData\devkit\elevated, which a merge never
+# reaches, so the winget fixes in `elevated_worker.py` (tar extraction under SYSTEM, the
+# unscoped retry for a manifest naming no `Scope`) reach a PC only once it is reinstalled.
+# desktop-ml5f3pj's upgrade-machine-apps failed every night from 2026-12-15 without them.
+when = "merged"
+on = "every-machine"
+agent = """
+Reinstall devkit's elevated worker on this PC from devkit's merged default branch, so
+`C:\\ProgramData\\devkit\\elevated\\elevated_worker.py` matches `scripts/elevated_worker.py`.
+
+In devkit's checkout on this PC, fetch and fast-forward the default branch (or cut a tree
+at `origin/main` with `python scripts/agent-worktree.py new`), then run
+`python scripts/install-elevated-worker.py --check`. Exit 0 means it is current: nothing
+to do. Exit 1 means it is outdated or missing: run the installer as an administrator,
+`python -I -S scripts/install-elevated-worker.py --yes` from that tree. Every PC's SSH
+login is an administrator's at High integrity, so run it over `ssh` to this PC through a
+fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Over SSH,
+`python` may be uv's shim in `~\\.local\\bin`, which fails there with "uv trampoline failed
+to spawn Python child process": name a real `python.exe`, such as one under
+`%APPDATA%\\uv\\python\\cpython-3.14.*`.
+
+Finished is `python scripts/install-elevated-worker.py --check` exiting 0 on this PC.
+"""

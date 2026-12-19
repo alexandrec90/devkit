@@ -25,11 +25,10 @@ accepts the toast and shows nothing. Windows PowerShell's own id is the one iden
 present on any machine that can run this at all; a devkit-specific id would need a
 registered shortcut, which is an install step this file exists to avoid.
 
-**One caller, and the reason is the exit code.** `workspace-status.py --notify` runs
-unattended, from a Scheduled Task, where its exit code is the task's `Last Result` — so
-"there is something to report" cannot be spelled as a non-zero exit without
-`schedule_health.py` reporting the job as broken every day the workspace has anything to
-say. That script has the finding in hand and toasts only when there is one.
+**One caller: the alert listener** (`notify-listen.py`), which toasts a project's own
+alerts on the workstation. devkit's own jobs raise no toast: the owner turned devkit's
+notifications off on 2026-12-19, and what they said is a notice on devkit's dashboard
+(`notices.py`).
 
 **Silent while the screen is off.** The PC stays on overnight and the alert listener
 (`notify-listen.py`) toasts whatever reaches the topic, so a toast raised once the

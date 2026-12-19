@@ -45,7 +45,7 @@ needs no edit.
 
 Windows-only by nature (`schtasks`), and silent everywhere else -- same contract as
 `workspace-status.py`, which is what surfaces this: devkit's dashboard
-(`devkit_dashboard.py`), on every read, and the daily `devkit-workspace-status` pass, which toasts when there is something to say. It
+(`devkit_dashboard.py`), on every read, and the daily `devkit-workspace-status` pass, which keeps a dashboard notice when there is something to say. It
 used to say "at session start" here, and in five other files; nothing ever ran it there.
 
 Tested in `tests/test_schedule_health.py`.

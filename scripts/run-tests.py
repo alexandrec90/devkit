@@ -62,6 +62,13 @@ TEST_DIRS = ("tests", "scripts/hooks/tests")
 # without that reading, a change to `ruff.toml.tmpl` or `pr-gate.yml.tmpl` named no test
 # but the generated-tree checks.
 TEMPLATE_SUFFIX = ".tmpl"
+# An instruction file under `.claude/` is read the same way, by the tests that spell its
+# file name, and one the instruction budget measures -- a `CLAUDE.md`, a rule -- names
+# the budget test too, which reads them all and spells none: an edit to
+# `.claude/rules/session-scope.md` named no test, though three hold its wording and its
+# size (869121b0).
+INSTRUCTION_DIR = ".claude/"
+BUDGET_TEST = "tests/test_instruction_budget.py"
 
 # Where a script tested by a module of another name says which: the test contract's
 # `COVERED_BY`, script name -> (test module, reason), which that contract holds to a
@@ -324,8 +331,9 @@ def tests_for(paths: list[str], root: Path = REPO_ROOT) -> tuple[list[str], list
     `TEST_DIRS` with hyphens read as underscores (`scripts/fix-pass.py` ->
     `tests/test_fix_pass.py`), when that file exists; a `.py.tmpl` names that and
     `test_<stem>_template.py`, and anything under `templates/` names
-    `GENERATED_TREE_TESTS`. A `.tmpl` also names every test
-    whose source spells its file name, since that is how a test reads one, a script
+    `GENERATED_TREE_TESTS`. A `.tmpl`, or an instruction file under `.claude/`, also
+    names every test whose source spells its file name, since that is how a test reads
+    one, a file the instruction budget measures names `BUDGET_TEST`, a script
     in `COVERED_BY_SOURCE`'s `COVERED_BY` names the module it gives, and a data file in
     `READ_BY` names the tests that read it. Everything
     else -- a document, a workflow, a module with no test of its own -- is reported so
@@ -408,12 +416,31 @@ def _module_names(posix: str) -> list[str]:
     return [parts[-1], *(["_".join(parts[-2:])] if len(parts) > 1 else [])]
 
 
-def _reading_tests(posix: str, root: Path) -> list[str]:
-    """The test files under `root` whose source spells the template `posix`'s file name."""
+def is_budgeted(posix: str) -> bool:
+    """Whether the instruction budget measures `posix`: a `CLAUDE.md` or a rule file."""
     name = posix.rsplit("/", 1)[-1]
-    if not name.endswith(TEMPLATE_SUFFIX):
-        return []
-    found: list[str] = []
+    rule = posix.startswith(f"{INSTRUCTION_DIR}rules/") and name.endswith(".md")
+    return name == "CLAUDE.md" or rule
+
+
+def _read_by_name(posix: str) -> bool:
+    """Whether the tests that spell `posix`'s file name are the ones that read it: a
+    template's, or an instruction file's under `.claude/` bar a skill's `SKILL.md`, a
+    name every skill shares."""
+    name = posix.rsplit("/", 1)[-1]
+    if name.endswith(TEMPLATE_SUFFIX):
+        return True
+    return posix.startswith(INSTRUCTION_DIR) and name.endswith(".md") and name != "SKILL.md"
+
+
+def _reading_tests(posix: str, root: Path) -> list[str]:
+    """The test files under `root` whose source spells the file name of `posix`, a
+    template or an instruction file (`_read_by_name`), and the budget test (`is_budgeted`)."""
+    found = [BUDGET_TEST] if is_budgeted(posix) else []
+    found = [name for name in found if (root / name).is_file()]
+    if not _read_by_name(posix):
+        return found
+    name = posix.rsplit("/", 1)[-1]
     for directory in TEST_DIRS:
         for test in sorted((root / directory).glob("test_*.py")):
             if name in test.read_text(encoding="utf-8", errors="replace"):

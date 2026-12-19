@@ -61,8 +61,11 @@ it or to `projects.toml` would otherwise wait for the next sign-in: the Node pro
 above merged at noon on 2026-11-27 and a gateway started at 09:00 went on building
 ibkr_trader under Node 18 all evening. Once devkit's HEAD has moved on its default branch
 and a file the gateway loaded from `scripts/`, or the registry, reads differently, it
-stops as soon as no dashboard is awake, so nobody's page is cut off, and the task's
-15-minute repetition (`install-dashboards.py`) starts the merged code.
+stops as soon as no dashboard is awake, so nobody's page is cut off, and exits
+`resident.RESTART_EXIT`. What the task runs, `serve`, only supervises
+(`resident.supervise`): it starts the merged gateway the moment that one exits, so the
+ports are closed for an interpreter's start, not until the task's next 15-minute fire.
+`dashboards.py gaps` reads each handover's gap back off the log.
 
 **A dashboard can run on another PC** (`HOST_SETTING`, or an entry's own `host`): a
 fleet name, as `fleet_ssh.py` writes it into `~/.ssh/config`. The PC of that name serves
@@ -79,11 +82,14 @@ naming what `ssh` said, never a local start: the point is that this PC's memory 
 The dashboard reads its data on the host, so one that reads only this PC's files
 shows the host's.
 
-On Windows the gateway puts itself in a job object that kills its children when it ends,
-so a dashboard never outlives its gateway holding memory on a port nothing forwards to.
+On Windows the gateway puts itself in a job object that kills its children when it ends
+(`resident.die_with_me`), so a dashboard never outlives its gateway holding memory on a
+port nothing forwards to.
 
     dashboards.py                 # status: each dashboard's URL, and whether it is awake
-    dashboards.py serve           # the gateway: what `devkit-dashboards` runs at logon
+    dashboards.py serve           # the gateway, supervised: what `devkit-dashboards` runs
+    dashboards.py gateway         # one gateway, until stopped or replaced: what `serve` runs
+    dashboards.py gaps            # how long the ports were closed across each restart
     dashboards.py open PROJECT    # its page in the browser, which wakes it
     dashboards.py scripts PROJECT # its scripts page in the browser, which wakes nothing
 
@@ -118,6 +124,7 @@ import collector_handoff
 import devkit_ports
 import node_toolchain
 import project_registry
+import resident
 import script_runs
 import sweep
 
@@ -146,6 +153,11 @@ OUTPUT_DIR = Path("logs/dashboards")
 ARTIFACT_MAX_BYTES = 1_000_000
 
 TICK_SECONDS = 30
+
+# Logged as a gateway hands over to merged code, and read back by `resident.restart_gaps`
+# up to the first line saying a port is served again.
+HANDOVER_LINE = "gateway code merged; handing over to the merged code"
+LISTENING = ": listening on "
 # How long a tunnel has to reach the host's gateway: the host's own wake is its business.
 TUNNEL_SECONDS = 20
 PROBE_INTERVAL = 0.5
@@ -798,91 +810,26 @@ def kill_tree(process: subprocess.Popen, run: Run = run_quiet) -> None:
         process.kill()
 
 
-def die_with_me() -> str:
-    """Put this process in a job that kills every child when it ends. "" or why not.
-
-    The gateway ends at sign-out, or by `schtasks /End`, with no chance to stop what it
-    started; without this, each awake dashboard would run on, unreachable, until a reboot.
-    Children join the job as they are created, so this runs once, before any spawn.
-    """
-    if not WINDOWS:
-        return ""
-    if sys.platform != "win32":  # also what tells mypy `WinDLL` exists below
-        return ""
-    import ctypes
-    from ctypes import wintypes
-
-    class BasicLimit(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_int64),
-            ("PerJobUserTimeLimit", ctypes.c_int64),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class IoCounters(ctypes.Structure):
-        _fields_ = [
-            (name, ctypes.c_uint64)
-            for name in ("Read", "Write", "Other", "ReadBytes", "WriteBytes", "OtherBytes")
-        ]
-
-    class ExtendedLimit(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", BasicLimit),
-            ("IoInfo", IoCounters),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    job_object_extended_limit_information = 9
-    job_object_limit_kill_on_job_close = 0x2000
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    kernel32.SetInformationJobObject.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-    ]
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        return f"CreateJobObject failed ({ctypes.get_last_error()})"
-    info = ExtendedLimit()
-    info.BasicLimitInformation.LimitFlags = job_object_limit_kill_on_job_close
-    if not kernel32.SetInformationJobObject(
-        job, job_object_extended_limit_information, ctypes.byref(info), ctypes.sizeof(info)
-    ):
-        return f"SetInformationJobObject failed ({ctypes.get_last_error()})"
-    if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
-        return f"AssignProcessToJobObject failed ({ctypes.get_last_error()})"
-    # The handle is deliberately never closed: closing it is what kills the children,
-    # and the process ending closes it.
-    _JOB.append(job)
-    return ""
-
-
-_JOB: list[object] = []
-
-
 class Log:
-    """`logs/dashboards.log`: started over by each gateway, appended, thread-safe."""
+    """`logs/dashboards.log`: started over by each `serve`, appended, thread-safe.
 
-    def __init__(self, path: Path, clock: Callable[[], _dt.datetime] | None = None):
+    A gateway `serve` supervises appends (`fresh=False`), so the log keeps the handover
+    and the merged gateway's first lines together, which is what `gaps` reads.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        clock: Callable[[], _dt.datetime] | None = None,
+        *,
+        fresh: bool = True,
+    ):
         self.path = path
         self.clock = clock or (lambda: _dt.datetime.now().astimezone())
         self.lock = threading.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("", encoding="utf-8")
+        if fresh:
+            path.write_text("", encoding="utf-8")
 
     def __call__(self, line: str) -> None:
         stamp = self.clock().isoformat(timespec="seconds")
@@ -1435,15 +1382,17 @@ class Gateway:
             self.log(f"could not read the gateway's own code: {exc!r}")
             return False
 
-    def run(self, tick_seconds: float = TICK_SECONDS) -> None:
+    def run(self, tick_seconds: float = TICK_SECONDS) -> bool:
+        """Serve until closed, False, or until merged code replaces this gateway's, True."""
         for backend in self.backends:
             backend.adopt()
         self.tick()
         while not self.closing.wait(tick_seconds):
             self.tick()
             if self.retiring():
-                self.log("gateway code merged; stopping for the scheduled restart")
-                return
+                self.log(HANDOVER_LINE)
+                return True
+        return False
 
     def close(self) -> None:
         self.closing.set()
@@ -1498,7 +1447,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     verbs = parser.add_subparsers(dest="verb")
     verbs.add_parser("status", help="each dashboard's URL and whether it is awake")
-    verbs.add_parser("serve", help="run the gateway until stopped")
+    verbs.add_parser("serve", help="run the gateway until stopped, restarting it on a merge")
+    verbs.add_parser("gateway", help="one gateway, until stopped or replaced by merged code")
+    verbs.add_parser("gaps", help="how long the ports were closed across each restart")
     opener = verbs.add_parser("open", help="open a dashboard in the browser, waking it")
     opener.add_argument("project")
     lister = verbs.add_parser("scripts", help="open a project's scripts page in the browser")
@@ -1506,12 +1457,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> int:
-    log = Log(root / ARTIFACT)
+def serve(
+    root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str], *, fresh: bool = True
+) -> int:
+    """One gateway's life: 0 once stopped, `resident.RESTART_EXIT` once merged code
+    replaced it."""
+    log = Log(root / ARTIFACT, fresh=fresh)
     log(f"gateway {os.getpid()} starting")
     for note in notes:
         log(f"note: {note}")
-    why = die_with_me()
+    why = resident.die_with_me()
     if why:
         log(f"note: children may outlive this gateway: {why}")
     python = sweep.console_python()
@@ -1558,22 +1513,44 @@ def serve(root: Path, dashboards: Sequence[Dashboard], notes: Sequence[str]) -> 
         return 0
     own = OwnCode.now(REPO_ROOT, [*own_sources(), project_registry.registry_path(root)])
     gateway = Gateway(backends, log=log, state_path=root / STATE, stale=own.stale)
+    merged = False
     try:
-        gateway.run()
+        merged = gateway.run()
     except KeyboardInterrupt:
         pass
     finally:
         gateway.close()
         log("gateway stopped")
-    return 0
+    return resident.RESTART_EXIT if merged else 0
+
+
+def listening(text: str) -> bool:
+    """Whether a log line's text says a port is served again after a handover."""
+    return LISTENING in text
+
+
+def supervised(root: Path) -> int:
+    """The `serve` verb: a fresh log, the job object, then `resident.supervise`."""
+    log = Log(root / ARTIFACT)
+    why = resident.die_with_me()  # `schtasks /End` then takes the gateway and its dashboards
+    if why:
+        log(f"note: the gateway may outlive this supervisor: {why}")
+    argv = resident.child_argv(Path(__file__).resolve(), "gateway")
+    return resident.supervise("gateway", log, argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     root = home()
-    dashboards, notes = declared(root)
+    if args.verb == "gaps":
+        now = _dt.datetime.now().astimezone()
+        print("\n".join(resident.gap_lines(root / ARTIFACT, now, HANDOVER_LINE, listening)))
+        return 0
     if args.verb == "serve":
-        return serve(root, dashboards, notes)
+        return supervised(root)
+    dashboards, notes = declared(root)
+    if args.verb == "gateway":
+        return serve(root, dashboards, notes, fresh=False)
     if args.verb in ("open", "scripts"):
         match = next((d for d in dashboards if d.project == args.project), None)
         if match is None:

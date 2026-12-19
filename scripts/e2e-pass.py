@@ -60,6 +60,9 @@ names the machine, in `devkit.remoteControl`'s shape (`rc_config.parse_hosts`): 
 name for every project, or `{"*": "pc-a", "carameli": "pc-b"}` to spread them. Moving
 the job is editing that value; each PC reads it at fire time, so nothing is re-registered.
 Absent, every machine tests its own checkouts, which is right while there is one.
+A host silent for `job_claims.OWNER_SILENT_AFTER` has its test runs taken over, never its
+deploy, health check or robo QA (`own_here`): those install on, read or use the PC they
+run on.
 
 **With no `hosts` and a role, the machines claim each run instead** (`machine_role.py`):
 `e2e-<project>-<sha12>` through `job_claims`, which a `worker` takes as soon as it is
@@ -452,10 +455,10 @@ def assignment(root: Path) -> rc_config.Config:
 
 
 def live_hosts(root: Path, host: str) -> frozenset[str] | None:
-    """The other hosts whose worker heartbeat is fresh (`job_claims.workers_alive`); None
-    when origin's heartbeats could not be read."""
-    workers = job_claims.workers_alive(root, time.time(), host)
-    return None if workers is None else frozenset(workers)
+    """The other hosts that are not gone (`job_claims.hosts_alive`): a worker beating, or
+    any machine seen within `job_claims.OWNER_SILENT_AFTER`; None when origin's
+    heartbeats could not be read."""
+    return job_claims.hosts_alive(root, time.time(), host)
 
 
 def tested_here(
@@ -470,7 +473,9 @@ def tested_here(
     here too: the 2026-11-28 report found every project but tvshell assigned to a laptop
     that had not run anything for days, so the tier ran nowhere and nobody saw. The e2e
     claim keeps a taken-over run to one PC, and a host beating again gets its projects
-    back on the next fire. None -- the heartbeats unreadable -- keeps the assignment.
+    back on the next fire. None -- the heartbeats unreadable -- keeps the assignment, and
+    so does a call with no `alive`: what installs on or reads this PC is never taken over
+    (`own_here`).
     """
     config = assignment(root)
     here, elsewhere = rc_config.assigned_here(config, names, host, verb="tested")
@@ -481,9 +486,22 @@ def tested_here(
     for name in names:
         owner = rc_config.host_for(config, name)
         if name not in here and owner and owner not in alive:
-            print(f"{name}: tested here -- {owner} has no fresh worker heartbeat", flush=True)
+            days = job_claims.OWNER_SILENT_AFTER.days
+            print(f"{name}: tested here -- {owner} has not been seen in {days} days", flush=True)
             here.append(name)
     return here
+
+
+def own_here(names: list[str], host: str, root: Path = REPO_ROOT) -> list[str]:
+    """The names `SETTING` assigns this machine itself, never taken over from another.
+
+    A deploy installs on this PC and a health check reads what ran on it, so taking one
+    over from a silent host does that host's work nowhere and puts its programs here:
+    the laptop took tvshell's tier from desktop-ml5f3pj, installed the TV helper and
+    started it at every sign-in (2026-12-18). Robo QA uses what was installed, so it
+    goes with them. Only the test tier is taken over (`tested_here`), which also says
+    where each other project goes, so this says nothing."""
+    return rc_config.assigned_here(assignment(root), names, host, verb="tested")[0]
 
 
 def opted_in(checkouts: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -563,7 +581,7 @@ def run_health(
     if unknown:
         print(f"e2e-pass: not in the project registry: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    names = tested_here(only or known, seams.host, seams.root, seams.alive(seams.root, seams.host))
+    names = own_here(only or known, seams.host, seams.root)
     if not names:
         print("e2e-pass: no project named is tested on this machine", file=sys.stderr)
         return 2
@@ -638,8 +656,9 @@ def run_due(
     """
     seams = seams or Seams()
     names = tested_here(registered(), seams.host, seams.root, seams.alive(seams.root, seams.host))
+    own = own_here(registered(), seams.host, seams.root)
     for step in every_fire:
-        step(checkouts, names, seams)
+        step(checkouts, own, seams)
     if seams.idle() < args.idle_minutes * 60.0:
         print("e2e-pass: the PC is in use; the next fire looks again")
         return exit_for(names, seams.root, seams.now())

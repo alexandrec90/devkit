@@ -313,6 +313,10 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         # intent while the check stayed red.
         "owner switched off what the check measures",
         "give the check an owner_switch",
+        # fea7f503: every red was the checker's does-not-measure kind, and the general
+        # never-edit rule pointed the fixer the wrong way until it read output.log.
+        "the fault is the check, not the system",
+        "make the check measure it",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
@@ -404,7 +408,10 @@ def test_the_exit_names_its_blockers_what_is_not_one_and_asks_for_evidence():
     for expected in (
         "three blockers only",
         "quote the exact command",
-        "only a person has",
+        "a step only the owner can take",
+        "An admin right is not one of them",
+        "ssh to that PC",
+        "copy it over ssh without printing it",
         "outside this repository",
         "adding a worktree on another branch",
         "what you tried first",
@@ -412,8 +419,9 @@ def test_the_exit_names_its_blockers_what_is_not_one_and_asks_for_evidence():
         "a line Waits on: and the full github.com URL",
         # and the same line for a site's outage (9266f124)
         "put Waits on: and the https URL that has to answer",
-        # the marker `fix_reports.blocked_reason` reads, so an admin step awaits a person
-        f"a line {fix_reports.PROMPT_PERSON_STEP} and the exact command",
+        # the marker `fix_reports.blocked_reason` reads; only an owner's step awaits them
+        f"a line {fix_reports.PROMPT_PERSON_STEP} and that step",
+        "sends the next fixer at anything else",
     ):
         assert expected in fix_prompts.STOP
     # It crosses a wt command line with every other sentence here.
@@ -515,9 +523,18 @@ def test_a_pr_prompt_sends_its_fixer_to_the_prs_own_description():
     resolver was not pointed there, and found out from tests that would not import."""
     for shape in (failure(), failure(signature=(fix_plan.CONFLICT,))):
         text = fix_prompts.pr_prompt(shape)
-        assert f"Read the PR's description first (gh pr view {shape.number})" in text
+        body = f"gh api repos/{{owner}}/{{repo}}/pulls/{shape.number} --jq .body"
+        assert f"Read the PR's description first ({body})" in text
     commit = failure(kind=fix_plan.COMMIT, number=0, signature=("x refused",))
-    assert "gh pr view" not in fix_prompts.pr_prompt(commit), "a refused commit has no PR yet"
+    assert "/pulls/" not in fix_prompts.pr_prompt(commit), "a refused commit has no PR yet"
+
+
+def test_no_pr_prompt_sends_its_fixer_to_graphql():
+    """504560ae: `gh pr view 1137 --json state` failed twice on "GraphQL: API rate limit
+    already exceeded" while the REST pulls endpoint answered -- the quota the pass's own
+    resolution checks spend is GraphQL's, so a prompt's PR reads go to REST."""
+    for shape in (failure(), failure(signature=(fix_plan.CONFLICT,))):
+        assert "gh pr view" not in fix_prompts.pr_prompt(shape)
 
 
 def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
@@ -525,11 +542,12 @@ def test_a_red_pr_fixer_may_close_an_obsolete_pr_rather_than_leave_it_red():
     overtaken is fixed by closing it, never by leaving it open."""
     red = failure()
     text = fix_prompts.pr_prompt(red)
-    assert f"gh pr close {red.number} --delete-branch" in text
+    assert f"gh pr close {red.number} --comment" in text
+    assert "--delete-branch" not in text, "c5500a3e: ship-intent.md says leave the branch"
     assert f"origin/{red.base} already holds its change" in text
     assert text.endswith(fix_prompts.STOP)
-    conflicted = fix_prompts.pr_prompt(failure(signature=(fix_plan.CONFLICT,)))
-    assert "gh pr close" not in conflicted, "a resolver's job is the merge alone"
+    # A resolver gets the same way out since 600762b6:
+    # test_a_resolver_closes_a_pr_its_base_already_superseded.
 
 
 def test_a_resolver_is_told_the_true_base_when_the_base_squashed_part_of_its_branch():
@@ -554,6 +572,30 @@ def test_a_conflicted_pr_gets_the_resolver_prompt_which_names_no_failure():
     assert "merge conflict with origin/main" in text
     assert "tests/t.py::a" not in text and "Failing" not in text
     assert "next pass" in text
+
+
+def test_a_resolver_rereads_the_pr_state_because_it_can_merge_mid_resolve():
+    """739ba173: #1124 merged while its resolver worked, and the resolver learned it only
+    from a budget overrun; the prompt has it read the state before merging and finishing."""
+    conflicted = failure(signature=(fix_plan.CONFLICT,))
+    text = fix_prompts.pr_prompt(conflicted)
+    state = f"gh api repos/{{owner}}/{{repo}}/pulls/{conflicted.number} --jq .state"
+    assert f"Read {state} before the merge and again" in text
+    assert "no longer open" in text and "leave no merge in the tree" in text
+    assert text.endswith(fix_prompts.STOP)
+    assert "--jq .state" not in fix_prompts.pr_prompt(failure()), "a red PR's fixer has _obsolete"
+
+
+def test_a_resolver_closes_a_pr_its_base_already_superseded():
+    """600762b6: #1139 was a third fix of a red #1126 and #1128 had already fixed; it
+    conflicted with both, and its resolver -- told only to merge so both sides survive --
+    merged a duplicate rather than close it. Two fixes of one red conflict by nature, so
+    a conflict is where a superseded PR shows, and its resolver is told it may close it."""
+    conflicted = failure(signature=(fix_plan.CONFLICT,))
+    text = fix_prompts.pr_prompt(conflicted)
+    assert f"gh pr close {conflicted.number} --comment" in text
+    assert "origin/main already holds its change" in text
+    assert text.endswith(fix_prompts.STOP)
 
 
 def test_a_pr_prompt_says_when_its_tree_holds_what_an_earlier_session_left():

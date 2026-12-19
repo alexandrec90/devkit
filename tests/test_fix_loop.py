@@ -409,7 +409,7 @@ def test_one_launcher_failure_is_one_detail_whichever_branch_it_hit(ctx, monkeyp
     assert details[0] == details[1]
 
 
-def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, monkeypatch):
+def test_a_launch_refused_as_untrusted_is_sent_again_and_left_to_a_fixer(ctx, monkeypatch):
     """10a9810d, 18e737b9: productivity-tracker's first fixer was refused with "Workspace
     not trusted" and filed as a session that never started, naming its fresh tree, for
     fixers that could only be refused the same way. Trusting a checkout is a person's."""
@@ -434,7 +434,7 @@ def test_a_launch_refused_as_untrusted_is_sent_again_and_awaits_a_person(ctx, mo
     )
     step = f"run `claude` in {ctx.root / 'carameli'} once and accept the trust prompt"
     assert triage.person_step(row) == step
-    assert triage.awaiting_person([row]) == {row.signature: step}
+    assert triage.awaiting_person([row]) == {}, "a fixer can trust a checkout: not the owner's"
 
 
 def test_a_launch_refused_as_untrusted_is_trusted_by_the_pass_and_sent_again(ctx, monkeypatch):
@@ -852,6 +852,51 @@ def disk_row(host: str) -> str:
     return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, fields)
 
 
+def rmdir_row(host: str, path: str) -> str:
+    """The `pytest-root-unreadable` finding a fixer filed on desktop-ml5f3pj, on `host`."""
+    detail = f'{path} refuses a listing -- a person\'s step: run `rmdir /s /q "{path}"`'
+    found = fix_findings.Finding("pytest-root-unreadable", "devkit", detail)
+    fields = (*found.fields(), ("host", host))
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, fields)
+
+
+def test_retire_cleared_paths_retires_this_pcs_row_once_its_tree_is_gone(ctx, tmp_path):
+    """2026-12-18: the pytest-of-alexa row told the person to `rmdir` and then retire it
+    by hand; nothing checked the tree."""
+    gone = str(tmp_path / "pytest-of-x")
+    mine = rmdir_row(triage.harness_events.host_name(), gone)
+    peers = rmdir_row("some-other-pc", gone)
+    seed(ctx, mine, peers)
+    asked: list[str] = []
+    still = fix_loop.retire_cleared_paths(
+        ctx, lambda _path: False, lambda v: asked.append(v) or "x"
+    )
+    assert asked == ["clear-pytest-roots"], "a pytest root still there is the worker's"
+    assert still == [f"[{triage.item_id(mine)}] x"]
+    [line] = fix_loop.retire_cleared_paths(ctx, ask=lambda _v: pytest.fail("cleared: no ask"))
+    assert line.startswith(f"retired [{triage.item_id(mine)}] -- {gone} is gone")
+    left = triage.open_items(triage.load(ctx.devkit_dir))
+    assert [item.id for item in left] == [triage.item_id(peers)], "a peer's tree is not read here"
+
+
+def test_a_tree_that_is_not_a_pytest_root_is_not_asked_of_the_worker(ctx, tmp_path):
+    seed(ctx, rmdir_row(triage.harness_events.host_name(), str(tmp_path / "other")))
+    asked: list[str] = []
+    assert fix_loop.retire_cleared_paths(ctx, lambda _p: False, asked.append) == []
+    assert asked == []
+
+
+def test_path_cleared_is_true_for_a_missing_or_listable_tree_only(tmp_path, monkeypatch):
+    assert fix_loop.path_cleared(tmp_path / "absent")
+    assert fix_loop.path_cleared(tmp_path)
+
+    def refused(_path):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(fix_loop.os, "scandir", refused)
+    assert not fix_loop.path_cleared(tmp_path)
+
+
 def test_retire_disk_freed_retires_this_pcs_row_once_the_drive_is_above_the_floor(ctx):
     """The regression (fleet audit 2026-12-14): caedacbe told the person to run cleanmgr
     on desktop-900mt6f for days after its drive had gone from 7.8 GB to 35 GB free."""
@@ -966,15 +1011,31 @@ def test_a_tree_with_a_session_at_work_is_named_for_the_record(ctx, monkeypatch)
 
 
 def test_person_steps_name_each_awaited_step_and_owed_counts_the_rest(ctx):
-    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): a person's
-    step is owed to the person, every other open group to a fixer."""
-    row = login_row(NOW - _dt.timedelta(hours=3))
-    seed(ctx, row, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
+    """The dashboard's alerts and its fixers verdict (`devkit_dashboard.passes_view`): an
+    owner's step is owed to the owner, every other open group to a fixer -- a step a fixer
+    can take included."""
+    row = hook_row()
+    fixers = hook_row("fix the hook")
+    seed(ctx, row, fixers, f"{NOW.isoformat()}\tevent=fix-pass-finding\tproject=devkit\tdetail=x")
     assert fix_loop.person_steps(ctx) == [
-        "run `claude auth login` on this machine -- then: python scripts/harness_triage.py "
+        "make homelab public -- then: python scripts/harness_triage.py "
         f"--resolve-like {triage.item_id(row)} --note '<the step taken>'"
     ]
-    assert fix_loop.owed(ctx) == 1
+    assert fix_loop.owed(ctx) == 2
+
+
+def hook_row(step: str = "make homelab public") -> str:
+    """An owner's step no pass step retires (`fixer-prompt-blocked`)."""
+    detail = f"a hook refuses every prompt for {step} -- a person's step: {step}"
+    found = fix_findings.Finding(fix_loop.HOOK_KIND, "devkit", detail)
+    return fix_findings.harness_events.event_line(NOW.isoformat(), found.event, found.fields())
+
+
+def test_a_step_the_pass_retires_itself_carries_no_resolve_command(ctx):
+    """2026-12-18: the dashboard told the person to retire a login row by hand, which
+    `retire_login` does once a session reaches an outcome again."""
+    seed(ctx, login_row(NOW - _dt.timedelta(hours=3)))
+    assert fix_loop.person_steps(ctx) == ["run `claude auth login` on this machine"]
 
 
 def test_a_peer_that_drains_nothing_has_its_step_shown_here_with_its_pc(ctx, monkeypatch):
@@ -986,11 +1047,7 @@ def test_a_peer_that_drains_nothing_has_its_step_shown_here_with_its_pc(ctx, mon
     where.mkdir(parents=True)
     (where / "harness-events-pc-b.log").write_text(row + "\n", encoding="utf-8")
     (where / triage.DRAINS).write_text('{"harness-events-pc-b.log": false}', encoding="utf-8")
-    assert fix_loop.person_steps(ctx) == [
-        "on pc-b: run `claude auth login` on this machine -- then: python "
-        f"scripts/harness_triage.py --resolve-like {triage.item_id(row)} --note "
-        "'<the step taken>'"
-    ]
+    assert fix_loop.person_steps(ctx) == ["on pc-b: run `claude auth login` on this machine"]
     assert fix_loop.backlog(ctx) == 1 and fix_loop.owed(ctx) == 0
 
 

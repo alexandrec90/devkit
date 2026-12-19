@@ -95,6 +95,7 @@ def test_its_id_hashes_its_path_and_the_commit_that_added_it():
         "task:rebuild-db",
         "task:carameli/rebuild-db",
         "adopted:1a95849",
+        "env:DEVKIT_NTFY_TOPIC",
         "outside:09:30-16:00 UTC-05:00 mon-fri",
         "inside:00:00-24:00 UTC",
     ],
@@ -131,6 +132,8 @@ def test_each_action_is_its_own_kind(body, kind):
         ('run = "x"\nwhen = "soon"', "soon"),
         ('run = "x"\nwhen = "adopted:v0.11.97"', "adopted:v0.11.97"),
         ('run = "x"\nwhen = "adopted:"', "adopted:"),
+        ('run = "x"\nwhen = "env:"', "env:"),
+        ('run = "x"\nwhen = "env:TWO WORDS"', "env:TWO WORDS"),
         ('run = "x"\nwhen = "pr:carameli"', "pr:carameli"),
         ('run = "x"\nwhen = "pr:carameli#0"', "pr:carameli#0"),
         ('run = "x"\non = "two words"', "two words"),
@@ -152,6 +155,24 @@ def test_a_malformed_file_becomes_an_agent_task_saying_so(text, said):
     assert found.when == am.MERGED and found.on == am.ANY, "its own clauses cannot be trusted"
     assert PATH in found.agent and found.malformed in found.agent
     assert text[:20] in found.agent, "the prompt quotes the file, for a session with no other view"
+
+
+def test_a_condition_word_a_newer_devkit_added_waits_instead_of_failing():
+    """23e62622: a pass on an older devkit read d2-trader's `when = "env:..."` the day
+    `env:` merged, called it malformed and burned the task. An unknown `<word>:` waits."""
+    found = parsed('run = "x"\nwhen = "deployed:carameli"')
+    assert not found.malformed and found.when == "deployed:carameli" and found.run == "x"
+    assert am.unknown_word(found.when) == "deployed"
+    assert not am.met(found, facts(), NOW), "unknown is not yet true"
+    fresh = am.judge(found, am.Marks(), facts(), NOW - DAYS, NOW)
+    assert fresh.action == am.WAIT
+    late = am.judge(found, am.Marks(), facts(), NOW - 10 * DAYS, NOW)
+    assert late.action == am.NOTE and "deployed:" in late.why and "older" in late.why
+
+
+@pytest.mark.parametrize("when", ["env:DEVKIT_NTFY_TOPIC", "pr:x#1", "merged", "soon", "Env:X"])
+def test_only_an_unknown_lowercase_word_before_a_colon_is_unknown(when):
+    assert am.unknown_word(when) == ""
 
 
 def test_another_projects_task_of_the_same_name_is_not_waiting_on_itself():
@@ -207,6 +228,27 @@ def test_an_adopted_condition_asks_about_that_devkit_commit():
     assert am.met(task(when="adopted:1a95849", commit="c1"), found, NOW)
     assert asked == ["1a95849"], "devkit's commit, not the task's own"
     assert not am.met(task(when="adopted:1a95849"), facts(), NOW)
+
+
+def test_an_env_condition_asks_whether_that_variable_is_set_here():
+    asked = []
+    found = facts(env=lambda name: asked.append(name) or True)
+    assert am.met(task(when="env:DEVKIT_NTFY_TOPIC"), found, NOW)
+    assert asked == ["DEVKIT_NTFY_TOPIC"]
+    assert not am.met(task(when="env:DEVKIT_NTFY_TOPIC"), facts(), NOW)
+
+
+def test_an_unset_variable_is_never_sent_an_agent_however_late():
+    """1239fda7: three sessions at d2-trader's devkit-notify-1202 each found the topic
+    unset and stopped; only a person sets it, so a late wait is their step, not a NOTE."""
+    waiting = task(when="env:DEVKIT_NTFY_TOPIC", agent="recreate", run="")
+    verdict = am.judge(waiting, am.Marks(), facts(), NOW - 10 * DAYS, NOW)
+    assert verdict.action == am.UNSET
+    assert "DEVKIT_NTFY_TOPIC is not set" in verdict.why
+    assert am.unset_variable(waiting) == "DEVKIT_NTFY_TOPIC"
+    assert am.unset_variable(task(when="merged")) == ""
+    step = am.setting_step("DEVKIT_NTFY_TOPIC", "pc-a")
+    assert "pc-a" in step and "SetEnvironmentVariable('DEVKIT_NTFY_TOPIC'" in step
 
 
 def test_a_pr_condition_asks_about_that_pr():
