@@ -1,0 +1,32 @@
+request = """
+(Robo QA, deferring devkit #1183's promise, "Resume a release PR whose pipeline died
+instead of waiting on it".) On 2026-12-19 the release pipeline died at 14:11Z with release
+PR #1175 still open, and every fix pass on DESKTOP-900MT6F until 17:00Z logged "not started
+-- 2 change(s) v0.11.147 cannot deliver; release PR #1175 is already in flight", until a
+person ran the pipeline by hand (session-friction c7bfb3c9).
+"""
+symptom = """
+An open release/ PR held every release start for hours after the run working on it was
+gone. #1183 promises an open release PR counts as in flight only while a run holds its
+version's claim on origin (live, unfinished, inside job_claims.RELEASE's 1h30 TTL) or the
+PR is younger than that TTL, so the next pass after a dead run starts the pipeline, which
+picks the open PR up. At QA on 2026-12-19 no release PR was open, so no pass could show it
+yet; the deployed code judged origin's real v0.11.148 claim live at 17:05Z and dead now.
+"""
+asked = "2026-12-19"
+# The fix pass that starts releases runs here (devkit.fixPass dispatch) and writes the
+# history this reads.
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/release_inflight_span.py" "{checkout}"']
+# Only a release PR open while a pass runs brings a hold about: wait for one.
+case = "inflight_refusals"
+
+# The case: passes since #1183's deploy that held a release because a release PR was open.
+[measure.inflight_refusals]
+min = 1
+
+# No release PR holds the start much past the claim TTL (90 minutes) plus one pass
+# interval: past that, a dead run's PR no longer reads as in flight. Before #1183 the
+# same measure read 202 for #1175 and 569 for #1114; a release that went normally, 0.
+[measure.longest_hold_minutes]
+max = 120
