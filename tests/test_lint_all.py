@@ -205,6 +205,7 @@ def test_python_sections_lints_the_targets_or_else_the_whole_repo(monkeypatch):
     )
     assert fixed == [
         ["check", "a.py", "--fix", "--unsafe-fixes", "--show-fixes"],
+        ["format", "a.py", "--diff"],
         ["format", "a.py"],
     ]
     assert lint_all.python_sections([]) == (
@@ -316,6 +317,66 @@ def test_a_fix_that_rewrote_a_file_is_said_not_passed_over_as_ok(tmp_path, colou
     )
     said = f"ruff --fix changed mid_edit.py -- 1 {TIMES} F841 (unused-variable)"
     assert said in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_reformatted_files_reads_the_diff_headers_plain_or_coloured(which):
+    """The `+++` header of `ruff format --diff` is the one per-file line every ruff
+    version prints; under `FORCE_COLOR` it arrives wrapped in escape codes."""
+    module = lint_all if which == "devkit" else _template_lint_all()
+    plain = (
+        "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-x=( 1 )\n+x = 1\n\n"
+        "--- tests\\b.py\n+++ tests\\b.py\n@@ -1 +1 @@\n-y=2\n+y = 2\n\n"
+        "2 files would be reformatted\n"
+    )
+    assert module.reformatted_files(plain) == ["a.py", "tests/b.py"]
+    coloured = "--- \x1b[31ma.py\x1b[0m\n+++ \x1b[32ma.py\x1b[0m\n@@ -1 +1 @@\n"
+    assert module.reformatted_files(coloured) == ["a.py"]
+    assert module.reformatted_files("1 file already formatted\n") == []
+
+
+@pytest.mark.parametrize("which", ["devkit", "template"])
+def test_the_fixers_name_each_file_the_format_rewrote(which, monkeypatch, capsys):
+    """The wiring in both runners: the `--diff` pass is read, then the format is run."""
+    module = lint_all if which == "devkit" else _template_lint_all()
+    ran: list[list[str]] = []
+
+    def run(cmd, **_kw):
+        ran.append(cmd[3:])
+        out = "--- a.py\n+++ a.py\n@@ -1 +1 @@\n" if "--diff" in cmd else ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    if which == "devkit":
+        monkeypatch.setattr(module, "run_tool", lambda *_a: "")
+        module.python_sections(["a.py"])
+    else:
+        module._fix_python(["a.py"])
+    formats = [cmd for cmd in ran if cmd[0] == "format"]
+    assert ["--diff" in cmd for cmd in formats] == [True, False], formats
+    assert "ruff format rewrote a.py" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("colour", [None, "1"])
+def test_a_format_that_rewrote_a_file_is_said_not_passed_over_as_clean(tmp_path, colour):
+    """1bff3f1e: on an uncommitted merge `--changed` took main's unformatted tests into
+    its scope, `ruff format` rewrote them, and the run said only "lint-all: clean" -- so
+    the rewrite rode into the fix pass's commit unnoticed. Each file it rewrote is named."""
+    root = build_repo(tmp_path / "repo")
+    (root / "merged_in.py").write_text("x=( 1 )\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in {"FORCE_COLOR", "NO_COLOR"}}
+    if colour is not None:
+        env["FORCE_COLOR"] = colour
+    result = subprocess.run(
+        [sys.executable, "scripts/lint-all.py", "--changed", "--no-secrets"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    assert (root / "merged_in.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert "ruff format rewrote merged_in.py" in result.stdout, result.stdout + result.stderr
 
 
 def test_an_explicit_path_list_needs_no_git(tmp_path):
