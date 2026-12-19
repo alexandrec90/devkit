@@ -894,6 +894,24 @@ def test_only_a_sign_in_a_powered_off_pc_billing_or_publishing_is_the_owners(ste
     assert triage.person_only(step)
 
 
+# social-scraper's step for a challenged X account, as its scheduled scrape files it.
+X_CHALLENGE = (
+    "run `uv run social-scraper login x` in social-scraper and clear what x.com asks "
+    "(a captcha or a code)"
+)
+
+
+def test_a_sites_captcha_on_the_owners_account_awaits_the_owner():
+    """106238c3: #1141 narrowed `PERSON_ONLY` to `auth login`, and a scrape whose X account
+    x.com had challenged went to a fixer, which can answer neither the captcha nor the
+    code sent to the owner."""
+    said = f"FAILED -- x: challenged: account locked or challenged -- {triage.PERSON_STEP} {X_CHALLENGE}"
+    row = _line("scheduled-job-failed", detail="unattended task 'x' failed", said=said)
+    items = triage.open_items(triage.read_items(row))
+    assert triage.person_only(X_CHALLENGE)
+    assert list(triage.awaiting_person(items).values()) == [X_CHALLENGE]
+
+
 def test_a_peers_step_read_here_says_which_pc_it_is_owed_on():
     """desktop-b9fc8vp's "run `claude auth login` on this machine", read on
     desktop-ml5f3pj, named the wrong PC (fleet audit 2026-12-11)."""
