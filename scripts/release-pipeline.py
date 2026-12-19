@@ -152,6 +152,16 @@ RUN_DISCOVERY_INTERVAL = 5.0
 CHECKS_APPEAR_TIMEOUT = 180.0
 CHECKS_APPEAR_INTERVAL = 10.0
 
+# How long a `gh` call GitHub refuses for its rate limit is retried. On 2026-12-18 the
+# GraphQL limit refused every call for minutes, on two PCs in turn: the watch spent the
+# 180 s above on refusals and returned on a gate still running (4965658f), and the merge
+# was refused once and never asked again (ae45afc9). Short of the hour the budget
+# resets on, so the wait and the gate together stay inside `job_claims.RELEASE`'s TTL.
+GH_REFUSED_TIMEOUT = 1800.0
+GH_REFUSED_INTERVAL = 60.0
+# How often `--watch` asks: every ask is a GraphQL query, and gh's default is 10 s.
+WATCH_INTERVAL_SECONDS = 30
+
 VERDICT_PROCEED = "PROCEED"
 VERDICT_WAIT = "WAIT"
 VERDICT_STOP = "STOP"
@@ -800,28 +810,49 @@ def wait_for_checks(devkit: Path, number: int) -> None:
     verdict is read from the rollup afterwards; the only thing being waited on is that
     nothing is still running.
     """
-    deadline = time.monotonic() + CHECKS_APPEAR_TIMEOUT
+    start = time.monotonic()
+    watch = ["gh", "pr", "checks", str(number), "--watch"]
+    watch += ["--interval", str(WATCH_INTERVAL_SECONDS)]
     while True:
-        result = _run(["gh", "pr", "checks", str(number), "--watch"], cwd=devkit, capture=False)
-        # `gh` exits 1 for "some checks failed" (settled -- done waiting) and also for
-        # "no checks reported on this branch" (not settled -- the gate has not been
-        # queued yet). Only the second is worth retrying, and only briefly.
-        if result.returncode == 0 or time.monotonic() > deadline:
+        # `gh` exits 1 for "some checks failed" (settled -- done waiting), for "no checks
+        # reported on this branch" (the gate has not been queued yet) and for a call
+        # GitHub refused. The rollup says which.
+        if _run(watch, cwd=devkit, capture=False).returncode == 0:
             return
         # A non-empty rollup is not proof the wait is over: the losing side of the
         # enqueue race sees the checks appear *as* it gives up, so the rollup that
         # ends the retry is the one that is still running. Returning on it hands
         # `gate_verdict` a PENDING gate, which is a WAIT, which stops the release --
         # that is what stranded #256. Only a settled rollup ends the wait.
-        if pr_rollup_settled(devkit, number):
+        progress = gate_progress(pr_rollup(devkit, number))
+        if progress == SETTLED:
             return
-        time.sleep(CHECKS_APPEAR_INTERVAL)
+        # Only "no checks yet" is the brief race; a gate running or a read refused is
+        # waited out, or the 180 s go on refusals and the gate is judged mid-run.
+        limit = CHECKS_APPEAR_TIMEOUT if progress == ABSENT else GH_REFUSED_TIMEOUT
+        if time.monotonic() - start > limit:
+            return
+        refused = progress == UNREADABLE
+        time.sleep(GH_REFUSED_INTERVAL if refused else CHECKS_APPEAR_INTERVAL)
 
 
-def pr_rollup_settled(devkit: Path, number: int) -> bool:
-    """True when `number` reports checks and none of them is still running."""
-    rollup = pr_rollup(devkit, number)
-    return rollup is not None and bool(rollup) and gate_state(rollup).state != "PENDING"
+SETTLED, ABSENT, RUNNING, UNREADABLE = "settled", "absent", "running", "unreadable"
+
+
+def gate_progress(rollup: Sequence[dict] | None) -> str:
+    """Where a PR's gate is, from its rollup: `UNREADABLE` when `gh` could not read it,
+    `ABSENT` with no check reported yet, `RUNNING` while any is, else `SETTLED`."""
+    if rollup is None:
+        return UNREADABLE
+    if not rollup:
+        return ABSENT
+    return RUNNING if gate_state(rollup).state == "PENDING" else SETTLED
+
+
+def rate_limited(words: str) -> bool:
+    """True when `gh`'s words are GitHub refusing the call for its rate limit, which the
+    next hour lifts, rather than refusing the request itself."""
+    return "rate limit" in words.lower()
 
 
 def read_rollup(devkit: Path, number: int) -> tuple[list[dict] | None, str]:
@@ -861,14 +892,36 @@ ROLLUP_READ_INTERVAL = 30.0
 
 
 def settled_rollup(devkit: Path, number: int) -> tuple[list[dict] | None, str]:
-    """`read_rollup`, retried until it answers or `ROLLUP_READ_TIMEOUT` passes."""
-    deadline = time.monotonic() + ROLLUP_READ_TIMEOUT
+    """`read_rollup`, retried until it answers or `ROLLUP_READ_TIMEOUT` passes --
+    `GH_REFUSED_TIMEOUT` while GitHub refuses it for its rate limit."""
+    start = time.monotonic()
     while True:
         rollup, error = read_rollup(devkit, number)
-        if rollup is not None or time.monotonic() > deadline:
+        limit = GH_REFUSED_TIMEOUT if rate_limited(error) else ROLLUP_READ_TIMEOUT
+        if rollup is not None or time.monotonic() - start > limit:
             return rollup, error
         _say(f"could not read #{number}'s checks ({error}); retrying")
         time.sleep(ROLLUP_READ_INTERVAL)
+
+
+def merge_release_pr(devkit: Path, number: int, version: str) -> str:
+    """Merge `number`: "" once GitHub says it merged, else `gh`'s words. A merge GitHub
+    refuses for its rate limit is asked again until `GH_REFUSED_TIMEOUT` passes: the
+    gate it waited minutes for has passed, and a stop throws that away (ae45afc9)."""
+    start = time.monotonic()
+    while True:
+        merged = _run(merge_argv(number, version), cwd=devkit)
+        # `--delete-branch` exits 1 when only the *local* branch delete fails, which is
+        # routine here: the branch was pushed from a worktree that no longer exists. The
+        # PR's own state is the authority on whether the merge happened.
+        state = _gh_json(["pr", "view", str(number), "--json", "state"], devkit)
+        if isinstance(state, dict) and state.get("state") == "MERGED":
+            return ""
+        words = (merged.stderr or merged.stdout or "").strip()
+        if not rate_limited(words) or time.monotonic() - start > GH_REFUSED_TIMEOUT:
+            return words or f"gh exit {merged.returncode}"
+        _say(f"merge of #{number} refused ({words.splitlines()[-1]}); retrying")
+        time.sleep(GH_REFUSED_INTERVAL)
 
 
 def failed_run_id(devkit: Path, rollup: Sequence[dict], job: str = GATE_TEST_JOB) -> int:
@@ -1062,17 +1115,9 @@ def prepare_and_merge(devkit: Path, version: str, base: str) -> int | None:
     if verdict != VERDICT_PROCEED:
         return _stop(f"not merging #{number} -- {reason}")
 
-    merged = _run(merge_argv(number, version), cwd=devkit)
-    # `--delete-branch` exits 1 when only the *local* branch delete fails, which is
-    # routine here: the branch was pushed from a worktree that no longer exists. The
-    # PR's own state is the authority on whether the merge happened.
-    state = _gh_json(["pr", "view", str(number), "--json", "state"], devkit)
-    if not (isinstance(state, dict) and state.get("state") == "MERGED"):
-        print(
-            f"release-pipeline: merge of #{number} failed: "
-            f"{(merged.stderr or merged.stdout).strip()}",
-            file=sys.stderr,
-        )
+    failure = merge_release_pr(devkit, number, version)
+    if failure:
+        print(f"release-pipeline: merge of #{number} failed: {failure}", file=sys.stderr)
         return 2
     _say(f"merged #{number}")
     return None
