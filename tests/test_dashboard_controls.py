@@ -96,6 +96,23 @@ def test_only_devkit_jobs_a_pc_reported_get_a_switch():
     ]
     facts = ctl.known_from({"jobs": rows})
     assert facts.jobs == {("pc-a", "devkit-ship"), ("pc-b", "devkit-ship")}
+    assert [ctl.switchable_job(row) for row in rows] == [True, True, False, False, False, False]
+
+
+def test_one_control_at_a_time_is_per_job_and_pc_but_per_collector_anywhere():
+    assert ctl.key_of(ctl.Ask("job", "devkit-ship", "pc-b", True)) == "job:pc-b/devkit-ship"
+    assert ctl.key_of(ctl.Ask("job", "devkit-ship", "pc-a", True)) == "job:pc-a/devkit-ship"
+    assert ctl.key_of(ctl.Ask("collector", "lake", "pc-a")) == "collector:lake"
+    assert ctl.key_of(ctl.Ask("collector", "lake", "")) == "collector:lake"
+
+
+def test_plan_hands_each_kind_to_its_own_planner():
+    job = ctl.Ask("job", "devkit-ship", "pc-b", False)
+    collector = ctl.Ask("collector", "quiet", "pc-c")
+    assert ctl.plan(job, known()) == ctl.plan_job(job, known())
+    assert ctl.plan(collector, known()) == ctl.plan_collector(collector, known())
+    assert ctl.plan_job(job, known())[0][0].script == "harness-switch.py"
+    assert ctl.plan_collector(collector, known())[0][0].args == ("run-here", "quiet")
 
 
 def test_only_pcs_that_answered_the_latest_read_can_be_acted_on():
@@ -303,7 +320,6 @@ def controls(tmp_path, run, facts=None):
         here=HERE,
         facts=lambda: ctl.fleet.fleet_ssh.Known(),
         ended=ended.set,
-        log=tmp_path / "controls.jsonl",
     )
     return made, ended
 
@@ -332,8 +348,39 @@ def test_a_control_starts_returns_and_records_its_end(tmp_path, ssh):
     assert run.asked == [
         (["ssh", "pc-b", "harness-switch.py", "--off", "--job", "devkit-ship"], 120)
     ]
-    logged = [json.loads(line) for line in (tmp_path / "controls.jsonl").read_text().splitlines()]
+    logged = [json.loads(line) for line in (tmp_path / ctl.CONTROL_LOG).read_text().splitlines()]
     assert logged[0]["key"] == "job:pc-b/devkit-ship" and logged[0]["state"] == ctl.DONE
+
+
+class AtOnce:
+    """A thread that runs its target inside `start`: a control that ends before the
+    request that started it has answered."""
+
+    def __init__(self, target, args, daemon):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+def test_a_control_that_ends_at_once_still_answers_running(tmp_path, ssh, monkeypatch):
+    """Regression: the answer was copied after the thread started, so a quick control
+    answered `done` (the PR Gate's red on f0cb2ea)."""
+    monkeypatch.setattr(ctl.threading, "Thread", AtOnce)
+    made, ended = controls(tmp_path, Runner())
+    status, body = made.start(ctl.Ask("job", "devkit-ship", "pc-b", True))
+    assert ended.is_set() and made.view()[0]["state"] == ctl.DONE
+    assert status == 202 and body["state"] == ctl.RUNNING and "ended" not in body
+
+
+def test_an_error_no_handler_names_still_ends_the_control(tmp_path, ssh, monkeypatch):
+    monkeypatch.setattr(ctl.threading, "Thread", AtOnce)
+    made, ended = controls(tmp_path, Runner(answer=KeyError("odd")))
+    with pytest.raises(KeyError):
+        made.start(ctl.Ask("job", "devkit-ship", "pc-b", True))
+    assert ended.is_set()
+    row = made.view()[0]
+    assert row["state"] == ctl.FAILED and "output names" in row["said"]
 
 
 def test_the_same_control_is_not_started_twice_while_it_runs(tmp_path, ssh):
