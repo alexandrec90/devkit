@@ -814,12 +814,29 @@ def tend(
     return _remeasure(project, check, state, tip, result, seams)
 
 
+def checks_here(git: Git, ref: str, host: str, *, pinned_only: bool = False) -> list[Check]:
+    """The checks at `ref` this machine measures: a check another machine measures is
+    passed over. With `pinned_only`, so is one that names no machine: on a PC that is
+    not the project's, only a check whose `on` names it is this PC's to measure."""
+    return [
+        check
+        for check in checks_at(git, ref)
+        if runs_here(check, host) and (check.on or not pinned_only)
+    ]
+
+
 def tend_project(
     project: str, checkout: Path, git: Git, ref: str, tip: str, seams: Seams
 ) -> tuple[bool, list[str]]:
-    """Every check `project` carries at `ref`: `(whether it has any, the output lines)`.
-    A check another machine measures is passed over here."""
-    found = [check for check in checks_at(git, ref) if runs_here(check, seams.host)]
+    """Every check `project` carries at `ref` that runs here: `(whether it has any, the
+    output lines)`."""
+    return tend_checks(project, checkout, checks_here(git, ref, seams.host), tip, seams)
+
+
+def tend_checks(
+    project: str, checkout: Path, found: list[Check], tip: str, seams: Seams
+) -> tuple[bool, list[str]]:
+    """Each of `found` tended: `(whether there was any, the output lines)`."""
     lines: list[str] = []
     for check in found:
         state, said = tend(project, checkout, check, tip, seams)

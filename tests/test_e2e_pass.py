@@ -592,10 +592,24 @@ def test_the_deploy_the_health_check_and_robo_qa_are_the_real_ones_by_default():
     assert parameters["every_fire"].default is e2e_pass.EVERY_FIRE
     assert e2e_pass.EVERY_FIRE == (
         e2e_pass.deploy_merged.deploy_all,
-        e2e_pass.runtime_health.check_all,
+        e2e_pass.health_all,
         e2e_pass.robo_qa_all,
         e2e_pass.audit_changes,
     ), "deployed first, then read, then QA'd, then each change's trail brought up to date"
+
+
+def test_health_all_hands_every_other_registered_project_over_for_its_pinned_checks(
+    tmp_path, monkeypatch
+):
+    seen = []
+    monkeypatch.setattr(e2e_pass, "registered", lambda: ["devkit", "tvshell", "radio"])
+    monkeypatch.setattr(
+        e2e_pass.runtime_health,
+        "check_all",
+        lambda root, names, seams, others: seen.append((root, names, others)) or [],
+    )
+    e2e_pass.health_all(tmp_path, ["tvshell"], e2e_pass.Seams())
+    assert seen == [(tmp_path, ["tvshell"], ["devkit", "radio"])]
 
 
 def test_the_change_trail_covers_every_registered_project_not_only_those_tested_here(

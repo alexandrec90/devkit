@@ -416,6 +416,64 @@ def test_check_all_checks_each_checkout_there_is_and_says_what_it_found(tmp_path
     assert "health tvshell: FAILED" in capsys.readouterr().out
 
 
+PINNED_CHECK = 'request = "Tested sessions"\non = "THISPC"\nrun = ["count"]\n[measure.n]\nmin = 3\n'
+
+
+def _two_checks(*args):
+    """`fake_git` with a health script and two checks: one pinned to THISPC, one not."""
+    if args[0] == "ls-tree":
+        return subprocess.CompletedProcess(args, 0, "pinned.toml\nanywhere.toml\n", "")
+    if args[0] == "show":
+        text = PINNED_CHECK if args[1].endswith("pinned.toml") else SPEAKER_CHECK
+        return subprocess.CompletedProcess(args, 0, text, "")
+    return fake_git()(*args)
+
+
+def _tend_unowned(tmp_path: Path, host: str):
+    root = tmp_path / "devkit"
+    checkout = tmp_path / "devkit-checkout"
+    checkout.mkdir()
+    launched: list[str] = []
+    runner = Runner()
+    seams = acceptance.Seams(
+        root=root,
+        runner=runner,
+        launch=lambda _cwd, name, _prompt: launched.append(name) or "",
+        notify=lambda *_a: None,
+        now=lambda: NOON,
+        host=host,
+    )
+    result = rh.check_project(
+        "devkit", checkout, git_for=lambda _p: _two_checks, seams=seams, owned=False
+    )
+    return result, launched, runner
+
+
+def test_a_check_pinned_here_is_tended_where_its_project_is_not_owned(tmp_path):
+    result, launched, runner = _tend_unowned(tmp_path, host="thispc")
+    assert launched == ["devkit/check-devkit-pinned"], "the pinned check only"
+    assert runner.contract_runs() == [], "the health script is its owner's to run"
+    assert result is not None and result.status == e2e_results.PASSED, "no verdict yet"
+
+
+def test_a_project_not_owned_with_nothing_pinned_here_records_nothing(tmp_path):
+    result, launched, runner = _tend_unowned(tmp_path, host="OTHERPC")
+    assert (result, launched, runner.contract_runs()) == (None, [], [])
+    assert not e2e_results.result_dir("devkit", tmp_path / "devkit", rh.TIER).exists()
+
+
+def test_check_all_tends_others_unowned_and_never_twice(tmp_path, monkeypatch):
+    for name in ("tvshell", "devkit"):
+        (tmp_path / name).mkdir()
+    seen = []
+    monkeypatch.setattr(
+        rh, "check_project", lambda name, _c, *, git_for, seams, owned: seen.append((name, owned))
+    )
+    seams = SimpleNamespace(root=tmp_path, git_for=None, runner=Runner(), now=lambda: NOON)
+    rh.check_all(tmp_path, ["tvshell"], seams, ["tvshell", "devkit", "absent"])
+    assert seen == [("tvshell", True), ("devkit", False)]
+
+
 def test_the_prefix_is_its_own_so_no_other_job_s_tree_is_cleared():
     assert rh.PREFIX not in (deploy_merged.PREFIX,)
     assert rh.TIER.results_dir != e2e_results.E2E.results_dir

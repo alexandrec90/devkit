@@ -668,6 +668,33 @@ def test_tend_project_passes_over_a_check_another_machine_measures(tmp_path):
     assert world.launched == []
 
 
+def test_checks_here_on_a_pc_not_the_project_s_takes_only_the_checks_pinned_to_it():
+    files = {"checks": "a.toml\nb.toml\n", "checks/a.toml": PINNED, "checks/b.toml": SPEAKER}
+
+    def git(*args):
+        key = args[-1].split(":", 1)[1]
+        return subprocess.CompletedProcess(args, 0, files.get(key, ""), "")
+
+    def ids(host: str, pinned_only: bool) -> list[str]:
+        found = ac.checks_here(git, "origin/main", host, pinned_only=pinned_only)
+        return [check.id for check in found]
+
+    assert ids("tvpc", pinned_only=False) == ["a", "b"]
+    assert ids("tvpc", pinned_only=True) == ["a"], "an unpinned check is its owner's"
+    assert ids("LAPTOP", pinned_only=False) == ["b"]
+    assert ids("LAPTOP", pinned_only=True) == []
+
+
+def test_tend_checks_tends_each_check_handed_it_and_says_whether_there_was_any(tmp_path):
+    world = World(tmp_path, host="TVPC")
+    assert ac.tend_checks("tvshell", world.checkout, [], TIP, world.seams) == (False, [])
+    has, _ = ac.tend_checks("tvshell", world.checkout, [speaker(PINNED)], TIP, world.seams)
+    assert has
+    assert [name for _cwd, name, _prompt in world.launched] == [
+        "devkit/check-tvshell-speaker-levels"
+    ]
+
+
 # --- the owner's switch --------------------------------------------------------------------
 
 # tvshell's leveller, which the owner turns off from a tray icon (6977cdae): the check

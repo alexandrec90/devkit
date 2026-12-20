@@ -255,12 +255,18 @@ def _dropped(
     return gone
 
 
+def _has_contract(git: Git, base: str, owned: bool) -> bool:
+    """Whether this PC runs `CONTRACT` at origin's `base`: only where the project is owned."""
+    return owned and e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}"))
+
+
 def check_project(
     name: str,
     checkout: Path,
     *,
     git_for: Callable[[Path], Git] = sweep.git_for,
     seams: acceptance.Seams | None = None,
+    owned: bool = True,
 ) -> e2e_results.Result | None:
     """`name`'s health at origin's tip; None when it has no check or origin is unread.
 
@@ -268,6 +274,11 @@ def check_project(
     once passed, is measured again here, and a project with checks and no `CONTRACT` is
     judged on its checks alone. `seams` carries the root, runner and clock both halves
     use, so the health script and the checks can never be run against different ones.
+
+    A project `devkit.localE2e` assigns another PC is not `owned` here: its `CONTRACT`
+    is that PC's, and only the checks whose `on` names this PC are judged, since its
+    owner passes them over. devkit's `session-test-runs` reads this PC's transcripts and
+    its owner was the laptop, so it was measured nowhere (2026-12-19).
     """
     seams = seams or acceptance.Seams()
     root, runner, now = seams.root, seams.runner, seams.now
@@ -280,10 +291,11 @@ def check_project(
         return None
     previous = e2e_results.read(name, root, TIER)
     started = now().isoformat(timespec="seconds")
-    has_checks, checked = acceptance.tend_project(name, checkout, git, f"origin/{base}", tip, seams)
-    has_contract = e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}"))
+    found = acceptance.checks_here(git, f"origin/{base}", seams.host, pinned_only=not owned)
+    has_checks, checked = acceptance.tend_checks(name, checkout, found, tip, seams)
+    has_contract = _has_contract(git, base, owned)
     if not has_contract and not has_checks:
-        return _dropped(name, tip, base, previous, started, root)
+        return _dropped(name, tip, base, previous, started, root) if owned else None
     code, output, evidence = (
         run_contract(checkout, tip, runner, since(name, root)) if has_contract else (0, "", "")
     )
@@ -322,10 +334,16 @@ class Seams(Protocol):
     def now(self) -> Callable[[], _dt.datetime]: ...
 
 
-def check_all(root: Path, names: Iterable[str], seams: Seams) -> list[e2e_results.Result]:
-    """Every project in `names` with a check, checked; what ran, each line printed."""
+def check_all(
+    root: Path, names: Iterable[str], seams: Seams, others: Iterable[str] = ()
+) -> list[e2e_results.Result]:
+    """Every project in `names` with a check, checked, and each of `others` (assigned
+    another PC) for the checks pinned to this one; what ran, each line printed."""
+    names = list(names)
+    every = [(name, True) for name in names]
+    every += [(name, False) for name in others if name not in names]
     ran: list[e2e_results.Result] = []
-    for name in names:
+    for name, owned in every:
         checkout = root / name
         if not checkout.is_dir():
             continue
@@ -334,6 +352,7 @@ def check_all(root: Path, names: Iterable[str], seams: Seams) -> list[e2e_result
             checkout,
             git_for=seams.git_for,
             seams=acceptance.Seams(root=seams.root, runner=seams.runner, now=seams.now),
+            owned=owned,
         )
         if result is not None:
             print(f"health {e2e_results.line_for(result)}", flush=True)
