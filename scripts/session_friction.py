@@ -1247,6 +1247,9 @@ class _Session:
     # (what, call id) of a `user-rejected` row the person has not spoken since: `user`
     # retracts it when their next words take the rejection back (`RESUMED`).
     rejected: tuple[str, str] | None = None
+    # call ids of its `AskUserQuestion` calls: a person dismissing a question answered it,
+    # and refused nothing, though Claude Code writes the same text as for a refusal.
+    asked: set[str] = field(default_factory=set)
     started: dict[str, str] = field(default_factory=dict)  # call id -> when it was made
     settled: bool = False  # it spent the one `SETTLE` a session is excused
     read_once: set[str] = field(default_factory=set)  # each `settle_read` it was excused
@@ -1301,6 +1304,8 @@ class _Session:
             claimed = set(whole_runs(event.command, self.targeted_runner)) - self.checked
             self.checked |= claimed
             self.claimed[event.call_id] = claimed
+        if event.tool == "AskUserQuestion":
+            self.asked.add(event.call_id)
         if event.tool == "AskUserQuestion" and self.dispatched:
             self.note(
                 "asked-user", "a dispatched session asked a question nobody would answer", event
@@ -1430,6 +1435,8 @@ class _Session:
                 cls, what = _result_class(environment_text(command, event.text), command)
             if cls == "user-rejected" and event.stopped:
                 what = ""  # an Esc while it ran, to speak: nobody refused it (6f679a23)
+            if cls == "user-rejected" and event.call_id in self.asked:
+                what = ""  # a question dismissed is answered, not refused (6583d65f)
             self.note(cls, what, event)
             if cls == "user-rejected" and what:
                 self.rejected = (what, event.call_id)

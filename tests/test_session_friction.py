@@ -125,6 +125,19 @@ def test_a_call_the_person_stopped_mid_run_to_speak_is_not_filed():
     assert [e.stopped for e in events] == [False, False, True]
 
 
+def test_a_question_the_person_declined_to_answer_is_not_filed():
+    """6583d65f: an agent-terminal test session was told "Use the AskUserQuestion tool to
+    ask me whether I prefer red or blue", and the person dismissed the question. Claude
+    Code writes the same "doesn't want to proceed" text as for a refused command, but a
+    question has nothing to refuse: declining it is an answer. A refused command in the
+    same session is still filed."""
+    ask = _tool("AskUserQuestion", "1", questions=[])
+    rows = [user("ask me whether I prefer red or blue"), ask, result(REJECTED, "1")]
+    assert classes(rows) == []
+    refused = [*rows, call("git push --force", "2"), result(REJECTED, "2")]
+    assert classes(refused) == ["user-rejected"]
+
+
 def test_the_bash_tools_own_shell_missing_its_coreutils_is_not_filed():
     """8bdaf003, c4642d3f, e35c772a: one social-scraper session's Bash started with no
     PATH -- `ls`, `cat`, `git`, `head`, `wc` all missing, the exact output -- and was filed
