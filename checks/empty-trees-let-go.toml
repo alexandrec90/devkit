@@ -1,0 +1,26 @@
+request = """
+(Robo QA, failing devkit #1192, "Stop finished checkers, reap empty trees, read every
+project's PRs".) Its promise: a session tree whose HEAD is entirely on origin's default
+branch, so a session that ended with nothing to ship left it, is reaped once it is clean
+and quiet, instead of standing for good as seven fleet-audit trees did on DESKTOP-900MT6F.
+"""
+symptom = """
+On DESKTOP-900MT6F at 2026-12-20 08:xx, with #1192 deployed, the devkit trees
+after-merge-elevated-worker-winget-1219-1219 and fix-harness-ledger-1219-12 had no commit
+off origin/main, a clean status, no live session and 26 hours without a transcript
+(QUIET_HOURS is 12). A dry-run sweep of devkit still reaped neither: each branch had once
+had a merged PR at another head, and the new reap path skipped any branch a merged PR
+names.
+"""
+asked = "2026-12-20"
+# The PC QA found it on; the reaper runs on every PC, so any PC would do.
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/empty_trees_span.py"']
+
+# The listing found trees at all: none would make kept_empty = 0 meaningless.
+[measure.trees]
+min = 1
+
+# No tree holding nothing of its own stands a day after it went quiet.
+[measure.kept_empty]
+max = 0
