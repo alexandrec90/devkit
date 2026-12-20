@@ -18,6 +18,7 @@ import pytest
 from support import REPO_ROOT
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import acceptance
 import fix_reports
 import session_friction as sf
 import session_transcripts as st
@@ -2546,6 +2547,24 @@ def test_a_session_the_pass_dispatched_is_not_filed_for_its_ending(opening):
     """It already answers to the pass: a blocked file or a finding is where its job goes,
     and a person's step it names is on the ledger, so this would send a session at that."""
     assert classes([user(opening), say("You need to run `make db`.")]) == []
+
+
+_CHECK = acceptance.parse("x", 'request = "r"\nrun = ["echo n = 1"]\n[measure.n]\nmax = 1\n')
+
+
+def test_an_acceptance_checkers_ending_is_not_filed_as_a_job():
+    """b1c24d23: a checker ended on why its check waits -- "nothing counts until you run
+    `social-scraper login x`" -- and the row sent a session at the owner's X sign-in, a
+    step already on the ledger awaiting them (106238c3). `acceptance.py` reads a checker's
+    verdict back and tells the owner itself; its ending is a report, not a lost job."""
+    brief = acceptance.brief("p", _CHECK, "abc123", Path("."))
+    ending = "That is the reason: nothing counts until you run `social-scraper login x`."
+    assert classes([user(brief), say(ending)]) == []
+    assert classes([user("go"), say(ending)]) == ["left-to-do"], "anyone else's is a job"
+
+
+def test_the_checker_mark_is_how_every_brief_opens():
+    assert acceptance.brief("p", _CHECK, "abc123", Path(".")).startswith(sf.CHECKER_MARK)
 
 
 def test_a_tree_the_pass_cut_is_not_filed_for_its_ending(tmp_path, monkeypatch):
