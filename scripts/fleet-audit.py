@@ -51,6 +51,7 @@ import devkit_project
 import fix_cycle
 import fix_ledger
 import fix_stall
+import fix_trigger
 import fix_tripwires
 import fleet
 import harness_triage as triage
@@ -270,12 +271,20 @@ def github_state(root: Path, projects: Iterable[str], now: _dt.datetime) -> dict
     history = fix_stall.read_history(workspace / "devkit" / HISTORY)
     trips = fix_tripwires.tripped(workspace, list(projects), ledger, now, history=history)
     open_prs: dict[str, list[str]] = {}
+    owner = fix_trigger.slug_of(workspace / "devkit").partition("/")[0]
     for name in sorted({*projects, "devkit"}):
         project_dir = workspace / name
-        if not project_dir.is_dir():
+        # A project another PC alone checks out (`[e2e] hosts`) is still listed, by
+        # `owner/name` from devkit's checkout: on 2026-12-20 four projects with no
+        # checkout on the auditing PC were left out, their PRs never read.
+        here = project_dir.is_dir()
+        if not here and not owner:
+            open_prs[name] = ["(no checkout on this PC, and no GitHub owner to list it by)"]
             continue
-        listed = sweep.gh_for(project_dir)(
+        repo = () if here else ("-R", f"{owner}/{name}")
+        listed = sweep.gh_for(project_dir if here else workspace / "devkit")(
             "pr",
+            *repo,
             "list",
             "--state",
             "open",
@@ -317,9 +326,23 @@ def previous_audit(root: Path, today: str) -> dict[str, Any]:
             "note": "no earlier audit tree on this PC (reaped once merged, or none ran)",
         }
     tree = trees[-1]
+    # The ship task moves a shipped intent aside, and the reaper removes a tree once its
+    # PR merges: 2026-12-19's audit merged as #1170 and was gone, so the 2026-12-20 audit
+    # was handed 2026-12-18's tree as "yesterday" and read a shipped one as dead.
+    yesterday = (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()
     return {
         "tree": tree.name,
-        "intent_left": (tree / ship_intent.INTENT_FILE).exists(),
+        **(
+            {}
+            if tree.name == f"{TREE_PREFIX}{yesterday}"
+            else {
+                "note": f"no {TREE_PREFIX}{yesterday} tree on this PC: it ran on another "
+                "PC, or its PR merged and its tree was reaped -- this is an older one"
+            }
+        ),
+        "intent_left": (tree / ship_intent.INTENT_FILE).exists()
+        or (tree / ship_intent.SHIPPED_FILE).exists(),
+        "shipped": (tree / ship_intent.SHIPPED_FILE).exists(),
         "commits": git_line(tree, "log", "--oneline", "origin/main..HEAD")[:1000],
         "friction": tail(tree / "logs" / "friction.md", 2000),
     }
@@ -351,7 +374,9 @@ def prompt(today: str, branch: str) -> str:
         "config). Ship as .claude/ship-intent.md says. Anything you cannot fix from this "
         "repository goes as one line in logs/friction.md, which the fix pass files and "
         "sends a devkit session at. Never end at a report to a person. If all is truly in "
-        "order, say so in one line and stop."
+        "order, ship that too: an intent whose body says so in one line, as "
+        ".claude/ship-intent.md says of a tree with nothing changed, then stop. An audit "
+        "that ends with no intent reads as one that died."
     )
 
 

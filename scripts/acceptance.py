@@ -76,6 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_tabs
+import bg_sessions
 import notices
 import projects_root
 import sweep
@@ -616,7 +617,19 @@ def launch_checker(cwd: Path, name: str, prompt: str, runner: Runner = sweep.run
     return "" if code == 0 else f"claude --bg exited {code}"
 
 
+def stop_checker(session: Path) -> list[str]:
+    """Stop the idle checker session in `session`: `(id in tree)` for each one stopped.
+
+    A `claude --bg` session does not exit when it has recorded its verdict: it goes idle
+    and stays a process. Nothing else stops a checker -- `fix_loop` stops only the trees
+    the pass stamped -- so on 2026-12-20 four checkers launched at 04:00 were still alive
+    at 11:30 on desktop-b9fc8vp, each holding memory on a PC with 2 GB left."""
+    return bg_sessions.stop_finished([str(session)], sweep.run_windowless)
+
+
 Launch = Callable[[Path, str, str], str]
+# `(session dir)`: the checker sessions stopped there.
+Stop = Callable[[Path], list[str]]
 # `(title, message, attention=)`: kept for the dashboard's Notices tab, never pushed.
 Notify = Callable[..., object]
 
@@ -632,6 +645,7 @@ class Seams:
     root: Path = REPO_ROOT
     runner: Runner = sweep.run_bounded
     launch: Launch = launch_checker
+    stop: Stop = stop_checker
     notify: Notify = _notify
     now: Callable[[], _dt.datetime] = _dt.datetime.now
     host: str = field(default_factory=socket.gethostname)
@@ -690,6 +704,7 @@ def _dispatch(project: str, check: Check, state: State, tip: str, seams: Seams) 
     for stale in (MEASURED_FILE, VERDICT_FILE):
         (where / stale).unlink(missing_ok=True)
     session = where / SESSION_DIR
+    seams.stop(session)  # an earlier checker still idle there would be orphaned
     shutil.rmtree(session, ignore_errors=True)
     session.mkdir(parents=True, exist_ok=True)
     text = brief(project, check, tip, seams.root)
@@ -715,6 +730,7 @@ def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[S
     started = _time(state.dispatched)
     if not verdict and started is not None and now - started < CHECKER_DEADLINE:
         return state, []
+    seams.stop(where / SESSION_DIR)  # its verdict is read, or its time is up
     state = replace(state, measured=measured, verdict=verdict, concluded=now_stamp(now))
     if not verdict:
         why = "the checker recorded no verdict"

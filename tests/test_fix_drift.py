@@ -168,6 +168,16 @@ def test_a_clean_default_branch_or_a_task_branch_is_not_drift(world):
     assert fd.dirty_default(checkout) == ("", []), "a task branch's edits are its own"
 
 
+def test_untracked_files_alone_are_no_drift(world):
+    """sports_betting's main held only an untracked `.env.bak-20261210`, at origin's tip,
+    and every pass reported it as drift that nothing could close."""
+    checkout, _ = world
+    (checkout / ".env.bak-20261210").write_text("SECRET=x\n", encoding="utf-8")
+    assert fd.dirty_default(checkout) == ("", [])
+    assert fd.tend(checkout.parent, ["ibkr_trader"], fix_cycle.DISPATCH) == []
+    assert (checkout / ".env.bak-20261210").is_file(), "nothing touched"
+
+
 def test_anything_but_the_lockfile_alone_is_left_and_said(world):
     checkout, _ = world
     relock(checkout, lock(praw=False))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -88,10 +89,12 @@ class World:
         self.told: list[tuple[str, str]] = []
         self.attention: list[bool] = []
         self.refuse = ""
+        self.stopped: list[Path] = []
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
             launch=self._launch,
+            stop=self._stop,
             notify=self._notify,
             now=self.clock,
             host=host,
@@ -104,6 +107,10 @@ class World:
     def _launch(self, cwd: Path, name: str, prompt: str) -> str:
         self.launched.append((cwd, name, prompt))
         return self.refuse
+
+    def _stop(self, session: Path) -> list[str]:
+        self.stopped.append(session)
+        return []
 
     def tend(self, check: ac.Check, tip: str = TIP) -> tuple[ac.State, list[str]]:
         state, lines = ac.tend("tvshell", self.checkout, check, tip, self.seams)
@@ -328,6 +335,47 @@ def test_only_a_measured_pass_the_checker_says_fits_the_request_closes_it(tmp_pa
     assert "passed its check" in title
     assert "step_gap_db=14.3 (needs <= 16) ok" in message
     assert "It measures the speech-music gap." in message
+
+
+def test_a_checker_is_stopped_once_its_verdict_is_read_and_not_before(tmp_path):
+    """A `claude --bg` checker idles as a process after its verdict, and nothing else
+    stops it: four were alive 7.5 hours after launch on desktop-b9fc8vp (2026-12-20)."""
+    world = World(tmp_path)
+    world.tend(speaker())
+    session = world.launched[0][0]
+    world.clock.advance(minutes=30)
+    world.tend(speaker())
+    assert world.stopped == [session], "only the dispatch's own clear-out, never mid-check"
+    world.checker_says(speaker(), GOOD, measures=True)
+    world.tend(speaker())
+    assert world.stopped == [session, session]
+
+
+def test_a_silent_checker_is_stopped_when_its_time_is_up(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.clock.advance(hours=3)
+    world.tend(speaker())
+    assert world.stopped[-1] == world.launched[0][0]
+
+
+def test_stop_checker_stops_only_an_idle_background_session_in_its_folder(monkeypatch, tmp_path):
+    session = tmp_path / "check" / "session"
+    rows = [
+        {"id": "a", "kind": "background", "pid": 1, "state": "done", "cwd": str(session)},
+        {"id": "b", "kind": "background", "pid": 2, "state": "working", "cwd": str(session)},
+        {"id": "c", "kind": "background", "pid": 3, "state": "done", "cwd": str(tmp_path)},
+    ]
+    calls: list[list[str]] = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        out = json.dumps(rows) if command[1] == "agents" else ""
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    monkeypatch.setattr(ac.sweep, "run_windowless", run)
+    assert ac.stop_checker(session) == [f"a in {session}"]
+    assert calls[1:] == [["claude", "stop", "a"]]
 
 
 def test_a_pass_on_the_wrong_question_is_a_fail(tmp_path):
