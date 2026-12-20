@@ -1,0 +1,30 @@
+request = """
+(Robo QA, deferring devkit #1186's promise, "Measure a check pinned to a PC that does not
+own its project".) devkit's checks/session-test-runs.toml supervises #1104, which the owner
+asked on 2026-12-17 to be "supervised over the next few days ... not the kind of thing I
+want changed and forgotten". It is pinned to DESKTOP-ML5F3PJ, while devkit.localE2e
+assigns devkit to the laptop, so the check was measured nowhere and
+logs/acceptance/devkit/ on ML5F3PJ stayed empty.
+"""
+symptom = """
+#1186 promises that within a fire or two of devkit-local-e2e on DESKTOP-ML5F3PJ,
+logs/acceptance/devkit/session-test-runs/ appears there with a measurement, and that
+ML5F3PJ never runs devkit's own scripts/health.py, which belongs to the owning PC. At QA
+on 2026-12-20 01:xx local, ML5F3PJ was off (SSH timed out; its last ledger line 03:10Z),
+so no fire there could show it yet. On the laptop the deployed 476ce467 fired at 00:34
+and tended only devkit's own checks, with no health line for any project it does not own.
+"""
+asked = "2026-12-20"
+# Runs on devkit's owner (the laptop) and reads the pinned PC over SSH: a check pinned to
+# ML5F3PJ would be measured by the very mechanism under test.
+run = ['{python} "{checkout}/checks/pinned_unowned_span.py"']
+# Only the pinned PC being on and firing brings the measurement about: wait for it.
+case = "measured"
+
+# The case: ML5F3PJ holds a measured.json for devkit's session-test-runs check.
+[measure.measured]
+min = 1
+
+# ML5F3PJ ran devkit's owner-only health step ("health devkit:" in its local-e2e log).
+[measure.owner_health_runs]
+max = 0
