@@ -705,6 +705,18 @@ def test_a_call_moved_out_at_its_own_timeout_is_moved_too():
     assert classes(rows) == ["poll"], "a top-level session gets the notice, so it can stop"
 
 
+def test_a_wait_the_prompt_asked_for_verbatim_is_the_task_not_a_poll():
+    """a9510eb3: agent-terminal's test drove a subagent whose whole prompt was "Run sleep 25
+    with the Bash tool (foreground), then reply OK." Its one `sleep 25` was filed as a poll."""
+    asked = user("Run sleep 25 with the Bash tool (foreground), then reply OK.")
+    assert subagent([asked, call("sleep 25", "1")]) == []
+    assert classes([asked, call("sleep 25", "1")]) == []
+    other = user("Fix the flaky test in tests/test_x.py.")
+    assert classes([other, call("sleep 25", "1")]) == ["poll"], "a prompt that never named it"
+    later = [other, user("now run sleep 25"), call("sleep 25", "1")]
+    assert classes(later) == ["poll"], "only the prompt the session was started with"
+
+
 def test_a_subagents_loop_on_anything_else_is_still_a_poll():
     """Only the call Claude Code moved: its other waits are the habit."""
     rows = [call("python -m pytest tests/test_x.py", "1"), result(MOVED, "1", error=False)]
