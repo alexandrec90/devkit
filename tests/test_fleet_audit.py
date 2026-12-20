@@ -291,6 +291,34 @@ def test_github_state_lists_trips_and_each_projects_open_prs_oldest_first(monkey
     assert state["open_prs"]["data-lake"] == ["(gh could not list this project's PRs)"]
 
 
+def test_a_project_with_no_checkout_here_is_listed_by_owner_and_name(monkeypatch, tmp_path):
+    """2026-12-20: book-scout, offline-ai, pathswitch and personal-website are checked out
+    only on other PCs, and the audit left their PRs out without a word."""
+    (tmp_path / "devkit").mkdir()
+    monkeypatch.setattr(audit.projects_root, "projects_root", lambda root: tmp_path)
+    monkeypatch.setattr(
+        audit.fix_tripwires, "tripped", lambda *a, **k: audit.fix_tripwires.Trips(read=set())
+    )
+    monkeypatch.setattr(audit.fix_trigger, "slug_of", lambda path: "alex/devkit")
+    asked: list[tuple[Path, tuple]] = []
+
+    def gh_for(path):
+        def gh(*args):
+            asked.append((path, args))
+            return done(0, json.dumps([{"number": 7, "title": "t", "createdAt": "2026-12-19"}]))
+
+        return gh
+
+    monkeypatch.setattr(audit.sweep, "gh_for", gh_for)
+    state = audit.github_state(tmp_path, ["pathswitch"], NOW)
+    assert state["open_prs"]["pathswitch"][0].startswith("#7")
+    path, args = next(item for item in asked if "pathswitch" in " ".join(item[1]))
+    assert path == tmp_path / "devkit" and args[1:3] == ("-R", "alex/pathswitch")
+    monkeypatch.setattr(audit.fix_trigger, "slug_of", lambda path: "")
+    state = audit.github_state(tmp_path, ["pathswitch"], NOW)
+    assert "no checkout on this PC" in state["open_prs"]["pathswitch"][0]
+
+
 def test_previous_audit_reads_the_newest_earlier_tree(monkeypatch, tmp_path):
     trees = tmp_path / ".claude" / "worktrees"
     for name in (
@@ -307,6 +335,28 @@ def test_previous_audit_reads_the_newest_earlier_tree(monkeypatch, tmp_path):
     found = audit.previous_audit(tmp_path, "2026-12-02")
     assert found["tree"] == "fleet-audit-2026-12-01" and found["intent_left"] is True
     assert "no earlier audit" in audit.previous_audit(tmp_path / "none", "2026-12-02")["note"]
+    assert "note" not in found, "the 2026-12-01 tree is yesterday's"
+
+
+def test_previous_audit_reads_a_shipped_intent_and_says_when_the_tree_is_older(
+    monkeypatch, tmp_path
+):
+    """2026-12-19's audit merged and was reaped, so 2026-12-20's was handed 2026-12-18's
+    tree as yesterday's, and would have read a shipped intent as no intent at all."""
+    old = tmp_path / ".claude" / "worktrees" / "fleet-audit-2026-12-18"
+    (old / "logs").mkdir(parents=True)
+    (old / audit.ship_intent.SHIPPED_FILE).write_text("x", encoding="utf-8")
+    monkeypatch.setattr(audit, "git_line", lambda root, *a: "")
+    found = audit.previous_audit(tmp_path, "2026-12-20")
+    assert (found["intent_left"], found["shipped"]) == (True, True)
+    assert "no fleet-audit-2026-12-19 tree on this PC" in found["note"]
+
+
+def test_the_prompt_ships_an_all_clear_rather_than_ending_with_no_intent():
+    """Seven audit trees on desktop-900mt6f ended with no intent and no commit: each read
+    as dead to the next audit and the pass, and none was ever reaped."""
+    text = audit.prompt("2026-12-20", "agent/fleet-audit-1220")
+    assert "ship that too" in text and "say so in one line and stop" not in text
 
 
 # --- the session ------------------------------------------------------------------------

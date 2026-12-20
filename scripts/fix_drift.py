@@ -213,14 +213,20 @@ def move_pin(tree: Path, old: str, new: str) -> list[str]:
 
 def dirty_default(checkout: Path) -> tuple[str, list[str]]:
     """`(default branch, porcelain lines)` when the checkout sits on its default branch
-    with anything uncommitted; `("", [])` otherwise."""
+    with a tracked file changed; `("", [])` otherwise.
+
+    Untracked files alone are not drift: they stop no fast-forward and no sync, and
+    nothing here may touch them. sports_betting's `main` held only an untracked
+    `.env.bak-20261210`, at origin's tip, and every pass from 2026-12-10 reported it as
+    "1 uncommitted file(s)" -- a line no fixer could ever close."""
     git = sweep.git_for(checkout)
     base = tb.detect_default_branch(git, fallback="main")
     if _out(git("symbolic-ref", "--short", "HEAD")).strip() != base:
         return "", []
     status = git("status", "--porcelain")
     lines = [line for line in _out(status).splitlines() if line.strip()]
-    return (base, lines) if lines else ("", [])
+    tracked = [line for line in lines if not line.startswith("??")]
+    return (base, lines) if tracked else ("", [])
 
 
 # What `assess` makes of a default branch's drift.

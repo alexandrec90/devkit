@@ -709,6 +709,66 @@ def _checkout(tmp_path, head: str = "abc"):
     return checkout, run, gh, calls
 
 
+def on_main(own: str = "0"):
+    """git answering that origin's default is `origin/main` and `own` commits of the HEAD
+    are not on it."""
+
+    def run(argv):
+        if "rev-parse" in argv:
+            return done(out="origin/main\n")
+        if "rev-list" in argv:
+            return done(out=f"{own}\n")
+        return done()
+
+    return run
+
+
+def test_a_tree_holds_nothing_only_when_every_commit_is_on_origins_default(tmp_path):
+    one = tree(tmp_path)
+    assert st.holds_nothing(one, on_main("0"))
+    assert not st.holds_nothing(one, on_main("2")), "a commit only this tree has"
+    assert not st.holds_nothing(one, lambda argv: done(128)), "git could not say"
+    assert not st.holds_nothing(one, lambda argv: done(out="0\n")), "no origin/HEAD"
+
+
+def test_an_empty_tree_needs_no_pr_but_must_be_quiet_and_clean(tmp_path):
+    one = tree(tmp_path)
+    checkout = tmp_path / "carameli"
+
+    def judged(dirty, idle):
+        return st.verdict(one, checkout, st.Seen(dirty, idle, empty=True), {})
+
+    assert judged(False, QUIET) == ""
+    assert "within" in judged(False, 60)
+    assert judged(False, None), "an unread store keeps an empty tree, unlike a stillborn one"
+    assert "uncommitted" in judged(True, QUIET)
+
+
+def test_a_pass_reaps_a_session_tree_that_ended_with_nothing_to_ship(tmp_path):
+    """The fleet auditor's trees: seven on desktop-900mt6f on 2026-12-20, each at origin's
+    commit, no intent and no PR, kept for good because no merged PR would name them."""
+    checkout = tmp_path / "carameli"
+    one = tree(tmp_path, name="fleet-audit-2026-12-18")
+    listing = porcelain(
+        (str(checkout), "master", "000", False), (str(one.path), one.branch, one.head, False)
+    )
+    calls: list[list[str]] = []
+    git = on_main("0")
+
+    def run(argv):
+        calls.append(argv)
+        return done(out=listing) if argv[-2:] == ["list", "--porcelain"] else git(argv)
+
+    said: list[str] = []
+    gh = lambda path: lambda *args: done(out="[]")
+    assert st.sweep_checkout(checkout, True, said.append, run, gh, lambda p: QUIET) == 0
+    assert said == [
+        "session tree carameli:fleet-audit-2026-12-18: it holds no commit of its own "
+        "at this HEAD -- reaped"
+    ]
+    assert any(argv[-3:-1] == ["worktree", "remove"] for argv in calls)
+
+
 def test_status_names_what_it_would_reap_and_touches_nothing(tmp_path):
     checkout, run, gh, calls = _checkout(tmp_path)
     said: list[str] = []

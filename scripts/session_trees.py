@@ -41,6 +41,11 @@ PR's head must be its `HEAD`, so every commit is still on GitHub under that PR. 
 of the verdict holds; `closed_heads` is a second `gh` call, made only for a checkout with
 such a tree.
 
+**And so may a tree that never held a commit of its own** (`holds_nothing`): its `HEAD`
+is on origin's default branch, so a session that ended with nothing to ship left it, and
+no PR will ever name it. The rest of the verdict holds, quiet hours included, and it
+shares the stillborn trees' `STILLBORN_PER_PASS`.
+
 Anything else keeps the tree, with the reason. The compose project goes first, scoped
 with `-p` to the tree's own name; a name equal to the checkout's would be the static
 checkout's stack and is refused. The worktree is removed without `--force`, so git's
@@ -143,6 +148,7 @@ STILLBORN_PER_PASS = 10
 MERGED_SAID = "its PR merged"
 STILLBORN_SAID = "its session never started"
 ABANDONED_SAID = "its PR closed unmerged"
+EMPTY_SAID = "it holds no commit of its own"
 
 # `reap`'s answer when `compose down` could not reach Docker's engine. The tree is kept
 # whole rather than removed: its stack's containers and volumes would outlive it with
@@ -294,6 +300,22 @@ def stillborn(tree: Tree, run: Run, now: _dt.datetime | None = None) -> bool:
     return only_here.returncode == 0 and only_here.stdout.strip() == "0"
 
 
+def holds_nothing(tree: Tree, run: Run) -> bool:
+    """Whether every commit of `tree`'s `HEAD` is already on origin's default branch, so
+    the tree never held a commit of its own.
+
+    A session that ended with nothing to ship -- a fixer whose work was all ledger
+    resolutions, an auditor that found the fleet in order -- leaves such a tree, and no
+    PR will ever name it: seven of the fleet auditor's stood on desktop-900mt6f on
+    2026-12-20, the oldest ten days old. Anything git cannot answer keeps the tree."""
+    base = run(["git", "-C", str(tree.path), "rev-parse", "--abbrev-ref", "origin/HEAD"])
+    ref = base.stdout.strip() if base.returncode == 0 else ""
+    if not ref.startswith("origin/"):
+        return False
+    only = run(["git", "-C", str(tree.path), "rev-list", "--count", tree.head, "--not", ref])
+    return only.returncode == 0 and only.stdout.strip() == "0"
+
+
 def closed_heads(payload: str) -> dict[str, str]:
     """`{head branch: head sha}` of the PRs closed without merging, from
     `gh pr list --state closed --json headRefName,headRefOid,state` -- which lists the
@@ -327,6 +349,8 @@ class Seen:
     dirty: bool | None
     idle: float | None
     stillborn: bool = False
+    # `holds_nothing`: no commit of its own, so it needs no PR, but must still be quiet.
+    empty: bool = False
 
 
 def verdict(
@@ -343,7 +367,7 @@ def verdict(
     fixer's PR closed at the tree's `HEAD` is work given up, and every commit of it is
     still on GitHub under the PR, so the tree holds nothing but its `.venv`."""
     held = _held(tree, checkout, seen)
-    if held or seen.stillborn:
+    if held or seen.stillborn or seen.empty:
         return held
     return _unlanded(tree, merged, abandoned)
 
@@ -662,18 +686,24 @@ class _Sweep:
         found = changes(tree.path, self.run)
         work, noise = found if found is not None else ([], [])
         unborn = self.allowance > 0 and stillborn(tree, self.run)
-        seen = Seen(None if found is None else bool(work), idle, unborn)
+        empty = (
+            not unborn
+            and self.allowance > 0
+            and tree.branch not in self.merged
+            and holds_nothing(tree, self.run)
+        )
+        seen = Seen(None if found is None else bool(work), idle, unborn, empty)
         if verdict(tree, self.checkout, seen, self.merged, given_up):
             return 0  # kept trees are the ordinary case; the artifact names only reaps
         label = f"session tree {self.checkout.name}:{wt.label(tree.path)}"
-        reason = self.reason(tree, unborn)
+        reason = EMPTY_SAID if empty else self.reason(tree, unborn)
         if stacks := running_stacks(tree, self.checkout, self.run):
             self.say(f"{label}: {reason}, but {', '.join(stacks)} runs from it -- kept")
             return 0
         if standing := occupied(tree.path, self.sessions(), self.apply):
             self.say(f"{label}: {reason}, but {standing} -- kept")
             return 0
-        self.allowance -= unborn
+        self.allowance -= unborn or empty
         if not self.apply:
             self.say(f"{label}: {reason} at this HEAD -- would reap")
             return 0
