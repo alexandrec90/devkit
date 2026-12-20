@@ -362,13 +362,21 @@ def audit_changes(checkouts: Path, names: list[str], seams: Seams) -> list[str]:
     return change_audit.audit_all(checkouts, every, change_audit.Seams(root=seams.root))
 
 
+def health_all(checkouts: Path, names: list[str], seams: Seams) -> list[e2e_results.Result]:
+    """The health of the projects this PC owns, and of every other registered one the
+    checks pinned to this PC by `on` (`runtime_health.check_all`): their owner passes
+    those over, so nowhere else measures them."""
+    others = [name for name in registered() if name not in names]
+    return runtime_health.check_all(checkouts, names, seams, others)
+
+
 # What every fire does before any test tier, idle or not, in this order: what merged is
 # deployed, the installed programs' health is read, robo QA judges what passed, and the
 # trail of every change records what each of those said.
 FireStep = Callable[[Path, list[str], Seams], object]
 EVERY_FIRE: tuple[FireStep, ...] = (
     deploy_merged.deploy_all,
-    runtime_health.check_all,
+    health_all,
     robo_qa_all,
     audit_changes,
 )

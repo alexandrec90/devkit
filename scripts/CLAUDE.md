@@ -279,7 +279,7 @@ runs after the last, and none stands between a change and `main`.
 | medium | each project's `scripts/run-tests.py`, whole suite | a PC whose `devkit.fixPass` is `dispatch`, one project at a time | every 15 minutes, whatever the person is doing; never takes focus | `devkit-medium-tier` |
 | end-to-end, CI half | each project's `scripts/e2e.py --ci` | CI | each default-branch commit, the newest of a burst | the gate's `E2E` job |
 | heavy | each project's `scripts/e2e.py`, may take focus | the PC `devkit.localE2e` assigns | every half hour, what moved, only while the PC is idle; never a project whose `[delivery] e2e` is `ci` | `devkit-local-e2e` |
-| runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on; and its `checks/*.toml` (`acceptance.py`) | the same PC | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
+| runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on; and its `checks/*.toml` (`acceptance.py`) | the same PC; a check whose `on` names another PC runs there | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
 | robo QA | a session that uses what merged, as a QA would, against each PR's description (`robo_qa.py`); what only time can show it defers to an acceptance check | the same PC, where `devkit.fixPass` is `dispatch` | once every tier above has passed a commit past the last QA'd one | `devkit-local-e2e` |
 | full | the `Nightly` workflow | CI | nightly | `.github/workflows/nightly.yml` |
 
