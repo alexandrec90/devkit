@@ -769,6 +769,44 @@ def test_a_pass_reaps_a_session_tree_that_ended_with_nothing_to_ship(tmp_path):
     assert any(argv[-3:-1] == ["worktree", "remove"] for argv in calls)
 
 
+def test_an_empty_tree_is_reaped_though_its_branch_once_merged_at_another_head(tmp_path):
+    """Robo QA of #1192 on desktop-900mt6f, 2026-12-20: six trees whose session landed its
+    PR, then moved `HEAD` back onto origin's commit, held nothing for 26 to 462 hours. The
+    merged PR named the branch at an older head, and the empty path skipped any branch a
+    merged PR names, so neither path would ever let them go."""
+    checkout = tmp_path / "carameli"
+    one = tree(tmp_path, name="fix-harness-ledger-1219-12", head="on-main")
+    listing = porcelain(
+        (str(checkout), "master", "000", False), (str(one.path), one.branch, one.head, False)
+    )
+    calls: list[list[str]] = []
+    git = on_main("0")
+
+    def run(argv):
+        calls.append(argv)
+        return done(out=listing) if argv[-2:] == ["list", "--porcelain"] else git(argv)
+
+    merged = json.dumps([{"headRefName": one.branch, "headRefOid": "landed-earlier"}])
+    gh = lambda path: lambda *args: done(out=merged)
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, gh, lambda p: QUIET) == 0
+    assert said == [
+        "session tree carameli:fix-harness-ledger-1219-12: it holds no commit of its own "
+        "at this HEAD -- reaped"
+    ]
+    assert any(argv[-3:-1] == ["worktree", "remove"] for argv in calls)
+
+
+def test_a_tree_its_merged_pr_lets_go_spends_no_empty_allowance(tmp_path):
+    """The merged path needs no allowance: a tree at its PR's merged head is reaped as
+    merged, and `holds_nothing` is not asked of it."""
+    checkout, run, gh, calls = _checkout(tmp_path)
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, gh, lambda p: QUIET) == 0
+    assert said == ["session tree carameli:fix-nightly-0919: its PR merged at this HEAD -- reaped"]
+    assert not any("rev-list" in argv for argv in calls)
+
+
 def test_status_names_what_it_would_reap_and_touches_nothing(tmp_path):
     checkout, run, gh, calls = _checkout(tmp_path)
     said: list[str] = []
