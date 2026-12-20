@@ -66,9 +66,7 @@ def kept(trees: list[Path], idle: dict[Path, float | None], occupied: set[Path])
     return [
         tree
         for tree in trees
-        if tree not in occupied
-        and (idle.get(tree) or 0) >= floor
-        and holds_nothing(tree)
+        if tree not in occupied and (idle.get(tree) or 0) >= floor and holds_nothing(tree)
     ]
 
 
