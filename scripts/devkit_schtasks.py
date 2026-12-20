@@ -124,6 +124,14 @@ def windowless(python: str) -> str:
     PR merges, taking the task's `<Command>` with it. The base install outlives every
     venv, and these jobs import nothing but the standard library, so it runs them.
 
+    The one found is named with every link and junction resolved. uv reaches an install
+    through a minor-version junction (`cpython-3.14-windows-x86_64-none`), which a uv
+    venv's `home` names, and an SSH login cannot traverse a junction an unelevated user
+    made: on desktop-ml5f3pj, `devkit-local-e2e`'s `<Command>` named it and would not
+    start over SSH (3ffee2a5; `fleet_ssh.interpreter_under_home` is the same lesson). A uv
+    patch upgrade moves the junction, and `installers.py`'s `--check` then reads the task
+    as stale and re-registers it on the new install.
+
     Identity off Windows, where there is no `pythonw.exe` to find.
     """
     candidates = []
@@ -133,7 +141,10 @@ def windowless(python: str) -> str:
     candidates.append(Path(python).parent / "pythonw.exe")
     for candidate in candidates:
         if candidate.is_file():
-            return str(candidate)
+            try:
+                return str(candidate.resolve(strict=True))
+            except (OSError, RuntimeError):
+                return str(candidate)
     return python
 
 
