@@ -574,6 +574,17 @@ def test_the_brief_says_a_background_command_wakes_the_session_itself(tmp_path):
     assert "never poll its output file" in prompt
 
 
+def test_the_brief_says_how_to_wait_for_a_file_its_own_background_run_writes(tmp_path):
+    """9f95d27f: a QA session backgrounded its drive script, then waited in a foreground
+    `until [ -f logs/qa/ctrl/tabs.json ] ... sleep 2` loop for a file that script writes
+    as it goes. The brief named a dashboard's refresh and a finished command, not a file
+    a command still running writes partway through."""
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), tmp_path)
+    flat = " ".join(prompt.split())
+    assert "a file your own background command writes as it runs" in flat
+    assert "`Monitor`" in flat
+
+
 def test_check_refusal_holds_a_defer_to_new_written_checks(tmp_path):
     tree = tmp_path / "tree"
     (tree / "checks").mkdir(parents=True)
