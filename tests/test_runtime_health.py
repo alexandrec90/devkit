@@ -435,10 +435,15 @@ def _tend_unowned(tmp_path: Path, host: str):
     checkout.mkdir()
     launched: list[str] = []
     runner = Runner()
+
+    def launch(_cwd: Path, name: str, _prompt: str) -> str:
+        launched.append(name)
+        return ""
+
     seams = acceptance.Seams(
         root=root,
         runner=runner,
-        launch=lambda _cwd, name, _prompt: launched.append(name) or "",
+        launch=launch,
         notify=lambda *_a: None,
         now=lambda: NOON,
         host=host,
