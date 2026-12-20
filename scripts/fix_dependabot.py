@@ -13,8 +13,9 @@ Three of Dependabot's outputs are read here, per project:
 - **its update runs**: the newest run of each update job (`uv in /. for urllib3`), how
   many runs in a row that job has failed (`streak`), and the error its failed log names
   (`run_errors`), less a package's error that a PR merged since the run has answered
-  (`answered_since`), and less a job the base's `dependabot.yml` no longer runs
-  (`retired`), whose last failed run would otherwise stand until it left the window;
+  (`answered_since`), less a job the base's `dependabot.yml` no longer runs
+  (`retired`), and less a security job no open alert names (`drop_closed`): both run
+  never again, so their last failed run would otherwise stand until it left the window;
 - **its open alerts that no open PR answers**, once Dependabot has had `ALERT_GRACE` to
   open one -- matched by the package's name in a PR's title, branch or body, so a
   fixer's hand bump answers it as well as Dependabot's own PR would -- less an alert
@@ -421,7 +422,14 @@ def update_runs(gh: Gh) -> list[dict]:
 
 def open_alerts(gh: Gh) -> list[dict]:
     """The open alerts; empty where alerts are off (a 403) or `gh` cannot say."""
-    return _listed(gh("api", ALERTS))
+    return read_alerts(gh) or []
+
+
+def read_alerts(gh: Gh) -> list[dict] | None:
+    """The open alerts; None where alerts are off (a 403) or `gh` cannot say, which
+    `drop_closed` must not read as no alert being open."""
+    parsed = gate_evidence.gh_json(gh("api", ALERTS))
+    return [row for row in parsed if isinstance(row, dict)] if isinstance(parsed, list) else None
 
 
 def _answered(result: object) -> list[dict] | None:
@@ -533,6 +541,40 @@ def recurring(run: dict) -> str:
     return f"; its last {count} runs failed, the first at {run.get('failingSince', '')}"
 
 
+def security_packages(job: str) -> list[str]:
+    """The packages a security job (`uv in /. for filelock`) updates, normalized; empty
+    for a version job, which runs off the config on a schedule."""
+    parsed = _JOB.fullmatch(job)
+    if parsed is None or " for " not in parsed[2]:
+        return []
+    named = parsed[2].split(" for ", 1)[1]
+    return [_norm(name) for name in re.split(r",\s*|\s+and\s+", named) if name.strip()]
+
+
+def drop_closed(runs: list[dict], alerted: set[str] | None) -> tuple[list[dict], list[str]]:
+    """`(the runs still live, a line per security job no open alert names)`.
+
+    Dependabot runs a security job only while an alert on its package is open, so once
+    every one has closed, the job's last failed run is its newest for good. ibkr_trader's
+    `uv in /. for filelock` died on data-lake on 12-05, its alerts closed on 12-06, and
+    the fleet audit read the same unfetchable red every day after (2305322d). `alerted`
+    None -- the alerts could not be read -- closes nothing.
+    """
+    if alerted is None:
+        return runs, []
+    gone = [
+        run
+        for run in runs
+        if (packages := security_packages(update_job(run)))
+        and not any(p in alerted for p in packages)
+    ]
+    return [run for run in runs if run not in gone], [
+        f"{update_job(run)} failed ({ran_on(run)}), and no alert on "
+        f"{', '.join(security_packages(update_job(run)))} is open, so Dependabot never runs it again"
+        for run in gone
+    ]
+
+
 def drop_retired(
     runs: list[dict], entries: list[tuple[str, str]], base: str
 ) -> tuple[list[dict], list[str]]:
@@ -548,13 +590,17 @@ def read_runs(
     gh: Gh,
     read_entries: Callable[[], list[tuple[str, str]]] = list,
     base: str = "main",
+    alerted: set[str] | None = None,
 ) -> tuple[list[tuple[dict, list[str]]], list[dict], list[str]]:
     """`(failing jobs read, with what each still says; every failing run still counted;
-    a line per run a later merge answered or the config no longer runs)`.
+    a line per run a later merge answered, the config no longer runs or no open alert
+    will run again)`.
 
-    A job `read_entries` no longer runs is a line for the record, before any log is read,
-    so it takes no slot from a job that still runs (`LOGS_READ`). It is asked only when
-    something is failing, because reading it fetches.
+    A job `read_entries` no longer runs, and a security job no package in `alerted` (the
+    open alerts' packages; None, unknown) names (`drop_closed`), is a line for the
+    record, before any log is read, so it takes no slot from a job that still runs
+    (`LOGS_READ`). The config is asked only when something is failing, because reading
+    it fetches.
 
     A run's handled errors that a bump merged since answers are dropped
     (`answered_since`), and a run left saying nothing is not failing at all: it is a
@@ -565,6 +611,8 @@ def read_runs(
     failing_runs = failing_updates(update_runs(gh))
     entries = read_entries() if failing_runs else []
     failing_runs, notes = drop_retired(failing_runs, entries, base)
+    failing_runs, closed = drop_closed(failing_runs, alerted)
+    notes += closed
     logs = [(run, failed_log(gh, run)) for run in failing_runs[:LOGS_READ]]
     read = [(run, run_errors(log), error_details(log)) for run, log in logs]
     handled = any(_HANDLED_ENTRY.fullmatch(e) for _, said, _ in read for e in said)
@@ -633,6 +681,20 @@ def _alerts_page(alerts: list[dict]) -> str:
     return url.rsplit("/", 1)[0] if url else ""
 
 
+def _alerts_wanted(
+    project: str, base: str, git: Gh, gh: Gh, alerts: list[dict], now: _dt.datetime
+) -> tuple[list[dict], dict[str, str], str, str]:
+    """`(the alerts the base has not answered, `unanswered` of them, the rescan line,
+    the line saying they wait)`; each line "" when it has nothing to say."""
+    alerts, rescan = unlanded(project, base, alerts, base_locks(git, base, alerts))
+    prs = open_prs(gh) if alerts else []
+    if prs is None:
+        # Read as no PR, every alert is unanswered, and an open PR may answer each one.
+        held = f"{project} -- {WORKFLOW}: the open PRs could not be read, so its alerts wait"
+        return [], {}, rescan, held
+    return alerts, unanswered(alerts, prs, now) if alerts else {}, rescan, ""
+
+
 def read_project(
     project: str,
     project_dir: Path,
@@ -646,20 +708,15 @@ def read_project(
     since its run or alert, neither when green."""
     git = git or sweep.git_for(project_dir)
     base = tb.detect_default_branch(git, fallback="main")
-    failing, failing_runs, answered = read_runs(gh, lambda: base_entries(git, base), base)
+    read = read_alerts(gh)
+    alerted = {package_of(a) for a in read} if read is not None else None
+    failing, failing_runs, answered = read_runs(gh, lambda: base_entries(git, base), base, alerted)
     stale = "; ".join(f"{project} -- {WORKFLOW}: {line}" for line in answered)
     errors = [e for _, run_said in failing for e in run_said] or [
         f"run {update_job(run)}: failed" for run, _ in failing
     ]
-    alerts = open_alerts(gh)
-    alerts, rescan = unlanded(project, base, alerts, base_locks(git, base, alerts))
-    stale = "; ".join(filter(None, [stale, rescan]))
-    prs = open_prs(gh) if alerts else []
-    if prs is None:
-        # Read as no PR, every alert is unanswered, and an open PR may answer each one.
-        held = f"{project} -- {WORKFLOW}: the open PRs could not be read, so its alerts wait"
-        stale, prs, alerts = "; ".join(filter(None, [stale, held])), [], []
-    wanted = unanswered(alerts, prs, now) if alerts else {}
+    alerts, wanted, rescan, held = _alerts_wanted(project, base, git, gh, read or [], now)
+    stale = "; ".join(filter(None, [stale, rescan, held]))
     sig = signature(errors, wanted)
     if not sig:
         return None, stale
