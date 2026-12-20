@@ -793,6 +793,30 @@ def _remeasure(
     return state, [said]
 
 
+def now_passes(project: str, check: Check, checkout: Path, state: State, seams: Seams) -> bool:
+    """Whether a check failed on its numbers now measures as passing, at the same tip.
+
+    The checker measures once, and what it measured can be put right without a merge: a
+    deploy the scheduled job could not run, installed by a fixer over SSH. pathswitch's
+    checker read the old tray minutes before that install, and the same red kept sending
+    fixers at a check that measured PASS (5a96047f). So this module measures again, and
+    a pass goes back to a checker rather than closing here: only a checker closes a
+    request. A fail on anything but its numbers -- the check itself, a silent checker, a
+    case never seen -- waits for its fixer's commit as before."""
+    if state.why != MISSED:
+        return False
+    work = check_dir(project, check.id, seams.root) / WORK_DIR
+    result = measure(check, checkout, work, seams.runner, seams.now)
+    if not (result.passed or result.waiting):
+        return False
+    record_measured(project, check.id, result, seams.root)
+    said = (
+        f"acceptance {project}/{check.id}: measures as passing since its fail -- {result.summary()}"
+    )
+    print(said, flush=True)
+    return True
+
+
 def tend(
     project: str, checkout: Path, check: Check, tip: str, seams: Seams
 ) -> tuple[State, list[str]]:
@@ -817,7 +841,7 @@ def tend(
         print(said, flush=True)
         return state, [said]
     if state.status == FAILED:
-        if tip == state.tip:
+        if tip == state.tip and not now_passes(project, check, checkout, state, seams):
             return state, failed_lines(project, check, state, state.why)
         state = replace(state, status=PENDING)
     if state.status == PENDING:

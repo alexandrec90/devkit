@@ -412,7 +412,7 @@ def test_files_from_an_earlier_checker_say_nothing_about_this_one(tmp_path):
 
 
 def test_a_fail_goes_to_the_fixer_with_the_numbers_until_the_tip_moves(tmp_path):
-    world = World(tmp_path)
+    world = World(tmp_path, Runner(LOUDMAX))
     world.tend(speaker())
     world.checker_says(speaker(), LOUDMAX, measures=True)
     _state, first = world.tend(speaker())
@@ -423,6 +423,35 @@ def test_a_fail_goes_to_the_fixer_with_the_numbers_until_the_tip_moves(tmp_path)
     assert len(world.launched) == 1, "no second checker while the fix has not moved"
     state, lines = world.tend(speaker(), tip=LATER_TIP)
     assert (state.status, state.tip, lines, len(world.launched)) == (ac.CHECKING, LATER_TIP, [], 2)
+
+
+def test_a_fail_that_measures_as_passing_at_the_same_tip_goes_back_to_a_checker(tmp_path):
+    """5a96047f: pathswitch's checker read the old tray minutes before a fixer installed
+    the new one over SSH, and the red at that tip kept sending fixers at a check that now
+    measured PASS. Measured again, it goes to a checker, never closed here."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.tend(speaker())
+    world.checker_says(speaker(), LOUDMAX, measures=True)
+    state, lines = world.tend(speaker())
+    assert (state.status, state.why) == (ac.FAILED, ac.MISSED) and lines
+    assert not ac.now_passes("tvshell", speaker(), world.checkout, state, world.seams)
+    world.runner.out = GOOD  # the install landed without a merge
+    assert ac.now_passes("tvshell", speaker(), world.checkout, state, world.seams)
+    state, lines = world.tend(speaker())
+    assert (state.status, state.tip, lines) == (ac.CHECKING, TIP, [])
+    assert len(world.launched) == 2 and state.fails == 1
+    assert world.told == [], "only a checker's pass closes the request"
+
+
+def test_a_fail_not_on_its_numbers_is_not_measured_again_at_the_same_tip(tmp_path):
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), GOOD, measures=False, why="It measures sync, not volume.")
+    world.tend(speaker())
+    runs = len(world.runner.calls)
+    state, lines = world.tend(speaker())
+    assert (state.status, len(world.runner.calls)) == (ac.FAILED, runs)
+    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels - the checker judged")
 
 
 def test_the_second_fail_goes_to_the_owner_and_no_further_fixer(tmp_path):
