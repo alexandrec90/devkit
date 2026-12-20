@@ -65,6 +65,10 @@ unfixable = ["RUF100"]
 # same subprocess allowances as `scripts/**`. Vendored via MANIFEST, so this config must match the one shipped in
 # templates/core/ruff.toml.tmpl or adopters fail lint on a file they did not write.
 ".claude/skills/**/*.py" = ["S603", "S607", "S310"]
+# A check's measure script (`checks/<id>.py`, `.claude/rules/local-e2e.md`) reads the
+# real machine by shelling out to `ssh`, `git` or a project's CLI: the same allowances.
+# Must match templates/core/ruff.toml.tmpl, where a generated project's checks live.
+"checks/**/*.py" = ["S603", "S607", "S310"]
 # Hook-script tests: asserts (S101) and hardcoded test passwords (S105).
 "scripts/hooks/tests/**/*.py" = ["S101", "S105"]
 # devkit's own tests (generator, registry, renderer) — same allowances, plus S603

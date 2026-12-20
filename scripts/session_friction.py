@@ -429,6 +429,12 @@ DISPATCHED = "the fix pass commits, pushes"
 # when a later harvest reads a later chunk.
 DISPATCHED_MARKS = (DISPATCHED, "dispatched by the fix pass")
 ORIGIN_FILE = Path("logs") / "fix-origin"
+# How `acceptance.brief` opens every checker's prompt (held equal by a test; spelled here,
+# not imported, for the reason above). A checker's last words are its verdict, which
+# `acceptance.py` reads back and tells the owner itself, so a step it names is not a job
+# lost: b1c24d23 filed a checker's "nothing counts until you run `social-scraper login
+# x`", the owner's sign-in already on the ledger awaiting them (106238c3).
+CHECKER_MARK = "You are the acceptance checker"
 # Skills whose own checklist runs the suite whole, so a session that invoked one was asked
 # for the whole run: `supervise-fix-pass` §4 has the supervisor run `posix-rehearsal.py`
 # before each iteration (3db42b06, filed at a supervisor's rehearsal run). Held to that
@@ -1220,6 +1226,7 @@ class _Session:
     failures: dict[str, list[Event]] = field(default_factory=dict)
     spoken: int = 0
     dispatched: bool = False  # the fix pass sent it, so nobody is there to answer
+    checker: bool = False  # `acceptance.py` sent it, and reads its ending back itself
     prompt: str = ""  # its first user message: what the session was asked to do
     # Commands run since the last edit, by what runs before any pipe: the same run again
     # with only its `| tail` changed read nothing new -- five times in one session.
@@ -1270,6 +1277,7 @@ class _Session:
             self.rejected = None
         if self.spoken == 0:
             self.dispatched = any(mark in event.text for mark in DISPATCHED_MARKS)
+            self.checker = event.text.lstrip().startswith(CHECKER_MARK)
             self.prompt = event.text
         if any(name in WHOLE_SUITE_SKILLS for name in INVOKED_SKILL.findall(event.text)):
             self.suite_asked = True
@@ -1363,7 +1371,7 @@ class _Session:
         said = self.last_said
         if self.dispatched and said and HANDED_BACK.search(said.text):
             self.note("handed-back", "a dispatched session ended on a decision for nobody", said)
-        owed = said and not self.queued and not self.dispatched
+        owed = said and not self.queued and not self.dispatched and not self.checker
         if said and owed and (job := left_to_do(said.text)):
             # The job leads the detail, so two sessions' jobs are two groups: the ledger
             # files one open row per detail, and the second job would go unfiled.

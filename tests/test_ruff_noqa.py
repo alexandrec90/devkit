@@ -41,3 +41,31 @@ def test_a_reason_survives_format_then_fix(tmp_path, config):
             [sys.executable, "-m", "ruff", *args, str(target)], cwd=tmp_path, check=False
         )
     assert "noqa: S603 - argv list, not a shell" in target.read_text(encoding="utf-8")
+
+
+# A `checks/<id>.py` measure script reads the real machine, which means shelling out to
+# `ssh`, `git` or a project's own CLI by bare name -- the S603/S607 pair `scripts/**`
+# is already exempt from. Without the same allowance devkit's main went red on
+# `checks/pinned_unowned_span.py` (#1189), and a generated project's first such check
+# would too.
+PROBE = (
+    "import subprocess\n\n\n"
+    "def main():\n"
+    '    return subprocess.run(["ssh", "-o", "BatchMode=yes", "host", "ver"], check=False)\n'
+)
+
+
+@pytest.mark.parametrize("config", CONFIGS, ids=lambda p: p.name)
+def test_a_check_measure_script_may_shell_out(tmp_path, config):
+    text = config.read_text(encoding="utf-8").replace("{{ python_version_nodot }}", "312")
+    (tmp_path / "ruff.toml").write_text(text, encoding="utf-8")
+    (tmp_path / "checks").mkdir()
+    (tmp_path / "checks" / "probe.py").write_text(PROBE, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--no-cache", "checks/probe.py"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, f"{config.name}: {done.stdout}{done.stderr}"
