@@ -534,6 +534,23 @@ def test_another_live_base_interpreter_is_not_drift(tmp_path):
     assert len(schtasks.drift(console, schtasks.parse_task(document()))) == 1
 
 
+def test_a_live_interpreter_reached_through_a_junction_is_drift(tmp_path):
+    """#1197 QA, desktop-ml5f3pj: the scheduled `maintain` read `devkit-dashboards`,
+    `devkit-fix-pass` and `devkit-notify` as current while their `<Command>` still named
+    uv's `cpython-3.14-windows-x86_64-none` junction. Under the scheduler's own token the
+    junction is live, so "another live base" excused it and nothing re-registered it.
+    An SSH login cannot traverse it, which is the defect `windowless` resolves away."""
+    real = tmp_path / "cpython-3.14.11-windows-x86_64-none"
+    real.mkdir()
+    (real / "pythonw.exe").write_bytes(b"")
+    alias = tmp_path / "cpython-3.14-windows-x86_64-none"
+    directory_link(alias, real)
+    expected = schtasks.Registration(str((real / "pythonw.exe").resolve()), "script.py", True)
+    through = schtasks.Registration(str(alias / "pythonw.exe"), "script.py", True)
+    reasons = schtasks.drift(through, expected)
+    assert len(reasons) == 1 and "cpython-3.14-windows" in reasons[0]
+
+
 def test_a_different_argument_is_drift():
     """An installer that gained a flag: the registered task keeps the old command line
     until somebody re-registers it, and this is how anybody finds out."""

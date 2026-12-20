@@ -533,13 +533,29 @@ def _both_live_windowless(registered: str, expected: str) -> bool:
     scheduler's answer. A registered interpreter that still exists runs the job as well
     as any other; one deleted -- a merged box's, an uninstalled Python -- a virtualenv's
     stub, or a console `python.exe`, which flashes a window, is still drift.
+
+    So is one reached through a link or junction, which `windowless` resolves away: uv's
+    minor-version junction is live under the scheduler's token, so without this the
+    scheduled `maintain` read a `<Command>` naming it as current and never re-registered
+    it, while an SSH login, which cannot traverse it, still could not start the job
+    (devkit #1197's QA, desktop-ml5f3pj).
     """
     paths = [p.strip().strip('"') for p in (registered, expected)]
     # A task's `<Command>` is a Windows path whatever OS reads it: a POSIX `Path` takes
     # all of `C:\py\pythonw.exe` as its name, so the gate's Linux runner saw no match.
     if not all(PureWindowsPath(p).name.lower() == "pythonw.exe" for p in paths):
         return False
-    return Path(paths[0]).is_file() and venv_home(paths[0]) is None
+    live = Path(paths[0])
+    return live.is_file() and venv_home(paths[0]) is None and _is_real_path(live)
+
+
+def _is_real_path(path: Path) -> bool:
+    """`path` names itself, with no link or junction on the way to it."""
+    try:
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return os.path.normcase(str(real)) == os.path.normcase(str(path.absolute()))
 
 
 def drift(registered: Registration | None, expected: Registration) -> list[str]:
