@@ -273,7 +273,9 @@ machine, for real.
    minutes (a dashboard's next refresh, a job's next fire) you wait for in one Bash call
    with run_in_background, an until loop ending `|| [ $SECONDS -gt 900 ]`, then end
    your turn: its notice wakes you. A command already running in the background wakes
-   you the same way when it exits, so never poll its output file.
+   you the same way when it exits, so never poll its output file. To go on at a file
+   your own background command writes as it runs, background that until loop too, or
+   put it in `Monitor`, and end your turn.
    Wait never in a foreground loop or a sleep, which holds the turn and is filed as
    friction.
 3. If every change does what it promised, record:
