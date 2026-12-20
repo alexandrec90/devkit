@@ -1,0 +1,26 @@
+request = """
+Register task interpreters by real path, not uv's version junction (devkit #1197): every
+installer's task names its interpreter with every link and junction resolved, and a uv
+patch upgrade that moves the junction has the scheduled installers `--check` read the task
+as stale and re-register it.
+"""
+symptom = """
+On desktop-ml5f3pj, `devkit-local-e2e`'s `<Command>` named
+`...\\uv\\python\\cpython-3.14-windows-x86_64-none\\pythonw.exe`, uv's minor-version junction,
+which an SSH login cannot traverse: a QA session running that interpreter over SSH got
+"entity not found (os error 2)". After #1197 deployed (2026-12-20), the scheduled
+`devkit-installers` run there re-registered five junction tasks but read
+`devkit-dashboards`, `devkit-fix-pass` and `devkit-notify` as current while their
+`<Command>` still named the junction.
+"""
+asked = "2026-12-20"
+# Every PC with uv's Python carries the junction, so every PC measures its own tasks.
+run = ["{python} {checkout}/checks/task_junctions.py"]
+
+# A PC with no devkit task registered has measured nothing.
+[measure.devkit_tasks]
+min = 1
+
+# Any devkit task whose interpreter path goes through a link or junction.
+[measure.junction_tasks]
+max = 0
