@@ -197,7 +197,18 @@ def hop_back(host: str) -> str:
     block lists its own host, so ssh back here left a fixer guessing at the name, and one
     spelled a raw tailnet address (friction 6a6b5049). Every peer's block
     (`fleet_ssh.render_block`) names it by `harness_events.host_name`."""
-    return f"ssh to the peer, then ssh {host}, the name every peer gives this PC"
+    return f"ssh to the peer, then ssh {host}, the name every peer gives this PC; {HOP_SHELL}"
+
+
+# What the hop back lands in. Windows OpenSSH on this fleet opens Windows PowerShell 5,
+# which refused a fixer's cmd-style line ("The token '&&' is not a valid statement
+# separator") and then its quoting nested through two hops (friction 3d613f98): a script
+# file is the one spelling that survives both. No quotes or backticks, as above.
+HOP_SHELL = (
+    "the shell there may be Windows PowerShell 5, which refuses && and mangles quoting "
+    "nested through two ssh hops, so put the commands in a .ps1 file on that PC and run "
+    "powershell -NoProfile -ExecutionPolicy Bypass -File with its path"
+)
 
 
 STOP = (
@@ -830,7 +841,8 @@ def deploy_body(failure: Failure, branch: str) -> str:
         "runtime health check reads the old install. Run it the same way, from a tree at "
         f"origin/{failure.base}, to see why it fails now. If it fails only for want of an "
         "administrator, install it yourself as one: ssh to a peer and from there back to "
-        "this PC, whose SSH login is an administrator, and run it there from a tree at "
+        f"this PC, whose SSH login is an administrator ({HOP_SHELL}), and run it there "
+        "from a tree at "
         f"origin/{failure.base}, naming the interpreter by its resolved path, since an "
         "administrator's process refuses a junction a user made (an untrusted mount "
         "point), which is how uv reaches its Python; never make the scheduled job run it "

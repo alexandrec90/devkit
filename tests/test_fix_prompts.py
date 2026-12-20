@@ -512,9 +512,21 @@ def test_the_hop_back_names_this_pc_as_every_peer_knows_it():
     name = harness_events.host_name()
     assert f"then ssh {name}" in fix_prompts.STOP
     assert "ssh back here" not in fix_prompts.STOP
-    assert fix_prompts.hop_back("desktop-x1") == (
-        "ssh to the peer, then ssh desktop-x1, the name every peer gives this PC"
+    assert fix_prompts.hop_back("desktop-x1").startswith(
+        "ssh to the peer, then ssh desktop-x1, the name every peer gives this PC; "
     )
+
+
+def test_the_hop_back_says_how_to_run_commands_in_the_shell_it_lands_in():
+    """3d613f98: the hop landed in Windows PowerShell 5, which refused a cmd-style line
+    ("The token '&&' is not a valid statement separator") and then quoting nested through
+    two hops; a .ps1 run with -File is what worked."""
+    for text in (fix_prompts.hop_back("desktop-x1"), fix_prompts.STOP):
+        assert "Windows PowerShell 5" in text
+        assert "powershell -NoProfile -ExecutionPolicy Bypass -File" in text
+    deploy = fix_prompts.deploy_body(failure(workflow=fix_plan.DEPLOY), "agent/b")
+    assert fix_prompts.HOP_SHELL in deploy
+    assert not set("\"'`") & set(fix_prompts.HOP_SHELL)
 
 
 def test_the_nightly_prompt_names_the_workflow_the_issue_and_the_fresh_branch():

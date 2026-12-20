@@ -193,6 +193,63 @@ def test_run_contract_returns_the_scripts_code_and_output(tmp_path):
     assert "installed" in output
 
 
+class PointingRunner(Runner):
+    """A contract that writes its artifact into the tree and prints only a pointer to it,
+    as pathswitch's `scripts/deploy.py` does."""
+
+    def __init__(self, said: str):
+        super().__init__(code=1)
+        self.said = said
+
+    def __call__(self, argv, _timeout, **kwargs):
+        done = super().__call__(argv, _timeout, **kwargs)
+        if kwargs.get("cwd"):
+            tree = Path(kwargs["cwd"])
+            (tree / "logs").mkdir(parents=True, exist_ok=True)
+            (tree / "logs" / "deploy.json").write_text(
+                '{"error": "PermissionError(needs an elevated prompt)"}', encoding="utf-8"
+            )
+            return subprocess.CompletedProcess(argv, 1, self.said.format(tree=tree), "")
+        return done
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "deploy FAILED - details in {tree}\\logs\\deploy.json\n",
+        "deploy FAILED - details in {tree}/logs/deploy.json.\n",
+        "deploy FAILED -- details in logs/deploy.json\n",
+    ],
+)
+def test_the_file_a_red_deploy_points_at_is_kept_before_the_tree_goes(tmp_path, said):
+    """6a24fd0f: output.log said only "details in <tree>\\logs\\deploy.json", and the tree
+    was gone by the time the fixer read it, so it had to reproduce the failure."""
+    if "\\" in said and sys.platform != "win32":
+        said = said.replace("\\", "/")
+    result = _deploy(tmp_path, PointingRunner(said))
+    assert result is not None and result.status == dm.FAILED
+    log = dm.result_path("tvshell", tmp_path / "devkit").parent / "output.log"
+    text = log.read_text(encoding="utf-8")
+    assert "--- logs/deploy.json ---" in text
+    assert "needs an elevated prompt" in text
+
+
+def test_a_pointer_outside_the_tree_or_at_nothing_keeps_nothing(tmp_path):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("not the tree's", encoding="utf-8")
+    said = f"details in {outside}\ndetails in logs/missing.json\nno pointer\n"
+    assert dm.kept_details(said, tree) == ""
+
+
+def test_a_kept_file_is_cut_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "KEPT_LIMIT", 10)
+    (tmp_path / "big.log").write_text("x" * 50, encoding="utf-8")
+    kept = dm.kept_details("details in big.log", tmp_path)
+    assert "x" * 10 + "\n[cut]" in kept and "x" * 11 not in kept
+
+
 def test_run_contract_that_cannot_cut_says_so(tmp_path):
     code, output = dm.run_contract(tmp_path / "tvshell", TIP, Runner(cut=1))
     assert code == 1

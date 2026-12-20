@@ -41,6 +41,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
@@ -70,6 +71,9 @@ PREFIX = "deploy-"
 RESULTS_DIR = Path("logs") / "deploy"
 TIMEOUT = 30 * 60.0
 RETRY = _dt.timedelta(hours=1)
+# The failure-artifact rule's pointer, and how much of the file it names is kept.
+DETAILS_IN = re.compile(r"\bdetails in\s+(\S+)", re.I)
+KEPT_LIMIT = 64 * 1024
 
 PASSED = "passed"
 FAILED = "failed"
@@ -134,6 +138,27 @@ def clear_leftovers(checkout: Path, runner: Runner) -> None:
         disposable_tree.destroy(checkout, tree, runner)
 
 
+def kept_details(output: str, tree: Path) -> str:
+    """Each file inside `tree` that `output` points at ("details in <file>"), appended
+    under a header naming it, since the tree is destroyed before any fixer reads the
+    output: pathswitch's deploy said only "details in ...\\logs\\deploy.json", and its
+    fixer had to reproduce the failure to learn it needed an administrator (6a24fd0f)."""
+    kept = ""
+    root = tree.resolve()
+    for match in DETAILS_IN.finditer(output):
+        named = Path(match.group(1).rstrip(".,;:'\")"))
+        path = (named if named.is_absolute() else tree / named).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        cut = "\n[cut]" if len(text) > KEPT_LIMIT else ""
+        kept += f"\n--- {path.relative_to(root).as_posix()} ---\n{text[:KEPT_LIMIT]}{cut}\n"
+    return kept
+
+
 def run_contract(checkout: Path, tip: str, runner: Runner) -> tuple[int, str]:
     """`(exit code, output)` of `CONTRACT` in a tree at `tip`, the tree gone afterwards."""
     clear_leftovers(checkout, runner)
@@ -147,9 +172,10 @@ def run_contract(checkout: Path, tip: str, runner: Runner) -> tuple[int, str]:
         env = {**os.environ, **RUN_ENV}
         argv = [sweep.console_python(), str(tree / CONTRACT)]
         done = runner(argv, TIMEOUT, cwd=str(tree), env=env, creationflags=NORMAL_PRIORITY)
+        output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
+        output += kept_details(output, tree)
     finally:
         left = disposable_tree.destroy(checkout, tree, runner)
-    output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
     if left:
         output += f"\n{left}"
     return int(getattr(done, "returncode", 1)), output
