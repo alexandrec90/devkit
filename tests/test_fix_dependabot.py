@@ -299,6 +299,85 @@ def test_a_path_dependency_alone_with_every_alert_answered_is_a_note_and_no_fail
     assert "cannot fetch the path dependency data-lake" in note
 
 
+FILELOCK_RAN = "2026-12-05T07:44:26Z"
+
+
+def ibkr_security_runs() -> list[dict]:
+    """ibkr_trader's round of 2026-12-14, cut down: every version job green, and the
+    newest runs of two security jobs red on data-lake, whose alerts closed 12-03 and
+    12-06. Dependabot runs a security job only for an open alert, so those two runs
+    stay the newest of their jobs for good (2305322d)."""
+    return [
+        run("pip in /.", "success", 20),
+        {
+            **run("uv in /. for filelock", "failure", 19),
+            "createdAt": FILELOCK_RAN,
+            "headSha": "5c0ffee" + "1" * 33,
+        },
+        run("uv in /. for mlflow", "failure", 18),
+    ]
+
+
+def test_a_security_job_whose_alerts_all_closed_is_a_note_and_no_red(tmp_path, monkeypatch):
+    """2305322d: the fleet audit read `fails only because it cannot fetch the path
+    dependency data-lake` every day, off security runs no alert would ever run again."""
+    checkout = project(tmp_path, monkeypatch)
+    logs = {"19": UNFETCHABLE_LOG, "18": UNFETCHABLE_LOG}
+    gh, asked = gh_world(ibkr_security_runs(), [], logs=logs)
+    failure, note = fd.read_project("ibkr_trader", checkout, tmp_path / "ev", NOW, gh)
+    assert failure is None
+    assert "cannot fetch" not in note
+    assert note.startswith(
+        "ibkr_trader -- Dependabot Updates: uv in /. for filelock failed (run on 5c0ffee at "
+        f"{FILELOCK_RAN}), and no alert on filelock is open, so Dependabot never runs it again"
+    )
+    assert "uv in /. for mlflow failed" in note
+    assert not [a for a in asked if a[:2] == ("run", "view")], "no log read for a closed job"
+
+
+def test_a_security_job_with_an_open_alert_is_read_as_before(tmp_path, monkeypatch):
+    checkout = project(tmp_path, monkeypatch)
+    gh, _ = gh_world(
+        ibkr_security_runs(), [alert("filelock", "4.3.0")], logs={"19": UNFETCHABLE_LOG}
+    )
+    failure, _ = fd.read_project("ibkr_trader", checkout, tmp_path / "ev", NOW, gh)
+    assert failure is not None
+    assert failure.signature == (
+        f"{fix_plan.ALERT_ENTRY}filelock >= 4.3.0",
+        f"{fix_plan.UNFETCHABLE_ENTRY}data-lake",
+    )
+
+
+def test_unread_alerts_close_no_security_job():
+    """A 403 or a `gh` that cannot say is not "no alert is open": the run is kept."""
+    gh, _ = gh_world(ibkr_security_runs(), logs={"19": UNFETCHABLE_LOG})
+    _failing, counted, notes = fd.read_runs(gh, alerted=None)
+    assert [r["databaseId"] for r in counted] == [19, 18] and notes == []
+    assert fd.read_alerts(gh) is None
+
+
+@pytest.mark.parametrize(
+    ("job", "expected"),
+    [
+        ("uv in /. for filelock", ["filelock"]),
+        ("uv in /. for SQLAlchemy", ["sqlalchemy"]),
+        ("pip in /api for requests, urllib3", ["requests", "urllib3"]),
+        ("uv in /.", []),
+        ("not a job", []),
+    ],
+)
+def test_security_packages_names_what_a_security_job_updates(job, expected):
+    assert fd.security_packages(job) == expected
+
+
+def test_drop_closed_keeps_version_jobs_and_jobs_with_an_open_alert():
+    runs = [run("uv in /.", "failure", 1), *ibkr_security_runs()[1:]]
+    kept, notes = fd.drop_closed(runs, {"mlflow"})
+    assert [r["databaseId"] for r in kept] == [1, 18]
+    assert len(notes) == 1 and notes[0].startswith("uv in /. for filelock failed")
+    assert fd.drop_closed(runs, None) == (runs, [])
+
+
 def test_a_repository_with_alerts_off_and_no_runs_says_nothing(tmp_path, monkeypatch):
     checkout = project(tmp_path, monkeypatch)
     gh, asked = gh_world()
