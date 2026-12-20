@@ -14,6 +14,7 @@ machine, which is the one place a unit test cannot reach.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -280,21 +281,62 @@ def test_a_config_without_a_home_key_is_not_guessed_at(tmp_path):
 
 def test_the_task_command_escapes_the_virtualenv_stub(tmp_path):
     python = venv(tmp_path)
-    assert schtasks.windowless(str(python)) == str(tmp_path / "base" / "pythonw.exe")
+    assert schtasks.windowless(str(python)) == str((tmp_path / "base" / "pythonw.exe").resolve())
 
 
 def test_the_stub_beside_it_is_still_better_than_a_console_when_the_base_has_none(tmp_path):
     """An embedded or POSIX-shaped base install has no `pythonw.exe`. A CPython stub
     loads the base in-process and opens no window, so it beats registering `python.exe`."""
     python = venv(tmp_path, base_has_gui=False)
-    assert schtasks.windowless(str(python)) == str(python.with_name("pythonw.exe"))
+    assert schtasks.windowless(str(python)) == str(python.with_name("pythonw.exe").resolve())
 
 
 def test_the_twin_beside_a_real_install_is_taken_unchanged(tmp_path):
     """The ordinary case, and the reversion check for the two above."""
     for stem in ("python.exe", "pythonw.exe"):
         (tmp_path / stem).write_text("", encoding="utf-8")
-    assert schtasks.windowless(str(tmp_path / "python.exe")) == str(tmp_path / "pythonw.exe")
+    expected = str((tmp_path / "pythonw.exe").resolve())
+    assert schtasks.windowless(str(tmp_path / "python.exe")) == expected
+
+
+def directory_link(link: Path, target: Path) -> None:
+    """`link` -> `target`, as a symlink where this login may make one, else as the
+    junction uv itself makes on Windows, which needs no privilege."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert made.returncode == 0, made.stderr or made.stdout
+
+
+def test_the_task_command_names_the_install_not_uvs_minor_version_junction(tmp_path):
+    """uv reaches `cpython-3.14.11-windows-x86_64-none` through the junction
+    `cpython-3.14-windows-x86_64-none`, and a uv venv's `pyvenv.cfg` names the junction.
+    An SSH login cannot traverse a junction an unelevated user made, so on
+    desktop-ml5f3pj the `devkit-local-e2e` task's `<Command>` would not start over SSH,
+    and a session reading the task for its interpreter hit "entity not found"
+    (3ffee2a5). The task names the install itself."""
+    real = tmp_path / "cpython-3.14.11-windows-x86_64-none"
+    real.mkdir()
+    for stem in ("python.exe", "pythonw.exe"):
+        (real / stem).write_text("", encoding="utf-8")
+    alias = tmp_path / "cpython-3.14-windows-x86_64-none"
+    directory_link(alias, real)
+    assert schtasks.windowless(str(alias / "python.exe")) == str((real / "pythonw.exe").resolve())
+
+
+def test_a_venv_whose_home_is_the_junction_names_the_install_behind_it(tmp_path):
+    python = venv(tmp_path)
+    alias = tmp_path / "cpython-3.14-windows-x86_64-none"
+    directory_link(alias, tmp_path / "base")
+    config = tmp_path / "venv" / "pyvenv.cfg"
+    config.write_text(f"home = {alias}\n", encoding="utf-8")
+    assert schtasks.windowless(str(python)) == str((tmp_path / "base" / "pythonw.exe").resolve())
 
 
 def test_there_is_no_window_question_to_answer_off_windows(tmp_path):
