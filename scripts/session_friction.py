@@ -1220,6 +1220,7 @@ class _Session:
     failures: dict[str, list[Event]] = field(default_factory=dict)
     spoken: int = 0
     dispatched: bool = False  # the fix pass sent it, so nobody is there to answer
+    prompt: str = ""  # its first user message: what the session was asked to do
     # Commands run since the last edit, by what runs before any pipe: the same run again
     # with only its `| tail` changed read nothing new -- five times in one session.
     unchanged: dict[str, int] = field(default_factory=dict)
@@ -1269,6 +1270,7 @@ class _Session:
             self.rejected = None
         if self.spoken == 0:
             self.dispatched = any(mark in event.text for mark in DISPATCHED_MARKS)
+            self.prompt = event.text
         if any(name in WHOLE_SUITE_SKILLS for name in INVOKED_SKILL.findall(event.text)):
             self.suite_asked = True
         self.note("user-frustration", _complaint(event, self.spoken), event)
@@ -1321,6 +1323,10 @@ class _Session:
         if event.tool in WAIT_TOOLS or event.background or paced(event.command):
             return True
         if self.starved:  # the backgrounded shape is the one Claude Code just killed
+            return True
+        if (asked := event.command.strip()) and asked in self.prompt:
+            # a9510eb3: a test of agent-terminal had a subagent "Run sleep 25 with the Bash
+            # tool (foreground)". A wait the prompt names verbatim is the task, not a habit.
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
