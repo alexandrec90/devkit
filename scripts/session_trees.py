@@ -43,7 +43,8 @@ such a tree.
 
 **And so may a tree that never held a commit of its own** (`holds_nothing`): its `HEAD`
 is on origin's default branch, so a session that ended with nothing to ship left it, and
-no PR will ever name it. The rest of the verdict holds, quiet hours included, and it
+no PR will ever name it -- nor that `HEAD`, when the session landed a PR and moved back
+onto origin's commit. The rest of the verdict holds, quiet hours included, and it
 shares the stillborn trees' `STILLBORN_PER_PASS`.
 
 Anything else keeps the tree, with the reason. The compose project goes first, scoped
@@ -686,10 +687,15 @@ class _Sweep:
         found = changes(tree.path, self.run)
         work, noise = found if found is not None else ([], [])
         unborn = self.allowance > 0 and stillborn(tree, self.run)
+        # A branch a merged PR names at another head is no reason to skip the question:
+        # a session that landed its PR and moved back onto origin's commit holds nothing,
+        # and no PR will ever name that HEAD (six such trees on desktop-900mt6f, the
+        # oldest 462 hours quiet, at #1192's QA). Only a tree the merged path already
+        # lets go is spared the question and the allowance.
         empty = (
             not unborn
             and self.allowance > 0
-            and tree.branch not in self.merged
+            and self.merged.get(tree.branch) != tree.head
             and holds_nothing(tree, self.run)
         )
         seen = Seen(None if found is None else bool(work), idle, unborn, empty)
