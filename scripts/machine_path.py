@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """This PC's machine PATH, and whether a quote left open in it hides a tool from `cmd.exe`;
-and `with_registry`, which puts back on a process's PATH what the registry holds now.
+`with_registry`, which puts back on a process's PATH what the registry holds now; and
+`linked_folder`, for a tool PATH reaches only through a link an SSH login cannot follow.
 
 With a double quote open, `cmd.exe` finds no program on PATH at all and `gh` finds no git
 listed after it, while Python, Git Bash and PowerShell go on finding every one.
@@ -18,6 +19,7 @@ Tested in `tests/test_machine_path.py`.
 
 from __future__ import annotations
 
+import ntpath
 import os
 import shutil
 import sys
@@ -81,6 +83,41 @@ def with_registry(
                 seen.add(entry.rstrip("\\").lower())
                 entries.append(entry)
     return ";".join(entries)
+
+
+def linked_folder(
+    tool: str,
+    path: str,
+    readlink: Callable[[str], str] = os.readlink,
+    is_file: Callable[[str], bool] = os.path.isfile,
+) -> str:
+    """The folder holding the real `tool`.exe when the first one on `path`, a Windows PATH
+    value, is a symbolic link; "" when it is a file of its own or there is none.
+
+    winget puts a portable tool on PATH as a link in `WinGet\\Links`. A link an unelevated
+    user made is one an SSH login refuses to follow (WinError 448, "untrusted mount
+    point"), so there the tool reads as not installed (8fa5ca07). Reading where a link
+    points is not following it, so this answers the same in both logins."""
+    for raw in path.split(";"):
+        folder = os.path.expandvars(raw.strip().strip('"'))
+        if not folder:
+            continue
+        candidate = ntpath.join(folder, f"{tool}.exe")
+        try:
+            target = readlink(candidate)
+        except (OSError, ValueError):  # absent, or a file that is no link
+            if is_file(candidate):
+                return ""
+            continue
+        return ntpath.dirname(ntpath.normpath(ntpath.join(folder, target.removeprefix("\\\\?\\"))))
+    return ""
+
+
+def holds(path: str, folder: str) -> bool:
+    """Whether `folder` is an entry of `path`, a Windows PATH value, however it is spelled."""
+    wanted = folder.rstrip("\\").lower()
+    entries = (os.path.expandvars(raw.strip().strip('"')) for raw in path.split(";"))
+    return any(entry.rstrip("\\").lower() == wanted for entry in entries if entry)
 
 
 def is_open(path: str | None) -> bool:

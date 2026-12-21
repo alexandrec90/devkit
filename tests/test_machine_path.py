@@ -56,5 +56,36 @@ def test_with_registry_appends_what_the_process_lacks_in_order():
     ]
 
 
+def _links(**targets):
+    def readlink(candidate):
+        try:
+            return targets[candidate.split("\\")[1]]
+        except KeyError:
+            raise OSError(4390, "not a reparse point") from None
+
+    return readlink
+
+
+def test_linked_folder_is_where_the_first_tool_on_path_points():
+    # 8fa5ca07: winget's link, which an SSH login can read and not follow.
+    links = _links(Links="\\\\?\\C:\\Packages\\astral\\uv.exe", Near="..\\real\\uv.exe")
+    none = set().__contains__
+    find = machine_path.linked_folder
+    assert find("uv", 'C:\\Windows;;"C:\\Links"', links, none) == "C:\\Packages\\astral"
+    assert find("uv", "C:\\Near", links, none) == "C:\\real"
+    assert find("uv", "C:\\Windows", links, none) == ""
+    assert find("uv", "", links, none) == ""
+    own = {"C:\\Own\\uv.exe"}.__contains__
+    assert find("uv", "C:\\Own;C:\\Links", links, own) == "", "a real one before the link wins"
+
+
+def test_holds_reads_an_entry_however_it_is_spelled(monkeypatch):
+    monkeypatch.setenv("DEVKIT_TEST_HOME", "C:\\Users\\a")
+    path = 'C:\\Windows;"$DEVKIT_TEST_HOME\\Bin\\"'
+    assert machine_path.holds(path, "c:\\users\\A\\bin")
+    assert not machine_path.holds(path, "C:\\Users\\a")
+    assert not machine_path.holds("", "C:\\a")
+
+
 def test_with_registry_keeps_the_path_when_nothing_can_be_read():
     assert machine_path.with_registry("C:\\a;C:\\b", (lambda: None,)) == "C:\\a;C:\\b"
