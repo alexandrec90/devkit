@@ -357,6 +357,48 @@ def test_stood_down_is_empty_without_a_ledger(tmp_path):
     assert state.stood_down(tmp_path / "absent.json") == frozenset()
 
 
+# --- a stand-down has a clock ---------------------------------------------------
+
+
+def test_a_stand_down_older_than_the_limit_is_overdue_and_a_recent_one_is_not(tmp_path):
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 21, tzinfo=dt.UTC)
+    old = (now - state.STAND_DOWN_LIMIT - dt.timedelta(hours=1)).isoformat()
+    new = (now - dt.timedelta(days=1)).isoformat()
+    ledger = tmp_path / "ledger.json"
+    state.Ledger(jobs=("devkit-a", "devkit-b"), since={"devkit-a": old, "devkit-b": new}).save(
+        ledger
+    )
+    assert set(state.overdue(now, ledger)) == {"devkit-a"}
+
+
+def test_a_ledger_from_before_the_clock_dates_its_jobs_from_the_file(tmp_path):
+    """desktop-900mt6f's ledger of 2026-11-30 carried no `since`; its mtime is the latest
+    those jobs can have gone down, and a save must not move that date forward."""
+    import datetime as dt
+    import os
+
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text('{"jobs": ["devkit-worktree-reconcile"]}', encoding="utf-8")
+    written = dt.datetime(2026, 11, 30, 22, 32, tzinfo=dt.UTC)
+    os.utime(ledger, (written.timestamp(), written.timestamp()))
+    now = dt.datetime(2026, 12, 21, tzinfo=dt.UTC)
+    assert state.overdue(now, ledger) == {"devkit-worktree-reconcile": written}
+    state.Ledger.load(ledger).save(ledger)
+    assert state.overdue(now, ledger) == {"devkit-worktree-reconcile": written}
+
+
+def test_overdue_is_empty_without_a_ledger_or_with_a_bad_stamp(tmp_path):
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 21, tzinfo=dt.UTC)
+    assert state.overdue(now, tmp_path / "absent.json") == {}
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text('{"jobs": ["devkit-a"], "since": {"devkit-a": "soon"}}', encoding="utf-8")
+    assert state.overdue(now, ledger) == {}
+
+
 def test_a_ledger_whose_jobs_is_not_a_list_does_not_raise(tmp_path):
     """`load` promises it never raises, and a scalar `jobs` was the input that broke the
     promise -- `tuple(... for name in 5)`. It matters because the readers are an

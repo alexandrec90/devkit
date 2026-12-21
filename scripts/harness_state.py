@@ -34,6 +34,7 @@ Tested in `tests/test_harness_state.py`.
 
 from __future__ import annotations
 
+import datetime as _dt
 import hashlib
 import json
 import os
@@ -139,6 +140,9 @@ class Ledger:
     hooks: bool = False
     jobs: tuple[str, ...] = ()
     instructions: list[StashedFile] = field(default_factory=list)
+    # `{job: ISO stamp}` of when each stood-down job went down (`overdue`). A ledger
+    # written before this existed has none, and its file's mtime stands in.
+    since: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> Ledger:
@@ -168,10 +172,12 @@ class Ledger:
         jobs = raw.get("jobs", [])
         if not isinstance(jobs, (list, tuple)):
             jobs = []
+        names = tuple(str(name) for name in jobs)
         return cls(
             hooks=bool(raw.get("hooks")),
-            jobs=tuple(str(name) for name in jobs),
+            jobs=names,
             instructions=[f for f in files if f.root and f.relpath and f.stash],
+            since=_since(raw.get("since"), names, path or LEDGER),
         )
 
     def save(self, path: Path | None = None) -> None:
@@ -184,6 +190,7 @@ class Ledger:
                 {"root": f.root, "relpath": f.relpath, "stash": f.stash, "tracked": f.tracked}
                 for f in self.instructions
             ],
+            "since": {name: self.since[name] for name in self.jobs if name in self.since},
         }
         target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
 
@@ -210,6 +217,56 @@ def stood_down(path: Path | None = None) -> frozenset[str]:
     raise on instead of fixing it.
     """
     return frozenset(Ledger.load(path).jobs)
+
+
+# How long a job may stay stood down before it is reported again (`overdue`).
+STAND_DOWN_LIMIT = _dt.timedelta(days=7)
+
+
+def overdue(now: _dt.datetime, path: Path | None = None) -> dict[str, _dt.datetime]:
+    """`{job: when it went down}` for each job stood down longer than `STAND_DOWN_LIMIT`.
+
+    The switch is a kill switch, not a configuration: nothing else on a PC reaps the
+    boxes its fix pass cuts, or syncs its checkouts, once `devkit-worktree-reconcile` is
+    off. desktop-900mt6f stood four jobs down on 2026-11-30, reconcile among them, and
+    three weeks on eleven merged adoption boxes sat unreaped while every report read the
+    scheduler as healthy, because a deliberate stand-down was silent for good. Past the
+    limit it is a hold like any other, and the pass sends a fixer at it.
+
+    A job with no recorded `since` (a ledger written before it existed) dates from the
+    ledger file's mtime (`Ledger.load`); an unreadable stamp is never overdue."""
+    ledger = Ledger.load(path)
+    found: dict[str, _dt.datetime] = {}
+    for name in ledger.jobs:
+        when = _stamp(ledger.since.get(name, ""))
+        if when is not None and now - when > STAND_DOWN_LIMIT:
+            found[name] = when
+    return found
+
+
+def _since(raw: object, names: tuple[str, ...], path: Path) -> dict[str, str]:
+    """The ledger's `since` map, each job it lacks dated from the file's mtime.
+
+    A ledger written before `since` existed has none: its mtime is the latest those jobs
+    can have gone down, and `Ledger.save` then keeps that date from moving forward."""
+    since = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+    if all(name in since for name in names):
+        return since
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return since
+    stamp = _dt.datetime.fromtimestamp(mtime, _dt.UTC).isoformat(timespec="seconds")
+    return {**{name: stamp for name in names}, **since}
+
+
+def _stamp(text: str) -> _dt.datetime | None:
+    """An ISO stamp as an aware time; None when unreadable."""
+    try:
+        when = _dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=_dt.UTC)
 
 
 def root_key(root: Path) -> str:

@@ -1001,6 +1001,40 @@ def test_a_deliberately_stood_down_job_is_silent():
     assert health.problems([off], NOW, deliberate) == []
 
 
+def test_a_stand_down_past_the_limit_is_reported_with_its_date_and_the_way_back():
+    """desktop-900mt6f, 2026-12-21: `devkit-worktree-reconcile` stood down since
+    2026-11-30, eleven merged adoption boxes unreaped, and this module silent throughout.
+    A kill switch left on is a hold, and past the limit it is reported like one."""
+    off = job(name="devkit-worktree-reconcile", enabled=False, next_run=None)
+    deliberate = frozenset({"devkit-worktree-reconcile"})
+    since = dt.datetime(2026, 7, 20, tzinfo=dt.UTC)
+    assert health.problems([off], NOW, deliberate) == [], "problems stays silent"
+    [line] = health.overdue_stand_downs([off], {off.name: since})
+    head, tail = line.split(" -- ", 1)
+    assert head == "devkit-worktree-reconcile" + health.STOOD_DOWN_TOO_LONG, "stable signature"
+    assert "2026-07-20" in tail
+    assert "harness-switch.py --on --job devkit-worktree-reconcile" in tail
+
+
+def test_an_overdue_stand_down_of_a_job_running_again_says_nothing():
+    """Re-enabled by hand, the job is `problems`' to judge, whatever the ledger says."""
+    back = job(name="devkit-worktree-reconcile", enabled=True)
+    since = {back.name: dt.datetime(2026, 7, 20, tzinfo=dt.UTC)}
+    assert health.overdue_stand_downs([back], since) == []
+
+
+def test_stood_down_overdue_reads_the_switch_ledger(tmp_path):
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(
+        json.dumps(
+            {"jobs": ["devkit-release"], "since": {"devkit-release": "2026-11-30T22:32:00+00:00"}}
+        ),
+        encoding="utf-8",
+    )
+    now = dt.datetime(2026, 12, 21, tzinfo=dt.UTC)
+    assert set(health.stood_down_overdue(now, ledger)) == {"devkit-release"}
+
+
 def test_a_hand_disabled_job_is_still_reported():
     """The whole of the 471-missed-runs incident. Only a name in the ledger is intent;
     a job disabled by hand is in none, and must stay a fault."""

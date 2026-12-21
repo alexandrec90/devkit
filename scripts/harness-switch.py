@@ -59,6 +59,7 @@ Tested in `tests/test_harness_switch.py`.
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
 import os
 import subprocess
@@ -260,7 +261,11 @@ def status_lines(ledger: Ledger, projects_root: Path) -> list[str]:
 
 
 def switch_named_jobs(
-    off: bool, names: Sequence[str], ledger: Ledger, runner=subprocess.run
+    off: bool,
+    names: Sequence[str],
+    ledger: Ledger,
+    runner=subprocess.run,
+    now: _dt.datetime | None = None,
 ) -> list[str]:
     """Disable or re-enable `names`, and record the intent for every one of them.
 
@@ -279,6 +284,12 @@ def switch_named_jobs(
     recorded = set(ledger.jobs)
     recorded = recorded | set(names) if off else recorded - set(names)
     ledger.jobs = tuple(sorted(recorded))
+    # When each went down, kept across a repeated `--off`: past
+    # `harness_state.STAND_DOWN_LIMIT` the fix pass reports it again.
+    stamp = (now or _dt.datetime.now(_dt.UTC)).isoformat(timespec="seconds")
+    if off:
+        ledger.since = {**{name: stamp for name in names}, **ledger.since}
+    ledger.since = {name: when for name, when in ledger.since.items() if name in ledger.jobs}
     return lines
 
 
