@@ -1035,6 +1035,47 @@ def test_stood_down_overdue_reads_the_switch_ledger(tmp_path):
     assert set(health.stood_down_overdue(now, ledger)) == {"devkit-release"}
 
 
+def _rc_stood_down(tmp_path, settings: str | None):
+    """A month-old stand-down of the Remote Control job and one other, and a checkout
+    whose `projects.toml` holds `settings` (None: no file at all)."""
+    since = "2026-11-29T22:32:00+00:00"
+    names = ["devkit-rc-servers", "devkit-release"]
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(
+        json.dumps({"jobs": names, "since": dict.fromkeys(names, since)}), encoding="utf-8"
+    )
+    if settings is not None:
+        (tmp_path / "projects.toml").write_text(settings, encoding="utf-8")
+    now = dt.datetime(2026, 12, 21, tzinfo=dt.UTC)
+    return set(health.stood_down_overdue(now, ledger, root=tmp_path))
+
+
+def test_a_job_whose_setting_is_unset_is_not_a_forgotten_kill_switch(tmp_path):
+    """1842f46c: `devkit-rc-servers` was filed to be put back on desktop-ml5f3pj, where
+    `devkit.remoteControl` is unset and the README says to stand the job down."""
+    assert _rc_stood_down(tmp_path, "projects = []\n[settings]\n") == {"devkit-release"}
+
+
+def test_the_same_job_is_overdue_again_once_its_setting_is_back(tmp_path):
+    text = '[settings]\n"devkit.remoteControl" = ["devkit"]\n'
+    assert _rc_stood_down(tmp_path, text) == {"devkit-release", "devkit-rc-servers"}
+
+
+@pytest.mark.parametrize("settings", [None, "not toml ["])
+def test_an_unreadable_registry_excuses_no_stand_down(tmp_path, settings):
+    assert _rc_stood_down(tmp_path, settings) == {"devkit-release", "devkit-rc-servers"}
+    assert health.without_setting(tmp_path) == frozenset()
+
+
+def test_a_job_named_by_a_setting_is_one_an_installer_registers():
+    """A renamed job would leave its entry matching nothing, and be filed again."""
+    installers = (health.REPO_ROOT / "scripts").glob("install-*.py")
+    source = "\n".join(path.read_text(encoding="utf-8") for path in installers)
+    for name, key in health.NEEDS_SETTING.items():
+        assert f'TASK_NAME = "{name}"' in source
+        assert f"`{key}`" in source
+
+
 def test_a_hand_disabled_job_is_still_reported():
     """The whole of the 471-missed-runs incident. Only a name in the ledger is intent;
     a job disabled by hand is in none, and must stay a fault."""
