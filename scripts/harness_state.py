@@ -141,7 +141,7 @@ class Ledger:
     jobs: tuple[str, ...] = ()
     instructions: list[StashedFile] = field(default_factory=list)
     # `{job: ISO stamp}` of when each stood-down job went down (`overdue`). A ledger
-    # written before this existed has none, and its file's mtime stands in.
+    # written before this existed has none, and its file's earliest time stands in.
     since: dict[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -234,7 +234,8 @@ def overdue(now: _dt.datetime, path: Path | None = None) -> dict[str, _dt.dateti
     limit it is a hold like any other, and the pass sends a fixer at it.
 
     A job with no recorded `since` (a ledger written before it existed) dates from the
-    ledger file's mtime (`Ledger.load`); an unreadable stamp is never overdue."""
+    ledger file's creation or mtime, the earlier (`_since`); an unreadable stamp is never
+    overdue."""
     ledger = Ledger.load(path)
     found: dict[str, _dt.datetime] = {}
     for name in ledger.jobs:
@@ -245,19 +246,33 @@ def overdue(now: _dt.datetime, path: Path | None = None) -> dict[str, _dt.dateti
 
 
 def _since(raw: object, names: tuple[str, ...], path: Path) -> dict[str, str]:
-    """The ledger's `since` map, each job it lacks dated from the file's mtime.
+    """The ledger's `since` map, each job it lacks dated from the file's earliest time.
 
-    A ledger written before `since` existed has none: its mtime is the latest those jobs
-    can have gone down, and `Ledger.save` then keeps that date from moving forward."""
+    A ledger written before `since` existed has none. Its mtime alone is no date: the
+    switch before `since` rewrote the file on every run, so on desktop-900mt6f an `--on`
+    for one job moved the three still down from 2026-11-30 to the morning of #1200's QA,
+    and nothing reported them. The file's creation, which Windows keeps across a rewrite,
+    is when the first group went down; `Ledger.save` then keeps the date from moving."""
     since = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
     if all(name in since for name in names):
         return since
     try:
-        mtime = path.stat().st_mtime
+        earliest = _earliest_time(_file_times(path))
     except OSError:
         return since
-    stamp = _dt.datetime.fromtimestamp(mtime, _dt.UTC).isoformat(timespec="seconds")
+    stamp = _dt.datetime.fromtimestamp(earliest, _dt.UTC).isoformat(timespec="seconds")
     return {**{name: stamp for name in names}, **since}
+
+
+def _file_times(path: Path) -> os.stat_result:
+    """`path.stat()`, spelled apart so a test can hand in a creation time."""
+    return path.stat()
+
+
+def _earliest_time(stat) -> float:
+    """The earlier of a file's creation (where the OS keeps one) and its mtime."""
+    mtime = stat.st_mtime
+    return min(getattr(stat, "st_birthtime", mtime), mtime)
 
 
 def _stamp(text: str) -> _dt.datetime | None:

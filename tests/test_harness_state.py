@@ -374,8 +374,8 @@ def test_a_stand_down_older_than_the_limit_is_overdue_and_a_recent_one_is_not(tm
 
 
 def test_a_ledger_from_before_the_clock_dates_its_jobs_from_the_file(tmp_path):
-    """desktop-900mt6f's ledger of 2026-11-30 carried no `since`; its mtime is the latest
-    those jobs can have gone down, and a save must not move that date forward."""
+    """desktop-900mt6f's ledger of 2026-11-30 carried no `since`; its earliest time is
+    when those jobs went down, and a save must not move that date forward."""
     import datetime as dt
     import os
 
@@ -387,6 +387,39 @@ def test_a_ledger_from_before_the_clock_dates_its_jobs_from_the_file(tmp_path):
     assert state.overdue(now, ledger) == {"devkit-worktree-reconcile": written}
     state.Ledger.load(ledger).save(ledger)
     assert state.overdue(now, ledger) == {"devkit-worktree-reconcile": written}
+
+
+def test_an_undated_ledger_rewritten_since_dates_its_jobs_from_its_creation(tmp_path, monkeypatch):
+    """QA of #1200 on desktop-900mt6f: the ledger was created on 2026-11-30, and the
+    switch before #1200 rewrote it on 2026-12-21 without a `since`. Dated by mtime, the
+    three jobs still down read as one hour old and were reported by nothing; the file's
+    creation is when they went down, and Windows keeps it across a rewrite."""
+    import datetime as dt
+    import types
+
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text('{"jobs": ["devkit-release"]}', encoding="utf-8")
+    created = dt.datetime(2026, 11, 30, 22, 32, tzinfo=dt.UTC)
+    written = dt.datetime(2026, 12, 21, 11, 45, tzinfo=dt.UTC)
+    monkeypatch.setattr(
+        state,
+        "_file_times",
+        lambda path: types.SimpleNamespace(
+            st_birthtime=created.timestamp(), st_mtime=written.timestamp()
+        ),
+    )
+    now = dt.datetime(2026, 12, 21, 12, tzinfo=dt.UTC)
+    assert state.overdue(now, ledger) == {"devkit-release": created}
+
+
+def test_a_ledger_date_is_the_earliest_of_its_times():
+    """No creation time (Linux) leaves the mtime; one later than the mtime (a copy whose
+    mtime was kept) never moves the date forward."""
+    import types
+
+    assert state._earliest_time(types.SimpleNamespace(st_mtime=50.0)) == 50.0
+    assert state._earliest_time(types.SimpleNamespace(st_birthtime=10.0, st_mtime=50.0)) == 10.0
+    assert state._earliest_time(types.SimpleNamespace(st_birthtime=90.0, st_mtime=50.0)) == 50.0
 
 
 def test_overdue_is_empty_without_a_ledger_or_with_a_bad_stamp(tmp_path):
