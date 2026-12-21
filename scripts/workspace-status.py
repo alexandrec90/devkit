@@ -31,7 +31,8 @@ Design constraints, all from the fact that nobody is watching when this runs:
 - **Findings never fail the job.** They exit 0, `--notify` included: an exit code is
   the scheduler's `Last Result`, and a status line that reports itself as a broken task
   teaches `schedule_health` to cry wolf. A finding that is a *failure* -- something
-  broken, `FAILURES` -- goes on the harness-events ledger instead (`record_failures`).
+  broken, `FAILURES` -- goes on the harness-events ledger instead (`record_failures`),
+  from the `--notify` run alone.
   **A crash is a job failure** and exits `CRASHED` with its traceback, which is what
   `log-wrap.py --always` around the scheduled run files on the ledger.
 - **No network.** `--no-fetch`, so ahead/behind may be stale -- but "3 checkouts
@@ -49,6 +50,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -62,6 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_context
 import harness_triage as _triage
 import machine_clock
+import machine_path
 import notices
 import project_registry
 import schedule_health
@@ -798,8 +801,28 @@ def placeholder_email(email: str) -> bool:
     return bool(at) and ("." not in domain or reserved or example)
 
 
+def uv_gap(folder: str) -> str:
+    """The line for a `uv` this process cannot find: not installed, or, with `folder` (where
+    `machine_path.linked_folder` says it really is), behind a link this login is refused.
+    "install uv" over an SSH login sent a fixer at a PC that had it (8fa5ca07)."""
+    if folder:
+        return (
+            f"uv is installed in {folder}, but on PATH only through a link this login cannot "
+            "follow, as an SSH login cannot (fix: python scripts/install-ssh-path.py --yes)"
+        )
+    return (
+        "uv is not on PATH -- devkit is uv-native, so no box and no checkout can be "
+        "provisioned (fix: install uv, https://docs.astral.sh/uv/)"
+    )
+
+
 def toolchain_lines(
-    which=shutil.which, git=None, codex=None, terminal=None, launchers=None
+    which=shutil.which,
+    git=None,
+    codex=None,
+    terminal=None,
+    launchers=None,
+    linked=machine_path.linked_folder,
 ) -> list[str]:
     """The workstation prerequisites nothing else reports missing; [] when they are set.
 
@@ -824,10 +847,7 @@ def toolchain_lines(
     run = git or _git
     lines = []
     if which("uv") is None:
-        lines.append(
-            "uv is not on PATH -- devkit is uv-native, so no box and no checkout can be "
-            "provisioned (fix: install uv, https://docs.astral.sh/uv/)"
-        )
+        lines.append(uv_gap(linked("uv", os.environ.get("PATH", ""))))
     unset = [key for key in ("user.name", "user.email") if not run("config", "--get", key)]
     if unset:
         lines.append(
@@ -1141,7 +1161,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--notify",
         action="store_true",
-        help="keep the report as a dashboard notice when there is one (unattended callers)",
+        help="the unattended run: keep the report as a dashboard notice and file its "
+        "failures on the harness ledger",
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -1199,8 +1220,11 @@ def main(argv: list[str] | None = None) -> int:
             notices.record("workspace", *notice_text(message), root=SOURCE_ROOT)
     # After the report is out, so a ledger that cannot be read costs the filing and not
     # the report -- and raises, failing the job, since `harness_events.record` itself
-    # never does and anything else here is a defect worth a traceback.
-    record_failures(failures(tools, report), SOURCE_ROOT)
+    # never does and anything else here is a defect worth a traceback. The unattended run
+    # only: one by hand reports the shell it was typed in, not the PC, and leaves no log to
+    # name as evidence. A QA session's over SSH filed a PC with uv as having none (8fa5ca07).
+    if args.notify:
+        record_failures(failures(tools, report), SOURCE_ROOT)
     return 0
 
 

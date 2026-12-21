@@ -670,6 +670,7 @@ def toolchain(**over):
         "codex": list,
         "terminal": list,
         "launchers": list,
+        "linked": lambda _tool, _path: "",
     }
     return ws.toolchain_lines(**{**args, **over})
 
@@ -684,6 +685,16 @@ def test_a_missing_uv_is_reported_because_nothing_can_provision_without_it():
     same failure wearing three different messages."""
     (line,) = toolchain(which=lambda _n: None)
     assert "uv is not on PATH" in line and "install uv" in line
+
+
+def test_a_uv_behind_a_link_this_login_is_refused_is_not_called_missing():
+    """8fa5ca07: over SSH, a PC with uv was told to install it. A login that can follow
+    the link finds uv, and says nothing."""
+    (line,) = toolchain(which=lambda _n: None, linked=lambda _tool, _path: "C:\\Packages\\uv")
+    assert "installed in C:\\Packages\\uv" in line and "install-ssh-path.py --yes" in line
+    assert "not on PATH" not in line
+    assert line == ws.uv_gap("C:\\Packages\\uv") != ws.uv_gap("")
+    assert toolchain(linked=lambda _tool, _path: "C:\\Packages\\uv") == []
 
 
 def test_an_unset_git_identity_is_reported_with_the_key_that_is_missing():
@@ -1483,6 +1494,11 @@ def test_the_pass_files_its_failures_and_still_exits_zero(monkeypatch, tmp_path)
     monkeypatch.setattr(ws, "toolchain_lines", lambda *a, **k: ["uv is not on PATH -- x"])
     monkeypatch.setattr(ws, "SOURCE_ROOT", tmp_path)
     assert ws.main([]) == 0
+    assert _filed(tmp_path) == [], (
+        "a run by hand reports the shell it was typed in, not the PC: 8fa5ca07 was a QA "
+        "session's over SSH, filed as this machine having no uv"
+    )
+    assert ws.main(["--notify"]) == 0
     assert sorted(row.fields["message"] for row in _filed(tmp_path)) == [
         f"retired-hooks: {retired}",
         "toolchain: uv is not on PATH -- x",
