@@ -1555,7 +1555,9 @@ named machine is off, its projects have no server.
 **Turning it off** is removing the setting: the next fire on each machine stops every
 server its state file holds and runs no CLI update, since nothing is cycled. Stand the job
 down too (`harness-switch.py --off --job devkit-rc-servers` on each PC), so the installer
-keeps it registered disabled. The setting is unset today.
+keeps it registered disabled. While the setting is unset that stand-down is never reported
+as overdue (`schedule_health.NEEDS_SETTING`); once it is set again, a PC where the job is
+still down is. The setting is unset today.
 
 `permissionMode` reaches the server as `--permission-mode`, and **it does not raise the
 mode of a session the phone spawns.** A spawned session is handed the server's mode as the

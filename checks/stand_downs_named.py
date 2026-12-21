@@ -10,8 +10,10 @@ from which they were dated, to that morning.
 Reads this PC's own ledger and runs the real report, printing:
 
 - `stood_down_disabled`: ledger jobs the scheduler holds disabled;
-- `silent_overdue`: those of them that are undated in the ledger file, or dated more than
-  the limit ago, and that no report line names.
+- `stood_down_unconfigured`: those of them whose `projects.toml` setting is unset, so
+  that the README has the job stood down (`schedule_health.NEEDS_SETTING`);
+- `silent_overdue`: the rest that are undated in the ledger file, or dated more than the
+  limit ago, and that no report line names.
 
 Run with devkit's checkout as `{checkout}`; stdlib only, like the modules it imports.
 """
@@ -56,10 +58,13 @@ def main(checkout: Path) -> int:
     recorded = recorded if isinstance(recorded, dict) else {}
     disabled = {job.name for job in schedule_health.query() if not job.enabled}
     names = [name for name in harness_state.Ledger.load(ledger).jobs if name in disabled]
+    idle = schedule_health.without_setting(checkout)
     lines = schedule_health.report()
     now = _dt.datetime.now(_dt.UTC)
-    quiet = silent(names, recorded, lines, now, harness_state.STAND_DOWN_LIMIT)
+    judged = [name for name in names if name not in idle]
+    quiet = silent(judged, recorded, lines, now, harness_state.STAND_DOWN_LIMIT)
     print(f"stood_down_disabled = {len(names)}")
+    print(f"stood_down_unconfigured = {len(names) - len(judged)}")
     print(f"silent_overdue = {len(quiet)}")
     for name in quiet:
         print(f"# silent: {name}", file=sys.stderr)

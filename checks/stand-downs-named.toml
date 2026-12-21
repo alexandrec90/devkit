@@ -4,6 +4,10 @@ Report a job left stood down past seven days as a finding (devkit #1200): a job
 is a line in `schedule_health.report` with its date, so the fix pass sends a fixer at a
 forgotten stand-down. On desktop-900mt6f, `devkit-release`, `devkit-rc-servers` and
 `devkit-upgrade-projects`, stood down on 2026-11-30, are reported once #1200 merges.
+
+Amended 2026-12-21 (ledger 1842f46c): `devkit-rc-servers` is not a forgotten stand-down
+while `devkit.remoteControl` is unset in `projects.toml`. The README, "Remote Control
+servers", has every PC stand it down then, so it is reported only once that setting is back.
 """
 symptom = """
 On desktop-900mt6f on 2026-12-21, with #1200 deployed (3cdb6a6e), the three jobs were
@@ -16,6 +20,7 @@ asked = "2026-12-21"
 # Every PC with the switch has its own ledger, so every PC measures its own.
 run = ["{python} {checkout}/checks/stand_downs_named.py {checkout}"]
 
-# Any disabled ledger job, undated or past the limit, that no report line names.
+# Any disabled ledger job, undated or past the limit, that no report line names. A job
+# whose own setting is unset is counted apart, as `stood_down_unconfigured`.
 [measure.silent_overdue]
 max = 0

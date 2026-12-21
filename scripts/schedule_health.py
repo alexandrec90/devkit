@@ -68,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import harness_state
 import machine_clock
+import project_registry
 
 # `ARTIFACTS` holds repo-relative paths, and the caller is `workspace-status.py`, whose
 # cwd is the workspace rather than this checkout. Resolving against this file keeps the
@@ -94,6 +95,11 @@ NEVER = "N/A"
 # (the date) comes after the ` -- `, so the finding `fix_loop.job_findings` files from
 # the head is one signature however long the switch stays on.
 STOOD_DOWN_TOO_LONG = ": stood down past the limit"
+# A job that does nothing until a committed `projects.toml` setting names something, and
+# that setting. While it is unset the README has each PC stand the job down, so that is
+# the configuration and not a kill switch left on: 1842f46c asked for `devkit-rc-servers`
+# back where nothing is served. Set again, a job still down is overdue like any other.
+NEEDS_SETTING = {"devkit-rc-servers": "devkit.remoteControl"}
 # `Schedule Type` values of a trigger that fires on an event rather than a clock.
 EVENT_TRIGGERS = frozenset({"At logon time", "At system start up", "On event", "At idle time"})
 
@@ -684,9 +690,28 @@ def stood_down(path: Path | None = None) -> frozenset[str]:
     return harness_state.stood_down(path)
 
 
-def stood_down_overdue(now: _dt.datetime, path: Path | None = None) -> dict[str, _dt.datetime]:
-    """The jobs of `stood_down` left down past the limit (`harness_state.overdue`)."""
-    return harness_state.overdue(now, path)
+def without_setting(root: Path = REPO_ROOT) -> frozenset[str]:
+    """The jobs of `NEEDS_SETTING` whose setting `root`'s `projects.toml` leaves unset.
+
+    None of them when the registry cannot be read: an unknown excuses no stand-down."""
+    try:
+        return frozenset(
+            name
+            for name, key in NEEDS_SETTING.items()
+            if not project_registry.setting(key, repo_root=root)
+        )
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def stood_down_overdue(
+    now: _dt.datetime, path: Path | None = None, root: Path = REPO_ROOT
+) -> dict[str, _dt.datetime]:
+    """The jobs of `stood_down` left down past the limit (`harness_state.overdue`), bar
+    those with nothing to do (`without_setting`), whose stand-down is the configuration."""
+    idle = without_setting(root)
+    late = harness_state.overdue(now, path)
+    return {name: since for name, since in late.items() if name not in idle}
 
 
 def overdue_stand_downs(jobs: list[Job], overdue: Mapping[str, _dt.datetime]) -> list[str]:
