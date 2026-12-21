@@ -60,6 +60,7 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -88,6 +89,11 @@ NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # `schtasks` writes this when a task has never run. It is not a date to reason about.
 NEVER = "N/A"
+
+# A deliberate stand-down past `harness_state.STAND_DOWN_LIMIT`. Everything that varies
+# (the date) comes after the ` -- `, so the finding `fix_loop.job_findings` files from
+# the head is one signature however long the switch stays on.
+STOOD_DOWN_TOO_LONG = ": stood down past the limit"
 # `Schedule Type` values of a trigger that fires on an event rather than a clock.
 EVENT_TRIGGERS = frozenset({"At logon time", "At system start up", "On event", "At idle time"})
 
@@ -678,6 +684,26 @@ def stood_down(path: Path | None = None) -> frozenset[str]:
     return harness_state.stood_down(path)
 
 
+def stood_down_overdue(now: _dt.datetime, path: Path | None = None) -> dict[str, _dt.datetime]:
+    """The jobs of `stood_down` left down past the limit (`harness_state.overdue`)."""
+    return harness_state.overdue(now, path)
+
+
+def overdue_stand_downs(jobs: list[Job], overdue: Mapping[str, _dt.datetime]) -> list[str]:
+    """A line for each job still disabled that `overdue` says has been stood down too long.
+
+    The lines `problems` leaves out for a deliberate stand-down, once the stand-down has
+    outlived `harness_state.STAND_DOWN_LIMIT`; a caller adds them to `problems`' own. A
+    job running again is `problems`' to judge, whatever the ledger says."""
+    return [
+        f"{job.name}{STOOD_DOWN_TOO_LONG} -- since {overdue[job.name]:%Y-%m-%d}, by "
+        f"harness-switch.py; a kill switch left on: put it back with "
+        f"`python scripts/harness-switch.py --on --job {job.name}`"
+        for job in sorted(jobs, key=lambda item: item.name)
+        if not job.enabled and job.name in overdue
+    ]
+
+
 def problems(
     jobs: list[Job],
     now: _dt.datetime | None = None,
@@ -744,7 +770,8 @@ def job_problem(
             # Stood down through `harness-switch.py --off jobs`, which wrote the
             # name to the ledger `deliberate` came from. A state someone chose is
             # not a fault, and `--status` is where it is reported; saying it again
-            # here as a problem is what trains a reader to skim this whole block.
+            # here as a problem is what trains a reader to skim this whole block --
+            # until it outlives the limit, which `overdue_stand_downs` reports.
             return None
         return f"{job.name}: disabled -- nothing is running it"
     if job.last_run is None:
@@ -819,4 +846,6 @@ def report(prefix: str = PREFIX, now: _dt.datetime | None = None) -> list[str]:
     "Healthy" includes a job deliberately stood down: `problems` is pure and takes the
     intent as an argument, and this is the one place that reads it off the machine.
     """
-    return problems(query(prefix), now, stood_down())
+    jobs = query(prefix)
+    late = stood_down_overdue(_dt.datetime.now(_dt.UTC))
+    return problems(jobs, now, stood_down()) + overdue_stand_downs(jobs, late)

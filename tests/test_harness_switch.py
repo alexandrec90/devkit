@@ -349,6 +349,30 @@ def test_switch_named_jobs_records_every_name_and_reports_what_schtasks_did(monk
     assert ledger.jobs == ("devkit-rc-servers", "devkit-release")
 
 
+def test_a_stand_down_records_when_and_a_second_off_keeps_the_first_date(monkeypatch):
+    """desktop-900mt6f stood four jobs down on 2026-11-30 and nothing said so for three
+    weeks: the ledger had no date for `harness_state.overdue` to read."""
+    import datetime as dt
+
+    monkeypatch.setattr(switch, "WINDOWS", True)
+
+    def ok(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    ledger = harness_state.Ledger()
+    first = dt.datetime(2026, 11, 30, 22, 32, tzinfo=dt.UTC)
+    reconcile = "devkit-worktree-reconcile"
+    switch.switch_named_jobs(True, (reconcile,), ledger, ok, now=first)
+    later = first + dt.timedelta(days=3)
+    switch.switch_named_jobs(True, (reconcile, "devkit-release"), ledger, ok, now=later)
+    assert ledger.since == {
+        reconcile: first.isoformat(timespec="seconds"),
+        "devkit-release": later.isoformat(timespec="seconds"),
+    }
+    switch.switch_named_jobs(False, (reconcile,), ledger, ok, now=later)
+    assert ledger.since == {"devkit-release": later.isoformat(timespec="seconds")}
+
+
 def test_the_group_going_back_on_forgets_only_its_own_jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(switch, "WINDOWS", True)
     root = tmp_path

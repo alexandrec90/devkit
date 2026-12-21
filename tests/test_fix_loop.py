@@ -40,6 +40,7 @@ def ctx(tmp_path, monkeypatch):
     # Nor the jobs its operator stood down: a PC with `devkit-worktree-reconcile` off
     # read the disabled-job tests' own job as deliberate and filed nothing.
     monkeypatch.setattr(fix_loop.schedule_health, "stood_down", lambda *a, **k: frozenset())
+    monkeypatch.setattr(fix_loop.schedule_health, "stood_down_overdue", lambda *a, **k: {})
     # Nor any hand-made task of the machine's that no project claims.
     monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda *a, **k: [])
     # Nor has it any task asked about by name.
@@ -1437,6 +1438,24 @@ def test_a_disabled_claimed_task_awaits_a_person_and_a_devkit_job_does_not(ctx):
     assert found["devkit"].detail == "devkit-worktree-reconcile: disabled", "a fixer's to fix"
     step = fix_loop.claimed_disabled("Pool")
     assert step.startswith("Pool: disabled -- ") and '/TN "Pool" /ENABLE' in step
+
+
+def test_a_job_stood_down_past_the_limit_is_filed_for_devkit(ctx, monkeypatch):
+    """2026-12-21: `devkit-worktree-reconcile` stood down on desktop-900mt6f since
+    2026-11-30 while its fix pass cut adoption boxes only that job reaps."""
+    ran = NOW - _dt.timedelta(minutes=5)
+    own = dataclasses.replace(_job("devkit-worktree-reconcile", 0, ran), enabled=False)
+    since = _dt.datetime(2026, 1, 1, tzinfo=_dt.UTC)
+    monkeypatch.setattr(
+        fix_loop.schedule_health, "stood_down", lambda *a, **k: frozenset({own.name})
+    )
+    monkeypatch.setattr(
+        fix_loop.schedule_health, "stood_down_overdue", lambda *a, **k: {own.name: since}
+    )
+    [found] = fix_loop.job_findings(ctx, [own])
+    assert found.project == fix_loop.fix_cycle.DEVKIT
+    assert found.detail == own.name + fix_loop.schedule_health.STOOD_DOWN_TOO_LONG
+    assert "--on --job devkit-worktree-reconcile" in found.command
 
 
 def test_a_live_pass_asks_the_scheduler_about_every_claimed_task(ctx, monkeypatch):

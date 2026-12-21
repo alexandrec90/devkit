@@ -716,7 +716,7 @@ def job_findings(
     awake = schedule_health.awake_local(ctx.now.timestamp())
     lines = schedule_health.problems(
         jobs, local_now, deliberate, root=ctx.devkit_dir, artifacts=artifacts, awake=awake
-    )
+    ) + schedule_health.overdue_stand_downs(jobs, schedule_health.stood_down_overdue(ctx.now))
     for line in lines:
         name, head = line.split(":", 1)[0], line.split(" -- ", 1)[0]
         job = by_name.get(name)
