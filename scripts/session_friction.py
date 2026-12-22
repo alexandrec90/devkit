@@ -333,6 +333,12 @@ GIT_C = re.compile(r"\bgit\s(?:[^\n]*?\s)?-C\s+(\S+)")
 # a step down inside it (004d53f9). A value that is itself an expansion binds nothing.
 ASSIGNMENT = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)=(?P<value>\"[^\"$`]*\"|'[^']*'|[^\s\"'$`]*)\s*")
 EXPANSION = re.compile(r"\$(?:(?P<bare>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)\})")
+# A shell statement that only assigns a quoted value, or a use of a variable: the two
+# `held_expanded` reads in order. `X="a" cmd` is a command with an environment, not one.
+HELD_OR_USED = re.compile(
+    r"(?:(?<=[;&|\n])|\A)[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_]\w*)="
+    r"(?P<value>\"[^\"\n]*\"|'[^'\n]*')(?=[ \t]*(?:[;&|\n]|\Z))|" + EXPANSION.pattern
+)
 ROOTED = re.compile(r"[\\/~$]|\w:")
 # Every spelling of a step into a directory, lower-cased: PowerShell's own and its aliases
 # beside the shell's, flags such as `-LiteralPath` skipped (6c15f5c6, a probe worktree under
@@ -688,9 +694,25 @@ def _blank_body(command: str, found: re.Match[str]) -> str:
     return f"{head} {' ' * len(body)}"
 
 
+def held_expanded(command: str) -> str:
+    """`command_position` of `command` with each quoted value a shell variable holds put
+    where the variable is used, and the assignment, which runs nothing, taken out. What
+    `TEST_RUN` reads: `T="python -m pytest -q"; $T tests/x.py` ran one file, and its
+    assignment was filed as a run naming none (67f9ca27)."""
+    held: dict[str, str] = {}
+
+    def put(found: re.Match[str]) -> str:
+        if found["name"]:
+            held[found["name"]] = found["value"][1:-1]
+            return ""
+        return held.get(found["bare"] or found["braced"], found.group())
+
+    return HELD_OR_USED.sub(put, command_position(command))
+
+
 def runs_tests(command: str) -> bool:
     """`command` runs a test suite in command position."""
-    return bool(TEST_RUN.search(command_position(command)))
+    return bool(TEST_RUN.search(held_expanded(command)))
 
 
 def suite_root(rest: str) -> str:
@@ -707,7 +729,7 @@ def whole_runs(command: str, targeted_runner: bool = False) -> list[str]:
     """The `suite_root` of each whole-suite test run in `command`, in order. Under a
     `targeted_runner`, `run-tests.py` is whole only when told `--all` or a suite root."""
     found = []
-    for run in TEST_RUN.finditer(command_position(command)):
+    for run in TEST_RUN.finditer(held_expanded(command)):
         rest = run.group("rest") or ""
         words = {token.strip("'\"").replace("\\", "/") for token in rest.split()}
         if run.group("runner") and targeted_runner and not words & (SUITE_ROOTS | {"--all"}):
@@ -1652,8 +1674,9 @@ def scratch_suite(command: str) -> bool:
     """Every test run in `command` runs in a scratch directory: a clone a session measures
     a project with, which no gate runs and which holds no change to target. A devkit
     review timing photolab's suite on a fresh tree was filed as the habit (78d19a1f)."""
-    runs = list(TEST_RUN.finditer(command_position(command)))
-    return bool(runs) and all(in_scratch(command[: run.start()]) for run in runs)
+    shown = held_expanded(command)
+    runs = list(TEST_RUN.finditer(shown))
+    return bool(runs) and all(in_scratch(shown[: run.start()]) for run in runs)
 
 
 def ad_hoc_program(command: str) -> bool:

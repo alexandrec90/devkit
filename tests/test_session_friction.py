@@ -1632,6 +1632,28 @@ def test_a_shell_variable_argument_is_not_the_full_suite():
     assert sf.full_suite(" -q -p no:cacheprovider @"), "a bare @ names nothing"
 
 
+def test_a_test_command_held_in_a_variable_is_read_where_it_runs():
+    """67f9ca27: `T="python -m pytest -q --tb=short"; $T tests/test_x.py & $T ...`, every
+    run naming its files, was filed as a full-suite run: the assignment, which runs
+    nothing, read as a pytest naming no file."""
+    held = 'T=".venv/Scripts/python -m pytest -q --tb=short"; '
+    ran = (
+        "$T tests/test_doc_claims.py tests/test_acceptance.py > logs/a.txt 2>&1 & "
+        '$T tests/test_workspace_status.py -k "uv or toolchain" > logs/b.txt 2>&1 & '
+        "$T scripts/hooks/tests/test_structure_check.py::test_x > logs/d.txt 2>&1 & "
+        "wait; tail -n 6 logs/[abcd].txt; git status --short"
+    )
+    assert classes([call(held + ran, "1")]) == []
+    assert sf.runs_tests(held + ran), "the runs themselves are still seen"
+    assert not sf.runs_tests(held + "git status"), "assigned and never run"
+    assert sf.held_expanded("P='pytest -q'; $P t/x.py $Q") == "; pytest -q t/x.py $Q"
+    assert sf.whole_runs(held + "$T") == [""]
+    assert sf.whole_runs(held + "${T} tests") == ["tests"]
+    assert sf.whole_runs(held + "$TX tests") == [], "another variable's name"
+    assert sf.whole_runs("export T='pytest -q'\n$T tests/x.py\nT='pytest'; $T") == [""]
+    assert sf.whole_runs('PYTHONPATH="a" true; pytest -q') == [""], "a prefix is no assignment"
+
+
 def test_the_first_run_after_a_suite_wide_change_is_the_targeted_one():
     """77e3c01d, retired four times and back: a fixer restored data-lake's dependency
     floors, relocked, and ran data-lake's whole suite -- which is every test the change
