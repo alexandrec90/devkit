@@ -90,6 +90,7 @@ class World:
         self.attention: list[bool] = []
         self.refuse = ""
         self.stopped: list[Path] = []
+        self.login_refused = False
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
@@ -98,6 +99,7 @@ class World:
             notify=self._notify,
             now=self.clock,
             host=host,
+            login_refused=lambda _root: self.login_refused,
         )
 
     def _notify(self, title: str, message: str, attention: bool = False) -> None:
@@ -127,6 +129,18 @@ class World:
             "tvshell", check.id, measures, why or "it measures the gap", stamp, self.root
         )
         self.clock.advance(minutes=30)
+
+
+def test_a_machine_whose_login_is_refused_starts_no_checker_and_counts_no_fail(tmp_path):
+    """A checker sent there records nothing, and three silences hand the check back to
+    the owner as a fix that failed."""
+    world = World(tmp_path)
+    world.login_refused = True
+    state, lines = world.tend(speaker())
+    assert world.launched == [] and lines == []
+    assert state.status == ac.PENDING and state.fails == 0 and "login is refused" in state.why
+    world.login_refused = False
+    assert world.tend(speaker())[0].status == ac.CHECKING
 
 
 # --- the check file ----------------------------------------------------------------------

@@ -94,6 +94,7 @@ class Harness:
         self.notified: list[tuple[str, str]] = []
         self.now = NOW
         self.code = launch_code
+        self.refused = False
 
     def seams(self) -> robo_qa.Seams:
         def launch(_project, _checkout, _base, prompt):
@@ -109,6 +110,7 @@ class Harness:
             launch=launch,
             notify=lambda title, message: self.notified.append((title, message)),
             now=lambda: self.now,
+            login_refused=lambda _root: self.refused,
         )
 
     def tend(self) -> tuple[qa_state.State, str]:
@@ -364,6 +366,18 @@ def test_tend_all_tends_and_saves_each_project_checked_out_here(tmp_path, monkey
     harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
     lines = robo_qa.tend_all(tmp_path, ["tv", "absent"], harness.seams())
     assert len(lines) == 1 and qa_state.load("tv", tmp_path).status == qa_state.QA
+
+
+def test_a_machine_whose_login_is_refused_holds_the_batch_and_spends_no_round(tmp_path):
+    """A session sent there dies at its first reply, and its silence is a failed round."""
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    harness.refused = True
+    state, line = harness.tend()
+    assert harness.launched == [] and harness.notified == []
+    assert "login is refused" in line
+    assert state.status == qa_state.IDLE and state.qa_through == SHA[3] and not state.reports
+    harness.refused = False
+    assert harness.tend()[0].status == qa_state.QA, "sent once the login works again"
 
 
 def test_a_machine_dispatches_only_when_its_fix_pass_does(tmp_path, monkeypatch):

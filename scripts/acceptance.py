@@ -77,6 +77,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_tabs
 import bg_sessions
+import fix_loop
 import notices
 import projects_root
 import sweep
@@ -649,6 +650,8 @@ class Seams:
     notify: Notify = _notify
     now: Callable[[], _dt.datetime] = _dt.datetime.now
     host: str = field(default_factory=socket.gethostname)
+    # Read off the devkit checkout's ledger, so a test's is never the live one.
+    login_refused: Callable[[Path], bool] = fix_loop.login_refused_here
 
 
 def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
@@ -699,7 +702,13 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
 
 
 def _dispatch(project: str, check: Check, state: State, tip: str, seams: Seams) -> State:
-    """Start a checker for `check` at `tip`: its folder cleared, its brief written."""
+    """Start a checker for `check` at `tip`: its folder cleared, its brief written. None
+    is started while this machine's login is refused: its silence would count as a fail
+    of the fix, and `MAX_FAILS` of those hand the check to the owner."""
+    if seams.login_refused(seams.root):
+        why = "checker not started: this machine's Claude Code login is refused"
+        print(f"acceptance {project}/{check.id}: {why}", flush=True)
+        return replace(state, status=PENDING, why=why)
     where = check_dir(project, check.id, seams.root)
     for stale in (MEASURED_FILE, VERDICT_FILE):
         (where / stale).unlink(missing_ok=True)
