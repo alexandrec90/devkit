@@ -72,6 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance
 import deploy_merged
 import e2e_results
+import fix_loop
 import gate_evidence
 import notices
 import project_registry
@@ -355,6 +356,8 @@ class Seams:
     launch: Launch = open_session
     notify: Notify = _notify
     now: Callable[[], _dt.datetime] = field(default=_dt.datetime.now)
+    # Read off the devkit checkout's ledger, so a test's is never the live one.
+    login_refused: Callable[[Path], bool] = fix_loop.login_refused_here
 
 
 # --- 4 and 5. reading back, and reporting -------------------------------------------------
@@ -513,7 +516,11 @@ def dispatch(
     project: str, checkout: Path, base: str, batch: Batch, state: State, seams: Seams
 ) -> tuple[State, str]:
     """Send a QA session at `batch`: `(state, the line to print)`. A launch refused is
-    reported, and the batch stays un-QA'd for the next fire to send again."""
+    reported, and the batch stays un-QA'd for the next fire to send again. A refused
+    login holds it unreported: that row already awaits the person, and a session sent
+    into it would fail its round by saying nothing."""
+    if seams.login_refused(seams.root):
+        return state, f"{project}: QA waits: this machine's Claude Code login is refused"
     target, prs = batch.target, batch.prs
     state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
     prompt = brief(project, target, prs, state, seams.root)

@@ -441,6 +441,7 @@ def job(monkeypatch, tmp_path):
     monkeypatch.setattr(audit.projects_root, "projects_root", lambda root: tmp_path)
     monkeypatch.setattr(audit.fix_cycle, "mode_here", lambda ws: audit.fix_cycle.DISPATCH)
     monkeypatch.setattr(audit.agent_tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(audit.fix_loop, "login_refused_here", lambda root: False)
     monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
     monkeypatch.setattr(audit.sweep, "git_for", lambda path: lambda *a: done(0))
 
@@ -497,6 +498,16 @@ def test_a_pc_whose_pass_does_not_dispatch_never_claims(job, tmp_path, monkeypat
 def test_an_elevated_process_sends_nothing(job, tmp_path, monkeypatch):
     monkeypatch.setattr(audit.agent_tabs, "is_elevated", lambda: True)
     assert "elevated" in audit.audit(tmp_path, NOW) and job["launched"] == []
+    assert job["claimed"] == [], "a claim it cannot use holds the day from every other PC"
+
+
+def test_a_pc_whose_login_is_refused_leaves_the_day_to_another(job, tmp_path, monkeypatch):
+    """2026-12-22: alex-pc, signed out, raced for the day's claim. Had it won, its session
+    would have died at its first reply with the day marked finished on every PC."""
+    monkeypatch.setattr(audit.fix_loop, "login_refused_here", lambda root: True)
+    line = audit.audit(tmp_path, NOW)
+    assert "login is refused" in line and "no audit" not in line, "a red run is a second row"
+    assert job["claimed"] == [] and job["launched"] == [] and job["finished"] == []
 
 
 def test_a_plan_writes_the_bundle_here_and_claims_and_sends_nothing(job, tmp_path):

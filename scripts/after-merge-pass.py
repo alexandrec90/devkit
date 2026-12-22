@@ -207,16 +207,10 @@ def session_state(tree: Path, now: float) -> str:
     return state or fix_reports.NO_OUTCOME
 
 
-def login_refused_here(devkit_dir: Path) -> bool:
-    """Whether this machine's Claude Code login is refused, as the fix pass reads it off
-    the ledger (`fix_loop.login_refused`); `fix_loop.retire_login` clears it once a
-    session reaches an outcome again. The host is the one the ledger stamps a row with
-    (`harness_events.host_name`), which is the one `_machine_died` filed it under."""
-    host = fix_findings.harness_events.host_name()
-    return fix_loop.login_refused(fix_loop.triage.load(devkit_dir), host)
+login_refused_here = fix_loop.login_refused_here
 
 
-# Why an agent task waits on a machine whose login is refused (`_held_here`). Its clock
+# Why an agent waits on a machine whose login is refused (`_held_here`, `_note`). Its clock
 # stops and files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
 # row is open, and that row already awaits the person's `claude auth login`. Filed as
 # `after-merge-stuck` too, each such task was a second group a fixer was sent at, which
@@ -870,8 +864,11 @@ def _take(task: Task, board: Board, cycle: Cycle, reroute: str = "") -> str:
 
 def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
     """An agent sent at a late condition, at most once per `UNCLAIMED_AFTER_DAYS` however
-    many PCs notice. The task stands: nothing here is a state of it."""
+    many PCs notice. The task stands: nothing here is a state of it. A refused login is
+    read first, as in `_held_here`: a session dead at its first reply is the one note."""
     seams, git = cycle.seams, cycle.git(board)
+    if seams.login_refused(cycle.journal.devkit_dir):
+        return LOGIN_HELD
     due = after_merge.noted(task, why)
     if hold := job_claims.refusal(job_claims.Needs(), cycle.machine(board.project)):
         return hold

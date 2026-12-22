@@ -1279,6 +1279,15 @@ def login_refused(history: list[triage.Item] | None, host: str) -> bool:
     )
 
 
+def login_refused_here(devkit_dir: Path) -> bool:
+    """`login_refused` of this machine, off the ledger in `devkit_dir`; `retire_login`
+    clears it once a session reaches an outcome again. The host is the one the ledger
+    stamps a row with (`harness_events.host_name`). **Every job that starts a session asks
+    this before it claims, spends a round or counts an attempt**: the session dies at its
+    first reply, and what it was charged to reads as the work's own failure."""
+    return login_refused(triage.load(devkit_dir), triage.harness_events.host_name())
+
+
 def _open_untrusted(history: list[triage.Item]) -> list[triage.Item]:
     """Each open `UNTRUSTED_KIND` row in `history`, the ledger as `triage.load` reads it."""
     marker = f"{UNTRUSTED_KIND}: "

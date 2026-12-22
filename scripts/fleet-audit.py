@@ -50,6 +50,7 @@ import collector_handoff as handoff
 import devkit_project
 import fix_cycle
 import fix_ledger
+import fix_loop
 import fix_stall
 import fix_trigger
 import fix_tripwires
@@ -459,16 +460,21 @@ def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
         return "fleet audit: this PC's fix pass does not dispatch, so another PC audits"
     git = sweep.git_for(root)
     claim_id = f"audit-{today}"
+    # Both before the claim: a PC that cannot send a session would hold the day from
+    # every PC that can.
+    if not plan and agent_tabs.is_elevated():
+        # `agent_tabs.launch_background`'s reason: a `claude --bg` service started
+        # elevated shuts every scheduled launch out until it exits.
+        return "fleet audit: no audit: this process is elevated; run it unelevated"
+    if not plan and fix_loop.login_refused_here(root):
+        # Not a failed run: the login's own row already awaits the person.
+        return "fleet audit: this PC's Claude Code login is refused, so another PC audits"
     if not plan:
         attempt = job_claims.claim(
             git, claim_id, job_claims.AUDIT, handoff.this_host(), now.timestamp()
         )
         if not attempt.won:
             return f"fleet audit: {today} not claimed here ({attempt.outcome})"
-    if not plan and agent_tabs.is_elevated():
-        # `agent_tabs.launch_background`'s reason: a `claude --bg` service started
-        # elevated shuts every scheduled launch out until it exits.
-        return "fleet audit: no audit: this process is elevated; run it unelevated"
     machines = gather(root)
     github = github_state(root, devkit_project.known_projects(), now)
     previous = previous_audit(root, today)

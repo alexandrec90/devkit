@@ -445,6 +445,19 @@ def test_a_condition_never_met_sends_an_agent_and_the_task_still_runs_when_it_co
     assert world.ran() == 1 and world.done(task)
 
 
+def test_a_late_condition_sends_no_agent_from_a_machine_whose_login_is_refused(world, capsys):
+    """2026-12-22, alex-pc: only a memory hold kept agent-terminal's late task from
+    launching into a refused login, which spends the fleet's one note for three days."""
+    task = world.queue('when = "pr:carameli#7"\nrun = "echo x"\n')
+    world.run()
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run(login_refused=lambda _devkit: True)
+    assert world.launches == [] and not world.on_remote(jc.rerouted_ref(task))
+    assert after_merge_pass.LOGIN_HELD in capsys.readouterr().out
+    world.run()
+    assert len(world.launches) == 1, "a machine that is signed in still sends it"
+
+
 def test_a_reroute_on_a_second_pc_does_not_double_up(world):
     world.queue('when = "pr:carameli#7"\nrun = "echo x"\n')
     world.run()
