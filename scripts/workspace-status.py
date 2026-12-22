@@ -62,6 +62,7 @@ from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_context
+import elevated_request
 import harness_triage as _triage
 import machine_clock
 import machine_path
@@ -804,11 +805,14 @@ def placeholder_email(email: str) -> bool:
 def uv_gap(folder: str) -> str:
     """The line for a `uv` this process cannot find: not installed, or, with `folder` (where
     `machine_path.linked_folder` says it really is), behind a link this login is refused.
-    "install uv" over an SSH login sent a fixer at a PC that had it (8fa5ca07)."""
+    "install uv" over an SSH login sent a fixer at a PC that had it (8fa5ca07). The fix names
+    this process's interpreter: `python` there is uv's trampoline, which that login cannot
+    start either."""
     if folder:
+        fix = f"{elevated_request.real_interpreter()} scripts/install-ssh-path.py --yes"
         return (
             f"uv is installed in {folder}, but on PATH only through a link this login cannot "
-            "follow, as an SSH login cannot (fix: python scripts/install-ssh-path.py --yes)"
+            f"follow, as an SSH login cannot (fix: {fix})"
         )
     return (
         "uv is not on PATH -- devkit is uv-native, so no box and no checkout can be "

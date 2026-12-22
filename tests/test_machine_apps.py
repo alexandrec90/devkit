@@ -126,6 +126,9 @@ class Machine:
             if code == 0:
                 self.pythons = self.pythons_after
             return subprocess.CompletedProcess(argv, code, "", "error: failed to fetch")
+        if argv[1:] == [str(apps.SSH_PYTHON), "--yes"]:
+            code = self.codes.get("ssh-python", 0)
+            return subprocess.CompletedProcess(argv, code, "install-ssh-python: said\n", "")
         if argv[1:] == ["ps", "--quiet"]:
             if self.containers is None:
                 return subprocess.CompletedProcess(argv, 1, "", "error during connect")
@@ -749,6 +752,27 @@ def test_uvs_pythons_are_upgraded_each_with_its_rollback():
     assert "  upgraded Python 3.14.7 -> 3.14.8 (uv)" in report.lines
     assert "    roll back with: uv python uninstall 3.14.8" in report.lines
     assert not report.failed
+
+
+@pytest.mark.parametrize("code", [0, 2])
+def test_a_moved_python_is_made_startable_over_ssh_again_after_the_upgrade(code):
+    """uv makes the junction afresh, unelevated, so an SSH login is refused it once more."""
+    machine = Machine(
+        pythons=("3.14.7",), pythons_after=("3.14.7", "3.14.8"), codes={"ssh-python": code}
+    )
+    report = run(machine)
+    ran = [call[1:3] for call in machine.calls]
+    assert ran.index(["python", "upgrade"]) < ran.index([str(apps.SSH_PYTHON), "--yes"])
+    assert apps.SSH_PYTHON.is_file()
+    assert "  install-ssh-python: said" in report.lines
+    assert not report.failed, "installers.py files its failure, daily"
+
+
+@pytest.mark.parametrize("over", [{}, {"pythons_after": ("3.14.8",), "codes": {"uv-upgrade": 2}}])
+def test_no_moved_python_leaves_uvs_junctions_alone(over):
+    machine = Machine(pythons=("3.14.7",), **over)
+    run(machine)
+    assert not machine.ran(str(apps.SSH_PYTHON))
 
 
 def test_uv_with_nothing_newer_says_nothing():

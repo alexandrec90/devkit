@@ -693,6 +693,9 @@ def test_a_uv_behind_a_link_this_login_is_refused_is_not_called_missing():
     (line,) = toolchain(which=lambda _n: None, linked=lambda _tool, _path: "C:\\Packages\\uv")
     assert "installed in C:\\Packages\\uv" in line and "install-ssh-path.py --yes" in line
     assert "not on PATH" not in line
+    # `python` died in uv's trampoline in the very login this line is for (robo QA of #1203).
+    named = ws.elevated_request.real_interpreter()
+    assert f"(fix: {named} scripts/install-ssh-path.py" in line and named != "python"
     assert line == ws.uv_gap("C:\\Packages\\uv") != ws.uv_gap("")
     assert toolchain(linked=lambda _tool, _path: "C:\\Packages\\uv") == []
 

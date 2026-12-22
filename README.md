@@ -1063,6 +1063,9 @@ Some of them register no scheduled job at all and are driven by this pass alone.
 `install-ssh-path.py` puts the real folder of a winget-installed `uv` on the user PATH:
 winget's own entry is a symbolic link, which an SSH login is refused (WinError 448), so a
 session reaching the PC over SSH otherwise finds no `uv`.
+`install-ssh-python.py` does the same for the Pythons uv manages, which uv reaches through
+junctions that login is refused too: an administrator's process makes each one again, so
+from an ordinary login it goes out to a peer over SSH and back.
 `install-agent-env.py` puts `project_settings.AGENT_ENV` in the user-level
 `~/.claude/settings.json`, adding only the keys missing there: a project's own settings
 carry it, but a session started at the workspace root loads no project's settings, and
