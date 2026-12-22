@@ -1,0 +1,28 @@
+request = """
+Make winget's uv runnable from an SSH login (devkit #1203): a session that reaches a PC
+over SSH, which is how a fixer or a QA session on one PC works on another, can use the uv
+installed there: it finds a Python, makes a venv and runs a script, as it does in a window.
+"""
+symptom = """
+On desktop-ml5f3pj on 2026-12-21, with #1203 deployed (4a55854c) and its installer applied,
+`uv --version` answered over SSH and nothing else did: `uv python find 3.14` and `uv run` in
+devkit's checkout, and `uv venv --python 3.14` in an empty folder, each exited 2 with "The path
+cannot be traversed because it contains an untrusted mount point. (os error 448)", on uv's own
+`cpython-3.14-windows-x86_64-none` junction. `python` died in uv's trampoline, so the fix
+`workspace-status.py` printed, `python scripts/install-ssh-path.py --yes`, could not start.
+"""
+asked = "2026-12-21"
+# Every PC is reached over SSH, so every PC measures its own uv.
+run = ["{python} {checkout}/checks/uv_over_ssh.py"]
+
+# A process that could not be put under the SSH server's link policy has measured nothing.
+[measure.policy_enforced]
+min = 1
+
+# uv itself, found on the PATH a new login gets, that will not start under that policy.
+[measure.uv_unusable]
+max = 0
+
+# uv-managed Python minors that uv cannot make a working venv from under that policy.
+[measure.pythons_unusable]
+max = 0
