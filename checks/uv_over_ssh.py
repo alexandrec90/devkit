@@ -45,7 +45,10 @@ def login_path() -> str:
 
     found = []
     for hive, key in (
-        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
         (winreg.HKEY_CURRENT_USER, "Environment"),
     ):
         try:

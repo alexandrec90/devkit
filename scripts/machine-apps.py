@@ -77,6 +77,7 @@ import elevated_request
 import elevated_worker as worker
 import harness_events
 import rc_machine
+import worktree_env
 from _loader import load_by_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +106,9 @@ UV_UPGRADE = ("python", "upgrade")
 # not installed. uv lists only each minor version's newest patch there.
 UV_AVAILABLE = ("python", "list", "--managed-python", "--output-format", "json")
 PYTHONS_TIMEOUT = 600
+# Makes uv's junctions ones an SSH login may follow, through a peer that may be slow to answer.
+SSH_PYTHON = REPO_ROOT / "scripts" / "install-ssh-python.py"
+SSH_TIMEOUT = 300
 # What a run with nothing to do says.
 CURRENT = "every app is current"
 # The worker fires every five minutes and a run is bounded by its 120-minute task limit.
@@ -640,6 +644,10 @@ def upgrade_pythons(yes: bool, report: Report, host: Host) -> None:
     for old, new in python_moves(before, uv_pythons(uv, host) or before):
         report.say(f"  upgraded Python {old} -> {new} (uv)")
         report.say(f"    roll back with: uv python uninstall {new}")
+    # uv has just made each junction again, unelevated, and an SSH login is refused those.
+    # Said, not failed: `installers.py` runs the same script daily and files its failure.
+    relinked = host.run([worktree_env.console_python(), str(SSH_PYTHON), "--yes"], SSH_TIMEOUT)
+    report.say(f"  {last_line(relinked)}")
 
 
 def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:

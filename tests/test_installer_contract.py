@@ -57,6 +57,7 @@ def test_there_are_installers_to_hold_to_this():
         "install-codex-context.py",
         "install-git-policy.py",
         "install-ssh-path.py",
+        "install-ssh-python.py",
         "install-wt-profile.py",
     }
     assert {name for name, module in MODULES if not getattr(module, "TASK_NAME", "")} == (
