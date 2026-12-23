@@ -191,6 +191,17 @@ command = ["{python}", "scripts/album.py", "--port", "{port}", "--no-open"]
 port = 5180
 startSeconds = 600
 
+# Every painted creature, a prompt form and the job queue. On ML5F3PJ, not the dashboard
+# host: the jobs paint on its graphics card, and ComfyUI and `runs/` are there. No `port`:
+# its `app` slot (8020), which `--public-port` repeats so that it can keep itself awake
+# while jobs run with the page closed.
+[settings."devkit.dashboards".sprite-bench]
+command = [
+  "uv", "run", "sprite-bench", "dashboard", "--port", "{port}", "--public-port", "8020",
+]
+host = "desktop-ml5f3pj"
+startSeconds = 300
+
 # Options an installer should keep, keyed by installer file name. The daily
 # `devkit-installers` pass (`installers.py`) re-registers a scheduled job from what its
 # installer builds today, and an option chosen at install time is remembered by nothing

@@ -156,7 +156,7 @@ def test_the_setting_itself(value, notes):
     assert all(want in got for want, got in zip(notes, said, strict=True))
 
 
-def test_the_committed_registry_declares_the_seven_dashboards_cleanly():
+def test_the_committed_registry_declares_the_eight_dashboards_cleanly():
     found, notes = dashboards.declared(REPO_ROOT)
     assert notes == []
     by_project = {d.project: d for d in found}
@@ -168,6 +168,7 @@ def test_the_committed_registry_declares_the_seven_dashboards_cleanly():
         "photolab",
         "social-scraper",
         "sports_betting",
+        "sprite-bench",
     }
     # The album's public port is its frontend's, not its `app` slot (8007), which
     # album.py's own API server binds.
@@ -184,8 +185,13 @@ def test_the_committed_registry_declares_the_seven_dashboards_cleanly():
     assert by_project["devkit"].port == 8790
     assert by_project["devkit"].command[1] == "scripts/devkit_dashboard.py"
     assert (REPO_ROOT / by_project["devkit"].command[1]).is_file()
-    # The workstation is short of memory and sleeps at night: the always-on PC runs them.
-    assert {d.host for d in found} == {"desktop-b9fc8vp"}
+    # sprite-bench tells its server the public port, which must be the one it is given.
+    painter = by_project["sprite-bench"]
+    assert painter.port == 8020 and painter.command[-2:] == ("--public-port", "8020")
+    # The workstation is short of memory and sleeps at night: the always-on PC runs them,
+    # but for the one that paints on the workstation's graphics card.
+    assert painter.host == "desktop-ml5f3pj"
+    assert {d.host for d in found if d is not painter} == {"desktop-b9fc8vp"}
 
 
 def test_the_registry_port_is_the_app_port_plus_the_slot():
