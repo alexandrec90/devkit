@@ -108,6 +108,29 @@ def test_collect_red_reads_only_this_machines_heavy_tier_and_every_medium_one(
     }
 
 
+def test_collect_red_marks_a_health_red_whose_deploy_failed_here(monkeypatch, tmp_path):
+    """ea818e7b: a health fixer was sent at an install older than the merged fix."""
+    monkeypatch.setattr(fix_red.menu, "scan", lambda *_a: [])
+    monkeypatch.setattr(fix_red.gate_evidence, "collect_default_branches", lambda *_a: {})
+    monkeypatch.setattr(fix_red.gate_evidence, "collect", lambda *_a: [])
+    monkeypatch.setattr(fix_red, "e2e_here", list)
+    health = fix_red.e2e_results.HEALTH
+    red = fix_red.fix_plan.Failure(
+        fix_red.fix_plan.LOCAL, "carameli", 0, "t", "", workflow=health.workflow
+    )
+
+    def collect(_root, _projects, _git_for, tier=fix_red.e2e_results.E2E):
+        return [red] if tier is health else []
+
+    monkeypatch.setattr(fix_red.e2e_results, "collect", collect)
+    dm = fix_red.deploy_merged
+    monkeypatch.setattr(dm, "collect", lambda *_a: [])
+    failed = dm.Deployed("carameli", "abc123", dm.FAILED, "t", "exit 1")
+    dm.write(failed, "", tmp_path / fix_red.fix_cycle.DEVKIT)
+    failures, _green, _unread = fix_red.collect_red(tmp_path, ["carameli"], [])
+    assert [f.deploy_failed for f in failures] == ["abc123"]
+
+
 def test_regate_dispatches_the_gate_on_the_default_branch(monkeypatch, tmp_path):
     """devkit main at a merge the auto-merge workflow made: `GITHUB_TOKEN` raises no push
     event, so no gate ran at the tip and every pass held every project PR behind it."""

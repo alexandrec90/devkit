@@ -124,6 +124,22 @@ def redeployed(
     return marked
 
 
+def undeployed(
+    failures: Iterable[fix_plan.Failure], root: Path = REPO_ROOT
+) -> list[fix_plan.Failure]:
+    """`failures`, each runtime health red of a project whose last deploy here failed
+    marked with that commit (`fix_plan.Failure.deploy_failed`), which the plan holds for
+    the deploy: the check read an install older than what merged (ea818e7b)."""
+    marked = []
+    for failure in failures:
+        if failure.kind == fix_plan.LOCAL and failure.workflow == fix_plan.RUNTIME_HEALTH:
+            deployed = deploy_merged.read(failure.project, root)
+            if deployed is not None and deployed.status == deploy_merged.FAILED:
+                failure = replace(failure, deploy_failed=deployed.sha)
+        marked.append(failure)
+    return marked
+
+
 def check_edited(failure: fix_plan.Failure, git: e2e_results.Git) -> str:
     """The tip, when every finding of a health red is an acceptance check whose
     `checks/<id>.toml` changed between the red run and that tip; else "".

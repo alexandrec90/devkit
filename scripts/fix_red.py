@@ -85,15 +85,12 @@ def collect_red(
         staging_left(root / fix_cycle.DEVKIT),
     )
     # A health red read before a newer deploy is marked, and the plan holds it.
-    # So is one whose every acceptance check was edited since its run (`rechecked`).
-    failures += runtime_health.rechecked(
-        runtime_health.redeployed(
-            e2e_results.collect(root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH),
-            root / fix_cycle.DEVKIT,
-        ),
-        root,
-        sweep.git_for,
-    )
+    # So is one whose every acceptance check was edited since its run (`rechecked`), and
+    # one of a project whose last deploy here is red (`undeployed`).
+    devkit = root / fix_cycle.DEVKIT
+    health = e2e_results.collect(root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH)
+    health = runtime_health.undeployed(runtime_health.redeployed(health, devkit), devkit)
+    failures += runtime_health.rechecked(health, root, sweep.git_for)
     green, _ = branches.get(fix_cycle.DEVKIT, (None, None))
     unread = [name for name, (verdict, _) in branches.items() if verdict is None]
     return failures, green, unread

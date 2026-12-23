@@ -89,6 +89,8 @@ class Deployed:
     status: str
     finished: str
     reason: str = ""
+    # A red one's: when this project last deployed cleanly here; "" when not known.
+    last_passed: str = ""
 
 
 def result_path(project: str, root: Path = REPO_ROOT) -> Path:
@@ -124,6 +126,24 @@ def is_due(last: Deployed | None, tip: str, now: _dt.datetime) -> bool:
         return now - _dt.datetime.fromisoformat(last.finished) >= RETRY
     except (ValueError, TypeError):
         return True
+
+
+def passed_before(last: Deployed | None) -> str:
+    """When the newest clean deploy up to `last` finished: what a red one after it keeps."""
+    if last is None:
+        return ""
+    return last.finished if last.status == PASSED else last.last_passed
+
+
+def green_at(result: Deployed) -> str:
+    """`last_passed` as the UTC stamp `fix_plan.Failure.green_at` is compared as; "" when
+    there is none. The record's stamps are local with no offset, and the dispatch
+    ledger's carry one: Python refuses to compare the two."""
+    try:
+        passed = _dt.datetime.fromisoformat(result.last_passed)
+        return passed.astimezone(_dt.UTC).isoformat(timespec="seconds")
+    except (OSError, OverflowError, TypeError, ValueError):
+        return ""
 
 
 def path_for(checkout: Path, sha: str) -> Path:
@@ -198,12 +218,16 @@ def deploy_project(
     tip = e2e_results.origin_tip(git, base)
     if not tip or not e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}")):
         return None
-    if not is_due(read(name, root), tip, now()):
+    last = read(name, root)
+    if not is_due(last, tip, now()):
         return None
     code, output = run_contract(checkout, tip, runner)
-    why = "timed out" if code == sweep.TIMED_OUT else ("" if code == 0 else f"exit {code}")
     stamp = now().isoformat(timespec="seconds")
-    result = Deployed(name, tip, PASSED if code == 0 else FAILED, stamp, why)
+    if code == 0:
+        result = Deployed(name, tip, PASSED, stamp)
+    else:
+        why = "timed out" if code == sweep.TIMED_OUT else f"exit {code}"
+        result = Deployed(name, tip, FAILED, stamp, why, passed_before(last))
     write(result, output, root)
     return result
 
@@ -238,7 +262,13 @@ def to_failure(
 ) -> fix_plan.Failure | None:
     """A red deploy as the fix pass's `Failure`; None for anything else. `tip` is
     origin/`base` now, so a red at a commit since moved past is held for the next deploy
-    (`fix_plan.is_stale_local`), which this job runs within the half hour."""
+    (`fix_plan.is_stale_local`), which this job runs within the half hour.
+
+    It carries the last clean deploy as `green_at`, so only fixers sent since then count
+    against it (`fix_budget.since_for`). The signature names no commit, so without that
+    every red deploy of a project is one problem for life: pathswitch's needs an
+    administrator at each merge, and its third was filed fixers-exhausted with no fixer
+    sent, though the two before it had each been installed (13c0436d)."""
     if result.status != FAILED:
         return None
     evidence = result_path(result.project, root).parent
@@ -254,6 +284,7 @@ def to_failure(
         signature=signature_of(result),
         evidence=str(evidence) if evidence.is_dir() else "",
         tip=tip,
+        green_at=green_at(result),
     )
 
 
