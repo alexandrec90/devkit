@@ -1061,12 +1061,16 @@ def test_main_dispatches_each_verb_over_this_checkouts_projects_root(tmp_path, m
     seen = []
     monkeypatch.setattr(tier_pass.low_priority, "lower", lambda: None)
     monkeypatch.setattr(
+        tier_pass.git_trust, "adopt", lambda root, write: seen.append((root, write)) or ""
+    )
+    monkeypatch.setattr(
         tier_pass,
         "run_pass",
         lambda root, only, _a: seen.append(root) or (7 if only == ["x"] else 8),
     )
     assert tier_pass.main(["run", "x"]) == 7
-    assert seen == [tier_pass.sweep.projects_root.projects_root(tier_pass.REPO_ROOT)]
+    root = tier_pass.sweep.projects_root.projects_root(tier_pass.REPO_ROOT)
+    assert seen == [(root, False), root], "git can fetch over SSH before the pass asks it to"
     assert tier_pass.main(["status"]) == 0
 
 

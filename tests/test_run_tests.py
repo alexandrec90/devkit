@@ -752,6 +752,24 @@ def test_the_durations_section_stays_out_of_the_artifact(either_runner):
     assert either_runner.DURATIONS_BANNER.search(banner)
 
 
+def test_a_collection_error_keeps_the_exception_that_caused_it(either_runner):
+    """2619186f: pytest prints a module it cannot import under ERRORS, not FAILURES, so
+    the artifact held `ERROR tests/test_betlog.py` and never the missing package."""
+    raw = (
+        "==================================== ERRORS ====================================\n"
+        "____________________ ERROR collecting tests/test_betlog.py _____________________\n"
+        "tests/test_betlog.py:3: in <module>\n"
+        "    import pyarrow\n"
+        "E   ModuleNotFoundError: No module named 'pyarrow'\n"
+        "=========================== short test summary info ============================\n"
+        "ERROR tests/test_betlog.py\n"
+        "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n"
+    )
+    kept = either_runner.cap_failure_blocks(either_runner.filter_output(raw))
+    assert "E   ModuleNotFoundError: No module named 'pyarrow'" in kept
+    assert "ERROR tests/test_betlog.py" in kept.splitlines()
+
+
 def test_every_run_asks_pytest_for_its_durations_and_prints_them_on_a_pass(
     artifact, monkeypatch, capsys
 ):

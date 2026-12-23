@@ -184,6 +184,39 @@ def test_a_pc_that_cannot_run_the_tier_leaves_a_red_on_record(tmp_path, monkeypa
     assert results.read("carameli", tmp_path / "devkit") == red
 
 
+def test_a_failed_fetch_leaves_a_pass_on_record(tmp_path, monkeypatch):
+    """156cfc81: a run by hand over SSH could not fetch, and its skip replaced the pass
+    data-lake had earned that evening."""
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    root = tmp_path / "devkit"
+    green, _ = _project(tmp_path)
+    assert green.status == results.PASSED
+    skipped, _ = _project(tmp_path, git=fake_git(fetch=1))
+    assert skipped.status == results.SKIPPED
+    assert results.read("carameli", root) == green
+    assert e2e_pass.skipped_since("carameli", root)[1] == skipped.reason
+
+
+def test_a_later_skip_replaces_an_earlier_one(tmp_path):
+    start = results.Result(project="carameli", status=results.SKIPPED, base="main")
+    seams = e2e_pass.Seams(root=tmp_path, now=lambda: NIGHT)
+    e2e_pass.record_skip(start, "first", seams)
+    e2e_pass.record_skip(start, "second", seams)
+    assert results.read("carameli", tmp_path).reason == "second"
+
+
+@pytest.mark.parametrize(("sha", "kept"), [("b31b60cbbbbb", False), ("older", True)])
+def test_a_skip_is_over_once_the_verdict_on_record_is_the_tips(tmp_path, sha, kept):
+    """Nothing is owed at a tip already judged, so no run comes to clear the skip, and a
+    day later it would fail the job."""
+    root = tmp_path / "devkit"
+    finished = (NOON - _dt.timedelta(minutes=5)).isoformat()
+    results.write(results.Result("carameli", results.PASSED, sha=sha, finished=finished), root)
+    e2e_pass.note_skip("carameli", "git fetch failed", root, NOON)
+    assert _due_run(tmp_path, ["carameli"], idle=60)[:2] == (0, [])
+    assert (e2e_pass.skipped_since("carameli", root)[0] is not None) is kept
+
+
 def test_record_skip_keeps_when_the_skip_began_and_writes_a_result(tmp_path):
     seams = e2e_pass.Seams(root=tmp_path, now=lambda: NIGHT)
     start = results.Result(project="carameli", status=results.SKIPPED, base="main")
@@ -1163,11 +1196,17 @@ def test_main_reports_each_last_result(tmp_path, monkeypatch, capsys):
 
 
 def test_main_runs_the_pass_over_this_checkouts_projects_root(monkeypatch):
+    """And adopts `git_trust` first, in this process alone: over SSH a bare fetch fails on
+    the global `proactiveAuth` (156cfc81)."""
     seen = []
     monkeypatch.setattr(e2e_pass.low_priority, "lower", lambda: None)
+    monkeypatch.setattr(
+        e2e_pass.git_trust, "adopt", lambda root, write: seen.append((root, write)) or ""
+    )
     monkeypatch.setattr(e2e_pass, "run_pass", lambda root, only, args: seen.append(root) or 0)
     assert e2e_pass.main(["run", "--no-wait"]) == 0
-    assert seen == [e2e_pass.sweep.projects_root.projects_root(e2e_pass.REPO_ROOT)]
+    root = e2e_pass.sweep.projects_root.projects_root(e2e_pass.REPO_ROOT)
+    assert seen == [(root, False), root]
 
 
 def test_a_name_the_registry_does_not_hold_is_refused(tmp_path, capsys):

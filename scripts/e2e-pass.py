@@ -109,6 +109,7 @@ import deploy_merged
 import devkit_project
 import disposable_tree
 import e2e_results
+import git_trust
 import job_claims
 import low_priority
 import machine_path
@@ -432,7 +433,7 @@ def run_project(
 # --- a checkout the tier cannot run in ------------------------------------------------------
 
 # Beside each project's result: since when its checkout has refused the tier, and why.
-# Its own file because a skip never replaces a red result (`run_project`), and the red's
+# Its own file because a skip never replaces a run's verdict (`record_skip`), whose
 # record must stay exactly what the run said.
 SKIP_FILE = "skipped.json"
 # How long a checkout may refuse the tier before the job says so as a failure. A day is
@@ -462,9 +463,9 @@ def record_skip(result: e2e_results.Result, why: str, seams: Seams) -> e2e_resul
     note_skip(name, why, seams.root, now)
     result = replace(result, reason=why, finished=now.isoformat(timespec="seconds"))
     last = e2e_results.read(name, seams.root)
-    # A red stays on record until a run says otherwise: a person's dirty checkout is
-    # not a pass, and this fires through the day they are working in it.
-    if last is None or last.status != e2e_results.FAILED:
+    # A verdict stays on record until a run says otherwise: a person's dirty checkout is
+    # not a pass, and a fetch that failed over SSH is no reason to forget one (156cfc81).
+    if last is None or last.status == e2e_results.SKIPPED:
         e2e_results.write(result, seams.root)
     return result
 
@@ -768,6 +769,9 @@ def run_due(
     for name in names:
         last = e2e_results.read(name, seams.root)
         tips[name] = tip_of(checkouts / name, seams)
+        if last and last.status != e2e_results.SKIPPED and last.sha == tips[name]:
+            # Judged at the tip, so no run is coming to clear a skip made by hand since.
+            clear_skip(name, seams.root)
         if is_due(name, last, tips[name], seams.now()):
             due.append(name)
     having, lacking = opted_in(checkouts, due)
@@ -869,6 +873,8 @@ def main(argv: list[str] | None = None) -> int:
         return status()
     checkouts = sweep.projects_root.projects_root(REPO_ROOT)
     low_priority.lower()
+    # Run by hand over SSH, a fetch fails on the global `proactiveAuth` without this.
+    git_trust.adopt(checkouts, write=False)
     if args.verb == "health":
         return run_health(checkouts, list(args.projects))
     if args.due:
