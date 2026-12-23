@@ -40,6 +40,7 @@ def test_the_verb_list_is_defined_once_and_the_workers_copy_matches():
         request.FLEET_AUTHORIZE,
         request.UPGRADE_MACHINE_APPS,
         request.CLEAR_PYTEST_ROOTS,
+        request.DEFENDER_EXCLUSIONS,
     )
     assert set(request.VERBS) == set(worker.VERBS)
 

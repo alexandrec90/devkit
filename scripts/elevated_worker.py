@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one thing devkit runs as an administrator: four verbs, taking no input.
+"""The one thing devkit runs as an administrator: five verbs, taking no input.
 
 Merged code here is unreviewed, so a dispatcher that ran tasks as admin would hand one bad
 merge the machine. This is the opposite shape. Task Scheduler runs a *copy* of this file
@@ -165,6 +165,28 @@ verb by name while such a row is open; the request still carries nothing.
 junction between the look and the rename, sending the rename to whatever folder named
 `pytest-of-*` the junction reaches. At worst some other pytest root is deleted, which is
 pytest's scratch wherever it is.
+
+## The fifth verb, `defender-exclusions`, and what it trusts
+
+Defender scanning every write under the projects root, uv's interpreters and Docker's WSL
+disks held about 15% of an always-on PC's CPU, around the clock (measured 2026-12-22).
+The owner wants it broad. Exclusions need an administrator, and a Windows reset, a new PC
+or a new tool folder each undo them silently, so this verb keeps them.
+
+- **It is the one standing verb** (`Verb.standing`): `cycle` checks it once every
+  `DEFENDER_EVERY` with no request, because nothing in it comes from a caller. The
+  folders are `DEFENDER_FOLDERS`, relative to each profile under `USERS` (only an
+  administrator adds one) whose name `PROFILE_NAME` accepts, every step a plain
+  directory; the processes are `DEFENDER_PROCESSES`. All are constants here, and the
+  PowerShell line is built from them with every value single-quoted.
+- **It only adds.** An exclusion set by hand stays, and so does one this list drops.
+- **No Defender is not a failure.** Where `Get-MpPreference` does not answer, another
+  antivirus runs, and there is nothing to keep.
+
+**The trade-off, which this cannot close: everything excluded is a folder the user can
+write.** Malware a user-level process drops in one is not scanned on write. That is the
+owner's choice (2026-12-22), made for the CPU and the battery; a process exclusion by bare
+name, such as `python.exe`, skips whatever that name runs from.
 
 Windows-only by nature; on any other platform `main` says so and exits 0.
 
@@ -418,6 +440,46 @@ OWNER_SECURITY_INFORMATION = 0x1
 SE_FILE_OBJECT = 1
 SDDL_REVISION = 1
 
+# `defender-exclusions`: what Defender skips, every entry a constant here.
+POWERSHELL = SYSTEM32 + r"\WindowsPowerShell\v1.0\powershell.exe"
+DEFENDER_SHELL = (POWERSHELL, "-NoProfile", "-NonInteractive", "-Command")
+DEFENDER_MARK = "--devkit-processes--"
+DEFENDER_QUERY = (
+    *DEFENDER_SHELL,
+    f"$p = Get-MpPreference; $p.ExclusionPath; '{DEFENDER_MARK}'; $p.ExclusionProcess",
+)
+DEFENDER_TIMEOUT = 120
+DEFENDER_EVERY = 6 * 60 * 60
+# Under each profile: the projects root, devkit's and the agent CLIs' state, and the
+# caches and installs their tools write to on every run. `tests/test_defender_coverage.py`
+# fails when the projects root or a tool folder devkit writes to falls outside them.
+DEFENDER_FOLDERS = (
+    ("vs-code",),
+    (".devkit",),
+    (".claude",),
+    (".codex",),
+    (".local", "bin"),
+    ("AppData", "Local", "uv"),
+    ("AppData", "Roaming", "uv"),
+    ("AppData", "Local", "pip", "cache"),
+    ("AppData", "Local", "npm-cache"),
+    ("AppData", "Local", "Docker", "wsl"),
+    ("AppData", "Local", "seaweedfs"),
+)
+DEFENDER_PROCESSES = (
+    "uv.exe",
+    "uvx.exe",
+    "python.exe",
+    "pythonw.exe",
+    "claude.exe",
+    "node.exe",
+    "git.exe",
+    "weed.exe",
+    "dockerd.exe",
+    "com.docker.backend.exe",
+)
+PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -478,6 +540,9 @@ class Machine:
     # The SDDL owner of a path (`BA`, `SY`, a SID), "" when unreadable: no owner read is no
     # root an elevated run left, which fails `clear-pytest-roots` closed.
     owner: Callable[[str], str] = lambda _path: ""
+    # Defender's exclusions as `DEFENDER_QUERY` prints them, "" when it does not answer.
+    # None here is no Defender at all, and `defender-exclusions` is then never checked.
+    defender: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1254,6 +1319,93 @@ def pytest_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
     return fine, lines
 
 
+def profile_folders(layout: Layout) -> list[str]:
+    """Each `DEFENDER_FOLDERS` entry that exists in a profile under `layout.users`, every
+    step down a plain directory and the profile's name held to `PROFILE_NAME`, so a
+    junction cannot point an exclusion elsewhere and no odd name reaches PowerShell."""
+    found = []
+    try:
+        profiles = sorted(os.listdir(layout.users))
+    except OSError:
+        return []
+    for profile in profiles:
+        if not PROFILE_NAME.match(profile):
+            continue
+        for parts in DEFENDER_FOLDERS:
+            steps = [os.path.join(layout.users, profile, *parts[:n]) for n in range(len(parts) + 1)]
+            if all(plain_directory(step) for step in steps):
+                found.append(steps[-1])
+    return found
+
+
+def held_exclusions(machine: Machine) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Defender's path and process exclusions, casefolded; None when Defender does not
+    answer: another antivirus, or Defender off, where there is nothing to exclude from."""
+    said = machine.defender() if machine.defender else ""
+    if DEFENDER_MARK not in said.splitlines():
+        return None
+    paths, _, processes = said.partition(DEFENDER_MARK)
+
+    def entries(text: str) -> frozenset[str]:
+        return frozenset(line.strip().casefold() for line in text.splitlines() if line.strip())
+
+    return entries(paths), entries(processes)
+
+
+def missing_exclusions(machine: Machine, layout: Layout) -> tuple[list[str], list[str]] | None:
+    """The folders and processes `DEFENDER_FOLDERS` and `DEFENDER_PROCESSES` name that
+    Defender does not exclude yet, or None when it does not answer."""
+    held = held_exclusions(machine)
+    if held is None:
+        return None
+    paths, processes = held
+    return (
+        [path for path in profile_folders(layout) if path.casefold() not in paths],
+        [name for name in DEFENDER_PROCESSES if name.casefold() not in processes],
+    )
+
+
+def defender_unhealthy(machine: Machine, layout: Layout) -> str:
+    missing = missing_exclusions(machine, layout)
+    if missing is None:
+        return ""
+    paths, processes = missing
+    if not paths and not processes:
+        return ""
+    return f"{len(paths)} folder(s) and {len(processes)} process(es) not excluded from Defender"
+
+
+def ps_quoted(text: str) -> str:
+    """A PowerShell single-quoted literal: nothing inside one is expanded."""
+    return "'" + text.replace("'", "''") + "'"
+
+
+def add_exclusions_argv(paths: Sequence[str], processes: Sequence[str]) -> tuple[str, ...]:
+    parts = ["Add-MpPreference"]
+    if paths:
+        parts += ["-ExclusionPath", ",".join(ps_quoted(path) for path in paths)]
+    if processes:
+        parts += ["-ExclusionProcess", ",".join(ps_quoted(name) for name in processes)]
+    return (*DEFENDER_SHELL, " ".join(parts))
+
+
+def defender_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
+    """Add what is missing, then read Defender back. Only ever adds: an exclusion someone
+    set by hand stays, and so does one this list later drops."""
+    missing = missing_exclusions(machine, layout)
+    if missing is None:
+        return False, ["Defender's exclusions could not be read"]
+    paths, processes = missing
+    if not paths and not processes:
+        return True, []
+    code = machine.run(add_exclusions_argv(paths, processes), DEFENDER_TIMEOUT)
+    after = missing_exclusions(machine, layout)
+    lines = [f"excluded {item}" for item in [*paths, *processes]]
+    if code != 0 or after is None or after[0] or after[1]:
+        return False, [f"Add-MpPreference exited {code}", *lines]
+    return True, lines
+
+
 @dataclass(frozen=True)
 class Verb:
     unhealthy: Callable[[Machine, Layout], str]
@@ -1262,6 +1414,11 @@ class Verb:
     # How a result says it went: `{why}, and {unfixed}` when it did not.
     fixed: str = "answers again"
     unfixed: str = "a restart did not bring it back"
+    # Checked once a window with no request: for a verb whose whole input is constants
+    # here, so no unelevated process asking is what makes it right. `applies` says
+    # whether this machine has the thing at all; a machine that does not is never checked.
+    standing: bool = False
+    applies: Callable[[Machine], bool] = lambda _machine: True
 
 
 VERBS: dict[str, Verb] = {
@@ -1293,6 +1450,15 @@ VERBS: dict[str, Verb] = {
         PYTEST_EVERY,
         fixed="every stranded pytest root is gone",
         unfixed="a root could not be cleared; worker.log says which",
+    ),
+    "defender-exclusions": Verb(
+        defender_unhealthy,
+        defender_recover,
+        DEFENDER_EVERY,
+        fixed="every listed folder and process is excluded from Defender",
+        unfixed="an exclusion did not take; worker.log says which",
+        standing=True,
+        applies=lambda machine: machine.defender is not None,
     ),
 }
 
@@ -1534,6 +1700,40 @@ def cycle(layout: Layout, machine: Machine) -> Report:
             report.say(f"ignored {shown(entry.name)}: deleted")
         else:
             report.say(f"ignored {shown(entry.name)}: could not be deleted", failed=True)
+    for verb, spec in VERBS.items():
+        if spec.standing:
+            report.absorb(stand(verb, limits, layout, machine))
+    return report
+
+
+def stand(verb: str, limits: dict[str, float], layout: Layout, machine: Machine) -> Report:
+    """A standing verb's check, at most once a window and with no request: the window is
+    saved before the check, so a check that crashes is not retried every five minutes. A
+    healthy check logs nothing, and its result is rewritten only when it changes."""
+    report = Report()
+    spec = VERBS[verb]
+    now = machine.now()
+    if not spec.applies(machine) or limited(limits.get(verb), spec.every, now):
+        return report
+    limits[verb] = now
+    try:
+        write_limits(layout.limits, limits)
+    except OSError as exc:
+        report.say(f"{verb}: the rate limit could not be saved ({exc}); not run", failed=True)
+        report.result(verb, REFUSED, "its rate limit could not be saved")
+        return report
+    why = spec.unhealthy(machine, layout)
+    if not why:
+        report.result(verb, HEALTHY, "left alone")
+        return report
+    recovered, lines = spec.recover(machine, layout)
+    report.lines += [f"{verb}: {why}", *(f"{verb}: {shown_line(line)}" for line in lines)]
+    report.failed = report.failed or not recovered
+    report.result(
+        verb,
+        RECOVERED if recovered else FAILED,
+        spec.fixed if recovered else f"{why}, and {spec.unfixed}",
+    )
     return report
 
 
@@ -1667,6 +1867,7 @@ def main() -> int:
         winget=find_winget,
         packaged=packaged_version,
         owner=path_owner,
+        defender=lambda: query_step(DEFENDER_QUERY, DEFENDER_TIMEOUT),
     )
     return guarded(Layout(), machine)
 

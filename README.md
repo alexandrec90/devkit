@@ -1141,14 +1141,25 @@ Every job above runs unelevated, and one recovery cannot: the DACL on `WSLServic
 an unelevated token neither start nor stop, and a service stuck in `STOP_PENDING` hangs
 every `wsl` call until an administrator ends it. A dispatcher running tasks as admin would
 run merged, unreviewed code as admin, so there is no dispatcher. Each PC gets
-`devkit-elevated`, a worker with four verbs, none taking arguments:
+`devkit-elevated`, a worker with five verbs, none taking arguments:
 
 ```bash
 python scripts/elevated_request.py restart-wsl-service   # from any unelevated process
 python scripts/elevated_request.py fleet-authorize       # peers' SSH keys, see fleet.py
 python scripts/elevated_request.py upgrade-machine-apps  # see machine-apps.py
 python scripts/elevated_request.py clear-pytest-roots    # see below
+python scripts/elevated_request.py defender-exclusions   # see below; also runs unasked
 ```
+
+`defender-exclusions` keeps Microsoft Defender from scanning what devkit and its projects
+write all day: the projects root, `~/.devkit`, the agent CLIs' folders, uv's, pip's and
+npm's caches and installs, Docker's WSL disks, and the interpreters and tools that run
+constantly (`elevated_worker.DEFENDER_FOLDERS` and `DEFENDER_PROCESSES`). Scanning them
+held about 15% of an always-on PC's CPU (2026-12-22). The worker checks it every six hours
+with no request, adds only what is missing, and never removes an exclusion. A new project
+needs nothing, since it lands under the projects root;
+`tests/test_defender_coverage.py` fails if the projects root or a folder devkit's tools
+write to ever falls outside the list.
 
 `clear-pytest-roots` deletes each `%TEMP%\pytest-of-*` that an elevated pytest run left
 owned by Administrators or SYSTEM, idle six hours, which its own user can no longer list.
