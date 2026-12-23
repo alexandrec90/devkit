@@ -440,8 +440,14 @@ DISPATCHED = "the fix pass commits, pushes"
 # ... and every prompt's first sentence, which a prompt cut short still carries, and the
 # mark the pass leaves in a tree it cut (`fix_reports.ORIGIN_FILE`, spelled here because
 # that module is imported by what imports this one), which outlives the first message
-# when a later harvest reads a later chunk.
-DISPATCHED_MARKS = (DISPATCHED, "dispatched by the fix pass")
+# when a later harvest reads a later chunk. A robo QA session (`robo_qa.brief`, held equal
+# by a test) is told `.claude/fixer.md` governs it "tests and provisioning included", so it
+# is one of them: ce02d69f filed one installing the extra its change was about.
+DISPATCHED_MARKS = (
+    DISPATCHED,
+    "dispatched by the fix pass",
+    "You are a robo QA session, dispatched by devkit",
+)
 ORIGIN_FILE = Path("logs") / "fix-origin"
 # How `acceptance.brief` opens every checker's prompt (held equal by a test; spelled here,
 # not imported, for the reason above). A checker's last words are its verdict, which
@@ -1934,7 +1940,14 @@ def judged(events: Iterable[Event], cwd: str, workspace_root: Path) -> list[tupl
     if not any(event.kind == "user" and DISPATCHED in event.text for event in events):
         untold = _untold(cwd, workspace_root, project)
         found = [row for row in found if row[0] not in untold]
+    if cut_by_the_pass(cwd):  # its opening message may be in a chunk already read
+        found = [row for row in found if row[0] != "hand-provision"]
     return _unqueued(found, cwd)
+
+
+def cut_by_the_pass(cwd: str) -> bool:
+    """The tree at `cwd` carries the pass's mark. No `cwd` is no tree, never this process's."""
+    return bool(cwd) and (Path(cwd) / ORIGIN_FILE).is_file()
 
 
 def _untold(cwd: str, workspace_root: Path, project: str) -> set[str]:
@@ -1952,7 +1965,7 @@ def _unqueued(found: list, cwd: str) -> list:
     that answers to the pass. Git is asked only if there is one."""
     if not any(row[0] == LEFT_TO_DO_CLASS for row in found):
         return found
-    if (Path(cwd) / ORIGIN_FILE).is_file() or queue_file_in_tree(cwd):
+    if cut_by_the_pass(cwd) or queue_file_in_tree(cwd):
         return [row for row in found if row[0] != LEFT_TO_DO_CLASS]
     return found
 

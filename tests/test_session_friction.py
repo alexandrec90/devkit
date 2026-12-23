@@ -20,6 +20,8 @@ from support import REPO_ROOT
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import acceptance
 import fix_reports
+import qa_state
+import robo_qa
 import session_friction as sf
 import session_transcripts as st
 
@@ -2136,6 +2138,41 @@ def test_hand_provisioning_is_friction_only_where_the_scope_rule_bans_it(tmp_pat
     assert sf.bans_hand_provisioning(str(REPO_ROOT), tmp_path, "devkit"), (
         "devkit's own rule carries the ban in the spelling the detector reads"
     )
+
+
+def test_a_robo_qa_session_provisions_as_a_fixer_does():
+    """ce02d69f: a QA of ibkr_trader's transformers bump installed the `sentiment` extra to
+    run the real model, as its prompt's "tests and provisioning included" lets it, and was
+    filed: the detector knew only the fix pass's own openings."""
+    qa = user(robo_qa.brief("p", "a" * 40, [], qa_state.State()))
+    sync = call("uv sync --locked --extra sentiment", "1")
+    assert classes([qa, sync]) == []
+    assert classes([user("go"), sync]) == ["hand-provision"], "a project session's still is"
+
+
+def test_a_later_chunk_of_a_dispatched_session_may_provision_too(tmp_path):
+    """The harvest reads a transcript in chunks and only the first holds the opening
+    message; the mark in the tree the pass cut is what a later one has."""
+    (tmp_path / sf.SCOPE_RULE).parent.mkdir(parents=True)
+    (tmp_path / sf.SCOPE_RULE).write_text(f"- {sf.HAND_PROVISION_BAN}\n", encoding="utf-8")
+    events = [st.Event("call", 1, tool="Bash", command="uv sync", call_id="1")]
+
+    def kinds() -> list[str]:
+        return [row[0] for row in sf.judged(events, str(tmp_path), tmp_path.parent)]
+
+    assert kinds() == ["hand-provision"]
+    (tmp_path / sf.ORIGIN_FILE).parent.mkdir(parents=True)
+    (tmp_path / sf.ORIGIN_FILE).write_text("fix-pass\n", encoding="utf-8")
+    assert kinds() == []
+
+
+def test_no_working_directory_is_no_tree_the_pass_cut(tmp_path, monkeypatch):
+    """An unknown cwd is not this process's own, which can be a fixer's tree."""
+    (tmp_path / sf.ORIGIN_FILE).parent.mkdir(parents=True)
+    (tmp_path / sf.ORIGIN_FILE).write_text("fix-pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert sf.cut_by_the_pass(str(tmp_path))
+    assert not sf.cut_by_the_pass("")
 
 
 # --- measuring the sessions' own test runs: `measure` ----------------------------------------
