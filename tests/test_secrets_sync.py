@@ -18,6 +18,16 @@ KNOWN = sync.fleet.fleet_ssh.Known()
 VALUE = "s3cr3t-value-never-printed"
 
 
+def registry(monkeypatch, host: str, rotating: object = None) -> None:
+    """`projects.toml` naming `host` as the secrets host, and `rotating` when given."""
+    settings: dict[str, object] = {"devkit.secretsHost": host}
+    if rotating is not None:
+        settings["devkit.rotatingSecrets"] = rotating
+    monkeypatch.setattr(
+        sync.project_registry, "setting", lambda key, default, **kw: settings.get(key, default)
+    )
+
+
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     """A workspace holding devkit and a d2-trader checkout, on PC `pc-a`, whose home is
@@ -31,7 +41,7 @@ def ws(tmp_path, monkeypatch):
     monkeypatch.setenv("DEVKIT_HOST", "pc-a")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: "PC-B")
+    registry(monkeypatch, "PC-B")
     # The real argv places the checkout relative to the home, which `tmp_path` need not be in.
     monkeypatch.setattr(
         sync.fleet,
@@ -285,7 +295,7 @@ def test_a_store_that_cannot_be_read_leaves_every_env_alone(ws, said, why):
 
 
 def test_the_secrets_host_reads_its_own_store_without_ssh(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: "pc-a")
+    registry(monkeypatch, "pc-a")
     folder = tmp_path / "home" / sync.STORE
     folder.mkdir(parents=True)
     (folder / "d2-trader.env").write_text("K=v\n", encoding="utf-8")
@@ -322,7 +332,7 @@ def test_proposals_take_the_newest_value_and_never_a_key_the_store_holds():
         "pc-b": {"p": {"mtime": 2.0, "keys": {"API_KEY": VALUE}}},
         "pc-c": "garbage",
     }
-    added, lines = sync.proposals(answers, {"p": {"HELD": "kept"}})
+    added, lines = sync.proposals(answers, {"p": {"HELD": "kept"}}, {})
     assert added == {"p": {"API_KEY": VALUE, "TOKEN": "t"}}
     assert lines == ["secrets: p API_KEY differs on pc-a, pc-b: took pc-b's, the newest .env"]
     assert VALUE not in lines[0]
@@ -334,7 +344,7 @@ def test_a_database_password_the_pcs_disagree_on_stays_per_pc():
         "pc-a": {"p": {"mtime": 1.0, "keys": {"POSTGRES_PASSWORD": "a", "POSTGRES_USER": "u"}}},
         "pc-b": {"p": {"mtime": 2.0, "keys": {"POSTGRES_PASSWORD": "b", "POSTGRES_USER": "u"}}},
     }
-    added, [line] = sync.proposals(answers, {})
+    added, [line] = sync.proposals(answers, {}, {})
     assert added == {"p": {"POSTGRES_USER": "u"}}, "agreed on, so shared"
     assert "POSTGRES_PASSWORD differs on pc-a, pc-b: left in each .env" in line
 
@@ -372,7 +382,7 @@ def test_seed_runs_on_the_secrets_host_only(ws):
 
 
 def test_seed_on_the_host_gathers_every_pc_into_its_store(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(sync.project_registry, "setting", lambda key, default, **kw: "pc-a")
+    registry(monkeypatch, "pc-a")
     (ws / "d2-trader" / ".env").write_text("API_KEY=here\nAPP_HOST_PORT=1\n", encoding="utf-8")
     status = {
         "Self": {"HostName": "pc-a", "OS": "windows", "Online": True},
@@ -402,6 +412,67 @@ def test_seed_on_the_host_gathers_every_pc_into_its_store(ws, monkeypatch, tmp_p
         ("seed", "TOKEN", ["pc-a", "pc-b"]),
     ]
     assert kept[1]["after"] == sync.fingerprint("t") and kept[1]["before"] == ""
+
+
+# --- keys the project rewrites itself -------------------------------------------------------
+
+
+def test_pull_leaves_a_rotating_key_alone_though_the_store_holds_it(ws, monkeypatch):
+    """ibkr_trader's QUESTRADE_TOKEN is spent by each login, which saves the next one in
+    this PC's `.env`; the store's copy put a spent token back (2026-12-22, d3161833)."""
+    registry(monkeypatch, "PC-B", {"d2-trader": ["SPENT_TOKEN"]})
+    env = ws / "d2-trader" / ".env"
+    env.write_text("SPENT_TOKEN=rotated\nAPI_KEY=old\n", encoding="utf-8")
+    keys = {"SPENT_TOKEN": "stale", "API_KEY": "new"}  # pragma: allowlist secret - made up
+    shared = {"d2-trader": keys}
+    lines = sync.pull(ws / "devkit", lambda a, t: store_answer(shared), KNOWN)
+    assert env.read_text(encoding="utf-8") == "SPENT_TOKEN=rotated\nAPI_KEY=new\n"
+    assert lines == ["secrets: d2-trader: set API_KEY"]
+
+
+def test_pull_never_hands_a_rotating_key_to_a_pc_that_lacks_it(ws, monkeypatch):
+    """A second PC logging in with the same token would spend the first one's."""
+    registry(monkeypatch, "PC-B", {"d2-trader": ["SPENT_TOKEN"]})
+    shared = {"d2-trader": {"SPENT_TOKEN": "stale"}}
+    sync.pull(ws / "devkit", lambda a, t: store_answer(shared), KNOWN)
+    assert not (ws / "d2-trader" / ".env").exists()
+
+
+def test_a_rotating_key_is_held_back_in_its_own_project_only():
+    shared = {"p": {"TOKEN": "a", "KEY": "k"}, "q": {"TOKEN": "b"}}
+    held = {"p": frozenset({"TOKEN"})}
+    assert sync.without_rotating(shared, held) == {"p": {"KEY": "k"}, "q": {"TOKEN": "b"}}
+
+
+def test_seed_never_stores_a_rotating_key(ws, monkeypatch, tmp_path):
+    registry(monkeypatch, "pc-a", {"d2-trader": ["SPENT_TOKEN"]})
+    keys = {"SPENT_TOKEN": "t", "API_KEY": "k"}  # pragma: allowlist secret - made up
+    other = {"SPENT_TOKEN": "u"}  # pragma: allowlist secret - made up
+    answers = {
+        "pc-a": {"d2-trader": {"mtime": 1.0, "keys": keys}},
+        "pc-b": {"d2-trader": {"mtime": 2.0, "keys": other}},
+    }
+    monkeypatch.setattr(sync, "gather", lambda root, run, facts: (answers, []))
+    code, lines = sync.seed(ws / "devkit", lambda a, t: (1, ""), KNOWN)
+    assert code == 0 and "secrets: d2-trader: store gained API_KEY" in lines
+    assert not [line for line in lines if "SPENT_TOKEN" in line], "nothing was taken"
+    assert sync.read_store(tmp_path / "home") == {"d2-trader": {"API_KEY": "k"}}
+
+
+@pytest.mark.parametrize("bad", ["TOKEN", {"p": "TOKEN"}, {"p": [3]}])
+def test_a_rotating_setting_of_the_wrong_shape_stops_the_pull(ws, monkeypatch, bad):
+    """Read as empty, it would overwrite the very token it was written to protect."""
+    registry(monkeypatch, "PC-B", bad)
+    with pytest.raises(ValueError, match=r"devkit\.rotatingSecrets"):
+        sync.rotating(ws / "devkit")
+    with pytest.raises(ValueError, match=r"devkit\.rotatingSecrets"):
+        sync.pull(ws / "devkit", lambda a, t: store_answer({}), KNOWN)
+
+
+def test_the_committed_registry_keeps_the_questrade_token_per_pc():
+    text = (sync.REPO_ROOT / "projects.toml").read_text(encoding="utf-8")
+    named = sync.project_registry.parse_shared_settings(text)["devkit.rotatingSecrets"]
+    assert "QUESTRADE_TOKEN" in named["ibkr_trader"]
 
 
 # --- the command line -----------------------------------------------------------------------

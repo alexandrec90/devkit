@@ -347,6 +347,7 @@ SHARED_KEYS = (
     "devkit.dashboards",
     "devkit.dashboardHost",
     "devkit.secretsHost",
+    "devkit.rotatingSecrets",
 )
 
 
