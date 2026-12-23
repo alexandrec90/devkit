@@ -335,9 +335,11 @@ def to_failure(
     the tip, because the commits between may already carry the fix -- and a dispatch at
     a stale red, re-sent each `RESEND_AFTER`, is what that hold refuses.
 
-    That holds for a red the tier saw come back too (`Result.first_red`): a merged fix
-    moves the tip whatever the failure's history. So `first_seen` carries that commit for
-    the ledger's key and the fixer's range, and `sha` and `tip` stay what the hold compares.
+    That holds for a red the tier saw come back too (`Result.first_red`), once a session
+    was sent at it: its merged fix moves the tip whatever the failure's history. One
+    nobody was sent at is not held (`fix_plan.local_hold`). So `first_seen` carries that
+    commit for the ledger's key and the fixer's range, and `sha` and `tip` stay what the
+    hold compares.
     """
     if result.status != FAILED:
         return None

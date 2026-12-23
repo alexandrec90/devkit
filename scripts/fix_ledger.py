@@ -214,14 +214,31 @@ def record_sent(
     """`record` for a decision that was dispatched, with the failing ids it was sent at.
 
     In words, because the key holds only their digest, which cannot say that a later red
-    is part of this one (`last_wait`).
+    is part of this one (`last_wait`). A group's key is a digest too, so its members' own
+    keys are kept beside it (`never_sent`).
     """
     key = decision_key(decision)
     record(path, key, decision.note, now, problem_key(decision), source)
-    if ids := sent_signature(decision):
+    kept = {"signature": list(sent_signature(decision))}
+    if len(decision.failures) > 1:
+        kept["members"] = sorted(failure_key(f) for f in decision.failures)
+    if kept := {name: value for name, value in kept.items() if value}:
         ledger = read_ledger(path)
-        ledger[key]["signature"] = list(ids)
+        ledger[key].update(kept)
         _write(path, ledger)
+
+
+def never_sent(failure: fix_plan.Failure, ledger: dict[str, dict]) -> bool:
+    """Whether no session was sent at `failure`, alone or in a group, under any action.
+    One that died is none: it left no merge a re-test should wait for, and its re-send
+    still counts against `ATTEMPTS`."""
+    mine = failure_key(failure)
+    return not any(
+        isinstance(entry, dict)
+        and not entry.get("dead")
+        and (key.startswith(f"{mine}:") or mine in (entry.get("members") or ()))
+        for key, entry in ledger.items()
+    )
 
 
 # How many send times a sourced entry keeps: more than one key can be sent in any day.

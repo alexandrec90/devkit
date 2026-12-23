@@ -811,7 +811,8 @@ def local_prompt(failure: Failure, branch: str) -> str:
     `fix_plan.is_stale_local` holds a run older than the tip, so the run was at the tip
     this tree was cut from, and the failure reproduces here. A project with no tier at
     all (`e2e_results.MISSING`) is sent to write one instead. The medium tier's own red
-    has its own shape (`medium_body`).
+    has its own shape (`medium_body`), which says the tree may be ahead of the red, since
+    one that came back is sent from behind the tip.
     """
     if failure.workflow == RUNTIME_HEALTH:
         return _framed(health_body(failure, branch))

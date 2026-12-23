@@ -332,9 +332,9 @@ def test_previous_audit_reads_the_newest_earlier_tree(monkeypatch, tmp_path):
         "x", encoding="utf-8"
     )
     monkeypatch.setattr(audit, "git_line", lambda root, *a: "abc fix")
-    found = audit.previous_audit(tmp_path, "2026-12-02")
+    found = audit.previous_tree(tmp_path, "2026-12-02")
     assert found["tree"] == "fleet-audit-2026-12-01" and found["intent_left"] is True
-    assert "no earlier audit" in audit.previous_audit(tmp_path / "none", "2026-12-02")["note"]
+    assert "no earlier audit" in audit.previous_tree(tmp_path / "none", "2026-12-02")["note"]
     assert "note" not in found, "the 2026-12-01 tree is yesterday's"
 
 
@@ -347,9 +347,36 @@ def test_previous_audit_reads_a_shipped_intent_and_says_when_the_tree_is_older(
     (old / "logs").mkdir(parents=True)
     (old / audit.ship_intent.SHIPPED_FILE).write_text("x", encoding="utf-8")
     monkeypatch.setattr(audit, "git_line", lambda root, *a: "")
-    found = audit.previous_audit(tmp_path, "2026-12-20")
+    found = audit.previous_tree(tmp_path, "2026-12-20")
     assert (found["intent_left"], found["shipped"]) == (True, True)
     assert "no fleet-audit-2026-12-19 tree on this PC" in found["note"]
+
+
+def _listing(monkeypatch, code: int, out: str, err: str = "") -> None:
+    def gh(*args):
+        assert args[:2] == ("pr", "list") and f"head:{audit.BRANCH_PREFIX}" in args
+        return subprocess.CompletedProcess(args, code, out, err)
+
+    monkeypatch.setattr(audit.sweep, "gh_for", lambda _path: gh)
+
+
+def test_a_merged_audit_whose_tree_was_reaped_is_still_read(monkeypatch, tmp_path):
+    """2026-12-23: the day before's audit had merged as #1206 and its tree was gone, so
+    previous.json said only that no earlier audit was here."""
+    rows = [
+        {"number": 1230, "createdAt": "2026-12-23T12:00:00Z"},
+        {"number": 1206, "createdAt": "2026-12-22T12:04:19Z", "state": "MERGED"},
+    ]
+    _listing(monkeypatch, 0, json.dumps(rows))
+    found = audit.previous_audit(tmp_path, "2026-12-23")
+    assert [row["number"] for row in found["prs"]] == [1206], "today's is not an earlier one"
+    assert found["tree"] == ""
+
+
+@pytest.mark.parametrize(("code", "out"), [(1, ""), (0, "not json")])
+def test_earlier_audits_github_would_not_list_are_said_unreadable(monkeypatch, tmp_path, code, out):
+    _listing(monkeypatch, code, out, "HTTP 502")
+    assert audit.previous_audit(tmp_path, "2026-12-23")["prs"] == "unreadable: HTTP 502"
 
 
 def test_the_prompt_ships_an_all_clear_rather_than_ending_with_no_intent():

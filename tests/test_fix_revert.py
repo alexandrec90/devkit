@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -402,8 +403,51 @@ def _git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+def _config(repo: Path) -> None:
+    settings = {
+        "user.email": "t@t",
+        "user.name": "t",
+        "commit.gpgsign": "false",
+        "core.hooksPath": (repo.parent / "no-hooks").as_posix(),
+        "core.autocrlf": "false",
+    }
+    for key, value in settings.items():
+        _git(repo, "config", key, value)
+
+
+def _template(where: Path) -> Path:
+    """`where`, holding the repositories every `World` starts from, built on the first call.
+
+    Copied rather than built per test, and the author is the origin's own work tree, so its
+    commits need no push: on Windows a push costs half a second and the setup fifteen git
+    calls, in a medium tier that kept passing its 45-minute ceiling (2026-12-23).
+    """
+    if where.is_dir():
+        return where
+    origin, author, checkout = where / "o.git", where / "author", where / "checkout"
+    author.mkdir(parents=True)
+    _git(where, "init", "--bare", "-b", "main", str(origin))
+    _config(origin)
+    # A bare repository refuses a work tree, and one that is not refuses a push to the
+    # branch it has checked out.
+    _git(origin, "config", "core.bare", "false")
+    _git(origin, "config", "receive.denyCurrentBranch", "ignore")
+    # Itself, for the tests that push some other branch from the author.
+    _git(origin, "remote", "add", "origin", "../o.git")
+    (author / ".git").write_text("gitdir: ../o.git\n", encoding="utf-8", newline="\n")
+    (author / ".gitignore").write_text(".claude/worktrees/\nlogs/\n", encoding="utf-8")
+    (author / "a.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    _git(author, "add", ".")
+    _git(author, "commit", "-m", "base")
+    _git(author, "branch", "green")
+    _git(where, "-c", "core.autocrlf=false", "clone", origin.as_posix(), str(checkout))
+    _config(checkout)
+    _git(checkout, "remote", "set-head", "origin", "main")
+    return where
+
+
 class World:
-    """An origin, an author pushing to it, and the checkout the pass works from."""
+    """An origin, an author committing to it, and the checkout the pass works from."""
 
     def __init__(self, tmp: Path, monkeypatch) -> None:
         self.tmp = tmp
@@ -417,32 +461,26 @@ class World:
         self.gh_fails = False
         self.view_fails = False
         self.started = _dt.datetime.now(_dt.UTC)
-        _git(tmp, "init", "--bare", "-b", "main", str(self.origin))
-        _git(tmp, "clone", str(self.origin), str(self.author))
-        self.config(self.author)
-        (self.author / ".gitignore").write_text(".claude/worktrees/\nlogs/\n", encoding="utf-8")
-        self.passes(self.write("a.txt", "one\n", "base"))
-        _git(self.author, "push", "origin", "main:green")
-        _git(tmp, "-c", "core.autocrlf=false", "clone", str(self.origin), str(self.checkout))
-        self.config(self.checkout)
-        _git(self.checkout, "remote", "set-head", "origin", "main")
+        made = _template(tmp.parent / "fix-revert-template")
+        shutil.copytree(made / "o.git", self.origin)
+        shutil.copytree(made / "author", self.author)
+        shutil.copytree(made / "checkout", self.checkout)
+        config = self.checkout / ".git" / "config"
+        told, there = config.read_text(encoding="utf-8"), (made / "o.git").as_posix()
+        assert there in told, "the clone names its origin some other way: it would be shared"
+        config.write_text(
+            told.replace(there, self.origin.as_posix()), encoding="utf-8", newline="\n"
+        )
+        self.passes((self.origin / "refs/heads/main").read_text(encoding="utf-8").strip())
         monkeypatch.setattr(fix_revert.sweep, "gh_for", lambda _dir: self.gh)
         monkeypatch.setattr(fix_revert.fix_trees.sweep, "gh_for", lambda _dir: self.gh)
         self.journal = fix_findings.Journal(self.root / "devkit")
-
-    def config(self, repo: Path) -> None:
-        for key, value in (("user.email", "t@t"), ("user.name", "t")):
-            _git(repo, "config", key, value)
-        _git(repo, "config", "commit.gpgsign", "false")
-        _git(repo, "config", "core.hooksPath", str(self.tmp / "no-hooks"))
-        _git(repo, "config", "core.autocrlf", "false")
 
     def write(self, path: str, text: str, subject: str, *message: str) -> str:
         (self.author / path).parent.mkdir(parents=True, exist_ok=True)
         (self.author / path).write_text(text, encoding="utf-8", newline="\n")
         _git(self.author, "add", ".")
         _git(self.author, "commit", "-m", subject, *message)
-        _git(self.author, "push", "origin", "main")
         return _git(self.author, "rev-parse", "HEAD")
 
     def tidy(self, path: str, text: str) -> str:
@@ -450,7 +488,6 @@ class World:
         _git(self.author, "add", ".")
         bot = f"user.name={fix_revert.TIDY_AUTHOR}"
         _git(self.author, "-c", bot, "commit", "-m", fix_revert.TIDY_SUBJECT)
-        _git(self.author, "push", "origin", "main")
         return _git(self.author, "rev-parse", "HEAD")
 
     def fail(

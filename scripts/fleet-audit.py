@@ -313,9 +313,39 @@ def github_state(root: Path, projects: Iterable[str], now: _dt.datetime) -> dict
     }
 
 
+def earlier_prs(root: Path, today: str) -> list[dict[str, Any]] | str:
+    """The last audits' PRs, newest first, bar today's; what went wrong if unreadable.
+
+    GitHub keeps them when the tree is gone: a merged audit's tree is reaped within the
+    day, so on 2026-12-23 an audit that had merged the day before read as none at all."""
+    listed = sweep.gh_for(root)(
+        "pr",
+        "list",
+        "--state",
+        "all",
+        "--search",
+        f"head:{BRANCH_PREFIX}",
+        "--limit",
+        "4",
+        "--json",
+        "number,title,state,headRefName,createdAt,mergedAt",
+    )
+    try:
+        rows = json.loads(listed.stdout) if listed.returncode == 0 else None
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list):
+        return f"unreadable: {(listed.stderr or '').strip()[:200]}"
+    return [row for row in rows if not str(row.get("createdAt", "")).startswith(today)][:3]
+
+
 def previous_audit(root: Path, today: str) -> dict[str, Any]:
     """The newest earlier audit tree on this PC, and whether its session shipped anything,
-    so the auditor audits the auditor."""
+    with the last audits' PRs from any PC, so the auditor audits the auditor."""
+    return {**previous_tree(root, today), "prs": earlier_prs(root, today)}
+
+
+def previous_tree(root: Path, today: str) -> dict[str, Any]:
     trees = sorted(
         p
         for p in (root / ".claude" / "worktrees").glob(f"{TREE_PREFIX}*")
@@ -363,7 +393,8 @@ def prompt(today: str, branch: str) -> str:
         "its Claude sessions, its devkit checkout; a row named tailnet means the other PCs "
         "could not be asked, and why) and "
         "github.json (every project's open PRs and the tripwires tripping now), and "
-        "previous.json (yesterday's audit). The harness promises that nothing waits on a "
+        "previous.json (the last audit's tree on this PC, and under prs the last audits' "
+        "PRs from any PC). The harness promises that nothing waits on a "
         "person: every red, stuck, held or piling thing is fixed by a fixer without anyone "
         "asking. Find every place that promise is broken today -- PRs piling up or sitting, "
         "a main red for hours, fixers sent at one problem again and again, sessions hung or "

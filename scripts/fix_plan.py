@@ -336,6 +336,9 @@ class Failure:
     # LOCAL, medium tier only: why this machine's tier cannot re-test the tip, in fixed
     # text (`tier_state.disk_held` -> `RETEST_HELD_FOR_DISK`); "" when nothing holds it.
     retest_held: str = ""
+    # LOCAL, medium tier only: this red came back at a later tip (`first_seen`) and the
+    # dispatch ledger holds no session sent at it (`fix_red.mark_unsent`).
+    unsent: bool = False
     # BRANCH: when the gate last passed on the branch (`gate_evidence.last_green`), ISO,
     # among the runs read; "" when none of them did. A red deploy: when one last passed
     # here (`deploy_merged.green_at`). Sessions sent at this problem before then were at
@@ -835,6 +838,11 @@ def local_hold(failure: Failure) -> Decision | None:
     came since (`Failure.redeployed`), whose window is the only one about the code now,
     or for the deploy itself while that is red (`Failure.deploy_failed`), or, where it
     names only acceptance checks, for the health run at the tip (`Failure.overtaken`).
+
+    A medium tier red that came back with nobody ever sent at it (`Failure.unsent`) does
+    not wait. The re-test already happened and was red, and no fixer's merge can be what
+    moved the tip. On a busy day the tip always moves inside a 45-minute run, so held it
+    waited for good: devkit's was red five runs in a row on 2026-12-18 with no session sent.
     """
     if failure.workflow == RUNTIME_HEALTH and failure.deploy_failed:
         return Decision(HOLD, deploy_failed_note(failure), (failure,))
@@ -842,7 +850,7 @@ def local_hold(failure: Failure) -> Decision | None:
         return Decision(HOLD, redeployed_note(failure), (failure,))
     if failure.workflow == RUNTIME_HEALTH and failure.overtaken:
         return Decision(HOLD, overtaken_note(failure), (failure,))
-    if is_stale_local(failure):
+    if is_stale_local(failure) and (failure.retest_held or not failure.unsent):
         why = failure.retest_held or STALE_LOCAL_WHY
         return Decision(HOLD, tip_note(failure, why), (failure,))
     return None

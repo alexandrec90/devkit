@@ -219,17 +219,12 @@ def harness_files_matching_ref(ref: str, root: Path = DEVKIT_ROOT) -> list[str] 
         return None
     if resolved.returncode != 0:
         return None
+    tagged = _texts_at(ref, manifest, root)
+    if tagged is None:
+        return None
     differing: list[str] = []
-    for rel in manifest:
-        try:
-            result = subprocess.run(
-                ["git", "-C", str(root), "show", f"{ref}:{rel}"],
-                capture_output=True,
-                timeout=10,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if result.returncode != 0:
+    for rel, text in zip(manifest, tagged, strict=True):
+        if text is None:
             # The ref resolved, so this is a MANIFEST entry that did not exist at it —
             # a vendored file added since the tag. That is drift, and the loudest
             # possible evidence the pin is stale; reporting it as "could not compare"
@@ -243,9 +238,43 @@ def harness_files_matching_ref(ref: str, root: Path = DEVKIT_ROOT) -> list[str] 
             continue
         # git normalizes to LF in the object store; .gitattributes sets eol=lf, so a
         # CRLF working copy on Windows would otherwise report every file as differing.
-        if current.replace(b"\r\n", b"\n") != result.stdout.replace(b"\r\n", b"\n"):
+        if current.replace(b"\r\n", b"\n") != text.replace(b"\r\n", b"\n"):
             differing.append(rel)
     return differing
+
+
+def _texts_at(ref: str, paths: tuple[str, ...], root: Path) -> list[bytes | None] | None:
+    """Each path's bytes at `ref`, None for one absent there; None if git cannot say.
+
+    One `cat-file --batch`, not one `git show` a path: the manifest is well over a hundred
+    files, and at 90 ms a spawn on Windows that was most of what generating a project cost.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "--batch"],
+            input="".join(f"{ref}:{path}\n" for path in paths).encode("utf-8"),
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    out = result.stdout
+    texts: list[bytes | None] = []
+    at = 0
+    for _ in paths:
+        end = out.find(b"\n", at)
+        if end < 0:
+            return None
+        header, at = out[at:end], end + 1
+        if header.endswith(b" missing"):
+            texts.append(None)
+            continue
+        size = int(header.rsplit(b" ", 1)[1])
+        texts.append(out[at : at + size])
+        at += size + 1  # the newline git writes after each object
+    return texts
 
 
 def _read_manifest_paths(root: Path) -> tuple[str, ...]:

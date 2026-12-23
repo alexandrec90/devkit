@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 import json
 import subprocess
@@ -450,6 +451,46 @@ def test_retest_held_marks_only_the_medium_tier_reds_the_disk_floor_holds():
     marked = fix_red.retest_held(reds, ["devkit"])
     assert [f.retest_held for f in marked] == [fix_plan.RETEST_HELD_FOR_DISK, "", ""]
     assert fix_red.retest_held(reds, []) == reds
+
+
+def _came_back(**fields) -> fix_plan.Failure:
+    """A medium tier red seen at `a`, again at `b`, with the tip at `c` by now."""
+    red = _red("devkit", fix_plan.MEDIUM_TIER)
+    base = {"base": "main", "sha": "b" * 12, "tip": "c" * 12, "first_seen": "a" * 12}
+    return dataclasses.replace(red, signature=("exited 124",), **(base | fields))
+
+
+def _planned(failure: fix_plan.Failure, ledger: Path) -> str:
+    [marked] = fix_red.mark_unsent([failure], ledger)
+    [decision] = fix_plan.plan([marked], "v0-11-23", {"v0-11-23": ()})
+    return decision.action
+
+
+def test_a_medium_red_that_came_back_with_nobody_sent_is_sent_not_held(tmp_path):
+    """2026-12-18: devkit's tier was red five runs in a row, and each was already behind
+    the tip when the pass read it, so every pass held it for the next run."""
+    ledger = tmp_path / "dispatch.json"
+    assert _planned(_came_back(), ledger) == fix_plan.DISPATCH
+    assert _planned(_came_back(first_seen=""), ledger) == fix_plan.HOLD, "its re-test is to come"
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_a_medium_red_a_session_was_sent_at_is_held_for_the_re_test(tmp_path, grouped):
+    """What moved the tip may be that session's own merged fix."""
+    ledger = tmp_path / "dispatch.json"
+    others = (_red("tvshell", fix_plan.MEDIUM_TIER),) if grouped else ()
+    action = fix_plan.UPSTREAM if grouped else fix_plan.DISPATCH
+    sent = fix_plan.Decision(action, "n", (_came_back(), *others))
+    fix_red.fix_ledger.record_sent(ledger, sent)
+    assert _planned(_came_back(sha="d" * 12), ledger) == fix_plan.HOLD
+    key = fix_red.fix_ledger.decision_key(sent)
+    fix_red.fix_ledger.mark_dead(ledger, key, "it never started")
+    assert _planned(_came_back(), ledger) == fix_plan.DISPATCH, "a dead session fixed nothing"
+
+
+def test_a_red_that_came_back_is_still_held_while_the_disk_floor_holds_the_tier(tmp_path):
+    held = _came_back(retest_held=fix_plan.RETEST_HELD_FOR_DISK)
+    assert _planned(held, tmp_path / "dispatch.json") == fix_plan.HOLD
 
 
 def test_a_disk_hold_only_a_person_can_free_names_their_step(tmp_path):

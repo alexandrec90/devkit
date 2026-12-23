@@ -3406,6 +3406,31 @@ def test_harness_comparison_flags_a_manifest_file_absent_at_the_ref(tmp_path):
     ]
 
 
+def test_harness_comparison_reads_the_whole_manifest_in_one_git_call(tmp_path, monkeypatch):
+    """One `git show` a file was 13 s of every generated project on Windows. A file absent
+    at the ref, an empty one and one with a blank line must not shift the ones after."""
+    names = ("a.py", "added.py", "empty.py", "gaps.py", "changed.py", "z.py")
+    manifest = tuple(f"scripts/hooks/{name}" for name in names)
+    texts = dict.fromkeys(manifest, "x = 1\n")
+    del texts["scripts/hooks/added.py"]
+    texts["scripts/hooks/empty.py"] = ""
+    texts["scripts/hooks/gaps.py"] = "\n\nHEAD missing\n\n"
+    repo = _seed_fake_devkit(tmp_path, manifest, texts)
+    (repo / "scripts" / "hooks" / "added.py").write_text("y = 1\n", encoding="utf-8")
+    (repo / "scripts" / "hooks" / "changed.py").write_text("x = 2\n", encoding="utf-8")
+
+    spawned = []
+    real = new_project.subprocess.run
+    monkeypatch.setattr(
+        new_project.subprocess, "run", lambda *a, **k: spawned.append(a) or real(*a, **k)
+    )
+    assert new_project.harness_files_matching_ref("v1.0.0", repo) == [
+        "scripts/hooks/added.py",
+        "scripts/hooks/changed.py",
+    ]
+    assert len(spawned) == 2, "the ref, then every file at once"
+
+
 def test_harness_comparison_still_returns_none_when_the_ref_itself_is_unknown(tmp_path):
     # The counterpart to the test above: "file missing at ref" must not be conflated
     # with "ref missing". An unknown ref is a real inability to compare, and reporting
