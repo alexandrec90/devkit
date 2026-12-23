@@ -66,9 +66,28 @@ def test_read_status_parses_the_cli_json(monkeypatch):
     ],
     ids=["no-cli", "not-json", "not-an-object", "timed-out"],
 )
-def test_read_status_says_why_it_could_not_read(monkeypatch, which, run, said):
+def test_read_status_says_why_it_could_not_read(monkeypatch, tmp_path, which, run, said):
     monkeypatch.setattr(login.shutil, "which", lambda name: which)
+    monkeypatch.setattr(login.Path, "home", lambda: tmp_path)
     assert said in login.read_status(run)["error"]
+
+
+def test_read_status_finds_the_native_install_off_path(monkeypatch, tmp_path):
+    """2026-12-23: a peer reads this over SSH, whose PATH lacks `~/.local/bin`, so the page
+    called desktop-900mt6f signed out while it was signed in (#1212)."""
+    installed = tmp_path / ".local" / "bin" / "claude.exe"
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b"")
+    monkeypatch.setattr(login.shutil, "which", lambda name: None)
+    monkeypatch.setattr(login.Path, "home", lambda: tmp_path)
+    asked = []
+
+    def run(argv, **kw):
+        asked.append(argv)
+        return done(json.dumps(SIGNED_IN))
+
+    assert login.read_status(run) == SIGNED_IN
+    assert asked == [[str(installed), "auth", "status"]]
 
 
 @pytest.mark.parametrize(

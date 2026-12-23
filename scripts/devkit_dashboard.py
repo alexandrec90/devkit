@@ -1048,9 +1048,20 @@ def merge_resources(parts: Parts) -> Any:
     return {"hosts": rows, "windows_hours": list(host_resources.WINDOWS_HOURS)}
 
 
+def login_status(row: Mapping[str, Any]) -> str:
+    """A login in words. Signed out only when the CLI said so (red): a login nobody could
+    read is not known. "" for a PC that has not said."""
+    if row.get("logged_in"):
+        return "signed in"
+    if not row.get("checked"):
+        return ""
+    return "signed out" if row.get("state") == FAIL else "not known"
+
+
 def merge_logins(parts: Parts) -> Any:
     """Each PC's Claude login, one row per PC, worst first (`claude_login.view`). A PC
-    that answered with no such section runs a devkit older than the tab."""
+    that answered with no such section runs a devkit older than the tab; one that never
+    answered comes as its error, or as `PENDING` (`merge_machines`)."""
     if not parts:
         return dict(PENDING)
     rows = []
@@ -1070,7 +1081,7 @@ def merge_logins(parts: Parts) -> Any:
                 }
             )
     rows.sort(key=lambda row: (-RANK.get(row["state"], -1), row["host"]))
-    return {"hosts": rows}
+    return {"hosts": [{**row, "status": login_status(row)} for row in rows]}
 
 
 MERGERS: dict[str, Callable[[Parts], Any]] = {
@@ -1179,6 +1190,14 @@ def merge_machines(mine: dict, others: Mapping[str, Mapping[str, Any]]) -> dict:
         name: MERGERS[name]([(host, snap.get(name)) for host, snap in parts])
         for name in MACHINE_SECTIONS
     }
+    # A PC that never answered still has a logins row, saying why: a PC that is off is
+    # where a lapsed login goes unseen.
+    silent = [
+        (host, {"error": said["error"]} if said.get("error") else PENDING)
+        for host, said in peers
+        if not isinstance(said.get("snapshot"), dict)
+    ]
+    merged["logins"] = merge_logins([(host, snap.get("logins")) for host, snap in parts] + silent)
     merged["machines"] = [machine_row(here, True, mine, {})] + [
         machine_row(host, False, said.get("snapshot"), said) for host, said in peers
     ]

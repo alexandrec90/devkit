@@ -742,7 +742,7 @@ function renderLogins(s) {
   $("logins").innerHTML = `<thead><tr><th>PC</th><th>Status</th><th>Account</th><th>Plan</th><th>Last renewed</th><th>Expires</th><th>Checked</th></tr></thead><tbody>` +
     (rows.length ? rows.map((h) => `<tr>
       <td>${pill(h.state, h.host)}</td>
-      <td class="wrap">${h.logged_in ? `signed in${h.method ? ` <span class="muted">(${esc(h.method)})</span>` : ""}` : (h.checked ? "signed out" : "")}${h.detail ? `<div class="muted">${esc(h.detail)}</div>` : ""}</td>
+      <td class="wrap">${h.status ? esc(h.status) : ""}${h.logged_in && h.method ? ` <span class="muted">(${esc(h.method)})</span>` : ""}${h.detail ? `<div class="muted">${esc(h.detail)}</div>` : ""}</td>
       <td class="wrap">${cell(h.email)}${h.org ? `<div class="muted">${esc(h.org)}</div>` : ""}</td>
       <td>${cell(h.plan)}</td>
       <td class="when">${stamp(h.renewed, ago)}</td>
