@@ -1299,6 +1299,23 @@ def test_a_quoted_path_split_at_its_space_is_not_a_missing_tool():
     assert sf._result_class(gone) == ("environment", "C:\\tools\\fmt.exe: command not found")
 
 
+def test_a_powershell_alias_sent_to_another_shell_is_no_environment_gap():
+    """3ed048bb: a `\\"` inside `ssh pc 'powershell -Command "... | % { ... }"'` closed the
+    quote for the remote cmd.exe, which piped into `%` and called it a missing program."""
+    command = (
+        "ssh desktop-b9fc8vp 'powershell -NoProfile -Command \"Get-CimInstance Win32_Process "
+        "| ? { $_.CommandLine -match ''storage-node.py\\\" run'' } "
+        "| % { Stop-Process -Id $_.ProcessId -Force }\"'"
+    )
+    said = "Exit code 255\n'{}' is not recognized as an internal or external command,\r\n"
+    for alias in ("%", "?", "select", "ForEach", "ft"):
+        assert sf._result_class(said.format(alias), command) == ("", ""), alias
+        bash = f"/usr/bin/bash: line 1: {alias}: command not found"
+        assert sf._result_class(bash, command) == ("", ""), alias
+    mixed = said.format("%") + said.format("uv")
+    assert sf._result_class(mixed, command) == ("environment", "uv: command not found")
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,

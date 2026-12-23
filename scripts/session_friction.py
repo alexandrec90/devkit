@@ -221,7 +221,7 @@ IMPORT_STATEMENT = re.compile(
 # missing tool groups as itself: the snippet from the match on dropped it, and one
 # session's empty PATH was four groups of "command not found" plus whatever followed.
 # Not zsh's `zsh: command not found: uv`, which names the shell first and the tool after.
-SHELL_MISSING = re.compile(r"(?:^|: )([\w.+-]+): command not found(?!:)", re.M)
+SHELL_MISSING = re.compile(r"(?:^|: )([\w.+-]+|[%?]): command not found(?!:)", re.M)
 # What the Bash tool's own shell carries: Git Bash's `/usr/bin`, and the git it ships
 # with. One of these missing is that shell started without its PATH -- Claude Code's
 # shell, which nothing in devkit sets (no settings `env` names PATH) -- not a toolchain
@@ -244,6 +244,13 @@ HOST_PROBES = frozenset({"nvidia-smi", "lspci", "lscpu", "lsusb", "free", "vmsta
 # PowerShell missing a cmdlet says "is not recognized as a name of a cmdlet" instead,
 # which no `RESULT_PATTERNS` entry reads, so nothing real is hidden by the shape.
 POWERSHELL_CMDLET = re.compile(r"[A-Z][a-z]+-[A-Z][A-Za-z]+")
+# The same for the aliases a pipeline is written in, compared in lower case: a `\"` inside
+# `ssh pc 'powershell -Command "... | % { ... }"'` closed the quote for the remote cmd.exe,
+# which piped into `%` (3ed048bb). Only aliases that are no program's name.
+POWERSHELL_ALIASES = frozenset(
+    {"%", "?", "foreach", "select", "where", "measure", "group", "ft", "fl", "fw"}
+    | {"sls", "iex", "irm", "iwr", "gci", "gcm", "gps", "gsv"}
+)
 # A session looking a tool up by name and running it only to have it describe itself asked
 # whether the machine has it, so "command not found" is the answer: `which dotnet; dotnet
 # --list-runtimes`, from a fixer that then moved on, was filed against a machine where no
@@ -1254,10 +1261,12 @@ def _cmd_missing(text: str, found: re.Match[str]) -> str:
 
 def not_owed(named: str, command: str) -> bool:
     """A missing `named` that no tree is owed: the shell's own builtin, a host probe, a
-    cmdlet sent to the wrong shell, a regex split at its `|`, or a lookup's answer."""
+    cmdlet or its alias sent to the wrong shell, a regex split at its `|`, or a lookup's
+    answer."""
     return bool(
         named in SHELL_OWN
         or named in HOST_PROBES
+        or named.lower() in POWERSHELL_ALIASES
         or POWERSHELL_CMDLET.fullmatch(named)
         or split_alternative(named, command)
         or split_path(named, command)
