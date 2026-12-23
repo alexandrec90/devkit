@@ -580,10 +580,10 @@ def test_what_dependabot_cannot_do_is_sent_recorded_under_its_source_and_capped(
     assert {entry["source"] for entry in ledger.values()} == {fix_plan.DEPENDABOT}
     text = artifact(world)
     assert "dependabot data-lake -- Dependabot Updates fails only because" in text
-    world["dependabot"] = [dependabot_failure("sports_betting")]
+    world["dependabot"] = [dependabot_failure("sports_betting"), dependabot_failure("photolab")]
     fix_pass.run(world["root"], fix_cycle.DISPATCH, "claude-bg", NOW)
-    assert len(world["dispatched"]) == 2, "the third of the day waits"
-    assert "dependabot daily cap: 2 of 2" in artifact(world)
+    assert len(world["dispatched"]) == 3, "the fourth of the day waits"
+    assert "dependabot daily cap: 3 of 3" in artifact(world)
 
 
 def test_upkeep_runs_in_every_mode_and_lands_on_the_record(world):

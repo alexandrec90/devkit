@@ -148,7 +148,7 @@ def is_compose(path: str) -> bool:
 def services(files: Mapping[str, str], config: str | None = None) -> list[Service]:
     """Every versioned image the compose files pin, less the runtimes and the ignored."""
     skipped = ignored(config)
-    found = {}
+    found: dict[tuple[str, str], Service] = {}
     for path in sorted(files):
         for ref in _IMAGE.findall(files[path]) if is_compose(path) else ():
             name, tag = split_image(ref)
