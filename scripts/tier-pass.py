@@ -81,6 +81,7 @@ import devkit_project
 import disposable_tree
 import e2e_results
 import fix_switch
+import git_trust
 import harness_events
 import host_memory
 import job_claims
@@ -641,7 +642,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "status":
         return status()
     low_priority.lower()
-    return run_pass(sweep.projects_root.projects_root(REPO_ROOT), list(args.projects), args)
+    checkouts = sweep.projects_root.projects_root(REPO_ROOT)
+    # Run by hand over SSH, a fetch fails on the global `proactiveAuth` without this.
+    git_trust.adopt(checkouts, write=False)
+    return run_pass(checkouts, list(args.projects), args)
 
 
 if __name__ == "__main__":
