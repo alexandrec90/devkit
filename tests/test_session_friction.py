@@ -616,6 +616,43 @@ def test_settle_read_is_one_bounded_sleep_then_one_outside_read():
     assert sf.settle_read("echo hi") is None
 
 
+SERVING = "Command running in background with ID: b9jrplscp. Output is being written to: x.output"
+READY_WAIT = (
+    'cd "$CLAUDE_JOB_DIR/tmp" && P=C:/w/.venv/Scripts/python.exe\n'
+    "until $P qa.py tabs >/dev/null 2>&1 && QA_PORT=9392 $P qa.py tabs >/dev/null 2>&1 "
+    "|| [ $SECONDS -gt 60 ]; do sleep 1; done\n"
+    '$P qa.py new "$V" claude 1; sleep 1; $P qa.py new "$V" local 1\n'
+    "sleep 12; $P qa.py tabs; for x in 2 3; do QA_PORT=939$x $P qa.py tabs; done"
+)
+
+
+def test_one_bounded_wait_for_a_server_the_session_started_is_not_a_poll():
+    """92c3977b: a QA session backgrounded three app windows, waited in one call for them
+    to answer, giving up at 60 s, and went on to use them. No notice says a server is up."""
+    started = [call("python qa.py launch", "1"), result(SERVING, "1", error=False)]
+    assert classes([*started, call(READY_WAIT, "2")]) == []
+    again = [*started, call(READY_WAIT, "2"), call(READY_WAIT, "3")]
+    assert classes(again) == ["poll"], "the same wait asked again"
+    assert classes([call(READY_WAIT, "2")]) == ["poll"], "it started nothing to wait for"
+
+
+def test_ready_wait_is_one_loop_that_gives_up_then_the_work():
+    up = "curl -sf localhost:9/health"
+    bound = "|| [ $SECONDS -gt 60 ]"
+    assert sf.ready_wait(f"until {up} {bound}; do sleep 2; done; run it") == f"{up} {bound}"
+    for command, why in (
+        (f"until {up}; do sleep 2; done; run it", "nothing ends it"),
+        (f"until {up} || [ $SECONDS -gt 900 ]; do sleep 2; done; run it", "too long"),
+        (f"until {up} {bound}; do sleep 2; done", "a wait and no work"),
+        (f"until {up} {bound}; do sleep 2; done; sleep 61; run it", "the sleeps add up"),
+        (f"until grep -q ok x.log {bound}; do sleep 2; done; run it", "a file: noticed"),
+        (f"while ! {up}; do sleep 2; done; run it", "no until loop"),
+        (f"until {up} {bound}; do sleep 2; done; for i in 1 2; do x; sleep 5; done", "two waits"),
+        ("echo hi", "no wait"),
+    ):
+        assert sf.ready_wait(command) is None, why
+
+
 def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     """The supervisor's `until [ -f done ]; do sleep 60; done` on a detached run, and a
     fixer's one `sleep 25; claude agents` probe, both run in the background: one call and
