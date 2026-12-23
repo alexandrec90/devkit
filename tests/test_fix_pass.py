@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -1449,6 +1450,76 @@ def test_only_a_numbered_pr_is_asked_whether_it_closed(monkeypatch, tmp_path):
     for gone in (failure(kind=fix_plan.COMMIT), failure(number=0), failure(kind=fix_plan.BRANCH)):
         assert fix_pass.fix_send.closed_since(gone, tmp_path) == ""
     assert asked == []
+
+
+def _send_red_deploy(monkeypatch, tmp_path, now_says) -> tuple[str, int, list]:
+    """`_send_one` at a red deploy whose recheck answers `now_says`; what was dispatched."""
+    dm = fix_pass.fix_send.deploy_merged
+    red = dm.Deployed("pathswitch", "5fe51bc", dm.FAILED, "2026-12-22T23:00:32", "exit 1")
+    asked, sent = [], []
+
+    def recheck(project, checkout, *, root):
+        asked.append((project, checkout, root))
+        return now_says(dm, red)
+
+    def dispatch(*args):
+        sent.append(args)
+        return fix_pass.EXIT_OK
+
+    monkeypatch.setattr(dm, "recheck", recheck)
+    monkeypatch.setattr(fix_pass.fix_send, "dispatch", dispatch)
+    ctx = fix_pass.fix_loop.Context(
+        tmp_path, ["pathswitch"], tmp_path, tmp_path / "l.json", tmp_path / "h", "dispatch", NOW
+    )
+    decision = fix_plan.Decision(
+        fix_plan.DISPATCH, "red", (dm.to_failure(red, "main", "5fe51bc", tmp_path),)
+    )
+    journal = fix_pass.Journal(tmp_path)
+    line, code = fix_pass.fix_send._send_one(
+        decision, ctx, fix_pass.agent_models.Launch("claude", "", ""), "", journal
+    )
+    assert asked == [("pathswitch", tmp_path / "pathswitch", tmp_path / "devkit")]
+    assert journal.findings == []
+    assert bool(fix_ledger.read_ledger(tmp_path / "l.json")) == bool(sent)
+    return line, code, sent
+
+
+def test_a_deploy_that_passes_when_asked_again_is_sent_no_fixer(monkeypatch, tmp_path):
+    """cf4a7a8f: a deploy fixer was sent at a red another session had installed since."""
+    line, code, sent = _send_red_deploy(
+        monkeypatch, tmp_path, lambda dm, red: replace(red, status=dm.PASSED)
+    )
+    assert "deployed cleanly at 5fe51bc" in line
+    assert (code, sent) == (fix_pass.EXIT_OK, [])
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"status": "deploying"}, "HELD_FOR_DEPLOY"),
+        ({"reason": "exit 3"}, "HELD_FOR_NEW_RED"),
+        ({"sha": "abc1234"}, "HELD_FOR_NEW_RED"),
+    ],
+)
+def test_a_deploy_running_or_red_another_way_waits_a_pass(monkeypatch, tmp_path, change, why):
+    line, code, sent = _send_red_deploy(
+        monkeypatch, tmp_path, lambda _dm, red: replace(red, **change)
+    )
+    assert line == getattr(fix_pass.fix_send, why)
+    assert (code, sent) == (fix_pass.fix_send.DEFERRED, [])
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_deploy_still_red_the_same_way_is_sent(monkeypatch, tmp_path, known):
+    _, code, sent = _send_red_deploy(monkeypatch, tmp_path, lambda _dm, red: red if known else None)
+    assert code == fix_pass.EXIT_OK and len(sent) == 1
+
+
+def test_only_a_red_deploy_is_deployed_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        fix_pass.fix_send.deploy_merged, "recheck", lambda *a, **k: pytest.fail("not a deploy")
+    )
+    assert fix_pass.fix_send.deployed_since(failure(), tmp_path) is None
 
 
 def test_a_failed_send_files_what_its_dispatcher_said_as_the_evidence(
