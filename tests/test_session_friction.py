@@ -2746,6 +2746,7 @@ TO_DOS = (
     "So once PR #115 merges, the tables won't exist until you run `alembic upgrade` yourself.",
     "Your defects only reach this pass once you run one command on each machine.",
     "You'll need to rebuild the image after this lands.",
+    "After you run `alembic upgrade` there, the tables exist.",
 )
 NOT_TO_DOS = (
     "Nothing is committed yet, so run `/ship` when you're happy with it.",
@@ -2780,6 +2781,8 @@ NOT_TO_DOS = (
     # session could sign the person in on their next visit.
     "I closed the router tab, so next time you'll need to sign in again.",
     "You'll need to log in again the next time you open the dashboard.",
+    # fe117878: how a feature recovers from a lapsed login, which files its own row.
+    "After you run `claude auth login` there, the next pass sends again.",
 )
 
 

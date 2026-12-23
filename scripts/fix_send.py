@@ -296,6 +296,11 @@ def closed_since(failure: fix_plan.Failure, root: Path) -> str:
     return f"{state.lower()} since the plan read it; nothing to send"
 
 
+def _is_deploy(failure: fix_plan.Failure) -> bool:
+    """Whether `failure` is a red `deploy_merged` recorded on this machine."""
+    return failure.kind == fix_plan.LOCAL and failure.workflow == fix_plan.DEPLOY
+
+
 def deployed_since(failure: fix_plan.Failure, root: Path) -> tuple[str, int] | None:
     """`(record line, exit code)` when a red deploy is not to be sent at now, else None.
 
@@ -304,7 +309,7 @@ def deployed_since(failure: fix_plan.Failure, root: Path) -> tuple[str, int] | N
     (`deploy_merged.recheck`). One that now fails at another commit or in another way is
     left for the next pass, which plans from the new record.
     """
-    if failure.kind != fix_plan.LOCAL or failure.workflow != fix_plan.DEPLOY:
+    if not _is_deploy(failure):
         return None
     devkit = root / fix_cycle.DEVKIT
     now = deploy_merged.recheck(failure.project, root / failure.project, root=devkit)
@@ -401,9 +406,16 @@ def send_all(
         escalated = fix_loop.fix_findings.escalation(problem, items or [])
         decision = fix_waits.recovered(decision, ledger, escalated, read_wait)
         verdict = fix_budget.budget(decision, ledger, ctx.now, escalated, read_wait)
-        if verdict.finding and journal is not None:
-            since = fix_budget.since_for(decision, escalated)
-            journal.add(verdict.finding.at(closed.tree_after(problem, since)))
+        if settled := _settled_unfiled(decision, verdict, ctx, left):
+            line, code = settled
+            if code == DEFERRED:
+                capped.append((decision, line))
+            else:
+                sent.append(f"{_names(decision)} -- {line}")
+            continue
+        _file_escalation(
+            verdict, journal, closed, problem, fix_budget.since_for(decision, escalated)
+        )
         if why := _kept_back(decision, verdict, room, MEMORY_FLOOR_MB, left, turn):
             capped.append((decision, why))
             continue
@@ -420,6 +432,40 @@ def send_all(
             turn.failed(decision)
         ledger = fix_ledger.read_ledger(ctx.ledger_path)
     return sent, capped, worst
+
+
+def _file_escalation(
+    verdict: fix_budget.Budget,
+    journal: Journal | None,
+    closed: fix_loop.Closed,
+    problem: str,
+    since: str,
+) -> None:
+    """File what the budget escalates, naming the tree `problem`'s last fixer worked in."""
+    if verdict.finding and journal is not None:
+        journal.add(verdict.finding.at(closed.tree_after(problem, since)))
+
+
+def _settled_unfiled(
+    decision: fix_plan.Decision,
+    verdict: fix_budget.Budget,
+    ctx: fix_loop.Context,
+    left: Callable[[], float] | None,
+) -> tuple[str, int] | None:
+    """`deployed_since`'s answer for a red deploy about to be escalated, or None to file it.
+
+    `_send_one` asks the deploy again before a fixer goes, but a spent budget never got
+    that far: pathswitch's red of 23:00 was installed at 23:05, the PC slept until
+    morning, and its first pass filed fixers-exhausted from the old record minutes before
+    the deploy job read it green (d3d63ee6). Past the send deadline there is no time to
+    ask, so it waits for the next pass rather than being filed unasked.
+    """
+    first = decision.failures[0]
+    if verdict.finding is None or not ctx.writes or not _is_deploy(first):
+        return None
+    if late := _no_time(decision, left):
+        return late, DEFERRED
+    return deployed_since(first, ctx.root)
 
 
 def _names(decision: fix_plan.Decision) -> str:

@@ -1781,6 +1781,50 @@ def test_an_update_or_rerun_github_could_not_take_is_held_not_filed(
     assert not fix_pass.fix_stall.tracked(send.HELD_FOR_GITHUB), "one that never clears is filed"
 
 
+@pytest.mark.parametrize(
+    ("status", "left", "filed", "waits"),
+    [
+        ("passed", 60.0, [], None),
+        ("deploying", 60.0, [], "HELD_FOR_DEPLOY"),
+        ("failed", 60.0, ["fixers-exhausted"], None),
+        ("failed", 0.0, [], "HELD_FOR_TIME"),
+    ],
+)
+def test_a_red_deploy_out_of_fixers_is_deployed_again_before_it_is_escalated(
+    world, tmp_path, monkeypatch, status, left, filed, waits
+):
+    """d3d63ee6: pathswitch's red was installed minutes after it was recorded, the PC
+    slept, and the morning's first pass filed fixers-exhausted off the old record. Only a
+    send asked the deploy again, and a spent budget never reaches one."""
+    send = fix_pass.fix_send
+    dm = send.deploy_merged
+    red = dm.Deployed("pathswitch", "5fe51bc", dm.FAILED, "2026-09-18T23:00:32", "exit 1")
+    monkeypatch.setattr(dm, "recheck", lambda *_a, **_k: replace(red, status=status))
+    ctx = _ctx(tmp_path)
+    for sha in ("a1", "b2"):
+        earlier = dm.to_failure(replace(red, sha=sha), "main", sha, tmp_path)
+        fix_ledger.record_sent(
+            ctx.ledger_path,
+            fix_plan.Decision(fix_plan.DISPATCH, "red", (earlier,)),
+            NOW - _dt.timedelta(days=2),
+        )
+    go = [
+        fix_plan.Decision(
+            fix_plan.DISPATCH, "red", (dm.to_failure(red, "main", "5fe51bc", tmp_path),)
+        )
+    ]
+    journal = fix_pass.Journal(tmp_path)
+    journal.left = lambda: left
+    sent, capped, worst = send.send_all(go, ctx, "claude", journal)
+    assert [found.kind for found in journal.findings] == filed
+    assert worst == fix_pass.EXIT_OK
+    if status == dm.PASSED:
+        assert capped == [] and "deployed cleanly at 5fe51bc" in sent[0]
+    else:
+        [(_, why)] = capped
+        assert sent == [] and why.startswith(getattr(send, waits) if waits else "escalated")
+
+
 def test_a_session_that_failed_to_open_is_filed_whatever_it_said(world, tmp_path, monkeypatch):
     def slow(*_args):
         print("provisioning timed out")
