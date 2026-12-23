@@ -360,6 +360,125 @@ def test_a_red_deploy_at_a_commit_origin_moved_past_is_held_for_the_next_deploy(
     assert not dm.fix_plan.is_stale_local(dm.to_failure(red, "main", "old", tmp_path))
 
 
+def _red(tmp_path: Path, minutes: float = 21.0, sha: str = TIP) -> dm.Deployed:
+    finished = (NOON - _dt.timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    red = dm.Deployed("tvshell", sha, dm.FAILED, finished, "exit 1", "2026-11-26T00:00:00")
+    dm.write(red, "the red's output", tmp_path / "devkit")
+    return red
+
+
+def _recheck(tmp_path: Path, runner, **git) -> dm.Deployed | None:
+    checkout = tmp_path / "tvshell"
+    checkout.mkdir(exist_ok=True)
+    return dm.recheck(
+        "tvshell",
+        checkout,
+        root=tmp_path / "devkit",
+        git_for=lambda _p: fake_git(**git),
+        runner=runner,
+        now=lambda: NOON,
+    )
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_recheck_deploys_an_old_red_again_before_its_hour_is_up(tmp_path, code):
+    """cf4a7a8f: pathswitch's red was 21 minutes old and installed since."""
+    red = _red(tmp_path)
+    assert not dm.is_due(red, TIP, NOON), "the scheduled job would still wait"
+    result = _recheck(tmp_path, Runner(code=code))
+    assert result.status == (dm.FAILED if code else dm.PASSED)
+    assert result.finished == NOON.isoformat(timespec="seconds")
+    assert dm.read("tvshell", tmp_path / "devkit") == result
+    if code:
+        assert (result.reason, result.last_passed) == (red.reason, red.last_passed)
+
+
+def test_a_recheck_runs_nothing_for_a_fresh_red_a_pass_or_no_record(tmp_path):
+    runner = Runner()
+    assert _recheck(tmp_path, runner) is None
+    assert _recheck(tmp_path, runner, fetch=1) is None
+    red = _red(tmp_path, minutes=1)
+    assert _recheck(tmp_path, runner) == red
+    passed = _last(dm.PASSED)
+    dm.write(passed, "", tmp_path / "devkit")
+    assert _recheck(tmp_path, runner) == passed
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("git", [{"fetch": 1}, {"contract": False}, {"tip": ""}])
+def test_a_recheck_that_cannot_read_origin_leaves_the_red_standing(tmp_path, git):
+    red, runner = _red(tmp_path), Runner()
+    assert _recheck(tmp_path, runner, **git) == red
+    assert runner.calls == []
+
+
+def test_a_recheck_cut_short_leaves_the_red_standing(tmp_path):
+    """Its limit is the fix pass's, far under the deploy's own: a timeout is no verdict."""
+    red = _red(tmp_path)
+    limits = []
+
+    class Slow(Runner):
+        def __call__(self, argv, timeout, **kwargs):
+            limits.append((argv[-1].endswith("deploy.py"), timeout))
+            return super().__call__(argv, timeout, **kwargs)
+
+    assert _recheck(tmp_path, Slow(code=dm.sweep.TIMED_OUT)) == red
+    assert dm.read("tvshell", tmp_path / "devkit") == red
+    assert (True, dm.RECHECK_TIMEOUT) in limits
+
+
+def test_two_deploys_of_one_project_never_run_at_once(tmp_path, monkeypatch):
+    """Each clears the other's tree as a dead run's leftover."""
+    red, runner = _red(tmp_path, minutes=90), Runner()
+    monkeypatch.setattr(dm, "LOCK_WAIT", 0)
+    checkout = tmp_path / "tvshell"
+    with dm.deploy_lock("tvshell", checkout, 0) as free:
+        assert free
+        assert _recheck(tmp_path, runner).status == dm.DEPLOYING
+        assert _deploy(tmp_path, runner) is None
+        with dm.deploy_lock("pathswitch", tmp_path / "pathswitch", 0) as other:
+            assert other, "another project's deploy is its own"
+    assert runner.calls == [] and dm.read("tvshell", tmp_path / "devkit") == red
+    assert _deploy(tmp_path, runner).status == dm.PASSED, "released"
+
+
+def test_a_red_someone_else_just_deployed_is_not_deployed_twice(tmp_path, monkeypatch):
+    """The record is read again under the lock: what was waited for may have settled it."""
+    _red(tmp_path, minutes=90)
+    root, runner = tmp_path / "devkit", Runner()
+    fresh = dm.Deployed("tvshell", TIP, dm.PASSED, NOON.isoformat())
+
+    @dm.contextlib.contextmanager
+    def waited(*_args):
+        dm.write(fresh, "", root)
+        yield True
+
+    monkeypatch.setattr(dm, "deploy_lock", waited)
+    assert _recheck(tmp_path, runner) == fresh
+    _red(tmp_path, minutes=90)
+    assert _deploy(tmp_path, runner) is None
+    assert runner.calls == []
+
+
+def test_the_deployable_tip_is_origins_when_it_carries_the_contract():
+    assert dm.deployable_tip(fake_git()) == TIP
+    assert dm.deployable_tip(fake_git(contract=False)) == ""
+    assert dm.deployable_tip(fake_git(fetch=1)) == ""
+
+
+def test_a_contract_is_judged_by_its_exit_code():
+    before = _last(dm.PASSED, sha="old")
+    stamp = NOON.isoformat(timespec="seconds")
+    assert dm.judged("p", TIP, 0, before, NOON) == dm.Deployed("p", TIP, dm.PASSED, stamp)
+    red = dm.judged("p", TIP, dm.sweep.TIMED_OUT, before, NOON)
+    assert red == dm.Deployed("p", TIP, dm.FAILED, stamp, "timed out", before.finished)
+    assert dm.judged("p", TIP, 3, None, NOON).reason == "exit 3"
+
+
+def test_a_red_with_no_readable_stamp_is_old():
+    assert dm.is_old_red(dm.Deployed("p", "a", dm.FAILED, "not a time"), NOON)
+
+
 def test_deploy_all_runs_each_checkout_there_is_and_says_what_ran(tmp_path, capsys):
     (tmp_path / "tvshell").mkdir()
     runner = Runner()

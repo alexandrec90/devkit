@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
 import agent_models
 import branch_facts
+import deploy_merged
 import fix_budget
 import fix_claims
 import fix_cycle
@@ -185,7 +186,10 @@ HELD_FOR_TIME = "held for time"
 # quota, went to a devkit session after the PR had merged. Constant, with no error in it,
 # and not in `fix_stall.TRACKED`, so one that never clears is filed as a stale wait.
 HELD_FOR_GITHUB = "held for GitHub: an outage or a rate limit; the next pass asks again"
-# `_send_one`'s code for that, never the pass's own.
+# Why a red deploy waits a pass (`deployed_since`).
+HELD_FOR_DEPLOY = "held: the deploy is running again now; the next pass reads what it says"
+HELD_FOR_NEW_RED = "held: the deploy fails differently now; the next pass plans from that"
+# `_send_one`'s code for these, never the pass's own.
 DEFERRED = -1
 
 
@@ -289,6 +293,29 @@ def closed_since(failure: fix_plan.Failure, root: Path) -> str:
     if state in ("", "OPEN"):
         return ""
     return f"{state.lower()} since the plan read it; nothing to send"
+
+
+def deployed_since(failure: fix_plan.Failure, root: Path) -> tuple[str, int] | None:
+    """`(record line, exit code)` when a red deploy is not to be sent at now, else None.
+
+    The red on record can be an hour old, and any session on this machine may have
+    installed the commit since (cf4a7a8f), so the deploy itself is asked again
+    (`deploy_merged.recheck`). One that now fails at another commit or in another way is
+    left for the next pass, which plans from the new record.
+    """
+    if failure.kind != fix_plan.LOCAL or failure.workflow != fix_plan.DEPLOY:
+        return None
+    devkit = root / fix_cycle.DEVKIT
+    now = deploy_merged.recheck(failure.project, root / failure.project, root=devkit)
+    if now is None:
+        return None
+    if now.status == deploy_merged.PASSED:
+        return f"deployed cleanly at {now.sha[:12]} since the red; nothing to send", EXIT_OK
+    if now.status == deploy_merged.DEPLOYING:
+        return HELD_FOR_DEPLOY, DEFERRED
+    if (now.sha, deploy_merged.signature_of(now)) != (failure.sha, failure.signature):
+        return HELD_FOR_NEW_RED, DEFERRED
+    return None
 
 
 def dispatch(
@@ -494,9 +521,10 @@ def _send_one(
 
     The ledger is written only for a dispatch that opened; one that did not is filed. A
     PR that closed since the plan is neither: nothing went wrong and nothing is owed. Nor
-    is an update or a rerun that GitHub failed on its own side (`DEFERRED`). One that
-    opens a session is still filed: what it says covers provisioning a tree too, where
-    "timed out" is as likely this machine's.
+    is a deploy that passes now (`deployed_since`), nor an update or a rerun that GitHub
+    failed on its own side (`DEFERRED`). One that opens a session is
+    still filed: what it says covers provisioning a tree too, where "timed out" is as
+    likely this machine's.
     """
     if not ctx.writes:
         would = {fix_plan.UPDATE: "update the branch", fix_plan.RERUN: "re-run the workflow"}
@@ -504,6 +532,8 @@ def _send_one(
     first = decision.failures[0]
     if gone := closed_since(first, ctx.root):
         return gone, EXIT_OK
+    if settled := deployed_since(first, ctx.root):
+        return settled
     how = agent_models.Launch(launch.agent, launch.model, effort) if effort else launch
     problem = fix_ledger.problem_key(decision)
     code, said = saying(dispatch, decision, ctx.root, how, problem)

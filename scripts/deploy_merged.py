@@ -25,7 +25,8 @@ So `e2e-pass.py run --due` calls `deploy_all` **before** its idle check, on ever
   nothing sent at it, and robo QA was sent to use an install three merges old
   (26344b11). Robo QA waits on a red deploy for the same reason (`robo_qa.tier_shas`).
   A deploy that needs an administrator is installed by that fixer over SSH, whose login
-  is one: this job never runs merged code elevated.
+  is one: this job never runs merged code elevated. The pass deploys an old red again
+  right before it sends that fixer (`recheck`), and sends none when it now passes.
 - **Optional.** A project with no `scripts/deploy.py` on origin is not asked for one.
 
 The contract runs under the machine's console Python with `DEVKIT_DEPLOY=1`, cwd the
@@ -38,14 +39,15 @@ Tested in `tests/test_deploy_merged.py`.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -55,6 +57,7 @@ import e2e_results
 import fix_plan
 import sweep
 import task_branch as tb
+import worktree
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,12 +74,21 @@ PREFIX = "deploy-"
 RESULTS_DIR = Path("logs") / "deploy"
 TIMEOUT = 30 * 60.0
 RETRY = _dt.timedelta(hours=1)
+# How old a red is before `recheck` runs the deploy again ahead of a fixer, and the
+# longest that run may take: it happens inside the fix pass, whose whole reserve past its
+# send deadline is five minutes (`fix-pass.SEND_RESERVE_SECONDS`), a launch included.
+RECHECK_AFTER = _dt.timedelta(minutes=5)
+RECHECK_TIMEOUT = 2 * 60.0
+# The scheduled job outwaits a recheck; a lock older than any deploy is a dead holder's.
+LOCK_WAIT = RECHECK_TIMEOUT + 60.0
+LOCK_STALE = TIMEOUT + 5 * 60.0
 # The failure-artifact rule's pointer, and how much of the file it names is kept.
 DETAILS_IN = re.compile(r"\bdetails in\s+(\S+)", re.I)
 KEPT_LIMIT = 64 * 1024
 
 PASSED = "passed"
 FAILED = "failed"
+DEPLOYING = "deploying"  # only ever `recheck`'s answer, never recorded
 
 Git = sweep.Git
 Runner = Callable[..., object]
@@ -151,8 +163,8 @@ def path_for(checkout: Path, sha: str) -> Path:
 
 
 def clear_leftovers(checkout: Path, runner: Runner) -> None:
-    """Remove what a killed run of this module left. Only this job cuts the prefix, and
-    the scheduler never runs two of it at once (`IgnoreNew`)."""
+    """Remove what a killed run of this module left. Only this module cuts the prefix,
+    and only under `deploy_lock`, so none of them is in use."""
     root = disposable_tree.aw.default_root(checkout)
     for tree in sorted(root.glob(f"{PREFIX}*")) if root.is_dir() else []:
         disposable_tree.destroy(checkout, tree, runner)
@@ -179,8 +191,11 @@ def kept_details(output: str, tree: Path) -> str:
     return kept
 
 
-def run_contract(checkout: Path, tip: str, runner: Runner) -> tuple[int, str]:
-    """`(exit code, output)` of `CONTRACT` in a tree at `tip`, the tree gone afterwards."""
+def run_contract(
+    checkout: Path, tip: str, runner: Runner, timeout: float = TIMEOUT
+) -> tuple[int, str]:
+    """`(exit code, output)` of `CONTRACT` in a tree at `tip`, the tree gone afterwards.
+    The caller holds `deploy_lock`."""
     clear_leftovers(checkout, runner)
     tree = path_for(checkout, tip)
     tree.parent.mkdir(parents=True, exist_ok=True)
@@ -191,7 +206,7 @@ def run_contract(checkout: Path, tip: str, runner: Runner) -> tuple[int, str]:
     try:
         env = {**os.environ, **RUN_ENV}
         argv = [sweep.console_python(), str(tree / CONTRACT)]
-        done = runner(argv, TIMEOUT, cwd=str(tree), env=env, creationflags=NORMAL_PRIORITY)
+        done = runner(argv, timeout, cwd=str(tree), env=env, creationflags=NORMAL_PRIORITY)
         output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
         output += kept_details(output, tree)
     finally:
@@ -211,24 +226,93 @@ def deploy_project(
     now: Callable[[], _dt.datetime] = _dt.datetime.now,
 ) -> Deployed | None:
     """Deploy origin's tip of `name` when it is owed one; None when nothing ran."""
-    git = git_for(checkout)
-    if not e2e_results.ok(git("fetch", "--quiet", "origin")):
+    tip = deployable_tip(git_for(checkout))
+    if not tip or not is_due(read(name, root), tip, now()):
         return None
+    with deploy_lock(name, checkout, LOCK_WAIT) as free:
+        last = read(name, root)  # again: a recheck may have just deployed it
+        if not free or not is_due(last, tip, now()):
+            return None
+        code, output = run_contract(checkout, tip, runner)
+        result = judged(name, tip, code, last, now())
+        write(result, output, root)
+    return result
+
+
+def deployable_tip(git: Git) -> str:
+    """Origin's tip, freshly fetched, when it carries `CONTRACT`; "" otherwise."""
+    if not e2e_results.ok(git("fetch", "--quiet", "origin")):
+        return ""
     base = tb.detect_default_branch(git, fallback="main")
     tip = e2e_results.origin_tip(git, base)
-    if not tip or not e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}")):
-        return None
-    last = read(name, root)
-    if not is_due(last, tip, now()):
-        return None
-    code, output = run_contract(checkout, tip, runner)
-    stamp = now().isoformat(timespec="seconds")
+    held = tip and e2e_results.ok(git("cat-file", "-e", f"origin/{base}:{CONTRACT}"))
+    return tip if held else ""
+
+
+def judged(name: str, tip: str, code: int, last: Deployed | None, at: _dt.datetime) -> Deployed:
+    """The record of a contract that ended with `code`, `last` being the one before it."""
+    stamp = at.isoformat(timespec="seconds")
     if code == 0:
-        result = Deployed(name, tip, PASSED, stamp)
-    else:
-        why = "timed out" if code == sweep.TIMED_OUT else f"exit {code}"
-        result = Deployed(name, tip, FAILED, stamp, why, passed_before(last))
-    write(result, output, root)
+        return Deployed(name, tip, PASSED, stamp)
+    why = "timed out" if code == sweep.TIMED_OUT else f"exit {code}"
+    return Deployed(name, tip, FAILED, stamp, why, passed_before(last))
+
+
+@contextlib.contextmanager
+def deploy_lock(name: str, checkout: Path, wait: float) -> Iterator[bool]:
+    """Whether this process may deploy `name` now: False while another one is. The
+    scheduled job and the fix pass's `recheck` both cut and clear this module's trees,
+    so one would delete the other's under it. A lock that cannot be made at all is no
+    evidence of another deploy (`worktree._dir_lock`)."""
+    lock = f"{PREFIX}{name}.lock"
+    with worktree.named_lock(checkout.parent, lock, wait, LOCK_STALE) as held:
+        yield held or not (worktree.boxes_root(checkout.parent) / lock).is_dir()
+
+
+def is_old_red(last: Deployed, now: _dt.datetime) -> bool:
+    """Whether `last` is a red read long enough ago that someone may have fixed it since."""
+    if last.status != FAILED:
+        return False
+    try:
+        return now - _dt.datetime.fromisoformat(last.finished) >= RECHECK_AFTER
+    except (ValueError, TypeError):
+        return True
+
+
+def recheck(
+    name: str,
+    checkout: Path,
+    *,
+    root: Path,
+    git_for: Callable[[Path], Git] = sweep.git_for,
+    runner: Runner = sweep.run_bounded,
+    now: Callable[[], _dt.datetime] = _dt.datetime.now,
+) -> Deployed | None:
+    """What `name`'s deploy says now, asked right before a fixer is sent at a red one:
+    an old red is deployed again, without waiting for `RETRY`. None when there is no
+    record; status `DEPLOYING` while another process deploys it.
+
+    pathswitch's red of 23:00 was installed at 23:05 by a health fixer over SSH, and the
+    pass sent a deploy fixer at 23:21, whose first run answered "already installed;
+    nothing to do" (cf4a7a8f). A run ended at `RECHECK_TIMEOUT` says nothing about the
+    deploy, whose own limit is longer, so the red on record stands."""
+    last = read(name, root)
+    if last is None or not is_old_red(last, now()):
+        return last
+    tip = deployable_tip(git_for(checkout))
+    if not tip:
+        return last
+    with deploy_lock(name, checkout, 0) as free:
+        if not free:
+            return replace(last, status=DEPLOYING)
+        last = read(name, root) or last
+        if not is_old_red(last, now()):
+            return last
+        code, output = run_contract(checkout, tip, runner, RECHECK_TIMEOUT)
+        if code == sweep.TIMED_OUT:
+            return last
+        result = judged(name, tip, code, last, now())
+        write(result, output, root)
     return result
 
 
