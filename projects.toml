@@ -30,6 +30,7 @@ projects = [
     "d2r-tools",
     "book-scout",
     "sprite-bench",
+    "sprite-arena",
 ]
 
 # Settings every PC shares, keyed by their full name, quoted ("devkit.collectors"). Read
