@@ -112,7 +112,9 @@ def test_view_of_a_pc_that_never_signed_in(tmp_path):
 
 
 def test_view_falls_back_to_the_subscription_type_and_defaults_to_the_cached_cli(monkeypatch):
-    monkeypatch.setattr(login, "cached_status", lambda: {"loggedIn": True, "subscriptionType": "pro"})
+    monkeypatch.setattr(
+        login, "cached_status", lambda: {"loggedIn": True, "subscriptionType": "pro"}
+    )
     assert login.view(NOW)["plan"] == "pro"
 
 

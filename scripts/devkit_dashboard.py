@@ -1065,7 +1065,8 @@ def merge_logins(parts: Parts) -> Any:
                 {
                     "host": host,
                     "state": "idle",
-                    "detail": said or "its devkit checkout predates the Claude logins tab -- pull it",
+                    "detail": said
+                    or "its devkit checkout predates the Claude logins tab -- pull it",
                 }
             )
     rows.sort(key=lambda row: (-RANK.get(row["state"], -1), row["host"]))
