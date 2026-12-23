@@ -169,7 +169,7 @@ refusal is still not a check. A second workstation, a fresh clone and a CI job w
 `env:` block was dropped are all that shape. Run through pre-commit there is nothing to
 configure and nothing to clone by hand: pre-commit has already fetched devkit at the
 pinned rev, so the version being compared against is written down in the consumer's
-config and moved by `pre-commit autoupdate`.
+config and moved by the adoption of a release.
 
 Two consequences worth knowing:
 
@@ -600,7 +600,8 @@ each, run here.
 3. **Collect everything red** — refused commits, red PRs (Dependabot's included), open
    scheduled-failure issues, every default branch whose own gate is red, and what
    Dependabot cannot do: update jobs failing, alerts no open PR answers after a day
-   (`scripts/fix_dependabot.py`) — with what each gate actually said
+   (`scripts/fix_dependabot.py`), and what no updater moves
+   (`scripts/update_coverage.py`) — with what each gate actually said
    (`scripts/gate_evidence.py`), and classify each as harness, project or unknown
    (`scripts/fix_cycle.py`). Every registered checkout is read, `devkit.onHold` included:
    a PR that exists is work in flight. A default branch with no verdict at its tip gets
@@ -670,6 +671,15 @@ what the scheduled job does while the switch says `plan`. What each dispatch loo
   a Dependabot retry. A project whose only red is that unfetchable sibling, with every
   alert answered, is a `dependabot` line in the record and no session; so is a job whose
   entry has left the default branch's `dependabot.yml`, which never runs again.
+- **What no updater moves** goes the same way once a project has no alert waiting: a Node or
+  Python pinned behind the newest release that has settled, and a manifest no Dependabot
+  entry reads (`scripts/update_coverage.py`). The fixer moves the runtime everywhere it is
+  pinned and fixes what that breaks. Part of the daily cap is kept from it for alerts
+  (`fix_budget.COVERAGE_DAILY`). With neither left, a compose service a major behind
+  (`scripts/service_majors.py`) gets a session of its own, one at a time. It backs the data
+  up, rehearses on a copy, and ships the cutover as an after-merge task on each PC that
+  holds the data, with a check that measures the service for good. A major the application
+  does not support yet is ignored by name in `dependabot.yml`, with a dated task to look again.
 - **A red PR that is behind its base** is updated, not fixed: `gh pr update-branch`,
   no session, and the pass reads the new run next time. Its red may already be fixed
   on the base, and a session sent at it can only merge the base in. A PR the update
@@ -1791,7 +1801,8 @@ python scripts/agent_clis.py --agent codex --doctor
 ```
 
 **The apps under both move from 05:00, in `devkit-machine-apps`.** `scripts/machine-apps.py`
-moves every app `winget upgrade` lists, new majors included, and uv's Pythons. The per-user
+moves every app `winget upgrade` lists, new majors included, Node out of the major its
+package is named for (`elevated_worker.SUCCESSORS`), and uv's Pythons. The per-user
 installs are upgraded in the job itself; the per-machine ones and WSL by the
 [elevated worker](#the-elevated-worker-one-admin-action-per-pc). **Docker is stopped for
 its upgrade only when the PC has been idle half an hour**: the job stops Docker Desktop and

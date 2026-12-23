@@ -9,9 +9,8 @@
 # break CI and nothing else. That plus the actions the workflows pin.
 #
 # Deliberately NOT covered:
-#   - `.pre-commit-config.yaml` revs. Dependabot has no pre-commit ecosystem;
-#     `pre-commit autoupdate` is the tool, and it is a deliberate act because those
-#     revs are what a consumer's commit-time gate resolves to.
+#   - the pinned Python. It moves with the lock and the workflows in one change, which
+#     `scripts/update_coverage.py` sends a fixer to make.
 #   - the action versions pinned inside `templates/`. Dependabot only scans
 #     `.github/workflows/`, so a bump here does not reach the templates —
 #     `test_workflow_action_pins_match_the_templates` fails until it is carried
@@ -37,6 +36,19 @@ updates:
       # One PR for the toolchain's minor/patch drift rather than one per package,
       # each costing a full CI run. Majors stay individual so the auto-merge
       # classifier judges them one at a time.
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The revs CI's `pre-commit` job resolves.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - alexandrec90
+    groups:
       minor-and-patch:
         update-types:
           - "minor"

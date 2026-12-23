@@ -3,9 +3,10 @@
 # check runs after the change, and the tidy job (`scripts/tidy-main.py`) applies the fixers
 # to what merged. There is no pre-push stage.
 #
-# Every `rev` is pinned and moved deliberately by `pre-commit autoupdate`. That includes
-# devkit's own hooks: a floating branch there would let one upstream commit change the
-# gate in every repo at once, which is the same reason the PR gate pins a tag.
+# Every `rev` is pinned and moved by a PR the gate judges: Dependabot's weekly one, and the
+# adoption of a release for devkit's own hooks. Those are pinned too: a floating branch
+# there would let one upstream commit change the gate in every repo at once, which is the
+# same reason the PR gate pins a tag.
 #
 # Every hook is the commit stage's, which is the one `pre-commit run --all-files` runs.
 default_stages: [pre-commit]

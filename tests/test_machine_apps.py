@@ -182,7 +182,12 @@ class Machine:
 
     @property
     def upgraded(self) -> list[str]:
-        return [call[call.index("--id") + 1] for call in self.calls if "--id" in call]
+        acts = ("upgrade", "install")
+        return [
+            call[call.index("--id") + 1]
+            for call in self.calls
+            if "--id" in call and call[1] in acts
+        ]
 
 
 @pytest.fixture(autouse=True)
@@ -235,8 +240,30 @@ def test_every_app_winget_lists_is_planned_and_split_by_scope():
     assert worker.plan_apps(USER_LISTING).upgrades == (("astral-sh.uv", "0.12.18", "0.13.10"),)
     run(machine)
     assert machine.upgraded == ["astral-sh.uv"], "the per-machine apps are the worker's"
-    upgrade = next(call for call in machine.calls if "--id" in call)
+    upgrade = next(call for call in machine.calls if "--id" in call and call[1] == "upgrade")
     assert upgrade[upgrade.index("--scope") + 1] == worker.USER_SCOPE
+
+
+def test_a_node_winget_calls_current_in_its_own_major_is_still_asked_for():
+    """2026-12-23: with nothing listed behind, the pass said every app was current over a
+    Node 18 out of support, and never asked the worker."""
+    machine = Machine(
+        listing=NOTHING,
+        user_listing=NOTHING,
+        engine=False,
+        worker_says=("upgraded OpenJS.NodeJS.LTS 18.20.8 -> 26.15.1",),
+    )
+    machine.said = {
+        "OpenJS.NodeJS.": "Node.js OpenJS.NodeJS.18 18.20.8\r\n",
+        "OpenJS.NodeJS.LTS": "Version: 26.15.1\r\n",
+    }
+    assert "  would upgrade OpenJS.NodeJS.LTS 18.20.8 -> 26.15.1" in run(machine, yes=False).lines
+    report = run(machine)
+    assert machine.asks == ["upgrade-machine-apps"]
+    assert (
+        "    roll back with: uninstall it, then winget install --id OpenJS.NodeJS.18 "
+        "--exact --version 18.20.8" in report.lines
+    )
 
 
 def test_both_listings_are_read_and_a_failed_user_listing_leaves_the_rest_to_the_worker():
@@ -426,7 +453,7 @@ def slow_machine(needs: int) -> tuple[Machine, list[int]]:
     class Slow(Machine):
         def run(self, argv, timeout):
             done = super().run(argv, timeout)
-            if "--id" not in argv:
+            if "--id" not in argv or argv[1] in ("list", "show"):
                 return done
             bounds.append(timeout)
             self.clock += min(needs, timeout)

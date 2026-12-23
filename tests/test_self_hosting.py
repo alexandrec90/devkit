@@ -513,9 +513,9 @@ def test_devkit_runs_the_dependency_updates_it_ships():
     parsed = yaml.safe_load(config.read_text(encoding="utf-8"))
     assert parsed["version"] == 2
     ecosystems = {u["package-ecosystem"] for u in parsed["updates"]}
-    assert ecosystems == {"uv", "github-actions"}, (
-        f"devkit declares {sorted(ecosystems)}; it has a uv lock and workflows, and "
-        f"nothing else Dependabot can read (no package.json, no Dockerfile)"
+    assert ecosystems == {"uv", "pre-commit", "github-actions"}, (
+        f"devkit declares {sorted(ecosystems)}; it has a uv lock, pre-commit revs and "
+        f"workflows, and nothing else Dependabot can read (no package.json, no Dockerfile)"
     )
 
 

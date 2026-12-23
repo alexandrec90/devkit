@@ -128,6 +128,22 @@ updates:
           - "patch"
 
 {{/electron}}
+  # The revs `.pre-commit-config.yaml` pins. Not devkit's own: that one moves with the
+  # vendored files it is checked against, in the adoption's PR.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - {{ github_owner }}
+    ignore:
+      - dependency-name: "*devkit*"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
   # The actions the workflows pin. Majors land as individual PRs, and auto-merge takes
   # each one the gate passes.
   - package-ecosystem: github-actions
@@ -143,12 +159,28 @@ updates:
           - "patch"
 {{#docker}}
 
-  # The base image in the Dockerfile. Compose service images (postgres, redis, …)
-  # are pinned to the majors production runs and are bumped deliberately, not by
-  # bot, so they are not listed here. A `docker-compose` entry added later must `ignore`
-  # `version-update:semver-major`: auto-merge takes what the gate passes, and a gate that
-  # starts no container says nothing about a database major. The vendored
-  # `test_ci_workflow_contract.py` fails one that does not.
+  # The compose services (postgres, redis, …), within the major each is on. The major is
+  # ignored: auto-merge takes what the gate passes, and a gate that starts no container says
+  # nothing about a database major. devkit's fix pass sends a session of its own at each one,
+  # which carries the data across. The vendored `test_ci_workflow_contract.py` fails an
+  # entry without the ignore.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - {{ github_owner }}
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The base image in the Dockerfile.
   - package-ecosystem: docker
     directory: /
     schedule:
@@ -160,7 +192,8 @@ updates:
       # sail straight through auto-merge — while uv.lock is resolved
       # for {{ python_version }} and the PR Gate runs {{ python_version }}, neither
       # of which the image bump touches, and no gate job builds the image at all.
-      # The runtime moves together with the lock and the workflows, deliberately.
+      # The runtime moves together with the lock and the workflows, in one change that
+      # devkit's fix pass sends a fixer to make once a release has settled.
       - dependency-name: "python"
         update-types:
           - "version-update:semver-major"

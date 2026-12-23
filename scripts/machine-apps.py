@@ -12,7 +12,9 @@ job, on every PC. A hand-kept list of the apps a development session stands on i
 thing that went stale -- 7-Zip, Tailscale, VS Code, the .NET runtimes and twenty more sat
 behind on every PC under it, and a held new major (WSL 2 to 3) waited for a person who
 never came. So the set is read from winget, as `global-tools.py` reads npm's, and a new
-major moves like any release. Every move leaves a `roll back with:` line.
+major moves like any release. Every move leaves a `roll back with:` line. winget lists no
+new major of a package named for its own (`OpenJS.NodeJS.18`), so those are followed by
+`elevated_worker.SUCCESSORS`.
 
 **Most of it needs an administrator, and this job is not one.** Per-machine installs go
 through the elevated worker's `upgrade-machine-apps` verb, which reads its own
@@ -226,6 +228,10 @@ class Report:
 
 
 def rollback(app: str, version: str) -> str:
+    if app in worker.SUCCESSORS:
+        # The old major is another package, and its installer refuses to go under a newer one.
+        old = f"{worker.SUCCESSORS[app]}{version.split('.')[0]}"
+        return f"uninstall it, then winget install --id {old} --exact --version {version}"
     return f"winget install --id {app} --exact --version {version} --force"
 
 
@@ -668,7 +674,10 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
     mine = read_listing(winget, report, host, worker.USER_SCOPE)
     users = worker.plan_apps(mine, winget)
     # What is not a per-user install is the worker's; it reads its own listing to act.
-    machines = worker.plan_apps(listing, winget, leave=tuple(worker.parse_listing(mine)))
+    machines = worker.with_successors(
+        worker.plan_apps(listing, winget, leave=tuple(worker.parse_listing(mine))),
+        lambda argv, timeout: host.run(argv, timeout).stdout,
+    )
     if not yes:
         report.lines += describe_plan(users) + describe_plan(machines)
         if machines.wsl_behind:

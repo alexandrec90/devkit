@@ -204,7 +204,7 @@ def test_load_raises_on_malformed_toml(tmp_path):
 def test_the_shipped_registry_is_valid():
     registry = load(REPO_ROOT)
     assert isinstance(registry, Registry)
-    assert registry.slots["carameli"] == 0
+    assert registry.slots["ibkr_trader"] == 1
 
 
 LEASE_HEADROOM = 8
@@ -225,15 +225,13 @@ def test_the_shipped_registry_leaves_slots_to_lease():
 
 
 def test_the_shipped_registry_matches_the_ports_the_stacks_publish_today():
-    # Backfilled, not invented: carameli publishes 5432 and ibkr_trader 5433, so
-    # adopting the registry must not move either. If this fails, someone renumbered
-    # a live stack — check `.env` files before changing the assertion.
+    # Backfilled, not invented: ibkr_trader publishes 5433, so adopting the registry must
+    # not move it. If this fails, someone renumbered a live stack — check `.env` files
+    # before changing the assertion.
     registry = load(REPO_ROOT)
-    assert registry.ports_for("carameli", ["db"]) == {"db": 5432}
     assert registry.ports_for("ibkr_trader", ["db"]) == {"db": 5433}
-    # carameli-b held slot 2 (db 5434) until the `-b` tier was retired. Its slot is now
-    # free for an ephemeral box to lease, which is the whole point of freeing it.
-    assert "carameli-b" not in registry.slots
+    # carameli was retired for good on 2026-12-23, and its slot 0 is free to lease.
+    assert "carameli" not in registry.slots and registry.next_free_slot() == 0
 
 
 def test_the_shipped_registry_gives_every_checkout_one_telemetry_endpoint():

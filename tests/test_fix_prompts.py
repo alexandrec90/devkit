@@ -580,6 +580,45 @@ def test_the_dependabot_prompt_names_each_bump_and_where_the_evidence_is():
     assert not set("`") & set(text)
 
 
+def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry():
+    runtime = f"{fix_plan.RUNTIME_ENTRY}python 3.12 -> 3.14"
+    manifest = f"{fix_plan.UNCOVERED_ENTRY}npm in /"
+    red = _dependabot(runtime, manifest)
+    text = fix_prompts.dependabot_prompt(red, "agent/fix-d")
+    assert text == fix_prompts.coverage_prompt(red, "agent/fix-d")
+    assert text.startswith(fix_prompts.ROLE)
+    assert "Move each runtime: python 3.12 -> 3.14." in text
+    assert "fix whatever the new version breaks" in text
+    assert "No Dependabot entry reads these: npm in /." in text
+    assert f"{fix_plan.EVIDENCE_DIR}/{fix_plan.DEPENDABOT_EVIDENCE}" in text
+    assert "Bump only what is named" not in text, "that is an alert's prompt"
+    assert not set('`"') & set(text), "the prompt crosses a wt command line"
+
+    only = fix_prompts.dependabot_prompt(_dependabot(manifest), "agent/f")
+    assert "Move each runtime" not in only
+    assert "No Dependabot entry" not in fix_prompts.dependabot_prompt(
+        _dependabot(runtime), "agent/f"
+    )
+
+
+def test_a_services_major_is_backed_up_rehearsed_and_checked_for_good():
+    """2026-12-23: homelab's mariadb 13 was green while Nextcloud allowed 12.3 at most, and
+    a migration left to the owner is one nobody does."""
+    move = "timescale/timescaledb 2-pg16 -> 2-pg18"
+    red = _dependabot(f"{fix_plan.SERVICE_ENTRY}{move}")
+    assert fix_plan.is_coverage(red)
+    text = fix_prompts.dependabot_prompt(red, "agent/fix-d")
+    assert text == fix_prompts.service_prompt(red, "agent/fix-d", move)
+    assert text.startswith(fix_prompts.ROLE) and move in text
+    assert "Never delete or overwrite the old volume or a backup" in text
+    assert "never run compose down with -v" in text
+    assert "take the newest major they do support" in text
+    assert "restore that backup into a throwaway container" in text
+    assert "it must never come up empty" in text
+    assert "-major.toml" in text and ".devkit-queue agent task with when set to merged" in text
+    assert not set('`"') & set(text), "the prompt crosses a wt command line"
+
+
 def test_a_failing_update_job_sends_its_fixer_at_the_cause_not_only_the_bump():
     """dd07a7ab: data-lake's job failed on sqlalchemy five weeks running; one fixer bumped
     the lock by hand, the next found nothing to bump, and the manifest spelled it

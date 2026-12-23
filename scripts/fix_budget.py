@@ -173,8 +173,12 @@ def since_for(decision: fix_plan.Decision, escalated: fix_findings.Escalation) -
 
 
 # Dependabot sessions per rolling day, machine-wide: its runs, its unanswered alerts and
-# its red PRs together. Two covers one project's alert backlog and its retry.
-DEPENDABOT_DAILY = 2
+# its red PRs together, and what no updater moves (`update_coverage`). Two covers one
+# project's alert backlog and its retry; the third came with `COVERAGE_DAILY`.
+DEPENDABOT_DAILY = 3
+# How many of them may be coverage's. Its backlog began at some twenty projects on an old
+# Python, which would take every session for a week and leave an alert waiting behind it.
+COVERAGE_DAILY = 2
 DAY = _dt.timedelta(hours=24)
 # How a capped decision's reason starts; `fix_stall.TRACKED` names it.
 DAILY_CAPPED = "dependabot daily cap"
@@ -191,9 +195,11 @@ def over_daily_cap(decision: fix_plan.Decision, ledger: dict[str, dict], now: _d
     ):
         return ""
     sent = fix_ledger.sent_since(ledger, fix_plan.DEPENDABOT, now - DAY)
-    if sent < DEPENDABOT_DAILY:
+    coverage = all(fix_plan.is_coverage(f) for f in decision.failures)
+    cap = COVERAGE_DAILY if coverage else DEPENDABOT_DAILY
+    if sent < cap:
         return ""
-    return f"{DAILY_CAPPED}: {sent} of {DEPENDABOT_DAILY} sessions sent in the last 24h"
+    return f"{DAILY_CAPPED}: {sent} of {cap} sessions sent in the last 24h"
 
 
 def source(decision: fix_plan.Decision) -> str:
