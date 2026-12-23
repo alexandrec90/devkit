@@ -1,0 +1,31 @@
+request = """
+Is there a reason why this pc is on node 18 and not the latest, 24?
+
+(Follow-up, same day.) Not only do the upgrade but this should also be automatically
+updated everywhere. If it causes an issue in a project, that issue should also be fixed
+automatically by an agent fixer. That goes for every library, framework, etc. I think I
+had already brought that up in the past.
+"""
+symptom = """
+This PC ran Node 18.20.8, out of support since April 2025, while the nightly app job
+reported every app current: winget's package was `OpenJS.NodeJS.18`, which only ever
+upgrades within 18. In the projects, nothing moved a pinned runtime (Python 3.12 nearly
+everywhere, `.nvmrc`), and a manifest Dependabot's config did not name (roguelike's
+`package.json`) got no updates and no warning.
+"""
+asked = "2026-12-23"
+# The PC the owner asked about, and one that sends fixers, so it keeps the record of how
+# long each project has been behind.
+on = "DESKTOP-ML5F3PJ"
+run = ["{python} {checkout}/scripts/update_coverage.py --measure"]
+
+# Major versions between the Node on this PC's PATH and the newest long-term release that
+# has been out a month.
+[measure.node_majors_behind]
+max = 0
+
+# The longest any project has been known to pin an old runtime, or to hold a manifest no
+# updater reads. A fixer is sent at each, two a day across all projects, so the backlog of
+# some twenty projects on Python 3.12 takes about two weeks to clear.
+[measure.days_behind]
+max = 21
