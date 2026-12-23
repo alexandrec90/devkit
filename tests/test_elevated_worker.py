@@ -30,6 +30,7 @@ RESTART = "restart-wsl-service"
 FLEET = "fleet-authorize"
 APPS = "upgrade-machine-apps"
 PYTEST = "clear-pytest-roots"
+DEFENDER = "defender-exclusions"
 RECOVERY = [worker.WSL_KILL, worker.WSL_UPDATE, worker.WSL_LIST]
 # Real NTFS and Win32: the local tier, which CI deselects and `scripts/e2e.py` runs nightly.
 windows_only = pytest.mark.local
@@ -110,8 +111,8 @@ def rig(tmp_path):
     return Rig(tmp_path)
 
 
-def test_there_are_four_verbs_and_they_are_the_request_modules():
-    assert list(worker.VERBS) == [RESTART, FLEET, APPS, PYTEST]
+def test_there_are_five_verbs_and_they_are_the_request_modules():
+    assert list(worker.VERBS) == [RESTART, FLEET, APPS, PYTEST, DEFENDER]
     assert worker.VERBS.keys() == set(request.VERBS)
 
 
@@ -1035,7 +1036,7 @@ def test_no_limits_record_is_no_window_spent(tmp_path):
 def test_a_limits_record_that_will_not_read_is_every_verb_just_run(tmp_path):
     path = tmp_path / worker.LIMITS_NAME
     path.write_text("not json", encoding="utf-8")
-    every = {RESTART: NOW, FLEET: NOW, APPS: NOW, PYTEST: NOW}
+    every = {RESTART: NOW, FLEET: NOW, APPS: NOW, PYTEST: NOW, DEFENDER: NOW}
     assert set(worker.VERBS) == set(every)
     assert worker.read_limits(str(path), NOW) == every
     assert json.loads(path.read_text(encoding="utf-8")) == every, "and rewritten"
@@ -2421,3 +2422,166 @@ def test_a_temp_that_is_a_junction_is_not_walked(tmp_path):
     _winapi.CreateJunction(str(elsewhere), str(rig.temp))
     rig.owners[str(rig.temp / "pytest-of-alexa")] = "BA"
     assert worker.stranded_roots(rig.machine, rig.layout) == []
+
+
+# --- defender-exclusions ------------------------------------------------------------
+
+
+class DefenderRig(Rig):
+    """A profile with some of the listed folders, and a Defender that holds `held` and
+    takes whatever `Add-MpPreference` names unless `refuses`."""
+
+    def __init__(self, tmp_path: Path, refuses: bool = False, answers: bool = True):
+        super().__init__(tmp_path)
+        self.users = tmp_path / "Users"
+        self.profile = self.users / "alexa"
+        for parts in (("vs-code",), ("AppData", "Roaming", "uv")):
+            self.profile.joinpath(*parts).mkdir(parents=True)
+        self.layout = worker.Layout(
+            str(self.root), str(self.spool), str(self.home), users=str(self.users)
+        )
+        self.paths: set[str] = set()
+        self.processes: set[str] = set()
+        self.refuses = refuses
+        self.answers = answers
+        self.added: list[tuple[str, ...]] = []
+
+    def defender(self) -> str:
+        if not self.answers:
+            return ""
+        return "\r\n".join([*sorted(self.paths), worker.DEFENDER_MARK, *sorted(self.processes)])
+
+    def run(self, argv, timeout):
+        self.added.append(tuple(argv))
+        if self.refuses:
+            return 1
+        line = argv[-1]
+        named = re.findall(r"'((?:[^']|'')*)'", line)
+        for value in named:
+            value = value.replace("''", "'")
+            (self.processes if value.endswith(".exe") else self.paths).add(value)
+        return 0
+
+    @property
+    def machine(self):
+        return worker.Machine(
+            self.run, self.query, lambda: self.clock, lambda _s: None, defender=self.defender
+        )
+
+    @property
+    def wanted(self) -> set[str]:
+        return {str(self.profile / "vs-code"), str(self.profile / "AppData" / "Roaming" / "uv")}
+
+
+def test_defender_exclusions_are_added_with_no_request(tmp_path):
+    rig = DefenderRig(tmp_path)
+    assert worker.guarded(rig.layout, rig.machine) == 0
+    assert rig.paths == rig.wanted
+    assert rig.processes == set(worker.DEFENDER_PROCESSES)
+    assert rig.results[DEFENDER]["result"] == worker.RECOVERED
+    assert rig.left == [], "nothing was asked, and nothing is left in the spool"
+
+
+def test_folders_that_exist_are_the_only_ones_named(tmp_path):
+    """A profile with no Docker gets no Docker exclusion: the list is what is there."""
+    rig = DefenderRig(tmp_path)
+    assert set(worker.profile_folders(rig.layout)) == rig.wanted
+
+
+def test_a_held_exclusion_is_not_added_again_and_case_does_not_matter(tmp_path):
+    rig = DefenderRig(tmp_path)
+    rig.paths = {path.upper() for path in rig.wanted}
+    rig.processes = {name.upper() for name in worker.DEFENDER_PROCESSES}
+    assert worker.guarded(rig.layout, rig.machine) == 0
+    assert rig.added == []
+    assert rig.results[DEFENDER]["result"] == worker.HEALTHY
+
+
+def test_the_check_runs_once_a_window(tmp_path):
+    rig = DefenderRig(tmp_path)
+    worker.guarded(rig.layout, rig.machine)
+    rig.paths.clear()
+    rig.clock += worker.DEFENDER_EVERY - 1
+    worker.guarded(rig.layout, rig.machine)
+    assert len(rig.added) == 1, "inside the window nothing is checked"
+    rig.clock += 1
+    worker.guarded(rig.layout, rig.machine)
+    assert len(rig.added) == 2
+
+
+def test_an_exclusion_that_does_not_take_fails_the_run(tmp_path):
+    rig = DefenderRig(tmp_path, refuses=True)
+    assert worker.guarded(rig.layout, rig.machine) == 1
+    assert rig.results[DEFENDER]["result"] == worker.FAILED
+
+
+def test_no_defender_is_never_checked(tmp_path):
+    rig = DefenderRig(tmp_path)
+    machine = worker.Machine(rig.run, rig.query, lambda: rig.clock, lambda _s: None)
+    assert worker.guarded(rig.layout, machine) == 0
+    assert rig.added == []
+    assert DEFENDER not in json.loads((rig.home / worker.RESULTS_NAME).read_text("utf-8"))
+
+
+def test_a_defender_that_does_not_answer_is_left_alone(tmp_path):
+    """Another antivirus: `Get-MpPreference` fails, and there is nothing to keep."""
+    rig = DefenderRig(tmp_path, answers=False)
+    assert worker.guarded(rig.layout, rig.machine) == 0
+    assert rig.added == []
+    assert worker.held_exclusions(rig.machine) is None
+    assert worker.missing_exclusions(rig.machine, rig.layout) is None
+    assert worker.defender_unhealthy(rig.machine, rig.layout) == ""
+    assert worker.defender_recover(rig.machine, rig.layout)[0] is False
+
+
+def test_a_profile_name_outside_the_shape_is_skipped(tmp_path):
+    rig = DefenderRig(tmp_path)
+    odd = rig.users / "o'brien; Remove-Item C:\\"
+    try:
+        (odd / "vs-code").mkdir(parents=True)
+    except OSError:
+        odd = rig.users / "o'brien"
+        (odd / "vs-code").mkdir(parents=True)
+    assert set(worker.profile_folders(rig.layout)) == rig.wanted
+    assert worker.PROFILE_NAME.match("alexa")
+    assert not worker.PROFILE_NAME.match("o'brien")
+
+
+def test_every_value_reaches_powershell_single_quoted():
+    argv = worker.add_exclusions_argv(["C:\\a b", "C:\\it's"], ["x.exe"])
+    assert argv[:-1] == worker.DEFENDER_SHELL
+    assert argv[-1] == (
+        "Add-MpPreference -ExclusionPath 'C:\\a b','C:\\it''s' -ExclusionProcess 'x.exe'"
+    )
+    assert worker.ps_quoted("$env:x") == "'$env:x'"
+    assert worker.add_exclusions_argv([], ["x.exe"])[-1] == "Add-MpPreference -ExclusionProcess 'x.exe'"
+
+
+def test_every_program_the_verb_runs_is_a_literal_path():
+    assert worker.POWERSHELL == worker.SYSTEM32 + r"\WindowsPowerShell\v1.0\powershell.exe"
+    assert worker.DEFENDER_QUERY[: len(worker.DEFENDER_SHELL)] == worker.DEFENDER_SHELL
+    assert worker.VERBS[DEFENDER].standing
+    assert not any(spec.standing for verb, spec in worker.VERBS.items() if verb != DEFENDER)
+
+
+def test_a_standing_verb_whose_window_cannot_be_saved_does_not_run(tmp_path, monkeypatch):
+    rig = DefenderRig(tmp_path)
+
+    def refuse(_path, _limits):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(worker, "write_limits", refuse)
+    report = worker.stand(DEFENDER, {}, rig.layout, rig.machine)
+    assert report.failed and rig.added == []
+    assert report.results[DEFENDER][0] == worker.REFUSED
+
+
+@windows_only
+def test_a_listed_folder_that_is_a_junction_is_not_excluded(tmp_path):
+    import _winapi
+
+    rig = DefenderRig(tmp_path)
+    victim = tmp_path / "Windows"
+    victim.mkdir()
+    _winapi.CreateJunction(str(victim), str(rig.profile / ".devkit"))
+    assert str(rig.profile / ".devkit") not in worker.profile_folders(rig.layout)

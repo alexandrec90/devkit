@@ -37,10 +37,17 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 TASK_NAME = "devkit-elevated"
-VERBS = ("restart-wsl-service", "fleet-authorize", "upgrade-machine-apps", "clear-pytest-roots")
+VERBS = (
+    "restart-wsl-service",
+    "fleet-authorize",
+    "upgrade-machine-apps",
+    "clear-pytest-roots",
+    "defender-exclusions",
+)
 FLEET_AUTHORIZE = "fleet-authorize"
 UPGRADE_MACHINE_APPS = "upgrade-machine-apps"
 CLEAR_PYTEST_ROOTS = "clear-pytest-roots"
+DEFENDER_EXCLUSIONS = "defender-exclusions"
 
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"
