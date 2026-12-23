@@ -185,6 +185,46 @@ def test_an_alert_no_open_pr_names_is_unanswered_at_its_highest_patched_version(
     assert fd.unanswered(alerts, [], NOW) == {"urllib3": "2.8.0", "gitpython": "3.1.62"}
 
 
+def test_a_new_alert_is_wanted_at_once_when_dependabot_is_past_waiting_for():
+    """c4d4fce7: the job for sqlparse had already failed when a new alert raised the fixed
+    version, and the grace dropped that alert without a word. A failed job has had its
+    try; and a package bumped for an old alert is bumped past the new one too."""
+    fresh = "2026-10-04T08:00:00Z"
+    alerts = [
+        alert("sqlparse", "0.6.1", created=fresh),
+        alert("urllib3", "2.6.0", number=2),
+        alert("urllib3", "2.8.0", created=fresh, number=3),
+        alert("aiohttp", "3.14.3", created=fresh, number=4),
+    ]
+    wanted = fd.unanswered(alerts, [], NOW, frozenset({"sqlparse"}))
+    assert wanted == {"sqlparse": "0.6.1", "urllib3": "2.8.0"}
+
+
+def test_the_evidence_names_the_alerts_it_does_not_ask_for():
+    alerts = [
+        alert("urllib3", "2.8.0"),
+        alert("aiohttp", "3.14.3", number=2),
+        alert("mlflow", None, number=3),
+    ]
+    assert fd.left_out(alerts[:1], {"urllib3": "2.8.0"}) == []
+    text = fd.evidence_text("p", [], alerts, {"urllib3": "2.8.0"})
+    left = text.split("## Open alerts not asked for here")[1]
+    assert "aiohttp: fixed in 3.14.3" in left and "mlflow: no fixed version" in left
+    assert "urllib3" not in left
+    assert "not asked for" not in fd.evidence_text("p", [], alerts[:1], {"urllib3": "2.8.0"})
+
+
+def test_a_failed_security_job_reaches_the_alert_it_was_for(tmp_path, monkeypatch):
+    jobs = [run("uv in /. for sqlparse", "failure", 3), run("uv in /.", "failure", 4)]
+    assert fd.failed_packages(jobs) == {"sqlparse"}, "a version job names no package"
+    project_dir = project(tmp_path, monkeypatch)
+    fresh = alert("sqlparse", "0.6.1", created="2026-10-04T08:00:00Z")
+    gh, _ = gh_world([run("uv in /. for sqlparse", "failure", 3)], alerts=[fresh])
+    failure, _note = fd.read_project("ibkr_trader", project_dir, tmp_path / "ev", NOW, gh)
+    assert failure is not None
+    assert f"{fix_plan.ALERT_ENTRY}sqlparse >= 0.6.1" in failure.signature
+
+
 def test_a_pr_naming_the_package_answers_its_alert_whoever_opened_it():
     """Dependabot's own branch, or a fixer's hand bump that names it in its title."""
     alerts = [alert("urllib3", "2.8.0"), alert("requests", "2.33.0", number=2)]

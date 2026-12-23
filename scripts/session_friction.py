@@ -1217,9 +1217,37 @@ def looked_up(tool: str, command: str) -> bool:
     return all(SELF_REPORT.fullmatch(run["first"] or "") for run in runs)
 
 
+# `python -m <module>` and the first word handed to it.
+PYTHON_M = re.compile(
+    r"\S*python\S*"
+    + INTERPRETER_FLAGS
+    + r"\s+-m\s+(?P<module>[\w.]+)(?:[ \t]+(?P<first>[^\s;&|)]+))?"
+)
+
+
+def version_probes(command: str) -> frozenset[str]:
+    """The modules `command` runs with `python -m` for nothing but `SELF_REPORT`.
+
+    `.venv/Scripts/python -m pip --version` asks whether that venv has pip, and one uv
+    built has none: filed as an environment gap (cb948ea8), it was the answer."""
+    asked: dict[str, bool] = {}
+    for run in PYTHON_M.finditer(command):
+        module = run["module"].split(".")[0]
+        asked[module] = asked.get(module, True) and bool(SELF_REPORT.fullmatch(run["first"] or ""))
+    return frozenset(module for module, only in asked.items() if only)
+
+
+def dictated(command: str, request: str) -> bool:
+    """`request` spells `command` out whole: the person's own words, not the session's
+    choice. A one-word command is a word of English as often as a command, so it is not."""
+    command = command.strip()
+    return len(command.split()) > 1 and command in request
+
+
 def probed_modules(command: str) -> frozenset[str]:
-    """The top-level modules `command` asks an interpreter to import and nothing else."""
-    names: set[str] = set()
+    """The top-level modules `command` only asks an interpreter about: each imported by a
+    program of nothing but imports, or run for its version (`version_probes`)."""
+    names: set[str] = set(version_probes(command))
     for found in PYTHON_C.finditer(command):
         statements = [part for part in re.split(r"[;\n]", found["program"]) if part.strip()]
         matched = [hit for part in statements if (hit := IMPORT_STATEMENT.match(part))]
@@ -1236,7 +1264,7 @@ def _answers_probe(text: str, start: int, probed: frozenset[str]) -> bool:
     if not probed:
         return False
     end = text.find("\n", start)
-    named = MISSING_MODULE.search(text[start : end if end >= 0 else None])
+    named = MISSING_MODULE_NAMED.search(text[start : end if end >= 0 else None])
     return named is not None and named.group(1).split(".")[0] in probed
 
 
@@ -1284,6 +1312,7 @@ class _Session:
     dispatched: bool = False  # the fix pass sent it, so nobody is there to answer
     checker: bool = False  # `acceptance.py` sent it, and reads its ending back itself
     prompt: str = ""  # its first user message: what the session was asked to do
+    request: str = ""  # its latest user message: what this turn was asked to do
     # Commands run since the last edit, by what runs before any pipe: the same run again
     # with only its `| tail` changed read nothing new -- five times in one session.
     unchanged: dict[str, int] = field(default_factory=dict)
@@ -1338,6 +1367,7 @@ class _Session:
             self.dispatched = any(mark in event.text for mark in DISPATCHED_MARKS)
             self.checker = event.text.lstrip().startswith(CHECKER_MARK)
             self.prompt = event.text
+        self.request = event.text
         if any(name in WHOLE_SUITE_SKILLS for name in INVOKED_SKILL.findall(event.text)):
             self.suite_asked = True
         self.note("user-frustration", _complaint(event, self.spoken), event)
@@ -1481,6 +1511,14 @@ class _Session:
         if cls == "environment":
             self.note(cls, what, replace(event, command=command))
 
+    def _no_refusal(self, event: Event) -> bool:
+        """A call Claude Code reports as rejected that nobody turned down as wrong."""
+        return (
+            event.stopped  # an Esc while it ran, to speak (6f679a23)
+            or event.call_id in self.asked  # a question dismissed is answered (6583d65f)
+            or dictated(event.command, self.request)  # their own words, refused (f3ead265)
+        )
+
     def failed(self, event: Event) -> None:
         """A failed call only: a file that merely quotes an error is not one."""
         command = self.calls.get(event.call_id, "")
@@ -1496,10 +1534,8 @@ class _Session:
             cls, what = _result_class(event.text, command)
             if cls == "environment":
                 cls, what = _result_class(environment_text(command, event.text), command)
-            if cls == "user-rejected" and event.stopped:
-                what = ""  # an Esc while it ran, to speak: nobody refused it (6f679a23)
-            if cls == "user-rejected" and event.call_id in self.asked:
-                what = ""  # a question dismissed is answered, not refused (6583d65f)
+            if cls == "user-rejected" and self._no_refusal(event):
+                what = ""
             self.note(cls, what, event)
             if cls == "user-rejected" and what:
                 self.rejected = (what, event.call_id)
@@ -1660,6 +1696,8 @@ def asks_for_backgrounded_waits(cwd: str, workspace_root: Path, project: str) ->
 # "No module named 'x'" -- quoted, as Python names a module import failed on. Unquoted
 # ("No module named pytest") is `python -m` missing the tool itself.
 MISSING_MODULE = re.compile(r"No module named '([\w.]+)'")
+# Either spelling, for the one question both answer: is this module here (`_answers_probe`)?
+MISSING_MODULE_NAMED = re.compile(r"No module named '?([\w.]+)")
 # Where a tree's own modules live: its root (a package), and devkit's script directories.
 MODULE_HOMES = ("", "scripts", "scripts/hooks", "scripts/precommit", "tests")
 

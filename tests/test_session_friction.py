@@ -138,6 +138,40 @@ def test_a_question_the_person_declined_to_answer_is_not_filed():
     assert classes(refused) == ["user-rejected"]
 
 
+def test_a_refused_command_the_person_had_dictated_is_not_filed():
+    """f3ead265: a permission-prompt test typed "Run exactly this with the Bash tool: ..."
+    and then refused the call. What was refused is the person's own words, so no
+    instruction or tool of the harness led the session there."""
+    command = 'python -c "print(12345)"'
+    dictated = user(f"Run exactly this with the Bash tool: {command}")
+    rows = [user("hello"), dictated, call(command, "1"), result(REJECTED, "1")]
+    assert classes(rows) == []
+    own = [*rows, call("git push --force", "2"), result(REJECTED, "2")]
+    assert classes(own) == ["user-rejected"], "a command of the session's own still is"
+    moved_on = [*rows[:2], user("now fix the bug"), *rows[2:]]
+    assert classes(moved_on) == ["user-rejected"], "only the turn it was asked in"
+    for command, request in (("ls", "read the lscpu output"), ("make", "make the tests pass")):
+        rows = [user(request), call(command, "1"), result(REJECTED, "1")]
+        assert classes(rows) == ["user-rejected"], "a word of a request dictates nothing"
+    assert sf.dictated(" git status ", "run git status") and not sf.dictated("", "anything")
+
+
+def test_asking_a_module_for_its_version_is_a_probe_not_a_missing_module():
+    """cb948ea8: `.venv/Scripts/python -m pip --version` in a venv uv built, which holds no
+    pip. The answer is the "No module named pip"; nothing was missing."""
+    said = "Exit code 1\nC:\\x\\.venv\\Scripts\\python.exe: No module named pip"
+    probe = ".venv/Scripts/python -m pip --version"
+    assert classes([call(f"uv --version; {probe}", "1"), result(said, "1")]) == []
+    assert sf.probed_modules(probe) == {"pip"}
+    used = ".venv/Scripts/python -m pip list"
+    assert classes([call(used, "1"), result(said, "1")]) == ["environment"]
+    both = f"{probe}; {used}"
+    assert classes([call(both, "1"), result(said, "1")]) == ["environment"], "it was used too"
+    assert sf.version_probes(f"{both}; python -m uv -V && python -m pytest") == {"uv"}
+    other = said.replace("pip", "pytest")
+    assert classes([call(probe, "1"), result(other, "1")]) == ["environment"]
+
+
 def test_the_bash_tools_own_shell_missing_its_coreutils_is_not_filed():
     """8bdaf003, c4642d3f, e35c772a: one social-scraper session's Bash started with no
     PATH -- `ls`, `cat`, `git`, `head`, `wc` all missing, the exact output -- and was filed
