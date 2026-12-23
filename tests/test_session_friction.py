@@ -2523,6 +2523,36 @@ def test_the_machines_python_in_a_tree_with_its_own_venv_is_no_missing_environme
     )
 
 
+def test_the_machines_python_by_its_path_is_the_machines_python_too(tmp_path):
+    """5d1b4c68, the call's own statement: a QA session ran a photolab tree's tests on the
+    machine's python on purpose, by its full path, and its missing PIL was filed."""
+    ran = (
+        '(cd $T/ws/photolab/.claude/worktrees/qa-bare; echo "--- machine python stays"; '
+        "C:/Python314/python.exe -m pytest -q --tb=line tests/test_routes.py 2>&1 | tail -4)"
+    )
+    said = "E   ModuleNotFoundError: No module named 'PIL'"
+    rows = [call(ran, "1"), result(said, "1")]
+    events = [e for n, row in enumerate(rows, 1) for e in st.claude_events(row, n)]
+    tree = _git_tree(tmp_path / "photolab", {"app.py": "import PIL\n"})
+    assert [row[0] for row in sf.judged(events, str(tree), tmp_path)] == ["environment"]
+    (tree / ".venv" / "Scripts").mkdir(parents=True)
+    (tree / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+    assert sf.judged(events, str(tree), tmp_path) == []
+    for machine in (
+        "/usr/bin/python3 -m pytest",
+        "(python -c 'x')",
+        "& 'C:\\Program Files\\Python314\\python.exe' -m pytest",
+    ):
+        assert sf.BARE_INTERPRETER.search(machine), machine
+    for own in (
+        "C:/w/tree/.venv/Scripts/python.exe -m pytest",
+        "/w/tree/venv/bin/python -m pytest",
+        '"C:/w/my tree/.venv/Scripts/python.exe" -m pytest',
+        ".venv/Scripts/python.exe -m pytest",
+    ):
+        assert not sf.BARE_INTERPRETER.search(own), own
+
+
 def test_the_machines_python_c_in_a_tree_with_its_own_venv_is_no_missing_environment(tmp_path):
     """9b16713a, the exact call: a social-scraper session read parquet with the machine's
     `python -c` while its tree's `.venv` held the pyarrow the tree imports."""

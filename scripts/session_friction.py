@@ -405,8 +405,15 @@ READS_HARNESS_TEXT = re.compile(
 # filed against itself); `judged` drops it, since only the tree can say which it was.
 # `-c` too: a social-scraper session read parquet with the machine's `python -c` while its
 # tree's `.venv` held the pyarrow the tree imports (9b16713a).
+# And by its absolute path, in a subshell or not, unless that path is inside a venv: a QA
+# session ran `C:/Python314/python.exe -m pytest` on purpose, and its missing PIL was filed
+# as the tree's (5d1b4c68).
 BARE_INTERPRETER = re.compile(
-    r"(?:^|[;&|]\s*)(?:python3?|py)(?:\.exe)?" + INTERPRETER_FLAGS + r"\s+-[A-Za-z]*[mc]\s", re.M
+    r"(?:^|[;&|(]\s*)(?:python3?|py"
+    r"|(?P<quote>['\"]?)(?:[A-Za-z]:)?[\\/](?![^;&|\n'\"]*?[\\/]\.?venv[\\/])"
+    r"(?:(?(quote)[^;&|\n'\"]|[^;&|\s'\"])*[\\/])?python3?)"
+    r"(?:\.exe)?['\"]?" + INTERPRETER_FLAGS + r"\s+-[A-Za-z]*[mc]\s",
+    re.M,
 )
 # The same interpreter running anything at all: `_environment_excused` asks it of a
 # throwaway program, which may be a script by its path rather than a `-c`.

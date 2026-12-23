@@ -25,9 +25,12 @@ work was also the one judging it. So the judging moves out of that session:
 3. **Only a pass closes it.** A pass is the recorded numbers inside every bound *and* a
    checker that says the check measures the request. "Couldn't verify", a missing
    measurement, a step that failed, or no verdict by `CHECKER_DEADLINE` are all fails.
-   A fail goes back to the project's fixer as a runtime health red, with the numbers in
-   its output. Once origin's tip moves (the fixer's fix merged and deployed), the
-   checker runs again. The `MAX_FAILS`th fail is reported to the owner on the
+   Two silences say nothing about the fix, so they are none: a checker is not started
+   while the checkout is off origin's tip, where `measure` refuses to run (801fca17), and
+   one that measured nothing before the tip moved past it is started again at the new tip
+   (45dfce5f). A fail goes back to the project's fixer as a runtime health red, with the
+   numbers and the commit judged in its output. Once origin's tip moves (the fixer's fix
+   merged and deployed), the checker runs again. The `MAX_FAILS`th fail is reported to the owner on the
    dashboard's Notices tab (`notices.py`, amber), not retried: the check then stays
    `reported` until the owner runs `reopen`.
 4. **A passed check keeps running.** Every health run measures it again, with no agent,
@@ -137,6 +140,9 @@ TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout", "owner_switc
 # switched on, `on = 0` when the owner turned it off on purpose (tvshell's tray leveller).
 SWITCH_READING = "on"
 
+# The fails of a checker that did not finish, which say nothing about the fix.
+NO_VERDICT = "the checker recorded no verdict"
+NO_MEASUREMENT = "the checker recorded no measurement"
 # The fail whose fault is the check, not the system: the numbers passed, and the checker
 # said the check does not measure the request. "Fix the system, never the check" left that
 # fail with no actor (tvshell's dell-wake, 2026-12-14: both numbers ok, the checker's
@@ -639,6 +645,16 @@ def _notify(title: str, message: str, attention: bool = False) -> object:
     return notices.record("acceptance", title, message, attention=attention)
 
 
+def behind_tip(checkout: Path, tip: str) -> str:
+    """Why a checker started now could not measure `tip` in `checkout`, or "" when it could:
+    `check_on_origin` refuses a checkout at any other commit."""
+    done = sweep.git_for(checkout)("rev-parse", "--verify", "HEAD^{commit}")
+    head = str(done.stdout or "").strip() if done.returncode == 0 else ""
+    if head and head == tip:
+        return ""
+    return f"the checkout is at {head[:9] or 'an unreadable commit'}, not origin's tip {tip[:9]}"
+
+
 @dataclass(frozen=True)
 class Seams:
     """What one health run's acceptance step reaches outside itself."""
@@ -652,6 +668,8 @@ class Seams:
     host: str = field(default_factory=socket.gethostname)
     # Read off the devkit checkout's ledger, so a test's is never the live one.
     login_refused: Callable[[Path], bool] = fix_loop.login_refused_here
+    # `(checkout, tip)`: why no checker could measure that tip there, "" when one could.
+    behind: Callable[[Path, str], str] = behind_tip
 
 
 def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
@@ -685,6 +703,8 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
         f"  owner asked: {check.request}",
         f"  measured: {numbers}",
     ]
+    if state.tip:
+        detail.append(f"  judged at {state.tip[:9]}")
     if state.measured.get("error"):
         detail.append(f"  stopped: {state.measured['error']}")
     if state.verdict.get("why"):
@@ -701,12 +721,18 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
     return detail
 
 
-def _dispatch(project: str, check: Check, state: State, tip: str, seams: Seams) -> State:
+def _dispatch(
+    project: str, checkout: Path, check: Check, state: State, tip: str, seams: Seams
+) -> State:
     """Start a checker for `check` at `tip`: its folder cleared, its brief written. None
-    is started while this machine's login is refused: its silence would count as a fail
-    of the fix, and `MAX_FAILS` of those hand the check to the owner."""
+    is started while this machine's login is refused, or while `checkout` is off the tip
+    and `measure` would refuse it: its silence would count as a fail of the fix, and
+    `MAX_FAILS` of those hand the check to the owner. The sync job moves the checkout."""
+    held = seams.behind(checkout, tip)
     if seams.login_refused(seams.root):
-        why = "checker not started: this machine's Claude Code login is refused"
+        held = "this machine's Claude Code login is refused"
+    if held:
+        why = f"checker not started: {held}"
         print(f"acceptance {project}/{check.id}: {why}", flush=True)
         return replace(state, status=PENDING, why=why)
     where = check_dir(project, check.id, seams.root)
@@ -729,9 +755,14 @@ def _dispatch(project: str, check: Check, state: State, tip: str, seams: Seams) 
     )
 
 
-def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[State, list[str]]:
+def _conclude(
+    project: str, checkout: Path, check: Check, state: State, tip: str, seams: Seams
+) -> tuple[State, list[str]]:
     """Read back what the checker left, or its silence past the deadline. `state` is
-    unchanged while it is still within time and has not said."""
+    unchanged while it is still within time and has not said. A checker that measured
+    nothing before origin moved past its tip is started again at `tip`, no fail counted:
+    from the moment origin moved, `measure` refused it. At one tip its silence is a fail,
+    so a checker that never speaks still ends at the owner."""
     where = check_dir(project, check.id, seams.root)
     measured = _since(_read_json(where / MEASURED_FILE), state.dispatched)
     verdict = _since(_read_json(where / VERDICT_FILE), state.dispatched)
@@ -740,11 +771,13 @@ def _conclude(project: str, check: Check, state: State, seams: Seams) -> tuple[S
     if not verdict and started is not None and now - started < CHECKER_DEADLINE:
         return state, []
     seams.stop(where / SESSION_DIR)  # its verdict is read, or its time is up
+    if not measured and tip != state.tip:
+        return _dispatch(project, checkout, check, state, tip, seams), []
     state = replace(state, measured=measured, verdict=verdict, concluded=now_stamp(now))
     if not verdict:
-        why = "the checker recorded no verdict"
+        why = NO_VERDICT
     elif not measured:
-        why = "the checker recorded no measurement"
+        why = NO_MEASUREMENT
     elif not measured.get("passed") and not measured.get("waiting"):
         why = MISSED
     elif not verdict.get("measures_request"):
@@ -788,7 +821,9 @@ def _remeasure(
     if state.status == PASSED:
         if result.passed or result.waiting:
             return state, []
-        return state, failed_lines(project, check, state, "a passed check fails again")
+        # Measured at this run's tip, not at the one its checker passed.
+        again = replace(state, tip=tip)
+        return state, failed_lines(project, check, again, "a passed check fails again")
     if result.passed:
         return _close(project, check, state, PASSED, seams)
     # A fail goes to a fixer at this tip, so the next checker waits for one past it.
@@ -803,16 +838,18 @@ def _remeasure(
 
 
 def now_passes(project: str, check: Check, checkout: Path, state: State, seams: Seams) -> bool:
-    """Whether a check failed on its numbers now measures as passing, at the same tip.
+    """Whether a check failed on its numbers, or on its checker's silence, now measures as
+    passing at the same tip.
 
     The checker measures once, and what it measured can be put right without a merge: a
     deploy the scheduled job could not run, installed by a fixer over SSH. pathswitch's
     checker read the old tray minutes before that install, and the same red kept sending
     fixers at a check that measured PASS (5a96047f). So this module measures again, and
     a pass goes back to a checker rather than closing here: only a checker closes a
-    request. A fail on anything but its numbers -- the check itself, a silent checker, a
-    case never seen -- waits for its fixer's commit as before."""
-    if state.why != MISSED:
+    request. A silent checker is asked the same way: its fail named no number to fix, so
+    where the numbers pass there is no commit to wait for (45dfce5f), and it stays counted.
+    A fail on the check itself, or on a case never seen, waits for its fixer's commit."""
+    if state.why not in (MISSED, NO_VERDICT, NO_MEASUREMENT):
         return False
     work = check_dir(project, check.id, seams.root) / WORK_DIR
     result = measure(check, checkout, work, seams.runner, seams.now)
@@ -854,9 +891,9 @@ def tend(
             return state, failed_lines(project, check, state, state.why)
         state = replace(state, status=PENDING)
     if state.status == PENDING:
-        return _dispatch(project, check, state, tip, seams), []
+        return _dispatch(project, checkout, check, state, tip, seams), []
     if state.status == CHECKING:
-        return _conclude(project, check, state, seams)
+        return _conclude(project, checkout, check, state, tip, seams)
     # PASSED or WAITING: measured again, by this module alone.
     result = measure(check, checkout, work, seams.runner, seams.now)
     record_measured(project, check.id, result, seams.root)

@@ -346,12 +346,11 @@ def reapable(
     `needs-rebranch` plus a closed PR is an abandoned branch — exactly the case
     `MERGE_CAN_BE_STALE_ABOUT` exists to keep holding.
 
-    `SAFE_TO_REAP` is gated on it too, and that gate is **deliberately redundant**.
-    `sweep.classify` tests `state.dirty` -- which counts untracked files, and, per
-    `sweep.real_changes`, only the tracked paths `git diff` confirms -- before it can
-    reach `spent-branch`, `needs-pr` or `clean`, so one of those verdicts already
-    implies a clean tree *for
-    the snapshot it was computed from*. The parameter exists for the case where that
+    `SAFE_TO_REAP` is gated on it too. For `clean` on the default branch only this gate
+    keeps an untracked file: `sweep.classify_home` pulls past those. For every verdict on
+    a task branch it is **deliberately redundant**: `sweep.classify` tests `state.dirty`,
+    untracked files included, before it can reach `spent-branch` or `needs-pr`, *for the
+    snapshot it was computed from*. The parameter exists there for the case where that
     stops being true: a verdict cached across a step, a second snapshot taken later, a
     caller that assembles the two from different reads. Ignoring it there was the same
     "two fields disagreeing" the paragraph above refuses to resolve in favour of

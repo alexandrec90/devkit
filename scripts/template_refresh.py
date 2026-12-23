@@ -48,7 +48,8 @@ absent key is written, as one line under the project's own `[delivery]`; any val
 project wrote, `gated` or a misspelling, is its choice and stays.
 
 **A lint allowance the `ruff.toml` template gained is added to the project's own**
-(`ruff_allowances.adopt`, which says why).
+(`ruff_allowances.adopt`, which says why). So is the ignoring of every copy of `.env`, to
+its `.gitignore` (`env_ignores.adopt`).
 
 `python scripts/template_refresh.py <project>` does the same by hand.
 """
@@ -64,6 +65,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import devkit_manifest
+import env_ignores
 import ruff_allowances
 import sweep
 
@@ -370,8 +372,9 @@ def refresh(
     """`refresh_one` for every entry of `REFRESHED` and `retire_one` for every entry of
     `RETIRED`, then both ratchets carried when any file was rewritten or deleted: the
     structure baseline tightened, and the untested-symbol baseline reconciled, last.
-    The template's lint allowances (`ruff_allowances.adopt`) and the manifest's flow
-    (`adopt_flow`) are adopted after them; neither moves a ratchet."""
+    The template's lint allowances (`ruff_allowances.adopt`), its ignoring of `.env` copies
+    (`env_ignores.adopt`) and the manifest's flow (`adopt_flow`) are adopted after them;
+    none moves a ratchet."""
     lines = [refresh_one(project, target, devkit, runner) for target in REFRESHED]
     done = zip(REFRESHED, lines, strict=True)
     rewritten = tuple(target for target, line in done if line.endswith(REFRESHED_LINE))
@@ -385,7 +388,11 @@ def refresh(
     if rewritten:
         lines.append(structure_line(tighten(project)))
         lines.append(ratchet_line(reconcile(project, rewritten)))
-    adopted = (ruff_allowances.adopt(project, devkit), adopt_flow(project))
+    adopted = (
+        ruff_allowances.adopt(project, devkit),
+        env_ignores.adopt(project),
+        adopt_flow(project),
+    )
     lines.extend(line for line in adopted if line is not None)
     return lines
 

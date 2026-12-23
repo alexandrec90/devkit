@@ -330,9 +330,9 @@ class Failure:
     # since (`runtime_health.undeployed`), so the red may be of code already replaced on
     # the default branch; "" when the last deploy passed or there was none.
     deploy_failed: str = ""
-    # LOCAL, runtime health only: the tip that edited every acceptance check the red names
-    # since its run (`runtime_health.rechecked`); "" when any finding is not such a check.
-    check_edited: str = ""
+    # LOCAL, runtime health only: the tip origin moved to since a red that names only
+    # acceptance checks (`runtime_health.rechecked`); "" when any finding is not one.
+    overtaken: str = ""
     # LOCAL, medium tier only: why this machine's tier cannot re-test the tip, in fixed
     # text (`tier_state.disk_held` -> `RETEST_HELD_FOR_DISK`); "" when nothing holds it.
     retest_held: str = ""
@@ -833,14 +833,15 @@ def local_hold(failure: Failure) -> Decision | None:
     A test tier's red at a commit the tip has moved past waits for the re-test
     (`is_stale_local`); a runtime health red waits for the health run after a deploy that
     came since (`Failure.redeployed`), whose window is the only one about the code now,
-    or for the deploy itself while that is red (`Failure.deploy_failed`).
+    or for the deploy itself while that is red (`Failure.deploy_failed`), or, where it
+    names only acceptance checks, for the health run at the tip (`Failure.overtaken`).
     """
     if failure.workflow == RUNTIME_HEALTH and failure.deploy_failed:
         return Decision(HOLD, deploy_failed_note(failure), (failure,))
     if failure.workflow == RUNTIME_HEALTH and failure.redeployed:
         return Decision(HOLD, redeployed_note(failure), (failure,))
-    if failure.workflow == RUNTIME_HEALTH and failure.check_edited:
-        return Decision(HOLD, check_edited_note(failure), (failure,))
+    if failure.workflow == RUNTIME_HEALTH and failure.overtaken:
+        return Decision(HOLD, overtaken_note(failure), (failure,))
     if is_stale_local(failure):
         why = failure.retest_held or STALE_LOCAL_WHY
         return Decision(HOLD, tip_note(failure, why), (failure,))
@@ -873,7 +874,8 @@ def is_stale_local(failure: Failure) -> bool:
     the commit it names but what the installed programs did in use, and only a deploy ends
     its window. Held for a re-test of a tip an unrelated merge moved, tvshell's red waited
     until the next deploy cut the window and nothing was sent (271fa7fc). A deploy since
-    the red run does end it, and `_place` holds that one (`Failure.redeployed`).
+    the red run does end it, and `_place` holds that one (`Failure.redeployed`). A red of
+    acceptance checks alone is a verdict on its commit, and is held (`Failure.overtaken`).
     """
     return (
         failure.kind == LOCAL
@@ -973,16 +975,15 @@ def deploy_failed_note(failure: Failure) -> str:
     )
 
 
-def check_edited_note(failure: Failure) -> str:
-    """A runtime health red whose every acceptance check was edited since its run.
+def overtaken_note(failure: Failure) -> str:
+    """A runtime health red of acceptance checks alone, which the tip has moved past.
 
-    tvshell's #131 rewrote the check its checker said mismeasured, and the pass still sent
-    a fixer at the verdict on the old one (d11af38f). The next health run judges the edit.
+    sports_betting's #187 had merged the fix, and the pass sent a second fixer at the
+    verdict on the commit before it (395d7630; `runtime_health.overtaken`).
     """
     return (
-        f"{describe(failure)}; its red run is at {failure.sha[:9] or 'an older commit'}, "
-        f"and every check it names was edited by {failure.check_edited[:9]}: the next "
-        "health run judges the edited checks"
+        f"{describe(failure)}; its red run is at {failure.sha[:9]}, and it names only "
+        f"acceptance checks: the next health run judges them at {failure.overtaken[:9]}"
     )
 
 

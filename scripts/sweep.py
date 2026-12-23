@@ -462,6 +462,9 @@ class State:
     follows: str = ""
     branch: str = ""
     dirty: int = 0
+    # How many of `dirty` git does not track. They hold a tree against a reap as any work
+    # does, and a home branch against a sync not at all (`classify_home`).
+    untracked: int = 0
     # The changed paths behind `dirty`, for the generated PR body. Empty is a
     # legitimate value for a hand-built State: the body degrades to the count.
     dirty_files: tuple[str, ...] = ()
@@ -876,7 +879,12 @@ def home_ref(state: State) -> str:
 
 
 def classify_home(state: State) -> tuple[str, str]:
-    """`classify`'s verdict for a checkout on any branch that is not a task branch."""
+    """`classify`'s verdict for a checkout on any branch that is not a task branch.
+
+    Untracked files alone do not hold it: a fast-forward leaves them where they are, and
+    git refuses one that would overwrite any. sports_betting's `main` sat 4 commits behind
+    over a stray `.env.bak-20261210` (12900339), which `fix_drift.dirty_default` had
+    already ruled no drift, so nothing was ever going to move it."""
     if is_merged_side_branch(state):
         # Before the home-branch arm, which would read the merged commit as work
         # committed straight to a home branch and hold the checkout there.
@@ -893,13 +901,14 @@ def classify_home(state: State) -> tuple[str, str]:
         return NEEDS_BRANCH, (
             f"{state.dirty} uncommitted file(s) and {state.ahead} unpushed commit(s) on {where}"
         )
-    if state.dirty:
+    if state.dirty > state.untracked:
         return NEEDS_BRANCH, f"{state.dirty} uncommitted file(s) on {where}"
     if state.ahead:
         return NEEDS_BRANCH, f"{state.ahead} commit(s) committed straight to {where}, unpushed"
+    left = f"; {state.untracked} untracked file(s) left as they are" if state.untracked else ""
     if state.behind:
-        return NEEDS_PULL, f"{state.behind} commit(s) behind origin/{state.default_branch}"
-    return CLEAN, "up to date"
+        return NEEDS_PULL, f"{state.behind} commit(s) behind origin/{state.default_branch}{left}"
+    return CLEAN, f"up to date{left}"
 
 
 def classify(state: State) -> tuple[str, str]:
@@ -1634,6 +1643,22 @@ def follows(path: Path, git: Git) -> str:
     return "origin/green" if known.returncode == 0 else ""
 
 
+def read_upstream(git: Git, branch: str) -> tuple[str, int, bool]:
+    """The branch's upstream, its unpushed commits (-1 unknown), and whether it is gone."""
+    upstream = _out(git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"))
+    unpushed = -1
+    if upstream:
+        raw = _out(git("rev-list", "--count", "@{u}..HEAD"))
+        unpushed = int(raw) if raw.isdigit() else -1
+    # `@{u}` fails identically for "never pushed" and "pushed, then the remote branch
+    # was deleted" -- and the second is what a merged PR leaves behind. Deleting the
+    # remote branch does not clear `branch.<name>.remote`, so the surviving config
+    # entry is what tells the two apart. Read only when `@{u}` came back empty: for a
+    # live branch the question is already answered.
+    gone = bool(branch and not upstream and _out(git("config", "--get", f"branch.{branch}.remote")))
+    return upstream, unpushed, gone
+
+
 def inspect(
     name: str,
     path: Path,
@@ -1662,19 +1687,7 @@ def inspect(
             _out(git("rev-list", "--left-right", "--count", f"origin/{default_branch}...HEAD"))
         )
 
-    upstream = _out(git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"))
-    unpushed = -1
-    if upstream:
-        raw = _out(git("rev-list", "--count", "@{u}..HEAD"))
-        unpushed = int(raw) if raw.isdigit() else -1
-    # `@{u}` fails identically for "never pushed" and "pushed, then the remote branch
-    # was deleted" -- and the second is what a merged PR leaves behind. Deleting the
-    # remote branch does not clear `branch.<name>.remote`, so the surviving config
-    # entry is what tells the two apart. Read only when `@{u}` came back empty: for a
-    # live branch the question is already answered.
-    upstream_gone = bool(
-        branch and not upstream and _out(git("config", "--get", f"branch.{branch}.remote"))
-    )
+    upstream, unpushed, upstream_gone = read_upstream(git, branch)
     anchor = read_anchor(git, path)
     pr_merged = fetch and wants_merged_probe(
         State(
@@ -1730,6 +1743,7 @@ def inspect(
         follows=follows(path, git),
         branch=branch,
         dirty=len(dirty_files),
+        untracked=len(untracked_paths(porcelain)),
         dirty_files=dirty_files,
         phantom_dirty=len(parse_porcelain(porcelain)) - len(dirty_files),
         phantom_files=restorable_phantoms(porcelain, dirty_files),

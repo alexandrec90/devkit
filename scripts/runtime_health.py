@@ -140,46 +140,31 @@ def undeployed(
     return marked
 
 
-def check_edited(failure: fix_plan.Failure, git: e2e_results.Git) -> str:
-    """The tip, when every finding of a health red is an acceptance check whose
-    `checks/<id>.toml` changed between the red run and that tip; else "".
+def overtaken(failure: fix_plan.Failure) -> str:
+    """The tip, when a health red names only acceptance checks and origin has moved past
+    the commit it was read at; else "".
 
-    tvshell's #131 rewrote `dell-wake`'s check as its checker's mismeasure verdict asked,
-    and the pass still sent a fixer at the red read at the commit before it (d11af38f):
-    no deploy came between, so `redeployed` had nothing to hold it on. An edited check is
-    judged afresh by the next health run, so the old verdict is about a check that is
-    gone. A crash among the findings, or a diff git cannot read, is sent as it is.
+    An acceptance fail is a verdict on one commit, and the next health run judges the tip
+    again, so whatever merged since may be the fix. sports_betting's #187 was, and a
+    second fixer still went at the red of the commit before it, 28 s before that run
+    started a checker at the tip (395d7630); so was tvshell's #131, which rewrote the
+    check itself (d11af38f). The wait is one health run, whose result is at the tip. A
+    crash among the findings is sent as it is: no merge ends it, only a deploy (271fa7fc).
     """
-    if failure.workflow != fix_plan.RUNTIME_HEALTH or failure.tip in ("", failure.sha):
+    if failure.tip in ("", failure.sha) or not failure.sha or not failure.signature:
         return ""
     own = acceptance.finding_id(failure.project, "")
-    if not failure.sha or not failure.signature:
-        return ""
-    for finding in failure.signature:
-        ident = finding.removeprefix(own)
-        if ident == finding or not ident:
-            return ""
-        path = f"{acceptance.CHECKS_DIR}/{ident}.toml"
-        done = git("diff", "--quiet", failure.sha, failure.tip, "--", path)
-        if getattr(done, "returncode", 0) != 1:
-            return ""
-    return failure.tip
+    return failure.tip if all(f.startswith(own) for f in failure.signature) else ""
 
 
-def rechecked(
-    failures: Iterable[fix_plan.Failure],
-    projects_root: Path,
-    git_for: Callable[[Path], e2e_results.Git],
-) -> list[fix_plan.Failure]:
-    """`failures`, each runtime health red whose every check was edited since its run
-    marked with the tip that edited them (`fix_plan.Failure.check_edited`), which the
-    plan holds for the next health run (`check_edited`)."""
+def rechecked(failures: Iterable[fix_plan.Failure]) -> list[fix_plan.Failure]:
+    """`failures`, each runtime health red of acceptance checks alone that the tip moved
+    past marked with that tip (`fix_plan.Failure.overtaken`), which the plan holds for the
+    next health run (`overtaken`)."""
     marked = []
     for failure in failures:
         if failure.kind == fix_plan.LOCAL and failure.workflow == fix_plan.RUNTIME_HEALTH:
-            checkout = projects_root / failure.project
-            if checkout.is_dir() and (tip := check_edited(failure, git_for(checkout))):
-                failure = replace(failure, check_edited=tip)
+            failure = replace(failure, overtaken=overtaken(failure))
         marked.append(failure)
     return marked
 

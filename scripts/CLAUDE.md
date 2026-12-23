@@ -56,7 +56,8 @@ labels an unlabelled money PR `automerge` and dispatches its gate (`request_gate
   byte-identical to an earlier version of a template it lists, a rendered line it names
   (`RENDERED_LINES`) aside, and deletes one of a template devkit retired (`RETIRED`)
   unless the project's own code still imports or names it. A lint
-  allowance `ruff.toml.tmpl` gained is added there too (`ruff_allowances.py`).
+  allowance `ruff.toml.tmpl` gained is added there too (`ruff_allowances.py`), and so is
+  the ignoring of every copy of `.env` (`env_ignores.py`).
   A project's own edits keep a copy out of reach, so when a file stops having a
   per-project value, move it into `MANIFEST` rather than leaving it rendered.
 - **A file that only one tier can use goes in `GATED_MANIFEST`, not in `templates/`.**
