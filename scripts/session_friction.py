@@ -1967,6 +1967,7 @@ def session_findings(
             since=fix_findings.stamp_of(said.get(event.line))
             if branch and cls in SETTLED_BY_THE_SESSION
             else "",
+            started=fix_findings.stamp_of(event.at),
         )
         for cls, what, event in found
     ]
