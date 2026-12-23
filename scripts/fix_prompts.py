@@ -430,6 +430,10 @@ MEDIUM_RERUN = (
 )
 
 
+# Said where a health fixer is told the job installs its fix: an install that needs an
+# administrator fails there, and is another fixer's (`deploy_body`, ea818e7b).
+DEPLOY_OWN = " (a deploy that fails there, for want of an administrator say, gets its own fixer)"
+
 # The runtime health check's (`runtime_health.py`): no test ran, a program in use failed,
 # and the check stays red until the fix is installed, which no fixer can show in its tree.
 HEALTH_RERUN = (
@@ -438,7 +442,8 @@ HEALTH_RERUN = (
     f"it in, to read what it reads now.{env_said(HEALTH_ENV)} It reads what the installed "
     "programs logged since the code installed now was installed, so it stays red until your "
     "fix is merged and deployed, which the scheduled job does on this machine after the "
-    "merge: its green is not yours to show, and a test that fails without your fix is."
+    f"merge{DEPLOY_OWN}: its green is not yours to show, and a test that fails without your "
+    "fix is."
 )
 
 # A red made only of acceptance checks (`ACCEPTANCE_MARK`) came from no script of the
@@ -449,7 +454,8 @@ ACCEPTANCE_RERUN = (
     f"that commit, which is no script of this project, so do not look for {HEALTH_CONTRACT} "
     "here; measure it as the acceptance check paragraph below says. It measures the system "
     "as installed, so it stays red until your fix is merged and deployed, which the "
-    "scheduled job does on this machine after the merge: its green is not yours to show."
+    f"scheduled job does on this machine after the merge{DEPLOY_OWN}: its green is not yours "
+    "to show."
 )
 
 

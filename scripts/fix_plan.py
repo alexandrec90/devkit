@@ -326,15 +326,20 @@ class Failure:
     # run started (`runtime_health.redeployed`), whose install cut the window the red was
     # read in; "" when nothing was installed since.
     redeployed: str = ""
+    # LOCAL, runtime health only: the commit whose deploy failed here and has not passed
+    # since (`runtime_health.undeployed`), so the red may be of code already replaced on
+    # the default branch; "" when the last deploy passed or there was none.
+    deploy_failed: str = ""
     # LOCAL, runtime health only: the tip that edited every acceptance check the red names
     # since its run (`runtime_health.rechecked`); "" when any finding is not such a check.
     check_edited: str = ""
     # LOCAL, medium tier only: why this machine's tier cannot re-test the tip, in fixed
     # text (`tier_state.disk_held` -> `RETEST_HELD_FOR_DISK`); "" when nothing holds it.
     retest_held: str = ""
-    # BRANCH only: when the gate last passed on the branch (`gate_evidence.last_green`),
-    # ISO, among the runs read; "" when none of them did. Sessions sent at this problem
-    # before then were at another failure that was fixed (`fix_budget.since`).
+    # BRANCH: when the gate last passed on the branch (`gate_evidence.last_green`), ISO,
+    # among the runs read; "" when none of them did. A red deploy: when one last passed
+    # here (`deploy_merged.green_at`). Sessions sent at this problem before then were at
+    # another failure that was fixed (`fix_budget.since_for`).
     green_at: str = ""
     # PR or BRANCH: the runs read whose only red jobs GitHub never gave a runner
     # (`gate_evidence.runner_lost`), set only when that is every run read. Such a run is
@@ -827,8 +832,11 @@ def local_hold(failure: Failure) -> Decision | None:
 
     A test tier's red at a commit the tip has moved past waits for the re-test
     (`is_stale_local`); a runtime health red waits for the health run after a deploy that
-    came since (`Failure.redeployed`), whose window is the only one about the code now.
+    came since (`Failure.redeployed`), whose window is the only one about the code now,
+    or for the deploy itself while that is red (`Failure.deploy_failed`).
     """
+    if failure.workflow == RUNTIME_HEALTH and failure.deploy_failed:
+        return Decision(HOLD, deploy_failed_note(failure), (failure,))
     if failure.workflow == RUNTIME_HEALTH and failure.redeployed:
         return Decision(HOLD, redeployed_note(failure), (failure,))
     if failure.workflow == RUNTIME_HEALTH and failure.check_edited:
@@ -948,6 +956,20 @@ def redeployed_note(failure: Failure) -> str:
         f"{describe(failure)}; its red run is at {failure.sha[:9] or 'an older commit'}, "
         f"and {failure.redeployed[:9]} was deployed cleanly since: the next health run "
         "reads only what happened after that install"
+    )
+
+
+def deploy_failed_note(failure: Failure) -> str:
+    """A runtime health red of a project whose last deploy failed on this machine.
+
+    pathswitch's #50 fixed the false alarms and was merged but not installed, since its
+    deploy needs an administrator, and a health fixer was sent at the old install's red
+    (ea818e7b). The deploy is a red of its own, and its fixer goes first.
+    """
+    return (
+        f"{describe(failure)}; the deploy of {failure.deploy_failed[:9]} failed here, so it "
+        "read an older install: the deploy's fixer goes first, and the health run after a "
+        "clean deploy judges what merged"
     )
 
 

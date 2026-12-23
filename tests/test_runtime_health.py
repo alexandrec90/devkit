@@ -329,6 +329,30 @@ def test_a_red_read_before_a_newer_clean_deploy_is_marked_with_that_deploy(tmp_p
     assert rh.redeployed([other], root) == [other], "only a health red is marked"
 
 
+def test_a_red_of_a_project_whose_last_deploy_failed_waits_for_the_deploy(tmp_path):
+    """ea818e7b: pathswitch's #50 was merged and not installed, and a health fixer went at
+    what the install before it did."""
+    red = fix_plan.Failure(
+        fix_plan.LOCAL, "tvshell", 0, "t", "", workflow=fix_plan.RUNTIME_HEALTH, signature=("x",)
+    )
+    assert rh.undeployed([red], tmp_path) == [red], "nothing deployed here"
+    deploy_merged.write(
+        deploy_merged.Deployed("tvshell", TIP, deploy_merged.PASSED, "t"), "", tmp_path
+    )
+    assert rh.undeployed([red], tmp_path) == [red]
+    deploy_merged.write(
+        deploy_merged.Deployed("tvshell", TIP, deploy_merged.FAILED, "t", "exit 1"), "", tmp_path
+    )
+    [marked] = rh.undeployed([red], tmp_path)
+    assert marked.deploy_failed == TIP
+    [decision] = fix_plan.plan([marked], "", ())
+    assert decision.action == fix_plan.HOLD
+    assert decision.note == fix_plan.deploy_failed_note(marked)
+    assert f"the deploy of {TIP[:9]} failed here" in decision.note
+    other = fix_plan.Failure(fix_plan.LOCAL, "tvshell", 0, "t", "", workflow=fix_plan.DEPLOY)
+    assert rh.undeployed([other], tmp_path) == [other], "the deploy's own red still goes"
+
+
 class _DiffGit:
     """A git whose `diff --quiet` exits `changed[path]` (0 same, 1 differs, else broken)."""
 

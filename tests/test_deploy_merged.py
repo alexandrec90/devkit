@@ -12,6 +12,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import deploy_merged as dm
+import fix_budget
+import fix_ledger
+import fix_plan
 
 NOON = _dt.datetime(2026, 11, 27, 12, 0)
 TIP = "b72fa83aaaaabbbbccccdddd"
@@ -312,6 +315,41 @@ def test_a_red_deploys_signature_is_stable_across_commits_and_runs():
         "p: scripts/deploy.py failed (exit non-zero)",
     )
     assert dm.to_failure(dm.Deployed("p", "a", dm.PASSED, "t"), "main", "a") is None
+
+
+def test_a_red_deploy_keeps_when_one_last_passed_and_counts_fixers_from_there(tmp_path):
+    """13c0436d: pathswitch's deploy needs an administrator at each merge. Its third red was
+    filed fixers-exhausted with no fixer sent: the two before had each been installed."""
+    root = tmp_path / "devkit"
+    assert _deploy(tmp_path, Runner(code=1)).last_passed == "", "none ever passed here"
+    passed = NOON.isoformat(timespec="seconds")
+    dm.write(dm.Deployed("tvshell", "a1", dm.PASSED, passed), "", root)
+    assert _deploy(tmp_path, Runner(code=1)).last_passed == passed
+    red = dm.Deployed("tvshell", "b2", dm.FAILED, "2026-12-01T00:00:00", "exit 1", passed)
+    dm.write(red, "", root)
+    again = _deploy(tmp_path, Runner(code=1))
+    assert again.last_passed == passed, "carried from one red to the next"
+    failure = dm.to_failure(again, "main", TIP, root)
+    assert _dt.datetime.fromisoformat(failure.green_at) == NOON.astimezone(_dt.UTC)
+    [decision] = fix_plan.plan([failure], "", ())
+
+    def ledger(offset: _dt.timedelta) -> dict[str, dict]:
+        problem = fix_ledger.problem_key(decision)
+        when = (NOON.astimezone(_dt.UTC) + offset).isoformat()
+        return {f"sent-{n}": {"when": when, "problem": problem} for n in range(2)}
+
+    now = NOON.astimezone(_dt.UTC) + _dt.timedelta(days=2)
+    hour = _dt.timedelta(hours=1)
+    assert fix_budget.budget(decision, ledger(-hour), now).go, "fixed in between"
+    spent = fix_budget.budget(decision, ledger(hour), now)
+    assert not spent.go and spent.finding is not None, "two since the last clean deploy"
+
+
+@pytest.mark.parametrize("stamp", ["", "not a time"])
+def test_a_red_deploy_with_no_readable_last_pass_has_no_green_at(stamp):
+    red = dm.Deployed("p", "a", dm.FAILED, "t", "exit 1", stamp)
+    assert dm.green_at(red) == ""
+    assert dm.passed_before(red) == stamp and dm.passed_before(None) == ""
 
 
 def test_a_red_deploy_at_a_commit_origin_moved_past_is_held_for_the_next_deploy(tmp_path):
