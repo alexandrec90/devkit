@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import acceptance as ac
@@ -18,7 +19,7 @@ PASSED_AT = "2026-12-23T12:00:00+00:00"
 RED_AT = "2026-12-24T12:00:00+00:00"
 
 
-def said(record: dict, history: list[dict] = (), events: list[str] = ()) -> str:
+def said(record: dict, history: Sequence[dict] = (), events: Sequence[str] = ()) -> str:
     parts = [json.dumps(record, indent=2), "\n".join(map(json.dumps, history)), "\n".join(events)]
     return f"\n{span.SEPARATOR}\n".join(parts)
 
