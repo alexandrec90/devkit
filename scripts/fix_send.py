@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
 import agent_models
 import branch_facts
+import claude_login
 import deploy_merged
 import fix_budget
 import fix_claims
@@ -339,6 +340,32 @@ def dispatch(
     return fix_prs.dispatch_fresh(decision, root, launch, ship_intent.run_quiet, key, problem)
 
 
+def _signed_out() -> bool:
+    """`claude_login.signed_out` of this PC; a seam the tests replace."""
+    return claude_login.signed_out()
+
+
+def _turn(
+    ctx: fix_loop.Context, busy: str, room: int | None, left, items: list | None
+) -> fix_claims.Turn:
+    """This pass's claims (`fix_claims.Turn`). `claude auth status` starts the Claude
+    CLI, so it is asked only once the ledger says this PC's login is refused."""
+    refused = fix_loop.login_refused(items, fix_claims.host_name())
+    return fix_claims.Turn(
+        ctx.root,
+        ctx.writes,
+        room,
+        busy,
+        left,
+        # Asked of the devkit checkout, not of a workspace path built here: `machine_role`
+        # owns where this machine's role is kept.
+        role=machine_role.role_beside(ctx.devkit_dir),
+        free_disk_mb=job_claims.free_disk_mb(ctx.root) if ctx.writes else None,
+        login_refused=refused,
+        signed_out=refused and ctx.writes and _signed_out(),
+    )
+
+
 def send_all(
     go: list[fix_plan.Decision],
     ctx: fix_loop.Context,
@@ -364,18 +391,7 @@ def send_all(
     capped: list[tuple[fix_plan.Decision, str]] = []
     worst = EXIT_OK
     room = host_memory.available_mb()
-    turn = fix_claims.Turn(
-        ctx.root,
-        ctx.writes,
-        room,
-        closed.harness_busy,
-        left,
-        # Asked of the devkit checkout, not of a workspace path built here: `machine_role`
-        # owns where this machine's role is kept.
-        role=machine_role.role_beside(ctx.devkit_dir),
-        free_disk_mb=job_claims.free_disk_mb(ctx.root) if ctx.writes else None,
-        login_refused=fix_loop.login_refused(items, fix_claims.host_name()),
-    )
+    turn = _turn(ctx, closed.harness_busy, room, left, items)
     read_wait = functools.cache(lambda url: wait_state(sweep.gh_for(ctx.root), url))
     for decision in go:
         if why := _held(decision, ctx, closed, items or []):

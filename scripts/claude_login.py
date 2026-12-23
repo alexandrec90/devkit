@@ -126,6 +126,13 @@ def judge(said: dict, now: _dt.datetime) -> tuple[str, str]:
     return OK, ""
 
 
+def signed_out(status: Status = read_status, now: _dt.datetime | None = None) -> bool:
+    """Whether `claude auth status` says this PC is signed out or its login has expired.
+    Unreadable is not signed out: the fix pass then probes with a session, as before."""
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    return judge(status(), now)[0] == FAIL
+
+
 def view(
     now: _dt.datetime | None = None,
     status: Status | None = None,

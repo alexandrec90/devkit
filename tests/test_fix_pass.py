@@ -2120,6 +2120,46 @@ def test_a_checkout_nobody_trusted_is_sent_nothing_until_someone_does(world, tmp
     assert fix_stall.tracked(capped[0][1]), "a person's step, never a stale wait"
 
 
+def _turn_given(monkeypatch) -> list[dict]:
+    """The keyword arguments each `fix_claims.Turn` the pass builds is given."""
+    given: list[dict] = []
+
+    class Recording(NoOtherPC):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            given.append(kwargs)
+
+    monkeypatch.setattr(fix_pass.fix_send.fix_claims, "Turn", Recording)
+    return given
+
+
+def test_auth_status_is_asked_only_while_the_ledger_says_the_login_is_refused(
+    world, tmp_path, monkeypatch
+):
+    """`claude auth status` starts the CLI, so a pass whose login works never asks it; one
+    whose ledger holds this PC's refusal does, and the Turn holds its sessions on a yes:
+    ~50 dead d2-trader probes a day on each of two PCs (2026-12-18)."""
+    given = _turn_given(monkeypatch)
+    asked: list[bool] = []
+    monkeypatch.setattr(fix_pass.fix_send, "_signed_out", lambda: asked.append(True) or True)
+    ctx = _ctx(tmp_path)
+    go = [fix_plan.Decision(fix_plan.DISPATCH, "red", (failure(),))]
+    fix_pass.fix_send.send_all(go, ctx, "claude", items=[])
+    assert asked == [] and given[-1]["signed_out"] is False
+    found = fix_findings.Finding(
+        fix_pass.fix_loop.LOGIN_KIND, "devkit", fix_pass.fix_loop.LOGIN_DETAIL
+    )
+    here = (("host", fix_pass.fix_send.fix_claims.host_name()),)
+    fields = found.fields() + here
+    row = fix_findings.harness_events.event_line(NOW.isoformat(), found.event, fields)
+    logs = ctx.devkit_dir / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "harness-events.log").write_text(row + "\n", encoding="utf-8")
+    history = fix_pass.fix_loop.triage.load(ctx.devkit_dir)
+    fix_pass.fix_send.send_all(go, ctx, "claude", items=history)
+    assert asked == [True] and given[-1]["login_refused"] and given[-1]["signed_out"]
+
+
 def test_a_checkout_trusted_since_its_refusal_is_sent_at_once(world, tmp_path, monkeypatch):
     ctx = _ctx(tmp_path)
     history = _untrusted_ledger(ctx)
