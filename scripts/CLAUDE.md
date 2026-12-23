@@ -55,10 +55,10 @@ labels an unlabelled money PR `automerge` and dispatches its gate (`request_gate
   project never edited: `template_refresh.py`, run in every adoption box, replaces one
   byte-identical to an earlier version of a template it lists, a rendered line it names
   (`RENDERED_LINES`) aside, and deletes one of a template devkit retired (`RETIRED`)
-  unless the project's own code still imports or names it.
-  A project's own edits
-  keep it out of reach, so when a file stops having a per-project value, move it into
-  `MANIFEST` rather than leaving it rendered.
+  unless the project's own code still imports or names it. A lint
+  allowance `ruff.toml.tmpl` gained is added there too (`ruff_allowances.py`).
+  A project's own edits keep a copy out of reach, so when a file stops having a
+  per-project value, move it into `MANIFEST` rather than leaving it rendered.
 - **A file that only one tier can use goes in `GATED_MANIFEST`, not in `templates/`.**
   `MANIFEST` is unconditional -- every consumer holds every path -- which is right for
   the harness and wrong for `frontend/src/worktreePort.ts`, which is nonsense in devkit
