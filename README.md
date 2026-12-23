@@ -1485,6 +1485,11 @@ The gateway's own log is `logs/dashboards.log`, and each dashboard's output from
 wake is in `logs/dashboards/<project>.log`. A wake that dies before serving names the line
 of that output saying why, in the log, the state file and the 503.
 
+**To give a project a dashboard, tell a session there to create one, or type
+`/create-dashboard`.** The vendored skill (`.claude/skills/create-dashboard/SKILL.md`)
+has it write only the page, its server and their tests, and queue a task that registers
+the dashboard here.
+
 **A dashboard serves what workers already computed, and keeps its own tests.** Under
 [`.claude/rules/dashboards.md`](.claude/rules/dashboards.md), a project whose
 `.devkit.toml` sets `[dashboard] enabled = true` must have at least one `dashboard_e2e`
