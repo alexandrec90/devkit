@@ -1,0 +1,32 @@
+request = """
+(Robo QA, failing devkit #1212, "a Claude logins tab on the dashboard".) The dashboard's
+Claude logins tab has one row per PC, and each row shows that PC's login as it is: signed
+in and how, the account, the plan and when it expires. A PC that is off has a row too: the
+tab was asked for because alex-pc's login had lapsed and nothing said so.
+"""
+symptom = """
+On 2026-12-23, with #1212 deployed, the page served by desktop-b9fc8vp gave desktop-900mt6f
+"claude is not on PATH here", worded "signed out", with no account, plan or expiry, while
+`claude auth status` on that PC said signed in until 2027-01-15. The two PCs that were off,
+alex-pc and desktop-ml5f3pj, had no row at all. One PC of four had a right row.
+"""
+asked = "2026-12-23"
+# Every PC opens the same page, and only the PC itself can say what its login is, so each
+# compares its own row.
+run = ['{python} "{checkout}/checks/claude_logins_shown.py"']
+
+# The page answered with at least this many logins rows; none is a page that measured nothing.
+[measure.login_rows]
+min = 1
+
+# PCs on the page's fleet strip that the logins tab leaves out.
+[measure.pcs_without_a_row]
+max = 0
+
+# PCs that are on and answering, whose row does not say whether they are signed in.
+[measure.unread_logins]
+max = 0
+
+# 1 when this PC's row differs from its own `claude auth status`: signed in, account or plan.
+[measure.own_row_wrong]
+max = 0

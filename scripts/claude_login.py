@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import rc_machine
 import sweep
 
 CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
@@ -40,9 +41,10 @@ ASK_EVERY = 300.0
 
 def read_status(run: Callable[..., subprocess.CompletedProcess] = sweep.run_windowless) -> dict:
     """`claude auth status` as a dict; `{"error": why}` when it cannot be read."""
-    found = shutil.which("claude")
+    # Another PC reads this over SSH, whose PATH lacks the native install's folder.
+    found = rc_machine.claude_executable(shutil.which)
     if not found:
-        return {"error": "claude is not on PATH here"}
+        return {"error": "claude is not on PATH here, nor under ~/.local/bin"}
     try:
         done = run(
             [found, "auth", "status"],

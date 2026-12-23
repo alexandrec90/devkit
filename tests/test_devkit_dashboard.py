@@ -1168,6 +1168,52 @@ def test_logins_are_one_row_per_pc_worst_first_and_an_old_peer_is_told_to_pull()
     assert dash.merge_logins([]) == dash.PENDING
 
 
+def test_a_login_nobody_could_read_is_not_called_signed_out():
+    """2026-12-23: desktop-900mt6f was signed in, and the page worded "claude is not on PATH
+    here" as signed out."""
+    read = {"checked": "2026-12-23T09:03:46+00:00"}
+    merged = dash.merge_logins(
+        [
+            ("in", {**read, "state": dash.OK, "logged_in": True}),
+            ("out", {**read, "state": dash.FAIL, "logged_in": False}),
+            ("expired", {**read, "state": dash.FAIL, "logged_in": True}),
+            ("unread", {**read, "state": dash.WARN, "logged_in": False}),
+            ("old", None),
+        ]
+    )
+    assert {row["host"]: row["status"] for row in merged["hosts"]} == {
+        "in": "signed in",
+        "out": "signed out",
+        "expired": "signed in",
+        "unread": "not known",
+        "old": "",
+    }
+    assert dash.login_status({**read, "state": dash.WARN}) == "not known", "no `logged_in` at all"
+    text = dash.PAGE.read_text(encoding="utf-8")
+    body = text.split("function renderLogins(", 1)[1].split("\n}\n", 1)[0]
+    assert "esc(h.status)" in body and '"signed out"' not in body
+
+
+def test_a_pc_that_never_answered_still_has_a_logins_row():
+    """The tab was asked for because of alex-pc, which was off and had no row (#1212)."""
+    merged = dash.merge_machines(
+        machine("pc-a", logins={"state": dash.OK, "logged_in": True}),
+        {
+            "pc-b": {"offline": True, "error": "offline on Tailscale"},
+            "pc-c": {},
+            "pc-d": {
+                "error": "ssh exited 255",
+                "snapshot": machine("pc-d", logins={"state": "ok"}),
+            },
+        },
+    )
+    rows = {row["host"]: row for row in merged["logins"]["hosts"]}
+    assert sorted(rows) == ["pc-a", "pc-b", "pc-c", "pc-d"]
+    assert (rows["pc-b"]["state"], rows["pc-b"]["detail"]) == ("idle", "offline on Tailscale")
+    assert rows["pc-c"]["detail"] == "reading…"
+    assert rows["pc-d"]["state"] == dash.OK, "its last answer is kept"
+
+
 def test_each_pc_answers_with_its_claude_login_read_only_in_the_full_read(tmp_path, monkeypatch):
     """Starting the CLI takes seconds, so the quick read leaves it out (`SLOW`)."""
     monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
