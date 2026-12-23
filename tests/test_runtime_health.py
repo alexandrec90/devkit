@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _dt
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -259,6 +260,7 @@ def _check_with(tmp_path: Path, runner: Runner, contract: bool, status: str):
         notify=lambda *_a: None,
         now=lambda: NOON,
         host="TVPC",
+        behind=lambda _checkout, _tip: "",
     )
     result = rh.check_project(
         "tvshell",
@@ -353,22 +355,6 @@ def test_a_red_of_a_project_whose_last_deploy_failed_waits_for_the_deploy(tmp_pa
     assert rh.undeployed([other], tmp_path) == [other], "the deploy's own red still goes"
 
 
-class _DiffGit:
-    """A git whose `diff --quiet` exits `changed[path]` (0 same, 1 differs, else broken)."""
-
-    def __init__(self, changed: dict[str, int]):
-        self.changed = changed
-        self.calls: list[tuple[str, ...]] = []
-
-    def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
-        self.calls.append(args)
-        code = self.changed.get(args[-1], 128) if args[0] == "diff" else 0
-        return subprocess.CompletedProcess(args, code, "", "")
-
-
-_diff_git = _DiffGit
-
-
 def _health(*signature: str, sha: str = "b8d164aaaaaa", tip: str = "2407c5aaaaaa"):
     return fix_plan.Failure(
         fix_plan.LOCAL,
@@ -386,37 +372,30 @@ def _health(*signature: str, sha: str = "b8d164aaaaaa", tip: str = "2407c5aaaaaa
 DELL = acceptance.finding_id("tvshell", "dell-wake")
 
 
-def test_a_check_red_whose_check_was_edited_since_is_marked_with_the_tip():
-    """d11af38f: #131 rewrote dell-wake's check, and a fixer went at the old verdict."""
-    edited = _diff_git({"checks/dell-wake.toml": 1})
-    assert rh.check_edited(_health(DELL), edited) == "2407c5aaaaaa"
-    assert edited.calls == [
-        ("diff", "--quiet", "b8d164aaaaaa", "2407c5aaaaaa", "--", "checks/dell-wake.toml")
-    ]
-
-
-def test_a_check_red_is_sent_unless_every_finding_is_an_edited_check():
-    edited = _diff_git({"checks/dell-wake.toml": 1, "checks/other.toml": 0})
-    assert rh.check_edited(_health(DELL), _diff_git({"checks/dell-wake.toml": 0})) == ""
-    assert rh.check_edited(_health(DELL), _diff_git({})) == "", "git could not say"
+def test_a_red_of_checks_alone_is_overtaken_once_the_tip_moves():
+    """395d7630: a second fixer went at sports_betting's check red read at 117ff16, 28 s
+    before the health run at df7b4e5, where the first fixer's fix was, sent a checker.
+    d11af38f is the same shape: the merge that moved the tip rewrote the check itself."""
     other = acceptance.finding_id("tvshell", "other")
-    assert rh.check_edited(_health(DELL, other), edited) == "", "one check unedited"
-    assert rh.check_edited(_health(DELL, "tvshell::health::crash::kodi.exe"), edited) == ""
-    assert rh.check_edited(_health(DELL, tip="b8d164aaaaaa"), edited) == "", "tip unmoved"
-    assert rh.check_edited(_health(DELL, tip=""), edited) == "", "tip unknown"
-    assert rh.check_edited(_health(), edited) == "", "names nothing"
+    assert rh.overtaken(_health(DELL)) == "2407c5aaaaaa"
+    assert rh.overtaken(_health(DELL, other)) == "2407c5aaaaaa"
 
 
-def test_rechecked_marks_only_a_health_red_in_a_checkout_there_is(tmp_path):
-    edited = _diff_git({"checks/dell-wake.toml": 1})
-    red = _health(DELL)
-    assert rh.rechecked([red], tmp_path, lambda _p: edited) == [red], "no checkout: as it is"
-    (tmp_path / "tvshell").mkdir()
-    [marked] = rh.rechecked([red], tmp_path, lambda _p: edited)
-    assert marked.check_edited == "2407c5aaaaaa"
+def test_a_health_red_is_sent_unless_only_a_tip_check_could_judge_it():
+    crash = "tvshell::health::crash::kodi.exe"
+    assert rh.overtaken(_health(DELL, crash)) == "", "271fa7fc: no merge ends a crash"
+    assert rh.overtaken(_health(DELL, tip="b8d164aaaaaa")) == "", "tip unmoved"
+    assert rh.overtaken(_health(DELL, tip="")) == "", "tip unknown"
+    assert rh.overtaken(_health(DELL, sha="")) == "", "commit unknown"
+    assert rh.overtaken(_health()) == "", "names nothing"
+
+
+def test_rechecked_marks_only_a_health_red():
+    [marked] = rh.rechecked([_health(DELL)])
+    assert marked.overtaken == "2407c5aaaaaa"
     assert fix_plan.plan([marked], "", ())[0].action == fix_plan.HOLD
-    other = fix_plan.Failure(fix_plan.LOCAL, "tvshell", 0, "t", "", workflow="Local E2E")
-    assert rh.rechecked([other], tmp_path, lambda _p: edited) == [other]
+    other = replace(_health(DELL), workflow="Local E2E")
+    assert rh.rechecked([other]) == [other]
 
 
 def test_deployed_after_reads_no_time_it_cannot_parse(tmp_path):
@@ -471,6 +450,7 @@ def _tend_unowned(tmp_path: Path, host: str):
         notify=lambda *_a: None,
         now=lambda: NOON,
         host=host,
+        behind=lambda _checkout, _tip: "",
     )
     result = rh.check_project(
         "devkit", checkout, git_for=lambda _p: _two_checks, seams=seams, owned=False

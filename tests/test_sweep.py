@@ -341,6 +341,33 @@ def test_dirty_on_the_default_branch_needs_a_branch_not_a_ship():
     assert "58 uncommitted" in reason
 
 
+def test_untracked_files_alone_do_not_hold_a_home_branch_behind_origin():
+    """12900339: a stray `.env.bak-20261210` held sports_betting's main 4 commits behind.
+    Git fast-forwards past a file it does not track, and refuses one it would overwrite."""
+    verdict, reason = classify(on_default(dirty=1, untracked=1, behind=4))
+    assert verdict == sweep.NEEDS_PULL
+    assert reason == "4 commit(s) behind origin/main; 1 untracked file(s) left as they are"
+    assert not sweep.sync_plan(on_default(dirty=1, untracked=1, behind=4), verdict).refusal
+    assert classify(on_default(dirty=1, untracked=1)) == (
+        sweep.CLEAN,
+        "up to date; 1 untracked file(s) left as they are",
+    )
+    assert classify(on_default(dirty=2, untracked=1, behind=4))[0] == sweep.NEEDS_BRANCH
+    assert classify(on_default(dirty=1, untracked=1, ahead=1))[0] == sweep.NEEDS_BRANCH
+
+
+def test_inspect_counts_the_untracked_files_within_dirty(tmp_path):
+    state = inspect_with(
+        tmp_path,
+        {
+            **INSPECT_REPLIES,
+            ("status", "--porcelain"): " M app.py\n?? .env.bak\n",
+            ("diff", "--name-only", "HEAD"): "app.py\n",
+        },
+    )
+    assert (state.dirty, state.untracked) == (2, 1)
+
+
 def test_commits_made_straight_to_the_default_branch_also_need_a_branch():
     verdict, reason = classify(on_default(ahead=2))
     assert verdict == sweep.NEEDS_BRANCH
@@ -1429,6 +1456,14 @@ def test_inspect_reads_a_never_pushed_branch_as_simply_having_no_upstream(tmp_pa
     state = inspect_with(tmp_path, INSPECT_REPLIES)
     assert state.upstream == ""
     assert not state.upstream_gone
+
+
+def test_read_upstream_counts_unpushed_commits_and_calls_an_unreadable_count_unknown():
+    resolved = {("rev-parse",): "origin/x\n", ("config",): "origin\n"}
+    counted = ScriptedGit({**resolved, ("rev-list",): "3\n"})
+    assert sweep.read_upstream(counted, "x") == ("origin/x", 3, False)
+    assert sweep.read_upstream(ScriptedGit(resolved), "x") == ("origin/x", -1, False)
+    assert sweep.read_upstream(ScriptedGit({("config",): "origin\n"}), "x") == ("", -1, True)
 
 
 class ScriptedGh:

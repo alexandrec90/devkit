@@ -978,18 +978,17 @@ def test_a_runtime_health_red_read_before_a_newer_deploy_is_held_for_the_next_ru
     assert sent.action == fix_plan.DISPATCH
 
 
-def test_a_runtime_health_red_whose_checks_were_all_edited_since_is_held():
-    """d11af38f: tvshell's #131 rewrote the check its checker said mismeasured, and a
-    fixer still went at the verdict on the check before it."""
-    stale = _local(workflow=fix_plan.RUNTIME_HEALTH, check_edited="2407c5aaaaaa")
+def test_a_runtime_health_red_of_checks_the_tip_moved_past_is_held():
+    """395d7630: the merged fix was already at the tip the next health run judged."""
+    stale = _local(workflow=fix_plan.RUNTIME_HEALTH, overtaken="2407c5aaaaaa")
     [decision] = fix_plan.plan([stale], "v0-11-23", PREFIXES)
     assert decision.action == fix_plan.HOLD
     assert decision.note.endswith(
-        "its red run is at 59a4ef5aa, and every check it names was edited by 2407c5aaa: "
-        "the next health run judges the edited checks"
+        "its red run is at 59a4ef5aa, and it names only acceptance checks: the next "
+        "health run judges them at 2407c5aaa"
     )
-    assert decision.note == fix_plan.check_edited_note(stale)
-    other = _local(check_edited="2407c5aaaaaa")
+    assert decision.note == fix_plan.overtaken_note(stale)
+    other = _local(overtaken="2407c5aaaaaa")
     assert fix_plan.local_hold(other) is None, "only a health red is held on its checks"
 
 

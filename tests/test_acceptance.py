@@ -91,6 +91,7 @@ class World:
         self.refuse = ""
         self.stopped: list[Path] = []
         self.login_refused = False
+        self.behind = ""
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
@@ -100,6 +101,7 @@ class World:
             now=self.clock,
             host=host,
             login_refused=lambda _root: self.login_refused,
+            behind=lambda _checkout, _tip: self.behind,
         )
 
     def _notify(self, title: str, message: str, attention: bool = False) -> None:
@@ -141,6 +143,71 @@ def test_a_machine_whose_login_is_refused_starts_no_checker_and_counts_no_fail(t
     assert state.status == ac.PENDING and state.fails == 0 and "login is refused" in state.why
     world.login_refused = False
     assert world.tend(speaker())[0].status == ac.CHECKING
+
+
+def test_a_checkout_off_the_tip_starts_no_checker_and_counts_no_fail(tmp_path):
+    """801fca17: sports_betting's checkout was behind origin, so `measure` refused its
+    checker, and that refusal was counted as a fail of the fix."""
+    world = World(tmp_path)
+    world.behind = "the checkout is at 117ff16aa, not origin's tip df7b4e5aa"
+    state, lines = world.tend(speaker())
+    assert world.launched == [] and lines == []
+    assert (state.status, state.fails) == (ac.PENDING, 0) and world.behind in state.why
+    world.behind = ""
+    assert world.tend(speaker())[0].status == ac.CHECKING
+
+
+def test_behind_names_a_checkout_not_at_the_tip(monkeypatch, tmp_path):
+    def git(*_args):
+        return subprocess.CompletedProcess([], code, "abc\n", "")
+
+    monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
+    code = 0
+    assert ac.behind_tip(tmp_path, "abc") == ""
+    assert "at abc, not origin's tip def" in ac.behind_tip(tmp_path, "def")
+    code = 128
+    assert "an unreadable commit" in ac.behind_tip(tmp_path, "abc")
+
+
+def test_a_checker_that_could_not_measure_an_overtaken_tip_is_sent_again(tmp_path):
+    """45dfce5f: origin moved under a running checker, `measure` refused it from then on,
+    and its silence was one of the two fails that hand the check to the owner."""
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.clock.advance(hours=3)
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.tip, state.fails, lines) == (ac.CHECKING, LATER_TIP, 0, [])
+    assert len(world.launched) == 2
+    # A verdict given without a measurement says no more about the fix than silence does.
+    stamp = ac.now_stamp(world.clock())
+    ac.record_verdict("tvshell", "speaker-levels", False, "could not measure", stamp, world.root)
+    state, _ = world.tend(speaker(), tip="f" * 24)
+    assert (state.status, state.fails, len(world.launched)) == (ac.CHECKING, 0, 3)
+
+
+def test_a_silent_checkers_fail_is_measured_again_at_the_same_tip(tmp_path):
+    """45dfce5f: only a fail on its numbers was, so a silence waited for a merge nobody
+    owed. The fail stays counted, so a checker that never speaks still reaches the owner."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.tend(speaker())
+    world.clock.advance(hours=3)
+    state, lines = world.tend(speaker())
+    assert (state.status, state.why, state.fails) == (ac.FAILED, ac.NO_VERDICT, 1)
+    assert f"  judged at {TIP[:9]}" in lines
+    assert world.tend(speaker())[0].status == ac.FAILED, "it still misses its numbers"
+    world.runner.out = GOOD
+    assert world.tend(speaker())[0].status == ac.CHECKING
+    world.clock.advance(hours=3)
+    assert world.tend(speaker())[0].status == ac.REPORTED
+
+
+def test_a_passed_check_that_fails_again_names_the_tip_it_was_measured_at(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.tend(speaker())
+    world.checker_says(speaker(), GOOD, measures=True)
+    world.tend(speaker())
+    _state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert f"  judged at {LATER_TIP[:9]}" in lines
 
 
 # --- the check file ----------------------------------------------------------------------
