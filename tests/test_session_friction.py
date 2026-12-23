@@ -1521,6 +1521,30 @@ def _rows(findings) -> list:
     return sf.fix_findings.triage.read_items("\n".join(lines))
 
 
+def test_a_friction_row_is_dated_by_its_turn_not_by_the_harvest(tmp_path):
+    """dc295ae5: a wait at 04:49 was filed at 04:58, after its group was resolved at 04:55,
+    and read `RECURRED ... that fix did not hold`. Its `started=` is the turn's own time,
+    so the backlog reads it as older than the fix, and a wait after the fix as not."""
+    tree = str(tmp_path / "ws" / "devkit")
+
+    def waited(at: str):
+        wait = {**call("sleep 300", "1"), "timestamp": at}
+        session = transcript(tmp_path / "s.jsonl", [user("go"), wait], tree)
+        [row] = _rows(sf.session_findings(session, st.read_new(session, 0), tree, tmp_path))
+        return row
+
+    old, new = waited("2026-12-23T04:49:55.105Z"), waited("2026-12-23T04:57:00Z")
+    undated = waited("unreadable")
+    assert old.fields["started"] == "2026-12-23T04:49:55+00:00"
+    assert "started" not in undated.fields, "never dated by a guess"
+    assert old.signature == new.signature == undated.signature, "one group, whenever it was"
+    triage = sf.fix_findings.triage
+    line = f"2026-12-23T04:55:59+00:00\tevent=triage-resolved\tref={old.id}\tnote=fixed"
+    [resolved] = triage.read_items(line)
+    assert triage.predates([old], resolved)
+    assert not triage.predates([new], resolved)
+
+
 def test_a_row_todays_detectors_no_longer_file_is_outdated(tmp_path, monkeypatch):
     """d677ea57: #412 fixed detectors whose rows stayed open, and a sweep spent ~13 calls
     re-proving them. A per-event row is re-judged against its own transcript line with

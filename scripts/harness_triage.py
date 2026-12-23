@@ -741,8 +741,8 @@ def predates(bucket: list[Item], resolution: Item) -> bool:
     a628005c: a release run began at 20:08, the fix was resolved at 20:29 and merged at
     20:31, and the run failed at 20:48 on the code it started with; the group read
     `RECURRED ... that fix did not hold`, which no run that old can show. A row's start is
-    its `started=` (`log-wrap.record_failure`), else when it was filed; an unreadable
-    time is never old enough. `fix_verify.covered` retires such rows once it sees the
+    its `started=` (`log-wrap.record_failure`, or a harvested session's turn,
+    `session_friction.session_findings`), else when it was filed; an unreadable time is never old enough. `fix_verify.covered` retires such rows once it sees the
     merge; this is what the backlog says before it has.
     """
     written = _moment(resolved_at(resolution))
