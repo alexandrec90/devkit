@@ -245,6 +245,20 @@ def test_a_logged_out_machine_holds_no_claim_another_pc_waits_behind(pcs):
     assert turn(b, "pc-b").held(session()) == ""
 
 
+def test_a_machine_auth_status_calls_signed_out_sends_no_session_and_holds_no_claim(pcs):
+    """The probe a refused login sends to see it come back dies too, and `claude auth
+    status` can say so without a session: 50 d2-trader probes on 2026-12-18 on each PC."""
+    a, b, remotes = pcs
+    assert turn(a, "pc-a").held(session()) == ""
+    os.environ[HOST_ENV] = "pc-a"
+    out = fix_claims.Turn(a, True, None, "", login_refused=True, signed_out=True)
+    assert out.held(session()) == fix_claims.SIGNED_OUT
+    assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout == ""
+    assert turn(b, "pc-b").held(session()) == "", "another PC takes it"
+    update = fix_plan.Decision(fix_plan.UPDATE, "n", (red(),))
+    assert out.held(update) == "", "what opens no session is still this PC's"
+
+
 def test_a_logged_out_machine_still_claims_what_opens_no_session(pcs):
     a, b, _ = pcs
     update = fix_plan.Decision(fix_plan.UPDATE, "n", (red(),))

@@ -24,6 +24,16 @@ SIGNED_IN = {
 }
 
 
+def test_signed_out_is_signed_out_or_expired_and_never_an_unreadable_status():
+    """The fix pass holds every session on a yes, so only a status that says so counts."""
+    expired = {**SIGNED_IN, "loginExpiresAt": "2026-12-01T00:00:00Z"}
+    assert login.signed_out(lambda: {"loggedIn": False}, NOW)
+    assert login.signed_out(lambda: expired, NOW)
+    assert not login.signed_out(lambda: SIGNED_IN, NOW)
+    assert not login.signed_out(lambda: {"error": "claude is not on PATH here"}, NOW)
+    assert not login.signed_out(lambda: {**SIGNED_IN, "loginExpiresAt": ""}, NOW)
+
+
 def done(stdout: str, code: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(["claude"], code, stdout, "")
 

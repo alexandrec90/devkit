@@ -75,6 +75,12 @@ RELEASE_SECONDS = 20
 SIGHTINGS = "fix"
 # Why a send from a machine whose login is refused went unclaimed (`Turn.held`).
 LOGIN_UNCLAIMED = "this machine's Claude Code login is refused, so another PC may take it"
+# Why a send that opens a session is not sent at all: the ledger says the login is refused
+# and `claude auth status` agrees (`claude_login.signed_out`), so a session would only die.
+SIGNED_OUT = (
+    "held: this machine's Claude Code login is refused and `claude auth status` agrees; "
+    "another PC may take it"
+)
 
 host_name = fix_findings.harness_events.host_name
 
@@ -144,6 +150,8 @@ class Turn:
     free_disk_mb: int | None = None
     # This machine's Claude Code login is refused (`fix_loop.login_refused`).
     login_refused: bool = False
+    # ...and `claude auth status` agrees it is signed out or expired: send no session.
+    signed_out: bool = False
     sightings: job_claims.Sightings = field(init=False)
     host: str = field(init=False)
     started: bool = field(init=False, default=False)
@@ -187,10 +195,14 @@ class Turn:
             # Its session dies at its first reply, and its re-send is free, so a claim
             # restamped every pass held another PC off the same red for good: d2-trader's
             # main sat red from 16:52 to 23:05 on 2026-12-02 behind desktop-900mt6f's
-            # logged-out sends (4184e87a). Send unclaimed -- the re-send is what shows
-            # the login is back -- and give back a claim already held.
+            # logged-out sends (4184e87a). Give back a claim already held. Where
+            # `claude auth status` agrees the login is gone, send nothing: a probe per red
+            # per pass was ~50 dead d2-trader sessions a day on each of two PCs
+            # (2026-12-18). Otherwise send unclaimed, the re-send showing the login back.
             with self._within(RELEASE_SECONDS):
                 job_claims.release(git, claim_id, self.host)
+            if self.signed_out:
+                return SIGNED_OUT
             self.unclaimed[claim_id] = LOGIN_UNCLAIMED
             return ""
         with self._within(job_claims.PUSH_SECONDS):
