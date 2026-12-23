@@ -516,6 +516,33 @@ def test_a_group_records_no_signature_of_its_own(tmp_path):
     assert entry["source"] == "dependabot"
 
 
+def test_never_sent_is_false_for_a_failure_sent_at_alone_or_in_a_group_under_any_action(tmp_path):
+    mine, other = failure(), failure(project="tvshell")
+    assert fix_ledger.never_sent(mine, {})
+    for n, (action, members) in enumerate(
+        (
+            (fix_plan.DISPATCH, (mine,)),
+            (fix_plan.RESOLVE, (mine,)),
+            (fix_plan.UPSTREAM, (mine, other)),
+        )
+    ):
+        path = tmp_path / f"{n}.json"
+        fix_ledger.record_sent(path, fix_plan.Decision(action, "n", members), NOW)
+        ledger = fix_ledger.read_ledger(path)
+        assert not fix_ledger.never_sent(mine, ledger), action
+        assert fix_ledger.never_sent(failure(project="pathswitch"), ledger), action
+
+
+def test_never_sent_counts_neither_a_dead_session_nor_a_malformed_entry(tmp_path):
+    path = tmp_path / "dispatch.json"
+    decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),))
+    key = fix_ledger.decision_key(decision)
+    fix_ledger.record_sent(path, decision, NOW)
+    assert fix_ledger.mark_dead(path, key, "it never started")
+    assert fix_ledger.never_sent(failure(), fix_ledger.read_ledger(path))
+    assert fix_ledger.never_sent(failure(), {key: "not an entry"})
+
+
 def test_a_blocked_dispatch_is_remembered_with_its_reason_until_its_escalation_resolves(tmp_path):
     path = tmp_path / "dispatch.json"
     decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),))

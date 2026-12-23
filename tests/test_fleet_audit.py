@@ -373,6 +373,16 @@ def test_a_merged_audit_whose_tree_was_reaped_is_still_read(monkeypatch, tmp_pat
     assert found["tree"] == ""
 
 
+def test_earlier_prs_are_the_three_newest_bar_todays(monkeypatch, tmp_path):
+    days = ("2026-12-23", "2026-12-22", "2026-12-21", "2026-12-20")
+    rows = [{"number": n, "createdAt": f"{day}T12:00:00Z"} for n, day in enumerate(days)]
+    _listing(monkeypatch, 0, json.dumps(rows))
+    assert audit.earlier_prs(tmp_path, "2026-12-23") == rows[1:]
+    assert audit.earlier_prs(tmp_path, "2026-12-24") == rows[:3], "none is today's: still three"
+    _listing(monkeypatch, 0, "[]")
+    assert audit.earlier_prs(tmp_path, "2026-12-23") == []
+
+
 @pytest.mark.parametrize(("code", "out"), [(1, ""), (0, "not json")])
 def test_earlier_audits_github_would_not_list_are_said_unreadable(monkeypatch, tmp_path, code, out):
     _listing(monkeypatch, code, out, "HTTP 502")
