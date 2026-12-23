@@ -51,6 +51,7 @@ import devkit_project
 import fix_cycle
 import fix_ledger
 import fix_loop
+import fix_prompts
 import fix_stall
 import fix_trigger
 import fix_tripwires
@@ -403,7 +404,8 @@ def prompt(today: str, branch: str) -> str:
         "the same failure on several PCs, the two PCs disagreeing -- including shapes no "
         "check names. For each, find the cause in devkit's code and fix it here with a "
         "regression test, then unstick what is stuck now (gh, or ssh <host> via the fleet "
-        "config). Ship as .claude/ship-intent.md says. Anything you cannot fix from this "
+        f"config). {fix_prompts.CHECKS}"
+        "Then ship as .claude/ship-intent.md says. Anything you cannot fix from this "
         "repository goes as one line in logs/friction.md, which the fix pass files and "
         "sends a devkit session at. Never end at a report to a person. If all is truly in "
         "order, ship that too: an intent whose body says so in one line, as "

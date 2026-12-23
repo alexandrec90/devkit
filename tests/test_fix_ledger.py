@@ -386,6 +386,21 @@ def test_a_dead_session_frees_its_key_at_once_and_is_marked_once(tmp_path):
     assert fix_ledger.already_sent(decision, fix_ledger.read_ledger(path), NOW) == ""
 
 
+def test_never_sent_reads_a_session_sent_alone_in_a_group_or_dead(tmp_path):
+    path = tmp_path / "dispatch.json"
+    alone, one, two = (failure(number=n) for n in (1, 2, 3))
+    assert fix_ledger.never_sent(alone, {})
+    decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (alone,))
+    fix_ledger.record_sent(path, decision, NOW)
+    fix_ledger.record_sent(path, fix_plan.Decision(fix_plan.UPSTREAM, "n", (one, two)), NOW)
+    ledger = fix_ledger.read_ledger(path)
+    assert [fix_ledger.never_sent(f, ledger) for f in (alone, one, two)] == [False] * 3
+    assert fix_ledger.never_sent(failure(number=4), ledger)
+    assert fix_ledger.never_sent(alone, {**ledger, fix_ledger.decision_key(decision): "junk"})
+    fix_ledger.mark_dead(path, fix_ledger.decision_key(decision), "never started")
+    assert fix_ledger.never_sent(alone, fix_ledger.read_ledger(path)), "a dead one sent nobody"
+
+
 def test_a_session_a_restart_took_frees_its_key_and_spends_no_attempt(tmp_path):
     """#480 and #482's resolvers died in a power-off, and the send each had counted as
     its conflict's one blind attempt: both PRs were escalated with nobody having tried."""

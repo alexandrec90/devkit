@@ -379,6 +379,24 @@ def test_earlier_audits_github_would_not_list_are_said_unreadable(monkeypatch, t
     assert audit.previous_audit(tmp_path, "2026-12-23")["prs"] == "unreadable: HTTP 502"
 
 
+def test_earlier_prs_are_the_newest_three_before_today(monkeypatch, tmp_path):
+    rows = [{"number": n, "createdAt": f"2026-12-{n}T12:00:00Z"} for n in (23, 22, 21, 20)]
+    _listing(monkeypatch, 0, json.dumps(rows))
+    assert [r["number"] for r in audit.earlier_prs(tmp_path, "2026-12-23")] == [22, 21, 20]
+    assert [r["number"] for r in audit.earlier_prs(tmp_path, "2026-12-24")] == [23, 22, 21]
+    _listing(monkeypatch, 0, "{}")
+    assert audit.earlier_prs(tmp_path, "2026-12-23") == "unreadable: "
+
+
+def test_the_prompt_names_the_checks_to_run_before_shipping():
+    """2026-12-23's audit was told to ship and of no check: #1230 merged with two public
+    functions no test named, which turned main red."""
+    text = audit.prompt("2026-12-23", "agent/fleet-audit-1223")
+    for check in ("run-tests.py", "lint-all.py", "structure_check.py", "untested_symbols.py"):
+        assert check in text
+    assert text.index("untested_symbols.py") < text.index("Then ship")
+
+
 def test_the_prompt_ships_an_all_clear_rather_than_ending_with_no_intent():
     """Seven audit trees on desktop-900mt6f ended with no intent and no commit: each read
     as dead to the next audit and the pass, and none was ever reaped."""

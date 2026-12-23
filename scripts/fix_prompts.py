@@ -105,12 +105,10 @@ TEST_RUNS_SENTENCE = (
     "stays in every later turn. "
 )
 
-# How every prompt's body ends. The ship intent is the finish line and the blocked file
-# is the only other way out, for the blockers `STOP` names right after it; both are
-# files, so the pass reads the outcome without a session. Nothing to change is still an
-# intent (`ship_intent.EMPTY`): a fixer whose nightly was green at the tip left neither
-# file, and the pass filed it as a dead session (79ce2440).
-FINISH = (
+# The checks a session runs before it ships. Apart from `FINISH` because the daily audit
+# (`fleet-audit.py`) ships on its own prompt, which named no check: #1230 merged with two
+# functions no test named, and every PR against main was red until a fixer came.
+CHECKS = (
     "When it is done, run each of these with this tree's own .venv interpreter, not the "
     "python on PATH, which can lack ruff and mypy, and a project's older lint runner then "
     "skips both and still says clean: the targeted tests, the "
@@ -125,6 +123,15 @@ FINISH = (
     "-- in every tree you changed. "
     f"{RUNNER_SENTENCE}"
     f"{WAIT_SENTENCE}"
+)
+
+# How every prompt's body ends. The ship intent is the finish line and the blocked file
+# is the only other way out, for the blockers `STOP` names right after it; both are
+# files, so the pass reads the outcome without a session. Nothing to change is still an
+# intent (`ship_intent.EMPTY`): a fixer whose nightly was green at the tip left neither
+# file, and the pass filed it as a dead session (79ce2440).
+FINISH = (
+    f"{CHECKS}"
     f"Then ship it with the intent file {SHIP_INTENT_DOC} describes and stop: the fix pass "
     "commits, pushes, opens or updates the PR and reads what the gate says. A failure "
     "already fixed where this tree was cut, with nothing left to change, ships the same "
