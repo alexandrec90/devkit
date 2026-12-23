@@ -689,6 +689,40 @@ def test_ready_wait_is_one_loop_that_gives_up_then_the_work():
         assert sf.ready_wait(command) is None, why
 
 
+READY_WAIT_EACH = (
+    'Q="sh C:/j/tmp/q.sh"; for r in A B C; do until $Q $r tabs >/dev/null 2>&1 '
+    "|| [ $SECONDS -gt 70 ]; do sleep 1; done; done; V='C:\\w'\n"
+    '$Q A new "$V\\\\d2r-tools" claude 1; $Q C new "$V\\\\photolab" local 1; sleep 10\n'
+    "for r in A B C; do $Q $r tabs; done; git worktree list --porcelain | tail -5"
+)
+
+
+def test_one_bounded_wait_for_each_server_the_session_started_is_not_a_poll():
+    """f9900fd1: the same QA wait, its `until` inside a `for` over the three windows.
+    `$SECONDS` is the call's own clock, so one 70 s bound covers all three."""
+    started = [call("sh q.sh A launch", "1"), result(SERVING, "1", error=False)]
+    assert classes([*started, call(READY_WAIT_EACH, "2")]) == []
+    again = [*started, call(READY_WAIT_EACH, "2"), call(READY_WAIT_EACH, "3")]
+    assert classes(again) == ["poll"], "the same wait asked again"
+
+
+def test_ready_wait_reads_several_loops_on_the_calls_one_clock():
+    def until(port: int, bound: int = 60) -> str:
+        return f"until curl -sf :{port} || [ $SECONDS -gt {bound} ]; do sleep 2; done"
+
+    assert sf.ready_wait(f"{until(1)}; {until(2, 90)}; run it"), "the longest bound is the wait"
+    assert sf.ready_wait(f"for p in 1 2; do {until(1)}; run $p; done"), "work inside the for"
+    for command, why in (
+        (f"{until(1)}; {until(2, 900)}; run it", "one of them is too long"),
+        (f"{until(1)}; until curl :2; do sleep 2; done; run it", "one never gives up"),
+        (f"{until(1)}; until [ -f x ] || [ $SECONDS -gt 60 ]; do sleep 2; done; x", "a file"),
+        (f"for p in 1 2; do {until(1)}; done", "waits and no work"),
+        (f"for p in 1 2; do {until(1)}; sleep 5; done; run it", "a sleep each pass"),
+        (f"for p in 1 2; do SECONDS=0; {until(1)}; done; run it", "the clock restarts"),
+    ):
+        assert sf.ready_wait(command) is None, why
+
+
 def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     """The supervisor's `until [ -f done ]; do sleep 60; done` on a detached run, and a
     fixer's one `sleep 25; claude agents` probe, both run in the background: one call and

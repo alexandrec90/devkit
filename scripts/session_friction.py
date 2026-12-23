@@ -1022,29 +1022,50 @@ def settle_read(command: str) -> str | None:
 
 
 def ready_wait(command: str) -> str | None:
-    """The condition of the one bounded wait `command` makes for a service to answer, or
+    """What the one bounded wait `command` makes for services to answer asks them, or
     None when it is not that shape -- see `SECONDS_BOUND`.
 
-    One `until` loop whose condition asks a running thing (not a file) and gives up by
-    itself, then the work it waited for. Every other sleep in the call counts towards the
-    same `READ_ONCE_MAX`, and a second loop that sleeps is a second wait.
+    `until` loops whose conditions each ask a running thing (not a file) and give up by
+    themselves, then the work they waited for. `$SECONDS` is the call's own clock, so
+    several of them, or one inside a `for` over three windows, hold the turn no longer
+    than the longest bound (f9900fd1). Every sleep outside them counts towards the same
+    `READ_ONCE_MAX`, and one that another loop repeats is a second wait.
     """
-    loops = _loops(command)
-    waiting = [loop for loop in loops if SLEEP_FOR.search(command[loop[1] : loop[2]])]
-    if len(waiting) != 1 or waiting[0][3] != "until":
+    sleeps = list(SLEEP_FOR.finditer(command))
+    loops = [
+        loop for loop in _loops(command) if any(loop[1] <= s.start() < loop[2] for s in sleeps)
+    ]
+    waits = sorted(loop for loop in loops if loop[3] == "until")
+    if not waits or (len(loops) > 1 and "SECONDS=" in command):  # a clock set back
         return None
-    start, body, end, _ = waiting[0]
-    condition = command[start + len("until") : body - len("do")].strip(" \t\n;")
+    conditions = [
+        command[start + len("until") : body - len("do")].strip(" \t\n;")
+        for start, body, _, _ in waits
+    ]
+    after = command[max(end for _, _, end, _ in waits) :]
+    if not re.sub(r"\bdone\b|[\s;]", "", after):
+        return None  # a wait and no work
+    held = max(map(_gives_up_after, conditions))
+    held += sum(_slept_outside(sleep, loops) for sleep in sleeps)
+    return "; ".join(conditions) if held <= READ_ONCE_MAX else None
+
+
+def _gives_up_after(condition: str) -> int:
+    """The seconds an `until` loop on `condition` can hold a call: past any limit where
+    nothing ends it, or where it reads a file, whose writer's own notice says it is done."""
     bound = SECONDS_BOUND.search(condition)
-    if (
-        bound is None
-        or FILE_READ.match(condition)
-        or not command[end + len("done") :].strip(" ;\n")
-    ):
-        return None
-    rest = command[:start] + command[end:]
-    held = int(bound["seconds"]) + sum(int(n) for n in SLEEP_FOR.findall(rest))
-    return condition if held <= READ_ONCE_MAX else None
+    if bound is None or FILE_READ.match(condition):
+        return READ_ONCE_MAX + 1
+    return int(bound["seconds"])
+
+
+def _slept_outside(sleep: re.Match[str], loops: list[tuple[int, int, int, str]]) -> int:
+    """The seconds `sleep` adds to a call's `until` loops: none inside one, whose bound
+    covers it, and past any limit inside another loop, which repeats it."""
+    around = [kind for _, body, end, kind in loops if body <= sleep.start() < end]
+    if "until" in around:
+        return 0
+    return READ_ONCE_MAX + 1 if around else int(sleep[1])
 
 
 def _loops(command: str) -> list[tuple[int, int, int, str]]:
