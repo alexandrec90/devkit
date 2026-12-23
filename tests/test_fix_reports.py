@@ -705,6 +705,25 @@ def test_a_call_moved_to_the_background_is_a_task_out_until_it_reports(tmp_path)
     assert fix_reports.pending_tasks(log) == frozenset()
 
 
+def test_a_task_quoted_from_another_sessions_transcript_is_not_this_ones(tmp_path):
+    """1223-7 read a QA session's transcript to judge a `poll` row, and the seven launches
+    quoted in it held its finished tree from shipping for `QUIET_AFTER`."""
+    log = tmp_path / "s.jsonl"
+    printed = f"L207 RESULT: Command running in background with ID: b6sxhb27u. Output\n{LAUNCH}"
+    row = {"type": "tool_result", "content": printed}
+    log.write_text(json.dumps({"message": {"content": [row]}}) + "\n", encoding="utf-8")
+    assert fix_reports.pending_tasks(log) == frozenset()
+
+
+def test_a_call_that_printed_before_it_was_moved_is_still_a_task_out(tmp_path):
+    """Its output comes first in the result, so only the record's own field names it."""
+    log = tmp_path / "s.jsonl"
+    said = "tests/a.py ...\nCommand was moved to the background (ID: bpp7a4nu9). Output"
+    row = {"content": said, "toolUseResult": {"backgroundTaskId": "bpp7a4nu9"}}
+    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert fix_reports.pending_tasks(log) == {"bpp7a4nu9"}
+
+
 def test_only_the_stamped_live_session_is_asked_about_background_tasks(tmp_path):
     now = _dt.datetime.now(_dt.UTC)
     projects = tmp_path / "projects"

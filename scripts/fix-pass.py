@@ -444,7 +444,8 @@ def _collect(
     """Step 4's reading, each source isolated: `(failures, devkit's default-branch
     verdict, the default branches with none, what Dependabot fails on that no session
     can change)`. A Dependabot read that raised costs its own failures, not the gate's.
-    A red only tidy owes is marked once its grace is up, for the plan and the revert step."""
+    A red only tidy owes is marked once its grace is up, for the plan and the revert step,
+    and a medium tier red that came back with nobody sent at it is marked for the plan."""
     failures, green, unread = journal.step(
         "collect", fix_red.collect_red, root, ctx.projects, refused, default=([], None, [])
     )
@@ -454,6 +455,7 @@ def _collect(
     marked = journal.step(
         "tidy-grace", fix_revert.mark_tidy_lapsed, ctx, failures, default=failures
     )
+    marked = journal.step("unsent", fix_red.mark_unsent, marked, ctx.ledger_path, default=marked)
     return marked + found, green, unread, notes
 
 

@@ -9,6 +9,7 @@ end and the clock are the seams. A module rather than a `conftest.py`, for the r
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import time
 from dataclasses import replace
@@ -35,6 +36,43 @@ def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def out(cwd: Path, *args: str) -> str:
     return git(cwd, *args).stdout.strip()
+
+
+# Where a pytest process keeps the projects its worlds are copied from, beside the tests'
+# own temp folders.
+TEMPLATES = "after-merge-templates"
+
+
+def commit_file(seed: Path, path: str, text: str) -> None:
+    target = seed / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-q", "--no-verify", "-m", f"write {path}")
+
+
+def project_template(where: Path, name: str) -> Path:
+    """`where`, holding `name`'s remote, seed and clone, built on the first call.
+
+    A git call costs a tenth of a second on Windows and a push half of one, and these two
+    test files made up a third of a medium tier run that had passed its 45-minute ceiling
+    ten times in nine days (2026-12-23). So the projects are built once and copied, and
+    the seed is the remote's own work tree: a commit there is on the remote's `main` with
+    no push.
+    """
+    if where.is_dir():
+        return where
+    remote, seed = where / f"{name}.git", where / f"{name}-seed"
+    seed.mkdir(parents=True)
+    git(where, "init", "-q", "--bare", "-b", "main", str(remote))
+    # A bare repository refuses a work tree, and one that is not refuses a push to the
+    # branch it has checked out, which the passes under test may make.
+    git(remote, "config", "core.bare", "false")
+    git(remote, "config", "receive.denyCurrentBranch", "ignore")
+    (seed / ".git").write_text(f"gitdir: ../{name}.git\n", encoding="utf-8", newline="\n")
+    commit_file(seed, "README.md", "hello\n")
+    git(where, "clone", "-q", remote.as_posix(), str(where / "checkout"))
+    return where
 
 
 class World:
@@ -86,32 +124,29 @@ class World:
         return root
 
     def add_project(self, name: str) -> None:
-        remote = self.base / f"{name}.git"
-        git(self.base, "init", "-q", "--bare", "-b", "main", str(remote))
-        seed = self.base / f"{name}-seed"
-        seed.mkdir()
-        git(seed, "init", "-q", "-b", "main")
-        git(seed, "remote", "add", "origin", remote.as_posix())
-        self.write(name, "README.md", "hello\n")
-        git(self.base, "clone", "-q", remote.as_posix(), str(self.ws / name))
+        """`name` on a remote with one commit, and its static checkout, copied from the
+        one this pytest process built (`project_template`)."""
+        made = project_template(self.base.parent / TEMPLATES / name, name)
+        shutil.copytree(made / f"{name}.git", self.base / f"{name}.git")
+        shutil.copytree(made / f"{name}-seed", self.base / f"{name}-seed")
+        shutil.copytree(made / "checkout", self.ws / name)
+        config = self.ws / name / ".git" / "config"
+        origin = (self.base / f"{name}.git").as_posix()
+        told = config.read_text(encoding="utf-8")
+        there = (made / f"{name}.git").as_posix()
+        assert there in told, "the clone names its origin some other way: it would be shared"
+        config.write_text(told.replace(there, origin), encoding="utf-8", newline="\n")
         self.projects.append(name)
 
     def write(self, project: str, path: str, text: str) -> None:
         """Commit `path` to `main` on the remote, as a merged PR would."""
-        seed = self.base / f"{project}-seed"
-        target = seed / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8", newline="\n")
-        git(seed, "add", "-A")
-        git(seed, "commit", "-q", "--no-verify", "-m", f"write {path}")
-        git(seed, "push", "-q", "--no-verify", "origin", "main")
+        commit_file(self.base / f"{project}-seed", path, text)
 
     def remove(self, project: str, path: str) -> None:
         seed = self.base / f"{project}-seed"
         (seed / path).unlink()
         git(seed, "add", "-A")
         git(seed, "commit", "-q", "--no-verify", "-m", f"revert {path}")
-        git(seed, "push", "-q", "--no-verify", "origin", "main")
 
     def identity(self, path: str, project: str = "carameli") -> str:
         """The id the queue gives `path`: its path and the commit that added it."""

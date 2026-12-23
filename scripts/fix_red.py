@@ -31,6 +31,7 @@ import e2e_results
 import fix_backlog
 import fix_cycle
 import fix_findings
+import fix_ledger
 import fix_loop
 import fix_plan
 import gate_evidence
@@ -146,6 +147,20 @@ def retest_held(
         if failure.workflow == fix_plan.MEDIUM_TIER and failure.project in held
         else failure
         for failure in failures
+    ]
+
+
+def mark_unsent(failures: list[fix_plan.Failure], ledger_path: Path) -> list[fix_plan.Failure]:
+    """`failures`, each medium tier red that came back with no session ever sent at it
+    marked `unsent`, which `fix_plan.local_hold` sends rather than holds. The plan is
+    pure, so what the ledger says reaches it on the failure."""
+    back = [f for f in failures if f.workflow == fix_plan.MEDIUM_TIER and f.first_seen]
+    if not back:
+        return failures
+    ledger = fix_ledger.read_ledger(ledger_path)
+    return [
+        replace(f, unsent=True) if f in back and fix_ledger.never_sent(f, ledger) else f
+        for f in failures
     ]
 
 
