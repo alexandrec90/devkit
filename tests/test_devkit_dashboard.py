@@ -30,6 +30,22 @@ triage = load_script("scripts/harness_triage.py")
 NOW = _dt.datetime(2026, 11, 27, 18, 0, tzinfo=_dt.UTC)
 
 
+SIGNED_IN = {
+    "loggedIn": True,
+    "authMethod": "claude.ai",
+    "email": "owner@example.com",
+    "orgName": "Owner's Organization",
+    "planTier": "max_5x",
+    "loginExpiresAt": "2026-12-27T18:00:00.000Z",
+}
+
+
+@pytest.fixture(autouse=True)
+def no_claude_cli(monkeypatch):
+    """No test here starts the real Claude CLI: every snapshot reads this login instead."""
+    monkeypatch.setattr(dash.claude_login, "cached_status", lambda: dict(SIGNED_IN))
+
+
 # --- the spellings it copies ------------------------------------------------------------
 
 
@@ -1130,6 +1146,43 @@ def test_resources_are_one_row_per_pc_worst_first_and_an_old_peer_is_told_to_pul
     assert rows[2]["state"] == "idle" and "pull" in rows[2]["detail"]
     assert rows[3]["detail"] == "OSError: denied"
     assert merged["windows_hours"] == list(dash.host_resources.WINDOWS_HOURS)
+
+
+def test_logins_are_one_row_per_pc_worst_first_and_an_old_peer_is_told_to_pull():
+    """2026-12-22: alex-pc's login had lapsed and nothing said when it last worked."""
+    merged = dash.merge_logins(
+        [
+            ("pc-a", {"state": dash.OK, "email": "a@x"}),
+            ("pc-b", {"state": dash.FAIL, "detail": "signed out"}),
+            ("pc-c", None),
+            ("pc-d", dash.PENDING),
+            ("pc-e", {"error": "OSError: denied"}),
+        ]
+    )
+    rows = merged["hosts"]
+    assert [r["host"] for r in rows] == ["pc-b", "pc-a", "pc-c", "pc-d", "pc-e"]
+    assert rows[1]["email"] == "a@x"
+    assert rows[2]["state"] == "idle" and "pull" in rows[2]["detail"]
+    assert rows[3]["detail"] == "reading…"
+    assert rows[4]["detail"] == "OSError: denied"
+    assert dash.merge_logins([]) == dash.PENDING
+
+
+def test_each_pc_answers_with_its_claude_login_read_only_in_the_full_read(tmp_path, monkeypatch):
+    """Starting the CLI takes seconds, so the quick read leaves it out (`SLOW`)."""
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    monkeypatch.setattr(dash, "_jobs", lambda *a: [])
+    monkeypatch.setattr(dash, "CLAUDE_PROJECTS", tmp_path / "none")
+    assert "logins" in dash.MACHINE_SECTIONS and "logins" in dash.SLOW
+    assert dash.machine_snapshot(tmp_path, NOW, skip=dash.SLOW)["logins"] == dash.PENDING
+    full = dash.machine_snapshot(tmp_path, NOW)["logins"]
+    assert (full["state"], full["email"], full["plan"]) == (dash.OK, "owner@example.com", "max_5x")
+    state = dash.snapshot(tmp_path, NOW, peers=lambda: {})
+    assert [row["host"] for row in state["logins"]["hosts"]] == [state["machines"][0]["host"]]
+    signed_out = {"loggedIn": False}
+    monkeypatch.setattr(dash.claude_login, "cached_status", lambda: signed_out)
+    reasons = dash.snapshot(tmp_path, NOW, peers=lambda: {})["why"]
+    assert not [r for r in reasons if "login" in r], "the tab's, not another your-step"
 
 
 def test_a_full_disk_colours_its_pc_and_the_page_once():
