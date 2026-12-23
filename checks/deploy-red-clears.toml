@@ -1,0 +1,31 @@
+request = """
+(Robo QA, deferring devkit #1209's promise, "Count a red deploy's fixers from its last
+clean deploy".) pathswitch's recorded deploy red of 2026-12-22 clears when the scheduled
+job tries again, and from that clean deploy on only the fixers sent since it count towards
+fixers-exhausted, while a health red waits for the failed deploy's own fixer.
+"""
+symptom = """
+On 2026-12-22 DESKTOP-ML5F3PJ filed fixers-exhausted for pathswitch's deploy with no fixer
+sent at that red (13c0436d), and sent a health fixer at an install older than the merged
+fix (ea818e7b). At QA on 2026-12-23 01:05 local that PC was off, last seen around 00:30, so
+its record could not be read. The deployed code, replayed on this PC against pathswitch's
+real 5fe51bc and its real deploy failure, did what #1209 says.
+"""
+asked = "2026-12-23"
+# Runs on devkit's owner and reads the PC that owns pathswitch over SSH: robo QA settles a
+# deferral on the state its own PC holds.
+run = ['{python} "{checkout}/checks/deploy_red_clears_span.py"']
+# Only that PC being on and deploying brings it about: wait for it.
+case = "cleared"
+
+# The case: pathswitch deployed cleanly there since #1209 merged.
+[measure.cleared]
+min = 1
+
+# fixers-exhausted filed since that clean deploy with fewer than two fixers sent since it.
+[measure.early_escalations]
+max = 0
+
+# Passes that sent a health fixer while the deploy before them was red.
+[measure.health_sent_on_red]
+max = 0
