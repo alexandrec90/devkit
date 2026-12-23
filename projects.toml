@@ -56,6 +56,11 @@ projects = [
 # files over ssh, so a key is edited there once. On around the clock, like the dashboards.
 "devkit.secretsHost" = "desktop-b9fc8vp"  # pragma: allowlist secret - a hostname, not a credential
 
+# The keys a project rewrites in its own `.env`, which that sync therefore never stores,
+# sets or adds. Each Questrade login spends QUESTRADE_TOKEN and saves the next one, so
+# the store's copy put a spent token back and the next login failed (2026-12-22).
+"devkit.rotatingSecrets" = { ibkr_trader = ["QUESTRADE_TOKEN"] }  # pragma: allowlist secret - key names only
+
 # Which machine runs each project's nightly local end-to-end tests (`devkit-local-e2e`,
 # `scripts/e2e-pass.py`). Every PC registers the job; at fire time each tests only what
 # `hosts` assigns it, so two PCs never test, record and send fixers at the same red. Same

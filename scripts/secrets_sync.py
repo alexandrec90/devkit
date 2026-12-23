@@ -20,6 +20,12 @@ value, a missing one is appended under `MARKER`, and every other line is left al
 **the store decides a shared key**: edit it there, never in a PC's `.env`, where the next
 pass puts the store's value back. A key that should differ per PC stays out of the store.
 
+A key the project itself rewrites in its `.env` is one the store must never decide:
+ibkr_trader's `QUESTRADE_TOKEN` is spent by each login, which saves the next one, and the
+store's copy put the spent one back. `devkit.rotatingSecrets` in `projects.toml` names
+such keys per project (`rotating`): `seed` does not store them, and `pull` neither sets
+nor adds one, even from a store that already holds it.
+
 `seed` fills the store the first time. It reads every PC's `.env` files, keeps the keys
 whose name says secret (`is_secret`), and adds each the store lacks, taking the newest
 file's value where PCs disagree and naming the key. It never changes a key the store
@@ -58,6 +64,7 @@ import project_registry
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = "secrets_sync.py"
 SETTING = "devkit.secretsHost"
+ROTATING = "devkit.rotatingSecrets"
 # Under the home, so outside every checkout: it can never be committed.
 STORE = Path(".devkit") / "secrets"
 # What each pull and seed changed, appended, never rewritten. Not `*.env`, so never a store.
@@ -235,6 +242,26 @@ def secrets_host(root: Path) -> str:
     return handoff.host_key(named) if isinstance(named, str) else ""
 
 
+def rotating(root: Path) -> dict[str, frozenset[str]]:
+    """The keys each project rewrites in its own `.env` (`ROTATING`). A setting of another
+    shape raises: read as empty, it would overwrite the keys it was written to protect."""
+    named = project_registry.setting(ROTATING, {}, repo_root=config.home(root))
+    if not isinstance(named, dict) or not all(
+        isinstance(keys, list) and all(isinstance(key, str) for key in keys)
+        for keys in named.values()
+    ):
+        raise ValueError(f"{ROTATING} in projects.toml must map each project to a list of keys")
+    return {project: frozenset(keys) for project, keys in named.items()}
+
+
+def without_rotating(shared: Shared, held: Mapping[str, frozenset[str]]) -> Shared:
+    """`shared` less each project's own `rotating` keys."""
+    return {
+        project: {k: v for k, v in keys.items() if k not in held.get(project, frozenset())}
+        for project, keys in shared.items()
+    }
+
+
 def answer_of(out: str) -> Any:
     """The JSON line a peer printed last; None when there is none."""
     lines = out.strip().splitlines()
@@ -310,11 +337,12 @@ def pull(root: Path, run: Runner = fleet.spawn, facts: Any = None, write: bool =
     host = secrets_host(root)
     if not host:
         return []
+    held = rotating(root)
     got = fetch(host, root, run, facts)
     if isinstance(got, str):
         return [f"secrets: store {got}, every .env left as it was"]
     history: list[dict[str, str]] = []
-    lines = apply(config.home(root).parent, got, write, history)
+    lines = apply(config.home(root).parent, without_rotating(got, held), write, history)
     lines += record_history("pull", [{**entry, "store": host} for entry in history])
     return lines or [f"secrets: every .env here matches the store on {host}"]
 
@@ -359,12 +387,14 @@ def gather(
     return answers, lines
 
 
-def proposals(answers: Mapping[str, Any], store: Shared) -> tuple[Shared, list[str]]:
+def proposals(
+    answers: Mapping[str, Any], store: Shared, held: Mapping[str, frozenset[str]]
+) -> tuple[Shared, list[str]]:
     """The keys to add to each project's store, and a line per key the PCs disagree on.
 
-    A key the store holds is never proposed. Where PCs disagree, the value in the newest
-    `.env` wins, except a local database's credential (`DATABASE_PARTS`), which stays
-    per PC."""
+    A key the store holds is never proposed, nor one of `held` (`rotating`). Where PCs
+    disagree, the value in the newest `.env` wins, except a local database's credential
+    (`DATABASE_PARTS`), which stays per PC."""
     candidates: dict[str, dict[str, list[tuple[float, str, str]]]] = {}
     for host, projects in answers.items():
         if not isinstance(projects, dict):
@@ -374,8 +404,9 @@ def proposals(answers: Mapping[str, Any], store: Shared) -> tuple[Shared, list[s
                 continue
             mtime = entry.get("mtime")
             stamp = float(mtime) if isinstance(mtime, (int, float)) else 0.0
+            settled = held.get(project, frozenset()).union(store.get(project, {}))
             for key, value in entry["keys"].items():
-                if key in store.get(project, {}):
+                if key in settled:
                     continue
                 candidates.setdefault(project, {}).setdefault(key, []).append((stamp, host, value))
     added: Shared = {}
@@ -428,10 +459,11 @@ def seed(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> tuple[int,
     if host != handoff.this_host():
         named = host or "nothing: set it in projects.toml"
         return 1, [f"secrets: seed runs on the secrets host only, and {SETTING} names {named}"]
+    held = rotating(root)
     answers, lines = gather(root, run, facts)
     read = sorted(answers)
     lines.append(f"secrets: seed read the .env files of {', '.join(read)}")
-    added, disagreed = proposals(answers, read_store())
+    added, disagreed = proposals(answers, read_store(), held)
     lines += disagreed
     lines += write_store(added) or ["secrets: the store already holds every secret-named key"]
     entries = [
