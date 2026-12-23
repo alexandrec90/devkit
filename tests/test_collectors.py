@@ -917,6 +917,72 @@ def test_held_in_names_only_a_checkout_built_from(tmp_path):
     assert collectors._held_in(t, t.checkout.parent / "data-lake", "why") == "data-lake: why"
 
 
+# What data-lake had merged past the pin when 78b0f147 recurred, in git's order.
+PAST_THE_PIN = [
+    ".claude/rules/local-e2e.md",
+    "pyproject.toml",
+    "src/data_lake/ingestion/market/index_membership.py",
+    "tests/test_index_membership.py",
+]
+
+
+def pinned_git(changed):
+    git = SiblingGit(
+        {"ibkr_trader": ("aaa", 1500.0)},
+        pins={"data-lake": PIN},
+        commits={PIN: ("c0aa963", 1800.0)},
+    )
+    asked = []
+    git.changed = lambda root, old, new: asked.append((root.name, old, new)) or changed
+    return git, asked
+
+
+def test_a_failing_verdict_names_the_merged_sibling_code_the_pin_lacks(tmp_path):
+    """78b0f147: data-lake's fix was merged, the pin had not moved, and the finding said
+    only that the job still failed."""
+    git, asked = pinned_git(PAST_THE_PIN)
+    app = ours(tmp_path)
+    docker = FakeDocker([app], health=(1, "bad\nunhealthy: index_membership"), built=2000.0)
+    report = collectors.Report()
+    record = collectors.keep_running(
+        built_from(tmp_path, "data-lake"), [app], docker, report, {}, git
+    )
+    gap = (
+        "built from data-lake at its PR gate's pin c0aa963, without merged "
+        "src/data_lake/ingestion/market/index_membership.py and 2 more"
+    )
+    assert record is not None and record["summary"] == f"{gap}; exit 1: bad"
+    assert record["unhealthy"] == ["index_membership"], "its group is the job's, as before"
+    assert asked == [("data-lake", PIN, "refs/remotes/origin/HEAD")]
+    assert any(gap in line for line in report.lines) and report.failures == 0
+
+
+@pytest.mark.parametrize("changed", [None, [], [".github/workflows/pr-gate.yml"]])
+def test_a_pin_that_lacks_nothing_an_image_runs_is_no_gap(tmp_path, changed):
+    git, _asked = pinned_git(changed)
+    assert collectors.pin_gap(built_from(tmp_path, "data-lake"), git) == ""
+
+
+def test_a_sibling_with_no_pin_or_a_pin_it_lacks_is_no_gap(tmp_path):
+    t = built_from(tmp_path, "data-lake")
+    assert collectors.pin_gap(t, SiblingGit({})) == ""
+    assert collectors.pin_gap(t, SiblingGit({}, pins={"data-lake": PIN})) == ""
+
+
+def test_name_pin_gap_asks_git_nothing_of_a_verdict_that_is_not_failing(tmp_path):
+    t = built_from(tmp_path, "data-lake")
+    for record in ({"ok": True, "summary": "healthy"}, {collectors.STARTED_AT: 1.0}):
+        git, asked = pinned_git(PAST_THE_PIN)
+        report = collectors.Report()
+        assert collectors.name_pin_gap(t, git, report, record) == record
+        assert asked == [] and report.lines == []
+
+
+def test_never_run_is_instructions_ci_and_receipts():
+    assert collectors.never_run(".github/workflows/x.yml") and collectors.never_run("CLAUDE.md")
+    assert not collectors.never_run("src/app.py")
+
+
 def test_spawn_names_the_missing_program(monkeypatch):
     def fake_run(argv, **kwargs):
         raise FileNotFoundError(argv[0])

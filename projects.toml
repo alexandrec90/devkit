@@ -97,8 +97,9 @@ hosts = { "*" = "desktop-900mt6f", tvshell = "desktop-ml5f3pj", pathswitch = "de
 [settings."devkit.collectors".ibkr_trader]
 service = "app"
 health = ["ibkr-trader", "health"]
-# Its image copies the sibling data-lake checkout in, so a merge there redeploys it as
-# one in ibkr_trader does.
+# Its image copies the sibling data-lake in at the commit ibkr_trader's PR gate pins
+# (`ref:` in its pr-gate.yml), so a merge in data-lake alone redeploys nothing: a fix
+# there reaches the collector only once that pin moves in ibkr_trader.
 buildsFrom = ["data-lake"]
 # The project's own command that carries its database through its archive store for
 # `collectors.py move` (`collector_handoff`); `--extra archive` because boto3 comes only

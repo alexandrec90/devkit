@@ -90,8 +90,9 @@ class Collector:
     beside its own -- ibkr_trader's `COPY data-lake` -- so a merge there redeploys it as
     one in the project does (`collectors.redeploy`). Without it a data-lake fix reached
     the container only with ibkr_trader's next unrelated merge (110defb0). A sibling the
-    project's own PR gate pins is built at that pin instead of its HEAD
-    (`collectors.source_heads`, 8e3c4a67).
+    project's own PR gate pins, as ibkr_trader's now does, is built at that pin instead of
+    its HEAD (`collectors.source_heads`, 8e3c4a67), so a merge there redeploys nothing
+    until the pin moves; a failing health verdict says so (`collectors.pin_gap`, 78b0f147).
 
     `handoff` is the argv prefix of the project's own command that carries its data
     between machines (`collector_handoff`), run on the host from the project's checkout
