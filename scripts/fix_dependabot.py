@@ -17,10 +17,10 @@ Three of Dependabot's outputs are read here, per project:
   (`retired`), and less a security job no open alert names (`drop_closed`): both run
   never again, so their last failed run would otherwise stand until it left the window;
 - **its open alerts that no open PR answers**, once Dependabot has had `ALERT_GRACE` to
-  open one -- matched by the package's name in a PR's title, branch or body, so a
-  fixer's hand bump answers it as well as Dependabot's own PR would -- less an alert
-  the base's lockfile already locks past (`patched_on_base`), which stays open until
-  Dependabot rescans;
+  open one, or its job for the package has failed -- matched by the package's name in a
+  PR's title, branch or body, so a fixer's hand bump answers it as well as Dependabot's
+  own PR would -- less an alert the base's lockfile already locks past
+  (`patched_on_base`), which stays open until Dependabot rescans;
 - **its red PRs** are not read here: `broken_pr_menu.scan` already lists every open PR,
   and `fix_plan.is_dependabot` is how the budget tells one from the rest.
 
@@ -47,6 +47,7 @@ import sys
 import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -367,22 +368,57 @@ def at_least(version: str, floor: str) -> bool:
     return (not suffix or suffix.startswith("post")) and not wanted.startswith("post")
 
 
-def unanswered(alerts: Iterable[dict], prs: Iterable[dict], now: _dt.datetime) -> dict[str, str]:
+def unanswered(
+    alerts: Iterable[dict],
+    prs: Iterable[dict],
+    now: _dt.datetime,
+    failed: frozenset[str] = frozenset(),
+) -> dict[str, str]:
     """`package -> the version that fixes every open alert on it`, for the packages no
-    open PR names, among alerts older than `ALERT_GRACE` with a patched version at all."""
+    open PR names, among alerts with a patched version at all.
+
+    A package waits out `ALERT_GRACE` only while every alert on it is that new and no
+    update job for it has failed (`failed`): the grace is Dependabot's time to try, and a
+    failed job has tried. ibkr_trader's `sqlparse` job was red while its newest alert was
+    three hours old, so the session was sent for the job and never told of the alert
+    (c4d4fce7).
+    """
     listed = [pr for pr in prs if isinstance(pr, dict)]
-    wanted: dict[str, str] = {}
+    fixes: dict[str, str] = {}
+    due: set[str] = set(failed)
     for alert in alerts:
         if not isinstance(alert, dict):
             continue
         package, patched, created = package_of(alert), _patched(alert), _created(alert)
-        if not package or not patched or created is None or now - created < ALERT_GRACE:
+        if not package or not patched or created is None:
             continue
-        if any(_names(pr, package) for pr in listed):
-            continue
-        if _version(patched) > _version(wanted.get(package, "")):
-            wanted[package] = patched
-    return wanted
+        if now - created >= ALERT_GRACE:
+            due.add(package)
+        if _version(patched) > _version(fixes.get(package, "")):
+            fixes[package] = patched
+    return {
+        package: patched
+        for package, patched in fixes.items()
+        if package in due and not any(_names(pr, package) for pr in listed)
+    }
+
+
+def left_out(alerts: Iterable[dict], wanted: dict[str, str]) -> list[str]:
+    """A line per package with an open alert that `wanted` does not name, and why: a
+    fixer reading the alerts page finds these, and has to know they were seen."""
+    fixes: dict[str, str] = {}
+    for alert in alerts:
+        package, patched = package_of(alert), _patched(alert) or ""
+        if package and package not in wanted:
+            fixes[package] = max(fixes.get(package, ""), patched, key=_version)
+    hours = int(ALERT_GRACE.total_seconds() // 3600)
+    return [
+        f"- {package}: fixed in {patched}; an open PR names it, or the alert is under "
+        f"{hours} hours old and Dependabot may still open one"
+        if patched
+        else f"- {package}: no fixed version exists yet"
+        for package, patched in sorted(fixes.items())
+    ]
 
 
 def signature(errors: Iterable[str], wanted: dict[str, str]) -> tuple[str, ...]:
@@ -551,6 +587,11 @@ def security_packages(job: str) -> list[str]:
     return [_norm(name) for name in re.split(r",\s*|\s+and\s+", named) if name.strip()]
 
 
+def failed_packages(runs: Iterable[dict]) -> frozenset[str]:
+    """The packages whose own security job is among `runs`, the failing ones."""
+    return frozenset(p for run in runs for p in security_packages(update_job(run)))
+
+
 def drop_closed(runs: list[dict], alerted: set[str] | None) -> tuple[list[dict], list[str]]:
     """`(the runs still live, a line per security job no open alert names)`.
 
@@ -644,7 +685,8 @@ def still_said(run: dict, said: list[str], merged: list[dict] | None) -> tuple[l
 def evidence_text(
     project: str, failing: list[tuple[dict, list[str]]], alerts: list[dict], wanted: dict[str, str]
 ) -> str:
-    """The Markdown the fixer reads first: every failing job and every unanswered alert."""
+    """The Markdown the fixer reads first: every failing job, every unanswered alert, and
+    every other open alert with why it is not asked for."""
     lines = [f"# What Dependabot cannot do in {project}", ""]
     if failing:
         lines += ["## Failing update jobs", ""]
@@ -667,6 +709,8 @@ def evidence_text(
                     summary = advisory.get("summary", "") if isinstance(advisory, dict) else ""
                     lines.append(f"  - {alert.get('html_url', '')} {summary}".rstrip())
         lines.append("")
+    if left := left_out(alerts, wanted):
+        lines += ["## Open alerts not asked for here", "", *left, ""]
     return "\n".join(lines)
 
 
@@ -682,17 +726,22 @@ def _alerts_page(alerts: list[dict]) -> str:
 
 
 def _alerts_wanted(
-    project: str, base: str, git: Gh, gh: Gh, alerts: list[dict], now: _dt.datetime
+    project: str,
+    base: str,
+    git: Gh,
+    gh: Gh,
+    alerts: list[dict],
+    pick: Callable[[list[dict], list[dict]], dict[str, str]],
 ) -> tuple[list[dict], dict[str, str], str, str]:
-    """`(the alerts the base has not answered, `unanswered` of them, the rescan line,
-    the line saying they wait)`; each line "" when it has nothing to say."""
+    """`(the alerts the base has not answered, those `pick` wants given the open PRs, the
+    rescan line, the line saying they wait)`; each line "" when it has nothing to say."""
     alerts, rescan = unlanded(project, base, alerts, base_locks(git, base, alerts))
     prs = open_prs(gh) if alerts else []
     if prs is None:
         # Read as no PR, every alert is unanswered, and an open PR may answer each one.
         held = f"{project} -- {WORKFLOW}: the open PRs could not be read, so its alerts wait"
         return [], {}, rescan, held
-    return alerts, unanswered(alerts, prs, now) if alerts else {}, rescan, ""
+    return alerts, pick(alerts, prs) if alerts else {}, rescan, ""
 
 
 def read_project(
@@ -715,7 +764,8 @@ def read_project(
     errors = [e for _, run_said in failing for e in run_said] or [
         f"run {update_job(run)}: failed" for run, _ in failing
     ]
-    alerts, wanted, rescan, held = _alerts_wanted(project, base, git, gh, read or [], now)
+    pick = partial(unanswered, now=now, failed=failed_packages(failing_runs))
+    alerts, wanted, rescan, held = _alerts_wanted(project, base, git, gh, read or [], pick)
     stale = "; ".join(filter(None, [stale, rescan, held]))
     sig = signature(errors, wanted)
     if not sig:
