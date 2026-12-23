@@ -47,6 +47,8 @@ and reddened devkit's `test_every_project_is_direct_on_its_default_branch`. Only
 absent key is written, as one line under the project's own `[delivery]`; any value the
 project wrote, `gated` or a misspelling, is its choice and stays.
 
+**A lint allowance the `ruff.toml` template gained is added to the project's own**
+(`ruff_allowances.adopt`, which says why).
 
 `python scripts/template_refresh.py <project>` does the same by hand.
 """
@@ -62,6 +64,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import devkit_manifest
+import ruff_allowances
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -367,7 +370,8 @@ def refresh(
     """`refresh_one` for every entry of `REFRESHED` and `retire_one` for every entry of
     `RETIRED`, then both ratchets carried when any file was rewritten or deleted: the
     structure baseline tightened, and the untested-symbol baseline reconciled, last.
-    The manifest's flow is adopted after them (`adopt_flow`); it moves no ratchet."""
+    The template's lint allowances (`ruff_allowances.adopt`) and the manifest's flow
+    (`adopt_flow`) are adopted after them; neither moves a ratchet."""
     lines = [refresh_one(project, target, devkit, runner) for target in REFRESHED]
     done = zip(REFRESHED, lines, strict=True)
     rewritten = tuple(target for target, line in done if line.endswith(REFRESHED_LINE))
@@ -381,9 +385,8 @@ def refresh(
     if rewritten:
         lines.append(structure_line(tighten(project)))
         lines.append(ratchet_line(reconcile(project, rewritten)))
-    flow = adopt_flow(project)
-    if flow is not None:
-        lines.append(flow)
+    adopted = (ruff_allowances.adopt(project, devkit), adopt_flow(project))
+    lines.extend(line for line in adopted if line is not None)
     return lines
 
 
