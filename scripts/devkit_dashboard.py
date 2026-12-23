@@ -29,6 +29,7 @@ What each PC reads, all of it on that PC. Reading writes nothing but its cache:
 | robo QA | `logs/qa/<project>/state.json`, written by `robo_qa.py` (`qa_state.view`) |
 | notices | `logs/notices.jsonl`: what devkit's jobs used to push to a phone or a toast (`notices.view`) |
 | resources | `logs/resources.jsonl`, a memory and disk sample every 5 minutes, written by `devkit-resources` (`host_resources.view`) |
+| claude logins | `claude auth status` and the credentials file's mtime, at most every 5 minutes (`claude_login.view`) |
 | changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py` (`change_log.view`) |
 
 **Every other dashboard is linked from here, read off the same registry the gateway
@@ -90,6 +91,7 @@ import fleet
 import harness_triage
 import host_resources
 import change_log
+import claude_login
 import notices
 import qa_state
 import schedule_health
@@ -782,7 +784,16 @@ def _section(build: Callable[[], Any]) -> Any:
 # is not one of them: every PC's after-merge pass already copies its peers' shards here
 # (`ledger_mirror.py`), so it is read whole on this PC (`fleet_items`). The dashboards
 # section is this PC's gateway, which serves them.
-MACHINE_SECTIONS = ("passes", "fixers", "jobs", "qa", "notices", "assignment", "resources")
+MACHINE_SECTIONS = (
+    "passes",
+    "fixers",
+    "jobs",
+    "qa",
+    "notices",
+    "assignment",
+    "resources",
+    "logins",
+)
 # How often each other PC is asked, and how long one may take to answer. A peer's first
 # answer can read every new fixer transcript there, and later ones only what changed.
 PEER_SECONDS = 120
@@ -1037,6 +1048,30 @@ def merge_resources(parts: Parts) -> Any:
     return {"hosts": rows, "windows_hours": list(host_resources.WINDOWS_HOURS)}
 
 
+def merge_logins(parts: Parts) -> Any:
+    """Each PC's Claude login, one row per PC, worst first (`claude_login.view`). A PC
+    that answered with no such section runs a devkit older than the tab."""
+    if not parts:
+        return dict(PENDING)
+    rows = []
+    for host, part in parts:
+        if isinstance(part, dict) and "state" in part:
+            rows.append({**part, "host": host})
+        elif isinstance(part, dict) and "pending" in part:
+            rows.append({"host": host, "state": "idle", "detail": "reading…"})
+        else:
+            said = part.get("error") if isinstance(part, dict) else None
+            rows.append(
+                {
+                    "host": host,
+                    "state": "idle",
+                    "detail": said or "its devkit checkout predates the Claude logins tab -- pull it",
+                }
+            )
+    rows.sort(key=lambda row: (-RANK.get(row["state"], -1), row["host"]))
+    return {"hosts": rows}
+
+
 MERGERS: dict[str, Callable[[Parts], Any]] = {
     "passes": merge_passes,
     "fixers": merge_fixers,
@@ -1045,6 +1080,7 @@ MERGERS: dict[str, Callable[[Parts], Any]] = {
     "notices": merge_notices,
     "assignment": merge_assignment,
     "resources": merge_resources,
+    "logins": merge_logins,
 }
 
 
@@ -1318,9 +1354,10 @@ def _machine_levels(state: dict) -> list[Verdict]:
 
 
 # The sections that can take seconds: the scheduler query, a first read of every new
-# fixer transcript, and every project's change trail. `State.prime` reads the rest
+# fixer transcript, every project's change trail, and starting the Claude CLI for its
+# login. `State.prime` reads the rest
 # before the server listens, and the worker's full read brings these.
-SLOW = frozenset({"fixers", "jobs", "changes"})
+SLOW = frozenset({"fixers", "jobs", "changes", "logins"})
 PENDING = {"pending": True}
 
 
@@ -1362,6 +1399,7 @@ def machine_snapshot(
             )
         ),
         "resources": _section(lambda: host_resources.view(root, now)),
+        "logins": section("logins", lambda: claude_login.view(now)),
     }
 
 

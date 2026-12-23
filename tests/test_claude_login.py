@@ -1,0 +1,148 @@
+"""`scripts/claude_login.py`: one PC's Claude Code login, for the dashboard's tab."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import subprocess
+
+import pytest
+from support import load_script
+
+login = load_script("scripts/claude_login.py")
+
+NOW = _dt.datetime(2026, 12, 22, 12, 0, tzinfo=_dt.UTC)
+SIGNED_IN = {
+    "loggedIn": True,
+    "authMethod": "claude.ai",
+    "email": "owner@example.com",
+    "orgName": "Owner's Organization",
+    "planTier": "max_5x",
+    "subscriptionType": "max",
+    "loginExpiresAt": "2027-01-21T05:35:10.787Z",
+}
+
+
+def done(stdout: str, code: int = 0) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(["claude"], code, stdout, "")
+
+
+def test_read_status_parses_the_cli_json(monkeypatch):
+    monkeypatch.setattr(login.shutil, "which", lambda name: "C:/bin/claude.exe")
+    seen = {}
+
+    def run(argv, **kw):
+        seen["argv"], seen["kw"] = argv, kw
+        return done(json.dumps(SIGNED_IN))
+
+    assert login.read_status(run) == SIGNED_IN
+    assert seen["argv"] == ["C:/bin/claude.exe", "auth", "status"]
+    assert seen["kw"]["timeout"] == login.STATUS_TIMEOUT
+    assert login.read_status.__defaults__ == (login.sweep.run_windowless,), "window-less"
+
+
+@pytest.mark.parametrize(
+    ("which", "run", "said"),
+    [
+        (None, None, "not on PATH"),
+        ("claude", lambda argv, **kw: done("Failed to authenticate", 1), "exited 1: Failed"),
+        ("claude", lambda argv, **kw: done("[1, 2]"), "answered oddly"),
+        (
+            "claude",
+            lambda argv, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(argv, 60)),
+            "TimeoutExpired",
+        ),
+    ],
+    ids=["no-cli", "not-json", "not-an-object", "timed-out"],
+)
+def test_read_status_says_why_it_could_not_read(monkeypatch, which, run, said):
+    monkeypatch.setattr(login.shutil, "which", lambda name: which)
+    assert said in login.read_status(run)["error"]
+
+
+@pytest.mark.parametrize(
+    ("said", "state", "detail"),
+    [
+        (SIGNED_IN, login.OK, ""),
+        ({**SIGNED_IN, "loginExpiresAt": None}, login.OK, ""),
+        ({"loggedIn": False, "loginExpiresAt": None}, login.FAIL, "signed out"),
+        ({**SIGNED_IN, "loginExpiresAt": "2026-12-22T11:00:00Z"}, login.FAIL, "expired"),
+        ({**SIGNED_IN, "loginExpiresAt": "2026-12-24T12:00:00Z"}, login.WARN, "expires soon"),
+        ({"error": "claude is not on PATH here"}, login.WARN, "not on PATH"),
+    ],
+    ids=["signed-in", "no-expiry", "signed-out", "expired", "expiring", "unreadable"],
+)
+def test_judge(said, state, detail):
+    got_state, got_detail = login.judge(said, NOW)
+    assert got_state == state and detail in got_detail
+    if state == login.FAIL:
+        assert login.SIGN_IN in got_detail, "red says what to do"
+
+
+def test_view_reports_account_plan_expiry_and_when_it_was_last_renewed(tmp_path):
+    creds = tmp_path / ".credentials.json"
+    creds.write_text("{}", encoding="utf-8")
+    renewed = _dt.datetime(2026, 12, 22, 5, 35, tzinfo=_dt.UTC)
+    os.utime(creds, (renewed.timestamp(), renewed.timestamp()))
+    row = login.view(NOW, lambda: dict(SIGNED_IN), creds)
+    assert row == {
+        "state": login.OK,
+        "detail": "",
+        "logged_in": True,
+        "method": "claude.ai",
+        "email": "owner@example.com",
+        "org": "Owner's Organization",
+        "plan": "max_5x",
+        "expires": "2027-01-21T05:35:10+00:00",
+        "renewed": "2026-12-22T05:35:00+00:00",
+        "checked": "2026-12-22T12:00:00+00:00",
+    }
+
+
+def test_view_of_a_pc_that_never_signed_in(tmp_path):
+    row = login.view(NOW, lambda: {"loggedIn": False}, tmp_path / "missing.json")
+    assert (row["state"], row["logged_in"], row["renewed"], row["expires"]) == (
+        login.FAIL,
+        False,
+        "",
+        "",
+    )
+    assert row["plan"] == "", "subscriptionType is the plan only when planTier is absent"
+
+
+def test_view_falls_back_to_the_subscription_type_and_defaults_to_the_cached_cli(monkeypatch):
+    monkeypatch.setattr(login, "cached_status", lambda: {"loggedIn": True, "subscriptionType": "pro"})
+    assert login.view(NOW)["plan"] == "pro"
+
+
+def test_cached_asks_the_cli_at_most_once_per_interval():
+    calls = []
+    clock = [0.0]
+    cached = login.Cached(lambda: calls.append(1) or {"n": len(calls)}, 300.0, lambda: clock[0])
+    assert cached() == {"n": 1}
+    clock[0] = 299.0
+    assert cached() == {"n": 1} and len(calls) == 1
+    clock[0] = 300.0
+    assert cached() == {"n": 2}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2027-01-21T05:35:10.787Z", _dt.datetime(2027, 1, 21, 5, 35, 10, 787000, _dt.UTC)),
+        ("2027-01-21T05:35:10", _dt.datetime(2027, 1, 21, 5, 35, 10, tzinfo=_dt.UTC)),
+        ("not a time", None),
+        (None, None),
+        ("", None),
+    ],
+)
+def test_parse_when(raw, expected):
+    assert login.parse_when(raw) == expected
+
+
+def test_renewed_at_is_the_credentials_mtime_or_none(tmp_path):
+    assert login.renewed_at(tmp_path / "missing") is None
+    creds = tmp_path / "c.json"
+    creds.write_text("{}", encoding="utf-8")
+    assert login.renewed_at(creds) is not None

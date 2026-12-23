@@ -142,6 +142,7 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
   <button type="button" data-view="qa">Robo QA<span class="count" id="count-qa"></span></button>
   <button type="button" data-view="notices">Notices<span class="count" id="count-notices"></span></button>
   <button type="button" data-view="resources">Resources<span class="count" id="count-resources"></span></button>
+  <button type="button" data-view="logins">Claude logins<span class="count" id="count-logins"></span></button>
   <button type="button" data-view="dashboards">Dashboards<span class="count" id="count-dashboards"></span></button>
 </nav>
 </div>
@@ -222,6 +223,12 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
     <p class="sub">Each PC's memory and disk space, from the sample <span class="mono">devkit-resources</span> takes every 5 minutes (<span class="mono">host_resources.py</span>). Peak and average are over the window picked here; a disk's worst is its lowest free space. Red: a disk below the free space heavy jobs need. Amber: a disk under 10% free, or memory below what a job leaves for you.</p>
     <div class="tabs" id="resource-tabs"></div>
     <div class="tablewrap"><table id="resources"></table></div>
+  </section>
+
+  <section data-view="logins">
+    <h2>Claude logins</h2>
+    <p class="sub">Each PC's Claude Code sign-in, as <span class="mono">claude auth status</span> reports it there, asked at most every 5 minutes (<span class="mono">claude_login.py</span>). A PC that is signed out runs no fixers. <b>Last renewed</b> is the last sign-in or token refresh, which is when the credentials file was last written; a healthy login renews itself and pushes its expiry forward. Red: signed out or expired, so sign in there with <span class="mono">ssh -t &lt;pc&gt; claude auth login</span>. Amber: expiring within 3 days without having refreshed, or not readable.</p>
+    <div class="tablewrap"><table id="logins"></table></div>
   </section>
 
   <section data-view="dashboards">
@@ -717,6 +724,33 @@ function renderResources(s) {
     : `<tr><td colspan="6" class="muted">No PC has answered yet.</td></tr>`) + "</tbody>";
 }
 
+// A future time in words: "in 29 days".
+function until(iso) {
+  const ms = Date.parse(iso) - Date.now();
+  if (!(ms > 0)) return "past";
+  const h = ms / 3600000;
+  return h < 48 ? `in ${Math.round(h)} hours` : `in ${Math.round(h / 24)} days`;
+}
+function renderLogins(s) {
+  const r = s.logins || {};
+  if (pending(r) || r.error) { $("logins").innerHTML = pendingOf(r) || errorOf(r); $("count-logins").textContent = ""; return; }
+  const rows = r.hosts || [];
+  const bad = rows.filter((h) => h.state === "warn" || h.state === "fail").length;
+  $("count-logins").textContent = bad ? `(${bad} need attention)` : "";
+  const cell = (v) => v ? esc(v) : '<span class="muted">—</span>';
+  const stamp = (iso, rel) => iso ? `${when(iso)}<div class="muted">${esc(rel(iso))}</div>` : '<span class="muted">—</span>';
+  $("logins").innerHTML = `<thead><tr><th>PC</th><th>Status</th><th>Account</th><th>Plan</th><th>Last renewed</th><th>Expires</th><th>Checked</th></tr></thead><tbody>` +
+    (rows.length ? rows.map((h) => `<tr>
+      <td>${pill(h.state, h.host)}</td>
+      <td class="wrap">${h.logged_in ? `signed in${h.method ? ` <span class="muted">(${esc(h.method)})</span>` : ""}` : (h.checked ? "signed out" : "")}${h.detail ? `<div class="muted">${esc(h.detail)}</div>` : ""}</td>
+      <td class="wrap">${cell(h.email)}${h.org ? `<div class="muted">${esc(h.org)}</div>` : ""}</td>
+      <td>${cell(h.plan)}</td>
+      <td class="when">${stamp(h.renewed, ago)}</td>
+      <td class="when">${stamp(h.expires, until)}</td>
+      <td class="when">${stamp(h.checked, ago)}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="muted">No PC has answered yet.</td></tr>`) + "</tbody>";
+}
+
 function renderCounts(s) {
   const open = s.ledger?.open_count;
   $("count-issues").textContent = open ? `(${open})` : "";
@@ -742,7 +776,7 @@ function render(s) {
   last = s;
   renderTop(s); renderFixers(s); renderPasses(s); renderIssues(s); renderJobs(s);
   renderControls(s); renderCollectors(s); renderDashboards(s); renderQa(s); renderNotices(s); renderResources(s);
-  renderChanges(s); renderCounts(s);
+  renderLogins(s); renderChanges(s); renderCounts(s);
 }
 
 async function fetchState(query) {
