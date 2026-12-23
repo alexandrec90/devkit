@@ -634,7 +634,11 @@ TODO_EXCUSED = re.compile(
     r"\bwould (?:\w+ )?(?:need|have|require|mean)\b|\byou'd (?:\w+ )?(?:need|have) to\b|"
     # What a later visit will cost, said as a heads-up: "next time you'll need to sign in
     # again" (1968e8d6). Nothing is owed until the person comes back, and then they are there.
-    r"\bnext time\b",
+    r"\bnext time\b|"
+    # How the pass recovers from a lapsed login: "After you run `claude auth login` there,
+    # the next pass sends again" (fe117878), of a feature, with every PC signed in. A login
+    # that does lapse is its own row, which asks the owner (`fix_loop.login_refused`).
+    r"^\W*(?:after|once) you (?:re-?)?run `claude auth login`[^,.]*, ",
     re.I,
 )
 # Someone else's words being reported: a session sent at a `left-to-do` row says what the
