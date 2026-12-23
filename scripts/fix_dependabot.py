@@ -56,6 +56,7 @@ import gate_evidence
 import project_dependabot
 import sweep
 import task_branch as tb
+import update_coverage
 import worktree_env
 
 # The dynamic workflow GitHub runs every Dependabot job under; `gh run list` takes the name.
@@ -99,6 +100,7 @@ JOB_ECOSYSTEMS = {
     "npm_and_yarn": "npm",
     "nuget": "nuget",
     "pip": "pip",
+    "pre_commit": "pre-commit",
     "pub": "pub",
     "rust_toolchain": "rust-toolchain",
     "submodules": "gitsubmodule",
@@ -803,17 +805,33 @@ def collect(
     projects: list[str],
     now: _dt.datetime | None = None,
     gh_for=sweep.gh_for,
+    state_path: Path = update_coverage.STATE,
+    opener: update_coverage.Opener = update_coverage.fetch,
 ) -> tuple[list[fix_plan.Failure], list[str]]:
-    """Every registered checkout's Dependabot red: `(failures, notes for the record)`."""
+    """Every registered checkout's Dependabot red: `(failures, notes for the record)`.
+
+    A project with none is read for what no updater moves (`update_coverage`), so an alert
+    never shares a session with a runtime migration.
+    """
     now = now or _dt.datetime.now(_dt.UTC)
     root = gate_evidence.evidence_root(projects_root)
     failures: list[fix_plan.Failure] = []
     notes: list[str] = []
+    state = update_coverage.load(state_path)
+    update_coverage.releases(state, now, opener)
     for project in projects:
         project_dir = projects_root / project
         if not project_dir.is_dir():
             continue
-        failure, note = read_project(project, project_dir, root, now, gh_for(project_dir))
+        gh = gh_for(project_dir)
+        failure, note = read_project(project, project_dir, root, now, gh)
+        if failure is None:
+            git = sweep.git_for(project_dir)
+            base = tb.detect_default_branch(git, fallback="main")
+            source = update_coverage.Source(project, base, git, partial(open_prs, gh))
+            failure = update_coverage.failure(source, root, state, now)
         failures += [failure] if failure else []
         notes += [note] if note else []
+    state["read"] = now.isoformat()
+    update_coverage.save(state_path, state)
     return failures, notes

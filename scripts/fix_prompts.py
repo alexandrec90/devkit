@@ -38,10 +38,13 @@ from fix_plan import (
     MEDIUM_TIER,
     PR,
     PROJECT_OWNED,
+    RUNTIME_ENTRY,
     RUNTIME_HEALTH,
+    UNCOVERED_ENTRY,
     UNFETCHABLE_ENTRY,
     Failure,
     describe,
+    is_coverage,
     is_runner_side,
     is_unstarted,
     name_of,
@@ -1055,12 +1058,50 @@ def _runs_note(runs: list[str]) -> str:
     )
 
 
+def coverage_prompt(failure: Failure, branch: str) -> str:
+    """What no updater moves in a project (`update_coverage`): old runtimes, and manifests
+    Dependabot's config does not name. No quotes or backticks, as in every prompt here."""
+    sig = failure.signature
+    runtimes = [e.removeprefix(RUNTIME_ENTRY) for e in sig if e.startswith(RUNTIME_ENTRY)]
+    manifests = [e.removeprefix(UNCOVERED_ENTRY) for e in sig if e.startswith(UNCOVERED_ENTRY)]
+    moves = (
+        f" Move each runtime: {'; '.join(runtimes)}. Every place that pins it moves in this one "
+        "change -- the version files, .devkit.toml, the Dockerfile, the workflows, the lock and "
+        "any lint or type-check target -- and then fix whatever the new version breaks in the "
+        "code or the tests. A dependency with no release for it yet is upgraded or replaced; "
+        "where neither exists, move to the newest version it does support and say which "
+        "dependency holds the rest. Leave requires-python and engines floors alone unless the "
+        "code now needs more: a floor is not a pin."
+        if runtimes
+        else ""
+    )
+    entries = (
+        f" No Dependabot entry reads these: {'; '.join(manifests)}. Add one to "
+        ".github/dependabot.yml for each, shaped like the entries already there: weekly, the "
+        "same assignees, minor and patch grouped, majors on their own. A docker entry ignores "
+        "python and node majors and minors, since those are the runtime moves above. A "
+        "pre-commit entry ignores the dependency *devkit*, whose rev the adoption moves."
+        if manifests
+        else ""
+    )
+    return _framed(
+        f"{failure.title}.{moves}{entries} The files behind each are listed in "
+        f"{EVIDENCE_DIR}/{DEPENDABOT_EVIDENCE} in this worktree -- read it first. This worktree "
+        f"is on the fresh branch {branch} off origin/{failure.base}. Run the project's tests on "
+        "the result. In the intent's body, name each runtime with the version it moved to, and "
+        "for each entry added its ecosystem and the word Dependabot: the pass reads a gap as "
+        f"being closed by an open PR that says so, and sends again at one that none does. {FINISH}"
+    )
+
+
 def dependabot_prompt(failure: Failure, branch: str) -> str:
     """What Dependabot cannot do for a project: alerts no PR answers, update jobs failing.
 
     The prompt is about the outcome, not the bot: every package named reaches its patched
     version in this repository's lock, whoever does the bump.
     """
+    if is_coverage(failure):
+        return coverage_prompt(failure, branch)
     sig = failure.signature
     bumps = [e.removeprefix(ALERT_ENTRY) for e in sig if e.startswith(ALERT_ENTRY)]
     runs = [e for e in sig if not e.startswith((ALERT_ENTRY, UNFETCHABLE_ENTRY))]

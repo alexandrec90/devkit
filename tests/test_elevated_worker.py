@@ -1448,6 +1448,7 @@ DOCKER_DOWN = "INFO: No tasks are running which match the specified criteria.\r\
 
 
 CLAUDE = "Anthropic.Claude"
+NODE_LTS = "OpenJS.NodeJS.LTS"
 
 
 class AppsRig(Rig):
@@ -1474,6 +1475,8 @@ class AppsRig(Rig):
         # `PACKAGED_APPS` as installed here, and the newest `winget show` names.
         self.packaged: dict[str, str] = {}
         self.shown = ""
+        # The one-major Node installed here, as `winget list` prints it, and the newest LTS.
+        self.node_listed = self.node_shown = ""
         self.slept: list[float] = []
         self.step = 0.0
         self.run_timeouts: list[int] = []
@@ -1492,6 +1495,10 @@ class AppsRig(Rig):
         self.timeouts.append(timeout)
         if tuple(argv) == worker.show_argv(WINGET, CLAUDE):
             return self.shown
+        if tuple(argv) == worker.installed_argv(WINGET, NODE_LTS):
+            return self.node_listed
+        if tuple(argv) == worker.show_argv(WINGET, NODE_LTS):
+            return self.node_shown
         if tuple(argv) == worker.DOCKER_RUNNING:
             return self.docker
         if tuple(argv) == worker.PROCESSES:
@@ -1692,6 +1699,8 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT)
     # Each packaged app is described once for each time the listings are read.
     listings = (worker.LISTINGS + 2 * len(worker.PACKAGED_APPS)) * worker.LISTING_TIMEOUT
+    # And each app followed out of its major is asked about twice for each.
+    listings += 4 * len(worker.SUCCESSORS) * worker.SUCCESSOR_TIMEOUT
     # Git's watch for a quiet moment starts inside the budget and may end past it, and so
     # may the waits for another install to finish, whose refused runs take seconds.
     git_wait = worker.GIT_SAMPLES * worker.GIT_POLL
@@ -1907,6 +1916,71 @@ def test_a_packaged_app_the_listing_names_is_planned_once(tmp_path):
     rig.packaged[CLAUDE], rig.shown = "1.0.0.0", "Version: 2.0\r\n"
     assert worker.packaged_behind(rig.machine, WINGET, [CLAUDE]) == ()
     assert worker.packaged_behind(rig.machine, WINGET, []) == ((CLAUDE, "1.0.0.0", "2.0"),)
+
+
+def node_row(version: str, app: str = "OpenJS.NodeJS.18", rest: str = "") -> str:
+    """`winget list`, as desktop-ml5f3pj printed it on 2026-12-23."""
+    return (
+        "Name    Id               Version\r\n--------------------------------\r\n"
+        f"Node.js {app} {version}{rest}\r\n"
+    )
+
+
+def test_a_package_named_for_its_major_is_followed_out_of_it(tmp_path):
+    """desktop-ml5f3pj, 2026-12-23: Node sat at 18.20.8, out of support for twenty months,
+    and winget listed nothing behind."""
+    rig = AppsRig(tmp_path, listing="7-Zip  7zip.7zip  22.01  26.06\r\n")
+    rig.node_listed, rig.node_shown = node_row("18.20.8"), "Version: 26.15.1\r\n"
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.upgraded == [NODE_LTS, "7zip.7zip"]
+    argv = next(argv for argv in rig.ran if NODE_LTS in argv)
+    assert argv[1] == "install", "nothing is installed under that id to upgrade"
+    assert argv[argv.index("--version") + 1] == "26.15.1"
+    assert f"upgraded {NODE_LTS} 18.20.8 -> 26.15.1" in rig.log
+
+
+def test_an_upgrade_inside_the_old_major_gives_way_to_its_successor(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.node_listed = node_row("18.15.0", rest="  18.20.8")
+    rig.node_shown = "Version: 26.15.1\r\n"
+    planned = [app for app, *_ in worker.apps_plan(rig.machine).upgrades]
+    assert NODE_LTS in planned and "OpenJS.NodeJS.18" not in planned
+
+
+@pytest.mark.parametrize(
+    ("listed", "shown"),
+    [
+        # winget kept the old id on the version that replaced it: current, not behind.
+        (node_row("26.15.1"), "Version: 26.15.1\r\n"),
+        (node_row("27.0.0", "OpenJS.NodeJS.27"), "Version: 26.15.1\r\n"),
+        ("No installed package found matching input criteria.\r\n", "Version: 26.15.1\r\n"),
+        (node_row("18.20.8"), ""),
+        (node_row("18.20.8"), "Version: latest;calc\r\n"),
+        (node_row("18.20.8", "OpenJS.NodeJS.Nightly"), "Version: 26.15.1\r\n"),
+        (node_row("Unknown"), "Version: 26.15.1\r\n"),
+    ],
+)
+def test_a_successor_not_shown_to_be_newer_moves_nothing(tmp_path, listed, shown):
+    rig = AppsRig(tmp_path, listing="7-Zip  7zip.7zip  22.01  26.06\r\n")
+    rig.node_listed, rig.node_shown = listed, shown
+    assert [app for app, *_ in worker.apps_plan(rig.machine).upgrades] == ["7zip.7zip"]
+
+
+def test_a_successor_winget_already_lists_is_planned_once():
+    listed = worker.AppsPlan(WINGET, ((NODE_LTS, "24.1.0", "26.15.1"),))
+
+    def unasked(argv, _timeout):
+        raise AssertionError(argv)
+
+    assert worker.with_successors(listed, unasked) == listed
+
+
+def test_one_major_matches_that_id_whole():
+    major = worker.one_major(NODE_LTS)
+    assert major.search("Node.js OpenJS.NodeJS.18 18.20.8")
+    assert not major.search("Node.js OpenJS.NodeJS.LTS 26.15.1")
+    assert not major.search("Node.js xOpenJS.NodeJS.18.beta 18.20.8")
 
 
 def test_only_a_packaged_app_is_described_or_installed_by_name():

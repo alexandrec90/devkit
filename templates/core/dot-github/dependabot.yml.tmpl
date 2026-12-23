@@ -128,6 +128,22 @@ updates:
           - "patch"
 
 {{/electron}}
+  # The revs `.pre-commit-config.yaml` pins. Not devkit's own: that one moves with the
+  # vendored files it is checked against, in the adoption's PR.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - {{ github_owner }}
+    ignore:
+      - dependency-name: "*devkit*"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
   # The actions the workflows pin. Majors land as individual PRs, and auto-merge takes
   # each one the gate passes.
   - package-ecosystem: github-actions
@@ -160,7 +176,8 @@ updates:
       # sail straight through auto-merge — while uv.lock is resolved
       # for {{ python_version }} and the PR Gate runs {{ python_version }}, neither
       # of which the image bump touches, and no gate job builds the image at all.
-      # The runtime moves together with the lock and the workflows, deliberately.
+      # The runtime moves together with the lock and the workflows, in one change that
+      # devkit's fix pass sends a fixer to make once a release has settled.
       - dependency-name: "python"
         update-types:
           - "version-update:semver-major"

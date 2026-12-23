@@ -2586,18 +2586,21 @@ def test_generated_gate_is_least_privilege_and_re_runnable(tmp_path):
 
 
 DEPENDABOT_ECOSYSTEMS = [
-    pytest.param({}, {"uv", "github-actions"}, id="bare"),
-    pytest.param({"docker": True}, {"uv", "github-actions", "docker"}, id="docker"),
-    pytest.param({"frontend": True}, {"uv", "github-actions", "docker"}, id="frontend"),
+    pytest.param({}, {"uv", "pre-commit", "github-actions"}, id="bare"),
+    pytest.param({"docker": True}, {"uv", "pre-commit", "github-actions", "docker"}, id="docker"),
+    pytest.param(
+        {"frontend": True}, {"uv", "pre-commit", "github-actions", "docker"}, id="frontend"
+    ),
     # `uv` stays: the harness and scripts are Python, locked in `uv.lock`.
-    pytest.param({"desktop": True}, {"uv", "github-actions", "nuget"}, id="desktop"),
-    pytest.param({"electron": True}, {"uv", "github-actions", "npm"}, id="electron"),
+    pytest.param({"desktop": True}, {"uv", "pre-commit", "github-actions", "nuget"}, id="desktop"),
+    pytest.param({"electron": True}, {"uv", "pre-commit", "github-actions", "npm"}, id="electron"),
 ]
 # What Dependabot fetches for each ecosystem under the entry's `directory`, as a glob:
 # a solution is named after the project. dependabot-core's nuget discovery enters a
 # repository through a `.sln`, `.slnx` or `.proj`, so the root `.slnx` is that manifest.
 DEPENDABOT_MANIFESTS = {
     "uv": "pyproject.toml",
+    "pre-commit": ".pre-commit-config.yaml",
     "github-actions": ".github/workflows",
     "docker": "Dockerfile",
     "npm": "package.json",

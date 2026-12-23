@@ -406,7 +406,7 @@ def test_dependabot_sessions_stop_at_the_daily_cap_and_nothing_else_does(tmp_pat
     """Added as an input while the ledger session already went out a dozen times a day:
     an alert backlog can always find one more session to spend, so it has a fuse."""
     path = tmp_path / "dispatch.json"
-    sent = [_dependabot("ibkr_trader"), _dependabot("data-lake")]
+    sent = [_dependabot("ibkr_trader"), _dependabot("data-lake"), _dependabot("homelab")]
     for n, one in enumerate(sent):
         assert go(fix_budget.budget(one, fix_ledger.read_ledger(path), NOW))
         when = NOW - _dt.timedelta(hours=n)
@@ -417,12 +417,34 @@ def test_dependabot_sessions_stop_at_the_daily_cap_and_nothing_else_does(tmp_pat
     for third in (_dependabot("social-scraper"), red_pr):
         capped = fix_budget.budget(third, ledger, NOW)
         assert not capped.go and capped.finding is None
-        assert capped.why == f"{fix_budget.DAILY_CAPPED}: 2 of 2 sessions sent in the last 24h"
+        assert capped.why == f"{fix_budget.DAILY_CAPPED}: 3 of 3 sessions sent in the last 24h"
     assert go(fix_budget.budget(decision(fix_plan.DISPATCH, failure()), ledger, NOW))
     folded = decision(fix_plan.UPSTREAM, failure(head="dependabot/uv/x"), failure(project="devkit"))
     assert fix_budget.over_daily_cap(folded, ledger, NOW) == "", "the harness is never held by it"
     tomorrow = NOW + fix_budget.DAY
     assert go(fix_budget.budget(_dependabot("social-scraper"), ledger, tomorrow))
+
+
+def test_an_old_runtime_never_takes_the_last_session_an_alert_could_need(tmp_path):
+    """2026-12-23: twenty projects on an old Python would take every session for a week."""
+    path = tmp_path / "dispatch.json"
+    for project in ("ibkr_trader", "data-lake"):
+        one = _coverage(project)
+        assert go(fix_budget.budget(one, fix_ledger.read_ledger(path), NOW))
+        key = fix_ledger.decision_key(one)
+        fix_ledger.record(path, key, "n", NOW, source=fix_budget.source(one))
+    ledger = fix_ledger.read_ledger(path)
+    assert not fix_budget.budget(_coverage("roguelike"), ledger, NOW).go
+    assert go(fix_budget.budget(_dependabot("roguelike"), ledger, NOW))
+    assert fix_budget.COVERAGE_DAILY < fix_budget.DEPENDABOT_DAILY
+
+
+def _coverage(project: str) -> fix_plan.Decision:
+    entry = f"{fix_plan.RUNTIME_ENTRY}python 3.12 -> 3.14"
+    found = failure(
+        kind=fix_plan.DEPENDABOT, project=project, number=0, head="", sha="", signature=(entry,)
+    )
+    return decision(fix_plan.DISPATCH, found)
 
 
 def test_site_held_reads_a_site_back_off_the_hold_budget_writes(tmp_path):

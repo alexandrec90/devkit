@@ -107,6 +107,8 @@ asks for this verb by name.
 - **A new major moves too.** Holding majors for a person left WSL a major behind with
   nobody ever taking the step. Every upgrade's line carries a `roll back with:` in
   `machine-apps.log`, and a failed one reaches the pass through `RESULTS`.
+- **A package named for its major is followed out of it** (`SUCCESSORS`): winget calls
+  `OpenJS.NodeJS.18` current at the last 18, so the literal id that follows it is installed.
 - **An app that cuts the network goes last** (`NETWORK_APPS`): Tailscale's or WARP's
   installer drops the tunnel, and every download after it would fail.
 - **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
@@ -414,6 +416,9 @@ APPS_BUDGET = 60 * 60
 # The listings a request reads: the machine's apps and WSL, each in `unhealthy` and again
 # in `recover`.
 LISTINGS = 4
+# Each of the two questions a `SUCCESSORS` app costs in both. Short, because the worst run
+# has only minutes to spare under the time limit; one that times out waits for a night.
+SUCCESSOR_TIMEOUT = 45
 # Apps Windows installs per user and lets only an administrator update: an MSIX package
 # with a service in it. The job's own upgrade is refused (0x80073d28), and winget's machine
 # listing names one only once it has been provisioned, so on desktop-b9fc8vp Claude sat at
@@ -423,6 +428,13 @@ LISTINGS = 4
 # new one for every user.
 PACKAGED_APPS = {"Anthropic.Claude": ("Claude_", "_x64__pzs8sxrjxfjjc")}
 SHOWN_VERSION = re.compile(r"^\s*Version:\s*(\S+)\s*$", re.M)
+# Packages winget publishes one per major, by the id that follows them all: `upgrade` moves
+# `OpenJS.NodeJS.18` within 18 and calls it current, so desktop-ml5f3pj sat on an 18 out of
+# support for twenty months (2026-12-23). The value starts every such id, a major ending
+# it. Compared by version and never by id: winget still said `OpenJS.NodeJS.18` of the
+# 26.15.1 that replaced it. Only what replaces its predecessor when installed belongs here:
+# a .NET or VC++ runtime of another major sits beside the old one, for programs that need it.
+SUCCESSORS = {"OpenJS.NodeJS.LTS": "OpenJS.NodeJS."}
 
 # `clear-pytest-roots` (see the module docstring).
 USERS = r"C:\Users"
@@ -921,8 +933,10 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
         raise ValueError(f"not an upgrade this may run: {app!r} {version!r} {scope!r}")
     scoped = ("--scope", scope) if scope else ()
     # `upgrade` moves what this account has installed, and a `PACKAGED_APPS` one is another
-    # user's: `install` is what provisions it for everyone.
-    act = "install" if scope == MACHINE_SCOPE and app in PACKAGED_APPS else "upgrade"
+    # user's: `install` is what provisions it for everyone. A `SUCCESSORS` one is not
+    # installed under its own id at all.
+    installs = app in SUCCESSORS or (scope == MACHINE_SCOPE and app in PACKAGED_APPS)
+    act = "install" if installs else "upgrade"
     return (
         winget,
         act,
@@ -939,10 +953,44 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
 
 
 def show_argv(winget: str, app: str) -> tuple[str, ...]:
-    """winget's description of one `PACKAGED_APPS` id: the newest version it can install."""
-    if app not in PACKAGED_APPS:
-        raise ValueError(f"not a packaged app: {app!r}")
+    """winget's description of one `PACKAGED_APPS` or `SUCCESSORS` id: the newest version it
+    can install."""
+    if app not in PACKAGED_APPS and app not in SUCCESSORS:
+        raise ValueError(f"not a packaged app or a successor: {app!r}")
     return (winget, "show", "--id", app, "--exact", *WINGET_SOURCE, *WINGET_QUIET)
+
+
+def installed_argv(winget: str, app: str) -> tuple[str, ...]:
+    """winget's list of the per-machine installs whose id a `SUCCESSORS` app follows."""
+    scope = ("--scope", MACHINE_SCOPE)
+    return (winget, "list", "--id", SUCCESSORS[app], *scope, *WINGET_SOURCE, *WINGET_QUIET)
+
+
+def one_major(app: str) -> re.Pattern[str]:
+    """What matches an id of one major that `app` follows, and nothing longer."""
+    return re.compile(rf"(?<!\S){re.escape(SUCCESSORS[app])}\d+(?!\S)")
+
+
+def with_successors(plan: AppsPlan, query: Callable[[Sequence[str], int], str]) -> AppsPlan:
+    """`plan` with each `SUCCESSORS` app this machine has under a one-major id at an older
+    version, in place of any upgrade within that major. Shared with `machine-apps.py`."""
+    upgrades = list(plan.upgrades)
+    for app in SUCCESSORS:
+        if any(listed == app for listed, _old, _new in upgrades):
+            continue
+        major = one_major(app)
+        listing = query(installed_argv(plan.winget, app), SUCCESSOR_TIMEOUT)
+        found = re.search(rf"{major.pattern}\s+(\S+)", listing or "")
+        here = dotted(found[1]) if found else None
+        if found is None or here is None:
+            continue
+        shown = SHOWN_VERSION.search(query(show_argv(plan.winget, app), SUCCESSOR_TIMEOUT) or "")
+        newest = dotted(shown[1]) if shown else None
+        if shown is None or newest is None or newest <= here:
+            continue
+        upgrades = [row for row in upgrades if not major.fullmatch(row[0])]
+        upgrades.insert(0, (app, found[1], shown[1]))
+    return replace(plan, upgrades=tuple(upgrades))
 
 
 def packaged_behind(
@@ -1033,7 +1081,7 @@ def apps_plan(machine: Machine) -> AppsPlan:
     if not listing.strip():
         return AppsPlan(winget, error="winget's listing came back empty")
     everything = machine.query(listing_argv(winget), LISTING_TIMEOUT)
-    plan = plan_apps(listing, winget, wsl_listing=everything)
+    plan = with_successors(plan_apps(listing, winget, wsl_listing=everything), machine.query)
     packaged = packaged_behind(machine, winget, [app for app, _old, _new in plan.upgrades])
     return replace(plan, upgrades=packaged + plan.upgrades)
 

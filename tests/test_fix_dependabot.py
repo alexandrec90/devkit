@@ -621,9 +621,42 @@ def test_collect_reads_every_registered_checkout_and_skips_a_missing_one(tmp_pat
     checkout = project(tmp_path, monkeypatch)
     gh, _ = gh_world([run("uv in /.", "failure", 3)])
     failures, notes = fd.collect(
-        tmp_path, ["ibkr_trader", "absent"], NOW, gh_for=lambda d: gh if d == checkout else None
+        tmp_path,
+        ["ibkr_trader", "absent"],
+        NOW,
+        gh_for=lambda d: gh if d == checkout else None,
+        state_path=tmp_path / "coverage.json",
+        opener=no_feed,
     )
     assert [f.project for f in failures] == ["ibkr_trader"] and notes == []
+
+
+def no_feed(_url: str) -> bytes:
+    raise OSError("offline")
+
+
+@pytest.mark.parametrize("alerts", [[], [alert("urllib3", "2.8.0")]])
+def test_what_no_updater_moves_is_sent_only_when_no_alert_waits(tmp_path, monkeypatch, alerts):
+    """A security bump never shares a session with a runtime migration."""
+    project(tmp_path, monkeypatch)
+
+    def git(*args):
+        if args[0] == "ls-tree":
+            return subprocess.CompletedProcess(args, 0, ".python-version\n", "")
+        if args == ("show", "origin/main:.python-version"):
+            return subprocess.CompletedProcess(args, 0, "3.12\n", "")
+        return subprocess.CompletedProcess(args, 0 if args[0] == "fetch" else 128, "", "")
+
+    monkeypatch.setattr(fd.sweep, "git_for", lambda _path: git)
+    state = tmp_path / "coverage.json"
+    state.write_text(json.dumps({"newest": {"python": "3.14"}}), encoding="utf-8")
+    gh, _ = gh_world([], alerts)
+    failures, _ = fd.collect(
+        tmp_path, ["ibkr_trader"], NOW, gh_for=lambda _d: gh, state_path=state, opener=no_feed
+    )
+    (failure,) = failures
+    assert fix_plan.is_coverage(failure) == (not alerts)
+    assert json.loads(state.read_text(encoding="utf-8"))["read"] == NOW.isoformat()
 
 
 UV_LOCK = """version = 1
