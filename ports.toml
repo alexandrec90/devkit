@@ -78,7 +78,6 @@ otel_http = 4318
 # Backfilled against what each stack actually publishes today, so adopting the
 # registry required renumbering nothing that was already running:
 #
-#   carameli      slot 0 -> db 5432   matches its stack exactly
 #   ibkr_trader   slot 1 -> db 5433   matches the port pinned in its compose file
 #   (the `-b` checkouts held slots 2, 3, 5 and 7 until the ephemeral-box tier replaced
 #   them. Four permanent numbers spent on a second checkout per repo is exactly what a
@@ -87,7 +86,7 @@ otel_http = 4318
 # Only checkouts that publish something are listed. A stackless repo — devkit,
 # data-lake — has no slot on purpose, and `slot_of` raising for it is the right
 # answer rather than a gap to backfill.
-carameli = 0
+# Slot 0 was carameli's until the project was retired for good (2026-12-23); it is free.
 ibkr_trader = 1
 sports_betting = 4
 apt-finder = 6

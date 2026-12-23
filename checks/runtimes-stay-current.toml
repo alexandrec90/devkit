@@ -5,6 +5,10 @@ Is there a reason why this pc is on node 18 and not the latest, 24?
 updated everywhere. If it causes an issue in a project, that issue should also be fixed
 automatically by an agent fixer. That goes for every library, framework, etc. I think I
 had already brought that up in the past.
+
+(Follow-up, same day, on major versions of databases and other Docker Compose services.)
+Then an agent should be dispatched to supervise it. If you leave it in my hands, I'll
+forget and it'll just cause more problems.
 """
 symptom = """
 This PC ran Node 18.20.8, out of support since April 2025, while the nightly app job
@@ -24,8 +28,14 @@ run = ["{python} {checkout}/scripts/update_coverage.py --measure"]
 [measure.node_majors_behind]
 max = 0
 
-# The longest any project has been known to pin an old runtime, or to hold a manifest no
-# updater reads. A fixer is sent at each, two a day across all projects, so the backlog of
-# some twenty projects on Python 3.12 takes about two weeks to clear.
+# The longest any project has been known to pin an old runtime, to hold a manifest no
+# updater reads, or, once it has neither, to run a compose service a major behind. A fixer
+# is sent at each, two a day across all projects, so the backlog of some twenty projects on
+# Python 3.12 takes about two weeks to clear.
 [measure.days_behind]
 max = 21
+
+# Compose images whose registry has not answered for a week, so a new major could be out
+# with nothing saying so.
+[measure.images_unread]
+max = 0

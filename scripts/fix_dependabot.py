@@ -54,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_plan
 import gate_evidence
 import project_dependabot
+import service_majors
 import sweep
 import task_branch as tb
 import update_coverage
@@ -819,6 +820,7 @@ def collect(
     notes: list[str] = []
     state = update_coverage.load(state_path)
     update_coverage.releases(state, now, opener)
+    majors = service_majors.Majors(state, now)
     for project in projects:
         project_dir = projects_root / project
         if not project_dir.is_dir():
@@ -828,7 +830,7 @@ def collect(
         if failure is None:
             git = sweep.git_for(project_dir)
             base = tb.detect_default_branch(git, fallback="main")
-            source = update_coverage.Source(project, base, git, partial(open_prs, gh))
+            source = update_coverage.Source(project, base, git, partial(open_prs, gh), majors)
             failure = update_coverage.failure(source, root, state, now)
         failures += [failure] if failure else []
         notes += [note] if note else []

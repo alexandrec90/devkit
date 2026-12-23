@@ -138,6 +138,7 @@ def test_a_file_pinning_two_versions_is_read_by_its_oldest():
         (".python-version", "3.12\n", "runtime python 3.12 -> 3.14"),
         (".devkit.toml", '[python]\nversion = "3.12"\n', "runtime python 3.12 -> 3.14"),
         ("Dockerfile", "FROM python:3.9-slim\n", "runtime python 3.9 -> 3.14"),
+        ("docker-compose.yml", "    image: node:22-alpine\n", "runtime node 22 -> 26"),
     ],
 )
 def test_a_pin_behind_is_found_wherever_it_is(path, text, entry):
@@ -249,6 +250,59 @@ def test_a_tree_git_cannot_show_is_unknown_not_current():
     assert uc.read_gaps(half, "main", LATEST) is None
 
 
+# --- a service's major ---------------------------------------------------------------
+
+DATABASES = "services:\n  a:\n    image: postgres:16\n  b:\n    image: redis:7\n"
+
+
+def known(**newer: str) -> uc.service_majors.Majors:
+    """Answers already read today, so no registry is asked."""
+    images = {
+        ref.replace("_", ":"): {"asked": NOW.isoformat(), "newer": tag}
+        for ref, tag in newer.items()
+    }
+    return uc.service_majors.Majors({"images": images}, NOW)
+
+
+def test_one_service_is_moved_at_a_time():
+    """The owner, 2026-12-23: a database major left to a person is one nobody does."""
+    files = {"compose.yaml": DATABASES}
+    (gap,) = uc.service_gaps(files, None, known(postgres_16="18", redis_7="8"))
+    assert gap.entry == "service postgres 16 -> 18" and gap.key == "service postgres"
+    assert "compose.yaml: postgres:16, and 18 is out" in gap.where
+    (then,) = uc.service_gaps(files, None, known(postgres_16="", redis_7="8"))
+    assert then.entry == "service redis 7 -> 8"
+    assert uc.service_gaps(files, None, known(postgres_16="", redis_7="")) == []
+    assert uc.service_gaps({"tests/compose.yaml": DATABASES}, None, known()) == []
+
+
+def test_a_service_waits_until_nothing_else_is_behind():
+    majors = known(postgres_16="18", redis_7="")
+    config = CONFIG + "  - package-ecosystem: docker-compose\n    directory: /\n"
+    files = {"compose.yaml": DATABASES, ".nvmrc": "24", ".github/dependabot.yml": config}
+    assert entries(uc.read_gaps(tree(files), "main", LATEST, majors) or []) == [
+        "runtime node 24 -> 26"
+    ]
+    files[".nvmrc"] = "26"
+    assert entries(uc.read_gaps(tree(files), "main", LATEST, majors) or []) == [
+        "service postgres 16 -> 18"
+    ]
+    assert uc.read_gaps(tree(files), "main", LATEST) == [], "no registry to ask"
+
+
+def test_a_compose_file_with_a_versioned_service_needs_an_entry():
+    assert entries(uc.uncovered({"compose.yaml": DATABASES}, CONFIG)) == [
+        "uncovered docker-compose in /"
+    ]
+    assert not uc.declares("docker-compose", "services:\n  a:\n    build: .\n")
+
+
+def test_a_pr_answers_a_service_by_its_image_and_target():
+    gap = uc.Gap("k", "service timescale/timescaledb 2-pg16 -> 2-pg18", ())
+    assert uc.names(gap, {"title": "Move timescale/timescaledb to 2-pg18", "body": ""})
+    assert not uc.names(gap, {"title": "Move timescale/timescaledb to 2-pg17", "body": ""})
+
+
 # --- one failure ---------------------------------------------------------------------
 
 
@@ -320,6 +374,10 @@ def test_the_check_reads_this_pcs_node_and_the_longest_wait():
     assert "node_majors_behind = 8" in lines and "days_behind = 5.0" in lines
     assert "node_majors_behind = 0" in uc.measure(state, "26.15.1", NOW)
     assert "days_behind = 0.0" in uc.measure({**state, "projects": {}}, "26.15.1", NOW)
+    assert "images_unread = 0" in lines
+    silent = {"asked": NOW.isoformat(), "read": (NOW - 8 * DAY).isoformat()}
+    said = uc.measure({**state, "images": {"postgres:16": silent}}, "26.15.1", NOW)
+    assert "images_unread = 1" in said
 
 
 @pytest.mark.parametrize("read", [None, (NOW - uc.STALE_AFTER - DAY).isoformat()])

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Which compose services have a newer major out, read from each image's own registry.
+
+Dependabot moves a service within its major and is told to leave the major alone: a
+database's new major cannot read the old one's files, and no gate starts one to find out.
+That left it to a person, who forgets (the owner, 2026-12-23): ibkr_trader's database sat
+on Postgres 16 with 18 a year old. So `update_coverage` sends an agent at one service at a
+time to carry its data across, and this module is what tells it there is one.
+
+An image's tag is compared only with tags of its own shape (`2.17.2-pg16` with
+`2.25.0-pg18`, never with `latest-pg18-oss`), by the major of every version in it, so a
+Postgres major inside a TimescaleDB tag counts. **A major counts once it has had a release
+after its first**: `18` needs an `18.1`. What Dependabot already tracks another way -- a
+name the config ignores outright, as homelab does Immich's -- is left to that, and `node`
+and `python` are `update_coverage`'s runtimes.
+
+Registries are asked anonymously, each image once a day and `LOOKUPS` per pass, since the
+fix pass runs every half hour. Tested in `tests/test_service_majors.py`.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+COMPOSE = re.compile(r"(?:docker-)?compose[\w.-]*\.ya?ml")
+TIMEOUT = 20
+# Pages of a thousand tags read of one image; one with more is unknown, not current. Open
+# WebUI has 45 (2026-12-23), read in some twenty seconds.
+PAGES = 100
+# How long an image still in use may go unread before the owner's check says so.
+UNREAD_AFTER = _dt.timedelta(days=7)
+# Images asked per pass, and how long an answer stands.
+LOOKUPS = 8
+ASK_EVERY = _dt.timedelta(hours=24)
+RUNTIMES = frozenset({"node", "python"})
+DOCKER_HUB = "registry-1.docker.io"
+_IMAGE = re.compile(r"^\s*image:\s*['\"]?([^\s'\"#]+)", re.M)
+_IGNORED = re.compile(r"dependency-name:\s*['\"]?([^\s'\"#]+)")
+_RUN = re.compile(r"(\d+)(?:\.\d+)*")
+_PRERELEASE = re.compile(r"alpha|beta|rc|dev|nightly", re.I)
+# A tag's first number past this is a date (`20261214`), never a major.
+DATE_LIKE = 10_000
+
+# `(status, headers, body)` of a GET with these headers.
+Reply = tuple[int, Mapping[str, str], bytes]
+Get = Callable[[str, Mapping[str, str]], Reply]
+
+
+@dataclass(frozen=True)
+class Service:
+    """One image a compose file pins: `name` as the file spells it, less its tag."""
+
+    name: str
+    tag: str
+    path: str
+
+
+# --- tags ----------------------------------------------------------------------------
+
+
+def split_image(ref: str) -> tuple[str, str]:
+    """`(name, tag)` of an image reference, its digest dropped; a port is no tag."""
+    bare = ref.split("@", 1)[0]
+    head, colon, tag = bare.rpartition(":")
+    return (head, tag) if colon and "/" not in tag else (bare, "")
+
+
+def skeleton(tag: str) -> str:
+    """`2.17.2-pg16` as `#-pg#`: what two tags must share to be compared."""
+    return _RUN.sub("#", tag)
+
+
+def majors(tag: str) -> tuple[int, ...]:
+    return tuple(int(major) for major in _RUN.findall(tag))
+
+
+def label(tag: str) -> str:
+    """`2.17.2-pg16` as `2-pg16`: what a failure's signature says, so that a new patch
+    release of the same major is not a new problem."""
+    return _RUN.sub(lambda run: run[1], tag)
+
+
+def _numbers(tag: str) -> tuple[int, ...]:
+    return tuple(int(number) for number in re.findall(r"\d+", tag))
+
+
+def settled(major: int, tags: Iterable[str]) -> bool:
+    """Whether `major` has had a release after its first (`18.1`, `9.0.3`)."""
+    for tag in tags:
+        led = re.match(r"v?(\d+(?:\.\d+)+)", tag)
+        if led is None or _PRERELEASE.search(tag):
+            continue
+        first, *rest = _numbers(led[1])
+        if first == major and any(rest):
+            return True
+    return False
+
+
+def newer_major(tag: str, tags: Iterable[str]) -> str:
+    """The newest tag shaped like `tag` with a higher major somewhere in it and none lower;
+    "" when there is none, or `tag` names no version."""
+    here = majors(tag)
+    if not here or _PRERELEASE.search(tag):
+        return ""
+    listed = list(tags)
+    shape = skeleton(tag)
+    best = ""
+    for other in listed:
+        there = majors(other) if skeleton(other) == shape else ()
+        if len(there) != len(here) or there == here or there[0] >= DATE_LIKE > here[0]:
+            continue
+        if any(new < old for new, old in zip(there, here, strict=True)):
+            continue
+        if there[0] != here[0] and not settled(there[0], listed):
+            continue
+        if not best or _rank(other, tag) > _rank(best, tag):
+            best = other
+    return best
+
+
+def _rank(other: str, tag: str) -> tuple[tuple[int, ...], bool, tuple[int, ...]]:
+    """Highest major, then spelled as precisely as `tag` (`16` moves to `18`, which still
+    follows its patches, never to `18.1`), then newest."""
+    return majors(other), other.count(".") == tag.count("."), _numbers(other)
+
+
+# --- what a project pins -------------------------------------------------------------
+
+
+def ignored(config: str | None) -> list[str]:
+    """The names `dependabot.yml` leaves out, bar the `*` that only holds majors back."""
+    names = (name.strip("*").lower() for name in _IGNORED.findall(config or ""))
+    return [name for name in names if name]
+
+
+def is_compose(path: str) -> bool:
+    return COMPOSE.fullmatch(PurePosixPath(path).name) is not None
+
+
+def services(files: Mapping[str, str], config: str | None = None) -> list[Service]:
+    """Every versioned image the compose files pin, less the runtimes and the ignored."""
+    skipped = ignored(config)
+    found = {}
+    for path in sorted(files):
+        for ref in _IMAGE.findall(files[path]) if is_compose(path) else ():
+            name, tag = split_image(ref)
+            left = name.rsplit("/", 1)[-1] in RUNTIMES or any(s in name.lower() for s in skipped)
+            if "$" not in ref and majors(tag) and not left:
+                found.setdefault((name, tag), Service(name, tag, path))
+    return list(found.values())
+
+
+# --- the registry --------------------------------------------------------------------
+
+
+def repository(name: str) -> tuple[str, str]:
+    """`(registry host, repository)` of an image name, as Docker resolves it."""
+    first, slash, rest = name.partition("/")
+    if slash and ("." in first or ":" in first or first == "localhost"):
+        return (DOCKER_HUB if first == "docker.io" else first), rest
+    return DOCKER_HUB, name if slash else f"library/{name}"
+
+
+def http_get(url: str, headers: Mapping[str, str]) -> Reply:
+    """GET an https URL; a refusal is a reply, since a 401 says where the token is."""
+    if not url.startswith("https://"):
+        raise ValueError(f"not an https URL: {url}")
+    sent = {"User-Agent": "devkit-service-majors", **headers}
+    request = urllib.request.Request(url, headers=sent)
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
+            return reply.status, dict(reply.headers.items()), reply.read()
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers.items()), b""
+
+
+def _header(headers: Mapping[str, str], name: str) -> str:
+    return next((value for key, value in headers.items() if key.lower() == name), "")
+
+
+def anonymous_token(challenge: str, get: Get) -> str:
+    """The pull token a registry's `WWW-Authenticate: Bearer ...` offers anyone."""
+    asked = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+    realm = asked.pop("realm", "")
+    if not challenge.lower().startswith("bearer") or not realm:
+        return ""
+    status, _headers, body = get(f"{realm}?{urllib.parse.urlencode(asked)}", {})
+    parsed = json.loads(body) if status == 200 else {}
+    return str(parsed.get("token") or parsed.get("access_token") or "")
+
+
+def list_tags(name: str, get: Get = http_get) -> list[str] | None:
+    """Every tag of an image; None when its registry will not say, or has over `PAGES`."""
+    host, repo = repository(name)
+    url = f"https://{host}/v2/{repo}/tags/list?n=1000"
+    headers: dict[str, str] = {}
+    found: list[str] = []
+    try:
+        for _page in range(PAGES):
+            status, said, body = get(url, headers)
+            if status == 401 and not headers:
+                token = anonymous_token(_header(said, "www-authenticate"), get)
+                headers = {"Authorization": f"Bearer {token}"}
+                status, said, body = get(url, headers)
+            if status != 200:
+                return None
+            found += json.loads(body).get("tags") or []
+            following = re.match(r'<([^>]+)>;\s*rel="?next', _header(said, "link"))
+            if following is None:
+                return found
+            url = urllib.parse.urljoin(url, following[1])
+            if urllib.parse.urlsplit(url).netloc != host:
+                return None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+class Majors:
+    """`newer_major` for each service, over the answers kept in `state["images"]`."""
+
+    def __init__(self, state: dict, now: _dt.datetime, get: Get = http_get):
+        self.known: dict[str, dict] = state.setdefault("images", {})
+        self.now, self.get, self.left = now, get, LOOKUPS
+
+    def _due(self, known: Mapping[str, str]) -> bool:
+        try:
+            return self.now - _dt.datetime.fromisoformat(known["asked"]) >= ASK_EVERY
+        except (KeyError, ValueError):
+            return True
+
+    def newer(self, service: Service) -> str | None:
+        """The tag to move to, "" when there is none, None when it is not known yet. A
+        registry that does not answer leaves the last answer, and is asked tomorrow."""
+        ref = f"{service.name}:{service.tag}"
+        known = self.known.get(ref) or {}
+        if self._due(known) and self.left > 0:
+            self.left -= 1
+            tags = list_tags(service.name, self.get)
+            asked = self.now.isoformat()
+            # `read` is the last answer, or the first question when none ever came.
+            known = {"read": asked, **known, "asked": asked}
+            if tags is not None:
+                known.update(newer=newer_major(service.tag, tags), read=asked)
+            self.known[ref] = known
+        return known.get("newer")
+
+
+def unread(state: Mapping[str, object], now: _dt.datetime) -> list[str]:
+    """The images still asked about whose registry has not answered for `UNREAD_AFTER`: an
+    image nobody can read would otherwise look like one with nothing newer."""
+    images = state.get("images")
+    found = []
+    for ref, known in images.items() if isinstance(images, dict) else ():
+        try:
+            asked, read = (_dt.datetime.fromisoformat(known[key]) for key in ("asked", "read"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        # One no longer asked about is one no project pins any more.
+        if now - asked < UNREAD_AFTER <= now - read:
+            found.append(ref)
+    return sorted(found)

@@ -40,6 +40,7 @@ from fix_plan import (
     PROJECT_OWNED,
     RUNTIME_ENTRY,
     RUNTIME_HEALTH,
+    SERVICE_ENTRY,
     UNCOVERED_ENTRY,
     UNFETCHABLE_ENTRY,
     Failure,
@@ -1058,10 +1059,56 @@ def _runs_note(runs: list[str]) -> str:
     )
 
 
+def service_prompt(failure: Failure, branch: str, move: str) -> str:
+    """One compose service's new major, data and all (`service_majors`), supervised to the
+    end by what the session ships: the owner's call, 2026-12-23, since a migration left to
+    them is one nobody does. No quotes or backticks, as in every prompt here."""
+    return _framed(
+        f"{failure.title}: the compose service {move}. You own this upgrade to its end, data "
+        f"included; nobody else is watching it. {EVIDENCE_DIR}/{DEPENDABOT_EVIDENCE} in this "
+        f"worktree names the file and the newest tag. This worktree is on the fresh branch "
+        f"{branch} off origin/{failure.base}. Never delete or overwrite the old volume or a "
+        "backup, and never run compose down with -v. "
+        "(1) Read upstream's upgrade notes for every major crossed, take them one at a time "
+        "where upstream says to, and check that the application and its extensions support "
+        "the target. If they do not, take the newest major they do support, if one is newer, "
+        "and also add an ignore for that image's name to .github/dependabot.yml with the "
+        "reason beside it, and a .devkit-queue agent task dated three months out that removes "
+        "the ignore and looks again: without the ignore this session is sent again. "
+        "(2) Find every PC that holds this service's data: docker volume ls here and over ssh "
+        "on each fleet PC, and scripts/collectors.py status in devkit's checkout for the one "
+        "that runs it. A PC you cannot reach still gets its task in step 5. "
+        "(3) Back the live data up with the service's own dump tool, to a disk with room for "
+        "it, and record what it holds: tables and row counts, or keys, or files. A service "
+        "whose data is only a cache needs no backup; say so. "
+        "(4) Rehearse on a copy: restore that backup into a throwaway container of the new "
+        "version, compare it with what you recorded, and run the project's tests against it. "
+        "Do not go on until they match. Put the steps that worked in a script under scripts/, "
+        "with tests, that backs up, migrates into a new volume, compares, and puts the old "
+        "version back when the comparison fails. "
+        "(5) Ship the compose change with that script and, for each PC in step 2, a "
+        ".devkit-queue agent task with when set to merged and on set to that PC, which stops "
+        "the writers, runs the script, starts the service and confirms that the application "
+        "reads and writes. Until that task has run, the new version must refuse to start on "
+        "the old data; it must never come up empty. Where the project trades or takes bets, "
+        "the task waits for a window when it does neither. "
+        "(6) Ship checks/NAME-major.toml as .claude/rules/local-e2e.md describes, on the PC "
+        "that runs the service: the running major, the data no smaller than what you "
+        "recorded, and the application healthy. It is measured for good, and a red one sends "
+        "a fixer. The old volume and the backup stay a month; ship a dated .devkit-queue "
+        "agent task that removes them only if that check is passing then. "
+        f"In the intent's body, name the image and its target as {move} spells them: the pass "
+        "reads this as being done by an open PR that says so. "
+        f"{FINISH}"
+    )
+
+
 def coverage_prompt(failure: Failure, branch: str) -> str:
     """What no updater moves in a project (`update_coverage`): old runtimes, and manifests
     Dependabot's config does not name. No quotes or backticks, as in every prompt here."""
     sig = failure.signature
+    if services := [e.removeprefix(SERVICE_ENTRY) for e in sig if e.startswith(SERVICE_ENTRY)]:
+        return service_prompt(failure, branch, services[0])
     runtimes = [e.removeprefix(RUNTIME_ENTRY) for e in sig if e.startswith(RUNTIME_ENTRY)]
     manifests = [e.removeprefix(UNCOVERED_ENTRY) for e in sig if e.startswith(UNCOVERED_ENTRY)]
     moves = (
@@ -1080,6 +1127,8 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
         ".github/dependabot.yml for each, shaped like the entries already there: weekly, the "
         "same assignees, minor and patch grouped, majors on their own. A docker entry ignores "
         "python and node majors and minors, since those are the runtime moves above. A "
+        "docker-compose entry ignores version-update:semver-major for every dependency, since "
+        "a service's major is a session of its own that carries its data across. A "
         "pre-commit entry ignores the dependency *devkit*, whose rev the adoption moves."
         if manifests
         else ""

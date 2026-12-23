@@ -3,15 +3,18 @@
 
 The owner's call, 2026-12-23: every library, framework and runtime is kept current
 everywhere by the tasks, and what an update breaks is a fixer's. Dependabot does that for
-each manifest its config names. Two things sat outside it and said nothing:
+each manifest its config names. Three things sat outside it and said nothing:
 
 - **A pinned runtime.** `.nvmrc` and the Python minor are pinned in several files that
   only work moved together with the lock, so Dependabot is told to leave them and nobody
   else was told to take them: nearly every project was on Python 3.12 with 3.14 a year old.
 - **A manifest the config does not name.** roguelike's `package.json` had no npm entry,
   and no project had one for its pre-commit revs, which Dependabot reads since 2026-03.
+- **A compose service's major** (`service_majors.py`), whose data has to be carried across.
+  One service at a time, and only in a project with neither of the others: its session
+  moves live data, and does nothing else.
 
-Both are read off `origin/<base>` and become one `fix_plan.DEPENDABOT` failure per project
+All are read off `origin/<base>` and become one `fix_plan.DEPENDABOT` failure per project
 (`failure`), so the plan, the ledger and the daily cap treat it like any other. It is made
 only for a project with no alert and no failing update job (`fix_dependabot.collect`): a
 security bump never waits on a runtime migration.
@@ -20,9 +23,8 @@ security bump never waits on a runtime migration.
 long-term release, Python half a year after its first, when the libraries have wheels.
 The dates are endoflife.date's; with no answer the last ones read stand.
 
-**Not covered, on purpose:** a compose service's major (a database's needs its data
-migrated, and no gate starts one), and a language floor such as `requires-python`, which
-says what the code needs rather than what it runs on.
+**Not covered, on purpose:** a language floor such as `requires-python`, which says what
+the code needs rather than what it runs on.
 
 `STATE` keeps when each gap was first seen, which is what `--measure` reports for
 `checks/runtimes-stay-current.toml`. Tested in `tests/test_update_coverage.py`.
@@ -45,6 +47,7 @@ import fix_plan
 import gate_evidence
 import node_toolchain
 import project_dependabot
+import service_majors
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE = REPO_ROOT / "logs" / "update-coverage.json"
@@ -73,12 +76,16 @@ MANIFESTS = (
     ("cargo", re.compile(r"Cargo\.toml"), frozenset({"cargo"}), True),
     ("gomod", re.compile(r"go\.mod"), frozenset({"gomod"}), True),
     ("docker", re.compile(r"Dockerfile|.+\.Dockerfile"), frozenset({"docker"}), False),
+    ("docker-compose", service_majors.COMPOSE, frozenset({"docker-compose"}), False),
     ("pre-commit", re.compile(re.escape(PRE_COMMIT)), frozenset({"pre-commit"}), False),
 )
+_COMPOSE_PATH = re.compile(r"(?:.*/)?" + service_majors.COMPOSE.pattern)
 # Where a runtime is pinned: the file, then the pin in it.
 PINS = (
     (NODE, re.compile(r"(?:.*/)?\.(?:nvmrc|node-version)"), re.compile(r"\A\s*v?(\d+)")),
     (NODE, re.compile(r"(?:.*/)?Dockerfile"), re.compile(r"^FROM\s+node:(\d+)", re.M | re.I)),
+    (NODE, _COMPOSE_PATH, re.compile(r"^\s*image:\s*['\"]?node:(\d+)", re.M)),
+    (PYTHON, _COMPOSE_PATH, re.compile(r"^\s*image:\s*['\"]?python:(\d+\.\d+)", re.M)),
     (
         NODE,
         re.compile(re.escape(WORKFLOWS) + r"[^/]+\.ya?ml"),
@@ -104,7 +111,8 @@ PINS = (
 _REMOTE_HOOK = re.compile(r"^\s*-\s*repo:\s*['\"]?https?://(?!\S*/devkit['\"]?\s*$)", re.M)
 _ENTRY = re.compile(
     rf"(?:{re.escape(fix_plan.RUNTIME_ENTRY)}(\w+) \S+ -> (\S+)"
-    rf"|{re.escape(fix_plan.UNCOVERED_ENTRY)}(\S+) in (.+))"
+    rf"|{re.escape(fix_plan.SERVICE_ENTRY)}(\S+) \S+ -> (\S+)"
+    rf"|{re.escape(fix_plan.UNCOVERED_ENTRY)}(\S+) in .+)"
 )
 
 Git = Callable[..., object]
@@ -217,6 +225,8 @@ def declares(name: str, text: str) -> bool:
         return _REMOTE_HOOK.search(text) is not None
     if name == "docker":
         return re.search(r"^FROM\s+\S+[:@]", text, re.M | re.I) is not None
+    if name == "docker-compose":
+        return bool(service_majors.services({"compose.yaml": text}))
     return True
 
 
@@ -289,8 +299,25 @@ def _out(result: object) -> str | None:
     return str(getattr(result, "stdout", "") or "")
 
 
-def read_gaps(git: Git, base: str, latest: Mapping[str, str]) -> list[Gap] | None:
-    """`origin/<base>`'s gaps; None when git cannot show the tree or a file in it."""
+def service_gaps(
+    files: Mapping[str, str], config: str | None, majors: service_majors.Majors
+) -> list[Gap]:
+    """The first service with a newer major, alone, or nothing: one migration at a time."""
+    for service in service_majors.services({p: files[p] for p in files if _ours(p)}, config):
+        newer = majors.newer(service)
+        if newer:
+            old, new = service_majors.label(service.tag), service_majors.label(newer)
+            entry = f"{fix_plan.SERVICE_ENTRY}{service.name} {old} -> {new}"
+            where = f"{service.path}: {service.name}:{service.tag}, and {newer} is out"
+            return [Gap(f"service {service.name}", entry, (where,))]
+    return []
+
+
+def read_gaps(
+    git: Git, base: str, latest: Mapping[str, str], majors: service_majors.Majors | None = None
+) -> list[Gap] | None:
+    """`origin/<base>`'s gaps, a service's only where there is no other; None when git
+    cannot show the tree or a file in it."""
     listed = _out(git("ls-tree", "-r", "--name-only", f"origin/{base}"))
     if not listed:
         return None
@@ -308,31 +335,35 @@ def read_gaps(git: Git, base: str, latest: Mapping[str, str]) -> list[Gap] | Non
             if config is None:
                 return None
             break
-    return behind(files, latest) + uncovered(files, config)
+    found = behind(files, latest) + uncovered(files, config)
+    return found if found or majors is None else service_gaps(files, config, majors)
 
 
-def current_gaps(git: Git, base: str, latest: Mapping[str, str]) -> list[Gap] | None:
+def current_gaps(
+    git: Git, base: str, latest: Mapping[str, str], majors: service_majors.Majors | None = None
+) -> list[Gap] | None:
     """`read_gaps`, read again after a fetch when it found any: a tip from before the fix
     merged would send a second fixer at a gap already closed. A project with none is not
     fetched for, since the pass reads every project every half hour."""
-    found = read_gaps(git, base, latest)
+    found = read_gaps(git, base, latest, majors)
     if not found:
         return found
     git("fetch", "--quiet", "origin", base)
-    return read_gaps(git, base, latest)
+    return read_gaps(git, base, latest, majors)
 
 
 # --- what is already being done ------------------------------------------------------
 
 
 def names(gap: Gap, pr: Mapping[str, object]) -> bool:
-    """Whether an open PR says it closes `gap`: the runtime and its target, or the
-    ecosystem and Dependabot, in its title or body."""
+    """Whether an open PR says it closes `gap`: the runtime or service and its target, or
+    the ecosystem and Dependabot, in its title or body."""
     text = f"{pr.get('title', '')} {pr.get('body', '')}".lower()
     parsed = _ENTRY.fullmatch(gap.entry)
     if parsed is None:
         return False
-    words = (parsed[1], parsed[2]) if parsed[1] else (parsed[3], "dependabot")
+    runtime, version_, service, major, ecosystem = parsed.groups()
+    words = (runtime or service, version_ or major) if not ecosystem else (ecosystem, "dependabot")
     return all(re.search(rf"(?<![\w.]){re.escape(w)}(?!\w|\.\d)", text) for w in words)
 
 
@@ -389,6 +420,8 @@ class Source:
     base: str
     git: Git
     open_prs: Callable[[], list[dict] | None]
+    # None asks no registry, so no service is read.
+    majors: service_majors.Majors | None = None
 
 
 def failure(
@@ -397,7 +430,7 @@ def failure(
     """The project's gaps no open PR says it closes, as one failure with its evidence on
     disk. Open PRs that cannot be read hold it for the next pass, as an alert's do."""
     project, base = source.project, source.base
-    gaps = current_gaps(source.git, base, state.get("newest") or {})
+    gaps = current_gaps(source.git, base, state.get("newest") or {}, source.majors)
     if gaps is None:
         return None
     record(state, project, gaps, now)
@@ -449,7 +482,10 @@ def measure(state: Mapping[str, object], node: str, now: _dt.datetime) -> list[s
         if (since := _moment(stamp)) is not None
     ]
     lines += [f"  {name}, {days:.1f} day(s)" for days, name in sorted(waits, reverse=True)]
-    return [*lines, f"days_behind = {max((days for days, _ in waits), default=0):.1f}"]
+    unread = service_majors.unread(state, now)
+    lines += [f"  {ref}: its registry has not answered" for ref in unread]
+    worst = max((days for days, _ in waits), default=0)
+    return [*lines, f"days_behind = {worst:.1f}", f"images_unread = {len(unread)}"]
 
 
 def main(

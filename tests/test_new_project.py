@@ -2587,9 +2587,15 @@ def test_generated_gate_is_least_privilege_and_re_runnable(tmp_path):
 
 DEPENDABOT_ECOSYSTEMS = [
     pytest.param({}, {"uv", "pre-commit", "github-actions"}, id="bare"),
-    pytest.param({"docker": True}, {"uv", "pre-commit", "github-actions", "docker"}, id="docker"),
     pytest.param(
-        {"frontend": True}, {"uv", "pre-commit", "github-actions", "docker"}, id="frontend"
+        {"docker": True},
+        {"uv", "pre-commit", "github-actions", "docker", "docker-compose"},
+        id="docker",
+    ),
+    pytest.param(
+        {"frontend": True},
+        {"uv", "pre-commit", "github-actions", "docker", "docker-compose"},
+        id="frontend",
     ),
     # `uv` stays: the harness and scripts are Python, locked in `uv.lock`.
     pytest.param({"desktop": True}, {"uv", "pre-commit", "github-actions", "nuget"}, id="desktop"),
@@ -2603,6 +2609,7 @@ DEPENDABOT_MANIFESTS = {
     "pre-commit": ".pre-commit-config.yaml",
     "github-actions": ".github/workflows",
     "docker": "Dockerfile",
+    "docker-compose": "docker-compose.yml",
     "npm": "package.json",
     "nuget": "*.slnx",
 }

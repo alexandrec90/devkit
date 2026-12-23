@@ -601,6 +601,24 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
     )
 
 
+def test_a_services_major_is_backed_up_rehearsed_and_checked_for_good():
+    """2026-12-23: homelab's mariadb 13 was green while Nextcloud allowed 12.3 at most, and
+    a migration left to the owner is one nobody does."""
+    move = "timescale/timescaledb 2-pg16 -> 2-pg18"
+    red = _dependabot(f"{fix_plan.SERVICE_ENTRY}{move}")
+    assert fix_plan.is_coverage(red)
+    text = fix_prompts.dependabot_prompt(red, "agent/fix-d")
+    assert text == fix_prompts.service_prompt(red, "agent/fix-d", move)
+    assert text.startswith(fix_prompts.ROLE) and move in text
+    assert "Never delete or overwrite the old volume or a backup" in text
+    assert "never run compose down with -v" in text
+    assert "take the newest major they do support" in text
+    assert "restore that backup into a throwaway container" in text
+    assert "it must never come up empty" in text
+    assert "-major.toml" in text and ".devkit-queue agent task with when set to merged" in text
+    assert not set('`"') & set(text), "the prompt crosses a wt command line"
+
+
 def test_a_failing_update_job_sends_its_fixer_at_the_cause_not_only_the_bump():
     """dd07a7ab: data-lake's job failed on sqlalchemy five weeks running; one fixer bumped
     the lock by hand, the next found nothing to bump, and the manifest spelled it
