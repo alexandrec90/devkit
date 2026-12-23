@@ -196,9 +196,9 @@ EXPORT_TIMEOUT = 120
 # The longest one container target can hold a pass: every spawn `keep_running` makes, at
 # its timeout -- three inspects; three git calls for the checkout and three for a sibling
 # it `builds_from` (resolve the pin, read it, check it is merged); an export of each; the
-# build and the health check.
+# build and the health check, and three more git calls when that fails (`pin_gap`).
 TARGET_BOUND = (
-    3 * INSPECT_TIMEOUT + 6 * GIT_TIMEOUT + 2 * EXPORT_TIMEOUT + UP_TIMEOUT + HEALTH_TIMEOUT
+    3 * INSPECT_TIMEOUT + 9 * GIT_TIMEOUT + 2 * EXPORT_TIMEOUT + UP_TIMEOUT + HEALTH_TIMEOUT
 )
 # The longest one handoff pickup can hold a pass (`take_over`): asking, stopping the
 # collector, the restore. A pass's `PASS_LOCK` allows each it may make this long
@@ -919,6 +919,11 @@ def redeploy(
     return {CODE_AT: newest.committed, BUILT_FROM: commits, "deployed": True}
 
 
+def never_run(path: str) -> bool:
+    """Whether `path` is one no image runs."""
+    return path in NEVER_RUN_FILES or path.startswith(NEVER_RUN)
+
+
 def nothing_to_run(sources: Sequence[Source], built: dict, git: Git) -> bool:
     """Whether every path changed in `sources` since the commits `built` names is one no
     image runs (`NEVER_RUN`). False for a checkout with no commit named or a diff git
@@ -928,7 +933,7 @@ def nothing_to_run(sources: Sequence[Source], built: dict, git: Git) -> bool:
         changed = git.changed(source.root, old, source.sha) if isinstance(old, str) else None
         if changed is None:
             return False
-        if not all(p in NEVER_RUN_FILES or p.startswith(NEVER_RUN) for p in changed):
+        if not all(never_run(p) for p in changed):
             return False
     return True
 
@@ -1047,7 +1052,46 @@ def keep_running(
         return {**code, STARTED_AT: clock}
     if not target.collector.health:
         return code or None
-    return {**judged(target, box, docker, report, last, clock), **code}
+    record = judged(target, box, docker, report, last, clock)
+    return {**name_pin_gap(target, git or Git(), report, record), **code}
+
+
+# The branch a pinned sibling's own merges land on, as the checkout last fetched it.
+MERGED = "refs/remotes/origin/HEAD"
+
+
+def pin_gap(target: Target, git: Git) -> str:
+    """What the image lacks because the project's PR gate pins a sibling it copies in: each
+    such sibling with the merged paths its pin does not have, `src/` first; "" for none.
+
+    78b0f147: ibkr_trader's `index_membership` failed on a URL data-lake #192 had fixed a
+    day before. The image is built at the pin, which had not moved, and nothing said so."""
+    gaps = []
+    for sibling in target.collector.builds_from:
+        root = target.checkout.parent / sibling
+        pin = git.pin(target.checkout, sibling)
+        rev = git.resolve(root, pin) if pin else ""
+        changed = (git.changed(root, rev, MERGED) if rev else None) or []
+        paths = [path for path in changed if not never_run(path)]
+        if paths:
+            paths.sort(key=lambda path: not path.startswith("src/"))
+            more = f" and {len(paths) - 1} more" if len(paths) > 1 else ""
+            gaps.append(
+                f"built from {sibling} at its PR gate's pin {rev[:7]}, without merged "
+                f"{paths[0]}{more}"
+            )
+    return "; ".join(gaps)
+
+
+def name_pin_gap(target: Target, git: Git, report: Report, record: dict) -> dict:
+    """`record`, a failing verdict's summary led by its `pin_gap`: a fix merged in a pinned
+    sibling reaches the image only once the pin moves, and the finding that quotes the
+    summary is cut short, so that comes first."""
+    gap = pin_gap(target, git) if record.get("ok") is False else ""
+    if not gap:
+        return record
+    report.say(f"{target.collector.project}: {gap} -- a fix there needs the pin moved")
+    return {**record, "summary": f"{gap}; {record['summary']}"}
 
 
 def judged(
