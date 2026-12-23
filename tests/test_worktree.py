@@ -4526,6 +4526,72 @@ def test_reap_vacated_waits_out_a_stopped_docker_engine_rather_than_strand_the_s
     ]
 
 
+ENGINE_GONE = (
+    "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check "
+    "if the path is correct and if the daemon is running: open //./pipe/"
+    "dockerDesktopLinuxEngine: The system cannot find the file specified."
+)
+
+
+@pytest.mark.parametrize(
+    ("down", "images", "engine"),
+    [
+        ((False, ENGINE_GONE), (True, ""), ""),  # the CLI says so, whatever a fresh ask says
+        ((False, "compose down timed out after 300s"), (True, ""), "Docker's engine is wedged"),
+        ((True, "torn down"), (False, ENGINE_GONE), ""),  # gone between the down and the rmi
+    ],
+)
+def test_an_engine_that_stops_after_the_ask_leaves_the_box_to_the_next_pass(
+    tmp_path, monkeypatch, down, images, engine
+):
+    """bf2a9072: the pass asked the engine once, downed one box's stack, and Docker went
+    away before the next box's: that box was removed over its stack and the pass exited 1."""
+    monkeypatch.setattr(worktree, "compose_config", lambda *a, **k: None)
+    monkeypatch.setattr(worktree, "box_image_tags", lambda *a: ("demo-app",))
+    monkeypatch.setattr(worktree, "compose_down", lambda *a: down)
+    monkeypatch.setattr(worktree, "remove_images", lambda tags: images)
+    monkeypatch.setattr(worktree, "docker_engine_down", lambda: engine)
+    monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: pytest.fail("removed the box"))
+    plan = worktree.ReapPlan(box="demo--x-0806", path=str(tmp_path / "b"), stack_down=True)
+
+    action, ok, notes = worktree.reap_vacated(plan, tmp_path, [], str)
+
+    assert (action, ok) == (worktree.WAIT, True)
+    assert "the next pass with the engine up reaps it" in notes[-1]
+
+
+def test_only_a_plan_that_waits_for_the_engine_raises_engine_lost(tmp_path, monkeypatch):
+    monkeypatch.setattr(worktree, "compose_config", lambda *a, **k: None)
+    monkeypatch.setattr(worktree, "compose_down", lambda *a: (False, ENGINE_GONE))
+    ran: list[bool] = []
+    monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ran.append(True) or ([], "", ""))
+    monkeypatch.setattr(worktree, "record_reap", lambda *a: None)
+    plan = worktree.ReapPlan(
+        box="demo--x-0806", project="demo", path=str(tmp_path / "b"), stack_down=True
+    )
+    with pytest.raises(worktree.EngineLost, match="stopped during the teardown"):
+        worktree.apply_reap(worktree.replace(plan, waits_for_engine=True), tmp_path)
+    assert not ran, "nothing of the box's tree may go before the raise"
+
+    ok, _ = worktree.apply_reap(plan, tmp_path)
+    assert (ok, ran) == (False, [True]), "a reap asked for by name takes the box regardless"
+
+
+def test_a_stack_that_fails_to_come_down_on_a_live_engine_still_fails_the_pass(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(worktree, "compose_config", lambda *a, **k: None)
+    monkeypatch.setattr(worktree, "compose_down", lambda *a: (False, "network has endpoints"))
+    monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: ([], "", ""))
+    monkeypatch.setattr(worktree, "record_reap", lambda *a: None)
+    plan = worktree.ReapPlan(
+        box="demo--x-0806", project="demo", path=str(tmp_path / "b"), stack_down=True
+    )
+    action, ok, notes = worktree.reap_vacated(plan, tmp_path, [], str)
+    assert (action, ok) == (worktree.REAP, False)
+    assert any("may survive" in note for note in notes)
+
+
 def test_reap_decided_settles_the_plan_and_fails_a_plan_it_cannot_make(tmp_path, monkeypatch):
     plan = worktree.ReapPlan(box="demo--x-0806")
     steps: list[str] = []

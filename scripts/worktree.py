@@ -537,6 +537,11 @@ class WorktreeError(ValueError):
     """The request names a project, box, or state this tool will not act on."""
 
 
+class EngineLost(Exception):
+    """Docker's engine went away during a teardown, before the box's tree, branch or lease
+    was touched: `str()` says how."""
+
+
 @dataclass(frozen=True)
 class Box:
     """One ephemeral worktree, as recorded in the lease file.
@@ -668,6 +673,10 @@ class ReapPlan:
     # ledger is the sole record that a (session, project) pair ever had a box, and
     # without the session on the line there is nothing to match a later edit against.
     session: str = ""
+    # Leave the box whole when Docker's engine is lost during the teardown
+    # (`EngineLost`). `reap_vacated` sets it, whose next pass finishes the job; a reap
+    # somebody asked for by name takes the box regardless (`apply_reap`).
+    waits_for_engine: bool = False
 
     @property
     def acts(self) -> bool:
@@ -5196,6 +5205,8 @@ def _down_stack(plan: ReapPlan, notes: list[str]) -> bool:
     went cleanly. The image order is `apply_reap`'s docstring's."""
     images = box_image_tags(compose_config(Path(plan.path), plan.box), plan.box)
     stack_ok, message = compose_down(Path(plan.path), plan.box)
+    if not stack_ok:
+        _unless_engine_lost(plan, message)
     notes.append(f"{'' if stack_ok else '[warn] '}{message}")
     if not stack_ok:
         notes.append(
@@ -5206,8 +5217,26 @@ def _down_stack(plan: ReapPlan, notes: list[str]) -> bool:
     if not images:
         return True
     images_ok, image_note = remove_images(images)
+    if not images_ok:
+        _unless_engine_lost(plan, image_note)
     notes.append(f"{'' if images_ok else '[warn] '}{image_note}")
     return images_ok
+
+
+def _unless_engine_lost(plan: ReapPlan, message: str) -> None:
+    """Raise `EngineLost` where a docker call of `plan`'s teardown failed with `message`
+    for want of an engine, and the plan waits for one.
+
+    The ask before the teardown cannot settle this: Docker can stop between the two, or
+    between one box and the next of a pass that asks once (bf2a9072). The message is read
+    first, since the engine may be back by now; a timeout's names no cause, so it is asked.
+    """
+    if not plan.waits_for_engine:
+        return
+    if daemon_down_note(message):
+        raise EngineLost("Docker's engine stopped during the teardown")
+    if down := docker_engine_down():
+        raise EngineLost(down)
 
 
 def _teardown(plan: ReapPlan, root: Path) -> tuple[bool, list[str]]:
@@ -5590,17 +5619,11 @@ def reap_vacated(
     who stands in the box.
 
     So is a stack Docker's engine cannot reach (`docker_engine_down`, the default for
-    `engine_down`): reaping then would strand the stack with nothing left to name it.
+    `engine_down`): reaping then would strand the stack with nothing left to name it. The
+    same goes for an engine lost during the teardown (`EngineLost`).
     """
     if doomed.stack_down and (down := (engine_down or docker_engine_down)()):
-        return (
-            WAIT,
-            True,
-            [
-                f"not reaped: {down}, so its stack cannot be downed -- the "
-                f"next pass with the engine up reaps it, stack and all"
-            ],
-        )
+        return WAIT, True, [_waits_for_engine(down)]
     if sessions is None:
         return (
             WAIT,
@@ -5620,8 +5643,19 @@ def reap_vacated(
     # Its own journal step, so a pass that stalls here is told apart from one stalled in
     # the probes above: a7efb9b3's journal said only "reap <box>", then 45 minutes.
     reconcile_journal.step(f"tear down {doomed.box}")
-    ok, reap_notes = apply_reap(doomed, root)
+    try:
+        ok, reap_notes = apply_reap(replace(doomed, waits_for_engine=True), root)
+    except EngineLost as exc:
+        return WAIT, True, [*notes, _waits_for_engine(str(exc))]
     return REAP, ok, notes + reap_notes
+
+
+def _waits_for_engine(down: str) -> str:
+    """The report line of a box left whole because of `down`."""
+    return (
+        f"not reaped: {down}, so its stack cannot be downed -- the "
+        f"next pass with the engine up reaps it, stack and all"
+    )
 
 
 def reconcile(

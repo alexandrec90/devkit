@@ -723,6 +723,46 @@ def test_ready_wait_reads_several_loops_on_the_calls_one_clock():
         assert sf.ready_wait(command) is None, why
 
 
+DRIVEN = (
+    'cat C:/j/tmp/{npm,aider}.log | tail -5; cat "C:\\t\\b1.output"; Q="sh C:/j/tmp/q.sh"; '
+    "$Q A new 'C:\\w\\d2r-tools' claude 1; for t in 6dbb14 d74997; do $Q A type $t "
+    "'Reply only: hello'; done; sleep 12; $Q A new 'C:\\w\\d2r-tools' claude 1 ; sleep 8; "
+    "$Q A tabs; $Q A screen 6dbb14 | tail -12\n"
+    "python - <<'E'\nimport json\nfor l in open(p,encoding='utf8'):\n    d=json.loads(l)\nE"
+)
+
+
+def test_a_pause_between_a_sessions_own_steps_on_its_server_is_not_a_poll():
+    """2eff8572: a QA session typed into two tabs of the window it had launched, gave them
+    12 s, opened a third and read the screen. Each pause follows its own step and no
+    notice ends one; the wait group's fourth shape, with no `until` in it."""
+    started = [call("sh q.sh A launch", "1"), result(SERVING, "1", error=False)]
+    assert classes([*started, call(DRIVEN, "2")]) == []
+    assert classes([*started, call(DRIVEN, "2"), call(DRIVEN, "3")]) == ["poll"], "asked again"
+    assert classes([call(DRIVEN, "2")]) == ["poll"], "it started nothing to drive"
+
+
+def test_driven_pauses_is_a_different_step_on_one_program_after_each_sleep():
+    assert sf.driven_pauses("qa type 1 hi 2>&1; sleep 12; qa tabs 2>&1") is not None
+    assert sf.driven_pauses("python qa.py new\nsleep 60\npython qa.py tabs") is not None
+    for command, why in (
+        ("qa type 1 hi; qa tabs", "no pause"),
+        ("sleep 12; qa tabs", "no step before it"),
+        ("qa type 1 hi; sleep 12", "no step after it"),
+        ("qa tabs; sleep 12; qa tabs", "one check, asked again"),
+        ("qa tabs; qa screen; sleep 12; qa tabs; qa screen", "two checks, asked again"),
+        ("qa new; sleep 12; qa tabs; sleep 12; qa tabs", "the last pause repeats the check"),
+        ("qa new; sleep 90; qa type; sleep 90; qa tabs", "the pauses add up"),
+        ("for i in 1 2; do qa new; sleep 12; qa tabs; done", "a loop repeats it"),
+        ("python qa.py new; sleep 12; python other.py", "another program"),
+        ("cat a.log; sleep 30; cat b.log", "a file: its writer is noticed"),
+        ("gh pr view 9; sleep 30; gh pr checks 9", "a gate, which has a notice"),
+        ("echo a; sleep 30; echo b", "no program"),
+        ("qa new; sleep 12; qa run 'sleep 5'", "a pause it cannot see into"),
+    ):
+        assert sf.driven_pauses(command) is None, why
+
+
 def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     """The supervisor's `until [ -f done ]; do sleep 60; done` on a detached run, and a
     fixer's one `sleep 25; claude agents` probe, both run in the background: one call and

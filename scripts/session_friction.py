@@ -27,6 +27,7 @@ Tested in `tests/test_session_friction.py`.
 from __future__ import annotations
 
 import datetime as _dt
+import itertools
 import json
 import re
 import shlex
@@ -168,6 +169,21 @@ STARVED = re.compile(r"was stopped because the system is running low on memory")
 SHELL_KEYWORD = re.compile(r"(?<![\w$./-])(?:for|while|until|do|done)(?![\w./-])")
 KEYWORD_POSITION = re.compile(r"(?:[;&|(\n]|\b(?:do|then|else))\Z")
 QUOTED_RUN = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+# A pause between a session's own steps on something it started: a QA session typed into
+# two tabs of its window, gave them 12 s, opened a third and read the screen, in one call
+# (2eff8572). `ready_wait` had been widened three times for that same session's habit, and
+# every widening asked for an `until` loop, which a pause after one's own step has not.
+# What tells it from a poll is the step: the same program, asked for something else. A
+# file's reader and `gh` are never driven, since each has a notice to wait for instead.
+STEP = re.compile(
+    r"[\s({]*(?:(?:do|then|else)\s+)?(?:\w+=\S*\s+)*"
+    r"(?P<program>[^\s=#)}]+(?:\s+\S+\.(?:py|sh|js|mjs|ps1)(?!\S))?)(?=\s|\Z)"
+)
+STEP_SPAN = re.compile(r"(?:[^;|&\n]|(?<=>)&|&(?=>))+")  # `2>&1` and `&>` end none
+PAUSE = re.compile(r"\s*sleep\s+\d+(?:\.\d+)?\s*\Z")
+NOT_DRIVEN = re.compile(
+    r"(?:gh|cat|tail|head|grep|sed|awk|ls|wc|test|\[|echo|printf|cd|git|for|while|until|do|done)\Z"
+)
 FOR_HEADER = re.compile(r"for\s+(?P<var>\w+)\s+in\s+(?P<words>.*?)[\s;]*$", re.S)
 GENERATED_WORDS = re.compile(r"\$\(|`|\{[^}]*\.\.[^}]*\}|\$\w")
 # The rewrite a call that sets Git Bash's own conversion switches was measuring, beside the
@@ -1075,13 +1091,49 @@ def _slept_outside(sleep: re.Match[str], loops: list[tuple[int, int, int, str]])
     return READ_ONCE_MAX + 1 if around else int(sleep[1])
 
 
+def driven_pauses(command: str) -> str | None:
+    """The steps `command` drives a program through with a pause between them, or None
+    when it is not that shape -- see `STEP`.
+
+    Every sleep stands outside a loop, they add up to at most `READ_ONCE_MAX`, and some
+    program is run on both sides of each, for something else: the same steps after a
+    pause as before it are one check asked again.
+    """
+    sleeps = list(SLEEP_FOR.finditer(command))
+    if not sleeps or sum(int(sleep[1]) for sleep in sleeps) > READ_ONCE_MAX:
+        return None
+    if any(body <= s.start() < end for _, body, end, _ in _loops(command) for s in sleeps):
+        return None
+    legs: list[dict[str, list[str]]] = [{}]
+    # Split on the masked text, whose offsets are `command`'s: a `;` in a quoted argument
+    # ends no step, and the argument is still what tells two steps apart.
+    for part in STEP_SPAN.finditer(_masked(command)):
+        if PAUSE.match(part[0]):
+            legs.append({})
+        elif (step := STEP.match(part[0])) and not NOT_DRIVEN.match(step["program"]):
+            text = command[part.start() + step.start("program") : part.end()]
+            program = text[: len(step["program"])]
+            legs[-1].setdefault(program, []).append(text.strip())
+    if len(legs) != len(sleeps) + 1:
+        return None  # a sleep inside an argument, a pipe or a subshell
+    for before, after in itertools.pairwise(legs):
+        if not any(after.get(program, steps) != steps for program, steps in before.items()):
+            return None
+    return repr(legs)
+
+
+def _masked(command: str) -> str:
+    """`command` with its quoted text blanked, length kept."""
+    return QUOTED_RUN.sub(lambda m: m[0][0] + "_" * (len(m[0]) - 2) + m[0][-1], command)
+
+
 def _loops(command: str) -> list[tuple[int, int, int, str]]:
     """Each shell loop in `command` as `(start, body, end, keyword)`, nested ones included.
 
     Quoted text is blanked first, length kept, so a `do` in a query or a message is not
     the shell's and the offsets still index `command`.
     """
-    masked = QUOTED_RUN.sub(lambda m: m[0][0] + "_" * (len(m[0]) - 2) + m[0][-1], command)
+    masked = _masked(command)
     opened: list[tuple[int, int, str]] = []
     loops: list[tuple[int, int, int, str]] = []
     for found in SHELL_KEYWORD.finditer(masked):
@@ -1467,10 +1519,11 @@ class _Session:
 
     def _first_ask(self, command: str) -> bool:
         """The one wait a session is excused per thing it asks after: a `SETTLE`, a
-        `settle_read`, or a `ready_wait` on what it started. The same one again is a poll."""
+        `settle_read`, or a `ready_wait` or `driven_pauses` on what it started. The same
+        one again is a poll."""
         read = settle_read(command)
         if read is None and self.moved:
-            read = ready_wait(command)
+            read = ready_wait(command) or driven_pauses(command)
         if not self.settled and settles(command):
             self.settled = True
             self.read_once.add(read or "")
