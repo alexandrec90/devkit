@@ -2554,7 +2554,10 @@ def test_every_value_reaches_powershell_single_quoted():
         "Add-MpPreference -ExclusionPath 'C:\\a b','C:\\it''s' -ExclusionProcess 'x.exe'"
     )
     assert worker.ps_quoted("$env:x") == "'$env:x'"
-    assert worker.add_exclusions_argv([], ["x.exe"])[-1] == "Add-MpPreference -ExclusionProcess 'x.exe'"
+    assert (
+        worker.add_exclusions_argv([], ["x.exe"])[-1]
+        == "Add-MpPreference -ExclusionProcess 'x.exe'"
+    )
 
 
 def test_every_program_the_verb_runs_is_a_literal_path():
