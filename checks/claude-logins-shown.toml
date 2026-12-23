@@ -27,6 +27,7 @@ max = 0
 [measure.unread_logins]
 max = 0
 
-# 1 when this PC's row differs from its own `claude auth status`: signed in, account or plan.
+# 1 when this PC's row differs from its own `claude auth status` in anything the request
+# names: signed in, how, the account, the plan or when it expires.
 [measure.own_row_wrong]
 max = 0

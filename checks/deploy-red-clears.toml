@@ -15,17 +15,21 @@ asked = "2026-12-23"
 # Runs on devkit's owner and reads the PC that owns pathswitch over SSH: robo QA settles a
 # deferral on the state its own PC holds.
 run = ['{python} "{checkout}/checks/deploy_red_clears_span.py"']
-# Only that PC being on and deploying brings it about: wait for it.
-case = "cleared"
+# Only that PC being on and pathswitch merging brings it about: wait for it.
+case = "fixers_after_clean"
 
-# The case: pathswitch deployed cleanly there since #1209 merged.
-[measure.cleared]
+# The case: pathswitch deployed cleanly there since #1209 merged (the `cleared` value, which
+# this one is 0 without), its deploy went red again, and that red got a fixer. Until then
+# nothing has tested what the count starts from. pathswitch's deploy needs an administrator,
+# which the scheduled job is not, so the next merge there makes it red.
+[measure.fixers_after_clean]
 min = 1
 
-# fixers-exhausted filed since that clean deploy with fewer than two fixers sent since it.
+# fixers-exhausted filed at any time since the merge, with fewer than two fixers sent between
+# the last clean deploy before it and it. A later clean deploy does not take one back.
 [measure.early_escalations]
 max = 0
 
-# Passes that sent a health fixer while the deploy before them was red.
+# Passes at any time since the merge that sent a health fixer while the deploy was red.
 [measure.health_sent_on_red]
 max = 0

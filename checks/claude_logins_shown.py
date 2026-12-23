@@ -6,7 +6,11 @@ the same page and with this PC's own `claude auth status`. Prints four `name = v
 - `login_rows`: rows on the tab, 0 when the page did not answer;
 - `pcs_without_a_row`: PCs on the fleet strip with no row on the tab;
 - `unread_logins`: PCs that are answering whose row does not say signed in or signed out;
-- `own_row_wrong`: 1 when this PC's row is not what its own CLI says.
+- `own_row_wrong`: 1 when this PC's row is not what its own CLI says: signed in, how, the
+  account, the plan and when it expires.
+
+A page that was just opened is still reading its PCs, so it is read again until every row
+is in, for up to `SETTLE` seconds, and then judged as it stands.
 
 Only counts are printed, never an account. Deliberately shares no code with the tab it
 judges. Stdlib only: `acceptance.py` runs it with the machine's Python.
@@ -14,16 +18,21 @@ judges. Stdlib only: `acceptance.py` runs it with the machine's Python.
 
 from __future__ import annotations
 
+import datetime as _dt
 import http.client
 import json
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PAGE_PORT = 8790
 TIMEOUT = 60
+# A page opened on 2026-12-23 had every row right 25 seconds later.
+SETTLE = 60
+RETRY = 3
 
 
 def page_state() -> dict:
@@ -71,19 +80,59 @@ def says(row: dict) -> bool:
     return bool(row.get("checked")) and bool(row.get("logged_in") or row.get("state") == "fail")
 
 
-def readings(state: dict, own: dict, here: str) -> dict[str, int]:
+def by_host(found: object) -> dict[str, dict]:
+    listed = found if isinstance(found, list) else []
+    return {str(row.get("host", "")).lower(): row for row in listed}
+
+
+def login_rows(state: dict) -> dict[str, dict]:
     logins = state.get("logins")
-    found = logins.get("hosts") if isinstance(logins, dict) else None
-    rows = {str(row.get("host", "")).lower(): row for row in found or []}
-    machines = {str(m.get("host", "")).lower(): m for m in state.get("machines") or []}
-    mine = rows.get(here, {})
-    same = (
+    return by_host(logins.get("hosts")) if isinstance(logins, dict) else {}
+
+
+def settled(state: dict, here: str) -> bool:
+    """Whether the page has heard from this PC and from every other one that is on."""
+    rows, machines = login_rows(state), by_host(state.get("machines"))
+    if any(machine.get("pending") for machine in machines.values()):
+        return False
+    due = {here, *(host for host, machine in machines.items() if answering(machine))}
+    return all(says(rows.get(host, {})) for host in due)
+
+
+def settled_page(here: str) -> dict:
+    """The page once it is `settled`, or as it stands `SETTLE` seconds on."""
+    deadline = time.monotonic() + SETTLE
+    while not settled(state := page_state(), here) and time.monotonic() < deadline:
+        time.sleep(RETRY)
+    return state
+
+
+def moment(stamp: object) -> object:
+    """`stamp` as an instant to the second: the page writes local time and the CLI UTC with
+    milliseconds. None for none; anything unreadable stays itself, equal to nothing else."""
+    if not stamp:
+        return None
+    try:
+        return int(_dt.datetime.fromisoformat(str(stamp)).timestamp())
+    except (OSError, OverflowError, ValueError):
+        return str(stamp)
+
+
+def is_own(row: dict, own: dict) -> bool:
+    """Whether `row` says all of what this PC's own CLI does."""
+    return (
         "loggedIn" in own
-        and says(mine)
-        and bool(mine.get("logged_in")) == bool(own["loggedIn"])
-        and mine.get("email", "") == (own.get("email") or "")
-        and mine.get("plan", "") == (own.get("planTier") or own.get("subscriptionType") or "")
+        and says(row)
+        and bool(row.get("logged_in")) == bool(own["loggedIn"])
+        and row.get("method", "") == (own.get("authMethod") or "")
+        and row.get("email", "") == (own.get("email") or "")
+        and row.get("plan", "") == (own.get("planTier") or own.get("subscriptionType") or "")
+        and moment(row.get("expires")) == moment(own.get("loginExpiresAt"))
     )
+
+
+def readings(state: dict, own: dict, here: str) -> dict[str, int]:
+    rows, machines = login_rows(state), by_host(state.get("machines"))
     return {
         "login_rows": len(rows),
         "pcs_without_a_row": len(set(machines) - set(rows)),
@@ -92,12 +141,13 @@ def readings(state: dict, own: dict, here: str) -> dict[str, int]:
             for host, machine in machines.items()
             if answering(machine) and host in rows and not says(rows[host])
         ),
-        "own_row_wrong": int(not same),
+        "own_row_wrong": int(not is_own(rows.get(here, {}), own)),
     }
 
 
 def main() -> int:
-    for name, value in readings(page_state(), own_login(), socket.gethostname().lower()).items():
+    here = socket.gethostname().lower()
+    for name, value in readings(settled_page(here), own_login(), here).items():
         print(f"{name} = {value}")
     return 0
 
