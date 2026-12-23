@@ -191,6 +191,44 @@ def vacate(
     return occupants, notes
 
 
+def stood_in(path: Path) -> bool:
+    """Whether some process has `path` as its working directory. False off Windows.
+
+    Windows holds a working directory open without sharing delete, so opening the
+    directory *for* delete is refused with a sharing violation while anyone stands in it.
+    Nothing is deleted: the handle is closed again. This sees what `vacate` cannot, a
+    process `claude agents` does not list, before a removal has emptied the tree under
+    it (3649c5a3). Only `path` itself is asked, not what is below it. Elsewhere a
+    directory someone stands in deletes like any other, so there is nothing to ask.
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    delete, share_all, open_existing, backup_semantics = 0x00010000, 0x7, 3, 0x02000000
+    sharing_violation = 32
+    handle = kernel32.CreateFileW(
+        _longpath(path), delete, share_all, None, open_existing, backup_semantics, None
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error() == sharing_violation
+    kernel32.CloseHandle(handle)
+    return False
+
+
 def _describe(row: dict) -> str:
     said = row.get("status") or row.get("state") or "?"
     return f"{row.get('kind', '?')} session {row.get('id') or '?'} ({said})"

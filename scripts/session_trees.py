@@ -59,6 +59,10 @@ was made on a branch in the main checkout every tab shares (4a69f5c7). Before a 
 `claude agents` is asked, once per pass, as `worktree.py reconcile` asks it of a box
 (`box_teardown.vacate`): a live interactive or working session keeps the tree, a finished
 background fixer is stopped first, and no answer keeps every tree it would have cleared.
+A tool that is not Claude Code is on no such list and writes no transcript, so the cut of
+the tree counts as activity (`idle_seconds`) and Windows is asked whether any process
+stands in the directory (`box_teardown.stood_in`): a local client agent-terminal had
+started eight minutes before lost its tree's every file under it (3649c5a3).
 
 **A stack the reap would not take down keeps its tree.** A long-lived service brought up
 from a session tree runs under the project's own name, which is refused above, and its
@@ -150,6 +154,7 @@ MERGED_SAID = "its PR merged"
 STILLBORN_SAID = "its session never started"
 ABANDONED_SAID = "its PR closed unmerged"
 EMPTY_SAID = "it holds no commit of its own"
+UNLISTED = "a process `claude agents` does not list"
 
 # `reap`'s answer when `compose down` could not reach Docker's engine. The tree is kept
 # whole rather than removed: its stack's containers and volumes would outlive it with
@@ -273,9 +278,25 @@ def changes(tree: Path, run: Run) -> tuple[list[str], list[str]] | None:
 
 
 def idle_seconds(tree: Path, store: Path | None = None, now: float | None = None) -> float | None:
-    """Seconds since a session last wrote a transcript in `tree`; None when unknowable."""
+    """Seconds since `tree` was cut or a session last wrote a transcript in it, whichever
+    is later; None when unknowable.
+
+    The cut counts because the store answers "infinitely long ago" for a directory it has
+    never heard of, and a tool that is not Claude Code writes nothing there: a tree
+    agent-terminal cut for a local client was reaped under it eight minutes later
+    (3649c5a3). `git worktree add` writes the `.git` link once; a husk has none, and its
+    own mtime is when the removal that made it stopped.
+    """
     last = rc_machine.last_activity(tree, rc_machine.sessions_store() if store is None else store)
-    return None if last is None else (time.time() if now is None else now) - last
+    if last is None:
+        return None
+    for made in (tree / ".git", tree):
+        try:
+            last = max(last, made.stat().st_mtime)
+            break
+        except OSError:
+            continue  # no link: a husk, or a tree already gone
+    return (time.time() if now is None else now) - last
 
 
 def stillborn(tree: Tree, run: Run, now: _dt.datetime | None = None) -> bool:
@@ -549,6 +570,9 @@ def sweep_husks(
         if not apply:
             say(f"{label}: a husk a removal left behind -- would remove")
             continue
+        if box_teardown.stood_in(path):
+            say(f"{label}: a husk a removal left behind, but {UNLISTED} still in it -- kept")
+            continue
         error, _notes = (remove or box_teardown.force_remove_box)(path)
         why = admin_only(path) if error else ""
         if why:
@@ -600,8 +624,11 @@ def occupied(path: Path, sessions: list[dict] | None, apply: bool) -> str:
     """Why a session keeps `path`, or "" when none stands in it any more.
 
     With `apply`, a finished background fixer in it is stopped (`box_teardown.vacate`);
-    without, it is one the reap would stop, and does not hold the tree either.
+    without, it is one the reap would stop, and does not hold the tree either. Then the
+    directory itself is asked (`box_teardown.stood_in`), for what `claude agents` never
+    lists -- another agent's CLI, a shell -- unless such a fixer is what stands there.
     """
+    inside: list[dict] = []
     if sessions is None:
         return f"`claude agents` did not answer in {PROBE_TIMEOUT:g}s, so a session may stand in it"
     if apply:
@@ -614,6 +641,8 @@ def occupied(path: Path, sessions: list[dict] | None, apply: bool) -> str:
             for row in inside
             if not bg_sessions.stoppable(row)
         ]
+    if not occupants and not inside and box_teardown.stood_in(path):
+        occupants = [UNLISTED]
     return f"{', '.join(occupants)} still in it" if occupants else ""
 
 

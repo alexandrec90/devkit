@@ -13,6 +13,7 @@ import ctypes
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -539,6 +540,25 @@ def test_finish_refused_removal_leaves_gits_own_refusal_standing(tmp_path):
         tmp_path, said, lambda: pruned.append(None), lambda path: pytest_fail(0)
     )
     assert finished is None and pruned == []
+
+
+def test_stood_in_sees_a_process_no_session_list_names_and_deletes_nothing(tmp_path):
+    """3649c5a3: the reaper has to know before git empties the tree, not from git's
+    refusal after. A real process, because what is asked is what Windows answers; anywhere
+    else a stood-in directory deletes like any other, so the answer is always no."""
+    path = tmp_path / "local-cd37bc73"
+    path.mkdir()
+    assert not box_teardown.stood_in(path), "nobody is there"
+    waits = "import sys; print('up', flush=True); sys.stdin.read()"
+    with subprocess.Popen(
+        [sys.executable, "-c", waits], cwd=path, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as standing:
+        assert standing.stdout.readline().strip() == b"up"
+        assert box_teardown.stood_in(path) is (sys.platform == "win32")
+        standing.communicate()
+    assert not box_teardown.stood_in(path), "it left"
+    assert path.is_dir()
+    assert not box_teardown.stood_in(tmp_path / "gone")
 
 
 def test_finish_refused_removal_prunes_a_tree_already_gone(tmp_path):

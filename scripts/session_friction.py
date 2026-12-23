@@ -132,6 +132,14 @@ OUTSIDE_READ = re.compile(
     r"\A(?:ssh|curl|wget|gh|docker|tailscale|ping|Invoke-WebRequest|Invoke-RestMethod|"
     r"Test-NetConnection)\b"
 )
+# The same one ask, of a server the session itself has just started in the background. It
+# runs until it is stopped, so its completion notice never says it is up, and the call
+# goes on to use it. A QA session started three windows, waited for all three to answer
+# with a loop that gives up at 60 s, and opened its tabs, all in one 46 s call (92c3977b).
+# A condition that reads a file is not this: a job that writes one ends, and is noticed.
+SECONDS_BOUND = re.compile(r"\$\{?SECONDS\}?\s+-g[te]\s+(?P<seconds>\d+)")
+SLEEP_FOR = re.compile(r"\bsleep\s+(\d+)")
+FILE_READ = re.compile(r"(?:!\s*)?(?:\[|test\b|grep\b|tail\b|head\b|cat\b)")
 # Claude Code taking a foreground call out of the foreground, which it does at 180 s
 # whatever the call's `timeout` said. A top-level session is told when it ends and can
 # stop; a subagent that stops has returned, so the rule has it run the job in the
@@ -1007,6 +1015,32 @@ def settle_read(command: str) -> str | None:
     return read
 
 
+def ready_wait(command: str) -> str | None:
+    """The condition of the one bounded wait `command` makes for a service to answer, or
+    None when it is not that shape -- see `SECONDS_BOUND`.
+
+    One `until` loop whose condition asks a running thing (not a file) and gives up by
+    itself, then the work it waited for. Every other sleep in the call counts towards the
+    same `READ_ONCE_MAX`, and a second loop that sleeps is a second wait.
+    """
+    loops = _loops(command)
+    waiting = [loop for loop in loops if SLEEP_FOR.search(command[loop[1] : loop[2]])]
+    if len(waiting) != 1 or waiting[0][3] != "until":
+        return None
+    start, body, end, _ = waiting[0]
+    condition = command[start + len("until") : body - len("do")].strip(" \t\n;")
+    bound = SECONDS_BOUND.search(condition)
+    if (
+        bound is None
+        or FILE_READ.match(condition)
+        or not command[end + len("done") :].strip(" ;\n")
+    ):
+        return None
+    rest = command[:start] + command[end:]
+    held = int(bound["seconds"]) + sum(int(n) for n in SLEEP_FOR.findall(rest))
+    return condition if held <= READ_ONCE_MAX else None
+
+
 def _loops(command: str) -> list[tuple[int, int, int, str]]:
     """Each shell loop in `command` as `(start, body, end, keyword)`, nested ones included.
 
@@ -1365,8 +1399,15 @@ class _Session:
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
-        read = settle_read(event.command)
-        if not self.settled and settles(event.command):
+        return self._first_ask(event.command)
+
+    def _first_ask(self, command: str) -> bool:
+        """The one wait a session is excused per thing it asks after: a `SETTLE`, a
+        `settle_read`, or a `ready_wait` on what it started. The same one again is a poll."""
+        read = settle_read(command)
+        if read is None and self.moved:
+            read = ready_wait(command)
+        if not self.settled and settles(command):
             self.settled = True
             self.read_once.add(read or "")
             return True

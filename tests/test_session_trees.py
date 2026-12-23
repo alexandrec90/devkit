@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -1040,6 +1041,50 @@ def test_idle_seconds_reads_the_transcript_store(tmp_path):
     mtime = transcript.stat().st_mtime
     assert st.idle_seconds(target, store, now=mtime + 10) == 10
     assert st.idle_seconds(target, tmp_path / "missing") is None
+
+
+def test_a_tree_no_transcript_names_is_as_old_as_its_cut(tmp_path):
+    """3649c5a3: agent-terminal cut `local-cd37bc73` for a local client, which writes no
+    Claude transcript, and the reaper read "never heard of" as idle for ever: eight
+    minutes later it deleted the tree under the running client."""
+    store = tmp_path / "store"
+    store.mkdir()
+    target = tmp_path / "local-cd37bc73"
+    target.mkdir()
+    link = target / ".git"
+    link.write_text("gitdir: elsewhere", "utf-8")
+    os.utime(link, (1000, 1000))
+    assert st.idle_seconds(target, store, now=1480) == 480
+    link.unlink()
+    os.utime(target, (2000, 2000))
+    assert st.idle_seconds(target, store, now=2060) == 60, "a husk is as old as its removal"
+    target.rmdir()
+    assert st.idle_seconds(target, store, now=2060) == 2060, "gone: the store's answer stands"
+
+
+def test_a_process_no_session_list_names_keeps_its_tree_and_its_husk(tmp_path, monkeypatch):
+    """The other half of 3649c5a3: quiet past the cut, the client still stood there, so
+    git emptied the tree, was refused its root, and the scheduled job failed."""
+    checkout, run, gh, calls = _checkout(tmp_path)
+    monkeypatch.setattr(st.box_teardown, "stood_in", lambda path: True)
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, gh, lambda p: QUIET) == 0
+    assert not any("remove" in argv for argv in calls)
+    assert len(said) == 1 and st.UNLISTED in said[0] and said[0].endswith("-- kept")
+    husked, _root, listed = _husks(tmp_path / "other")
+    removed, remove = _remover("being used by another process")
+    said.clear()
+    idle = lambda path: QUIET if path.name == "husk-0928" else 60
+    assert st.sweep_husks(husked, listed, True, said.append, idle, remove) == 0
+    assert removed == [] and st.UNLISTED in said[0] and said[0].endswith("-- kept")
+
+
+def test_a_fixer_the_reap_would_stop_is_not_an_unlisted_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(st.box_teardown, "stood_in", lambda path: True)
+    path = tree(tmp_path).path
+    fixer = _standing(tmp_path, kind="background", status="idle", state="idle")
+    assert st.occupied(path, [fixer], apply=False) == ""
+    assert st.occupied(path, [], apply=False) == f"{st.UNLISTED} still in it"
 
 
 def test_sweep_root_walks_each_registered_checkout_and_survives_a_bad_registry(
