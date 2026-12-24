@@ -133,6 +133,13 @@ OUTSIDE_READ = re.compile(
     r"\A(?:ssh|curl|wget|gh|docker|tailscale|ping|Invoke-WebRequest|Invoke-RestMethod|"
     r"Test-NetConnection)\b"
 )
+# But one look at a job the session backgrounded and that is still running asks what no
+# notice says yet: a QA session read a 14-minute probe's output 45 s in, saw it was under
+# way, and was filed for it (27df86fd). `peeks_at` finds the look, one per job; a job that
+# ended within `READ_ONCE_MAX` of it was being waited for, and `_Session.user` files that.
+FILE_LOOK = re.compile(r"\A(?:cat|tail|head|grep)\b")
+WRITES_TO = re.compile(r"(?<![\d>])>>?\s*(\"[^\"]+\"|'[^']+'|[^\s;&|]+)")
+JOB_ENDED = re.compile(r"<tool-use-id>([^<\s]+)</tool-use-id>")
 # The same one ask, of a server the session itself has just started in the background. It
 # runs until it is stopped, so its completion notice never says it is up, and the call
 # goes on to use it. A QA session started three windows, waited for all three to answer
@@ -1060,6 +1067,35 @@ def settle_read(command: str) -> str | None:
     return read
 
 
+def written_files(command: str) -> set[str]:
+    """The base name of every file `command` redirects into."""
+    return {re.split(r"[\\/]", to.strip("\"'"))[-1] for to in WRITES_TO.findall(command)}
+
+
+def peeks_at(command: str, files: Iterable[str]) -> bool:
+    """`command` is one bounded sleep, then one look at one of `files` (base names)."""
+    found = ONE_WAIT.match(command)
+    if found is None or int(found["seconds"]) > READ_ONCE_MAX or _loops(command):
+        return False
+    read = found["read"].strip()
+    if not FILE_LOOK.match(read) or re.search(r"\b(?:sleep|Start-Sleep|until|while)\b", read):
+        return False
+    looked_at = STATEMENT.split(read)[0]
+    return any(
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", looked_at) for name in files if name
+    )
+
+
+def waited_out(look: Event, ended: str) -> bool:
+    """The job `look` read had ended, at the stamp `ended`, within `READ_ONCE_MAX` of its
+    sleep, so the sleep was a wait for the job's notice. A stamp missing says it was."""
+    began, over = _when(look.at), _when(ended)
+    slept = ONE_WAIT.match(look.command)
+    if began is None or over is None or slept is None:
+        return True
+    return over - began <= _dt.timedelta(seconds=int(slept["seconds"]) + READ_ONCE_MAX)
+
+
 def ready_wait(command: str) -> str | None:
     """What the one bounded wait `command` makes for services to answer asks them, or
     None when it is not that shape -- see `SECONDS_BOUND`.
@@ -1465,6 +1501,10 @@ class _Session:
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
     moved: set[str] = field(default_factory=set)
+    # call id of each job it backgrounded and has no notice of -> the files that job writes,
+    # and the one look at each it was excused (`peeks_at`), until the notice judges it.
+    jobs: dict[str, set[str]] = field(default_factory=dict)
+    looks: dict[str, Event] = field(default_factory=dict)
 
     def note(self, cls: str, what: str, event: Event) -> None:
         """Keep the first event of each `(cls, what)`; an empty `what` is no finding."""
@@ -1482,6 +1522,12 @@ class _Session:
     def user(self, event: Event) -> None:
         if STARVED.search(event.text):
             self.starved = True
+        if event.text.lstrip().startswith("<task-notification>"):
+            for job in JOB_ENDED.findall(event.text):
+                self.jobs.pop(job, None)
+                look = self.looks.pop(job, None)
+                if look and waited_out(look, event.at):
+                    self.note("poll", COMMAND_DETAIL["poll"], look)
         if self.rejected and not event.text.lstrip().startswith(INTERRUPTED):
             if RESUMED.search(event.text):
                 self.retract("user-rejected", *self.rejected)
@@ -1501,6 +1547,8 @@ class _Session:
     def call(self, event: Event) -> None:
         self.calls[event.call_id] = event.command
         self.started[event.call_id] = event.at
+        if event.background:
+            self.jobs[event.call_id] = written_files(event.command)
         if event.tool != "AskUserQuestion":
             self.last_said = None  # it went on working: that text was not how it ended
         if QUEUE_DIR in f"{event.path} {event.command}":
@@ -1554,6 +1602,10 @@ class _Session:
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
+        for job, files in self.jobs.items():
+            if job not in self.looks and peeks_at(event.command, files):
+                self.looks[job] = event
+                return True
         return self._first_ask(event.command)
 
     def _first_ask(self, command: str) -> bool:
@@ -1625,6 +1677,8 @@ class _Session:
         command = self.calls.get(event.call_id, "")
         self.moved.update(MOVED_TO_BACKGROUND.findall(event.text))
         self.moved.update(BACKGROUNDED.findall(event.text))
+        if event.call_id in self.jobs:  # Claude Code's own file for the job's output
+            self.jobs[event.call_id].update(f"{t}.output" for t in BACKGROUNDED.findall(event.text))
         self._brief_wait(event)
         self._unclaim(event)
         # Once: the same dirty lock in every later `git status` is no new change.
@@ -1652,6 +1706,7 @@ class _Session:
         self._brief_wait(event)
         self._unclaim(event)
         if NEVER_RAN.match(event.text):
+            self.looks = {j: e for j, e in self.looks.items() if e.call_id != event.call_id}
             for cls, what in COMMAND_DETAIL.items():
                 self.retract(cls, what, event.call_id)
         if SLEEP_GUARD.search(event.text):
