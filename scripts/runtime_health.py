@@ -250,6 +250,7 @@ def _dropped(
         started=started,
         finished=started,
         reason=f"origin/{base} has no {CONTRACT}",
+        last_passed=e2e_results.passed_before(previous),
     )
     e2e_results.write(gone, root, TIER)
     keep_evidence(name, "", root)
@@ -316,7 +317,11 @@ def check_project(
     result = e2e_results.verdict(ended, code, output, TIER, reason)
     if result.status == e2e_results.FAILED:
         result = replace(result, signature=signed(result.signature, name))
-    result = e2e_results.carried(result, previous)
+    # A red after a pass is a new problem: fixers sent before that pass fixed another one
+    # (`fix_budget.since_for`), or the second cause of a check's life has no fixer left.
+    result = replace(
+        e2e_results.carried(result, previous), last_passed=e2e_results.passed_before(previous)
+    )
     e2e_results.record(result, output, root, TIER)
     keep_evidence(name, evidence, root)
     return result

@@ -1125,12 +1125,15 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
     manifests = [e.removeprefix(UNCOVERED_ENTRY) for e in sig if e.startswith(UNCOVERED_ENTRY)]
     moves = (
         f" Move each runtime: {'; '.join(runtimes)}. Every place that pins it moves in this one "
-        "change -- the version files, .devkit.toml, the Dockerfile, the workflows, the lock and "
-        "any lint or type-check target -- and then fix whatever the new version breaks in the "
+        "change -- the version files, .devkit.toml, the Dockerfile, the workflows and the lock "
+        "-- and then fix whatever the new version breaks in the "
         "code or the tests. A dependency with no release for it yet is upgraded or replaced; "
         "where neither exists, move to the newest version it does support and say which "
         "dependency holds the rest. Leave requires-python and engines floors alone unless the "
-        f"code now needs more: a floor is not a pin.{RUNTIME_TESTS}"
+        "code now needs more: a floor is not a pin. The targets ruff's target-version and "
+        "mypy's python_version follow the requires-python floor, not the runtime, so they stay "
+        "with it: a newer ruff target makes ruff format write syntax the floor cannot parse, "
+        f"in vendored files too.{RUNTIME_TESTS}"
         if runtimes
         else ""
     )

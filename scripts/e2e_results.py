@@ -138,7 +138,9 @@ class Result:
 
     `reason` says why a run was skipped (or why a red run names no test); `signature` is
     what the fix pass groups and dedupes by. `last_green` and `first_red` are `carried`
-    from the run before, and stay empty for a tier that does not ask.
+    from the run before, and stay empty for a tier that does not ask. `last_passed` is when
+    the tier last passed before this run (`passed_before`), kept by runtime health alone:
+    a test tier's flake passes between its reds, and would never spend its fixers.
     """
 
     project: str
@@ -153,6 +155,7 @@ class Result:
     last_green: str = ""
     first_red: str = ""
     retested: bool = False
+    last_passed: str = ""
 
 
 # A checkout's own virtualenv interpreter, both spellings. `project_python.VENV_SUBPATHS`
@@ -254,6 +257,23 @@ def carried(result: Result, previous: Result | None) -> Result:
     return replace(
         result, last_green=green, first_red="" if first == result.sha else first, retested=again
     )
+
+
+def passed_before(last: Result | None) -> str:
+    """When the newest passing run up to `last` finished; "" when none did."""
+    if last is None:
+        return ""
+    return last.finished if last.status == PASSED else last.last_passed
+
+
+def utc(stamp: str) -> str:
+    """A result's local time as the UTC stamp `fix_plan.Failure.green_at` is compared as; ""
+    when it cannot be read. A record's stamps carry no offset, and the dispatch ledger's
+    do: Python refuses to compare the two."""
+    try:
+        return _dt.datetime.fromisoformat(stamp).astimezone(_dt.UTC).isoformat(timespec="seconds")
+    except (OSError, OverflowError, TypeError, ValueError):
+        return ""
 
 
 def retest_due(result: Result, now: _dt.datetime) -> bool:
@@ -358,6 +378,7 @@ def to_failure(
         tip=tip,
         green_sha=result.last_green,
         first_seen=result.first_red,
+        green_at=utc(result.last_passed),
     )
 
 
