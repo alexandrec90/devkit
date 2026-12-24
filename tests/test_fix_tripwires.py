@@ -58,6 +58,25 @@ def test_a_green_labelled_pr_unmerged_past_two_hours_trips():
     assert tw.ASK in found.detail
 
 
+def test_a_pr_whose_gate_started_twice_is_swept_and_reads_as_green():
+    """d8f332ca: homelab #95 sat past twelve hours, never swept, because the cancelled
+    first run's E2E outranked the one the green second run skipped."""
+
+    def ran(name, conclusion, hours, run_id):
+        url = f"https://github.com/o/r/actions/runs/{run_id}/job/1"
+        return {**check(name, conclusion, ago(hours)), "detailsUrl": url}
+
+    rollup = [
+        ran("Tests", "CANCELLED", 2.95, 1),
+        ran("E2E", "CANCELLED", 2.94, 1),
+        ran("Tests", "SUCCESS", 2.9, 2),
+        ran("E2E", "SKIPPED", 2.89, 2),
+    ]
+    assert tw.wants_sweep([pr(rollup=rollup)], NOW)
+    [found] = tw.pr_trips("homelab", [pr(rollup=rollup)], NOW)
+    assert "green and labelled automerge" in found.detail
+
+
 def test_a_green_pr_younger_than_the_threshold_does_not_trip():
     assert tw.pr_trips("roguelike", [pr(hours=1.5)], NOW) == []
 

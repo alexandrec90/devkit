@@ -128,6 +128,12 @@ RESIDENT_ENDS = frozenset(
     {SCHED_S_TASK_TERMINATED, STATUS_CONTROL_C_EXIT, STATUS_CONTROL_C_EXIT_UNSIGNED}
 )
 
+# devkit's own resident jobs: installed with no time limit, so nothing of the scheduler's
+# ends a run, and with a clock beside the logon trigger that only restarts one that died.
+# They end from outside like any resident job: `devkit-dashboards`, stopped for a Windows
+# reinstall, was filed as failed when the PC came back (e8599657).
+RESIDENT_JOBS = frozenset({"devkit-dashboards", "devkit-notify"})
+
 # `0x800710E0` -- documented as "the operator or administrator has refused the request",
 # and what Task Scheduler reports when `MultipleInstancesPolicy` is `IgnoreNew` and a
 # fire comes due while the previous run is still going. It is the *scheduler's* verdict
@@ -818,7 +824,8 @@ def job_problem(
             f"its runs are overlapping"
             f"{artifact_hint(job.name, artifacts, root=root, since=job.last_run)}"
         )
-    resident_stop = job.event_only and job.last_result in RESIDENT_ENDS
+    resident = job.event_only or job.name in RESIDENT_JOBS
+    resident_stop = resident and job.last_result in RESIDENT_ENDS
     if job.last_result not in NOT_A_FAILURE and not resident_stop:
         return (
             f"{job.name}: last run failed (exit {job.last_result}) at "

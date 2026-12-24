@@ -59,7 +59,7 @@ UNSTARTED = "action_required"
 ISSUE_SUFFIX = reporter.issue_title("")
 
 # The run URL in that issue's facts table.
-RUN_URL = re.compile(r"/actions/runs/(\d+)")
+RUN_URL = menu.RUN_URL
 
 RUN_LIST_FIELDS = "databaseId,headSha,conclusion,status,url,workflowName,createdAt"
 RUN_VIEW_FIELDS = "jobs,conclusion,headSha,url"
