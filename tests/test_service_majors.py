@@ -46,7 +46,11 @@ def test_a_tags_shape_majors_and_label():
         # 18 has had no release after its first.
         ("16", ["16", "17", "17.2", "18", "18.0"], "17"),
         ("7-alpine", ["7-alpine", "8-alpine", "8", "8.2.1"], "8-alpine"),
-        ("2.17.2-pg16", ["2.17.2-pg16", "2.25.0-pg17", "2.25.0-pg18", "2.26.0-pg16"], "2.25.0-pg18"),
+        (
+            "2.17.2-pg16",
+            ["2.17.2-pg16", "2.25.0-pg17", "2.25.0-pg18", "2.26.0-pg16"],
+            "2.25.0-pg18",
+        ),
         # A newer app on an older Postgres is no way forward.
         ("2.17.2-pg16", ["3.0.1-pg15", "3.0.1"], ""),
         ("v3.4.2", ["v3.9.0", "4.0.1"], ""),

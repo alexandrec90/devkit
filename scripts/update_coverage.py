@@ -424,9 +424,7 @@ class Source:
     majors: service_majors.Majors | None = None
 
 
-def failure(
-    source: Source, root: Path, state: dict, now: _dt.datetime
-) -> fix_plan.Failure | None:
+def failure(source: Source, root: Path, state: dict, now: _dt.datetime) -> fix_plan.Failure | None:
     """The project's gaps no open PR says it closes, as one failure with its evidence on
     disk. Open PRs that cannot be read hold it for the next pass, as an alert's do."""
     project, base = source.project, source.base
