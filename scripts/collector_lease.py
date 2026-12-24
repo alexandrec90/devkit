@@ -99,6 +99,30 @@ def standing(project: str, record: Mapping[str, dict]) -> str:
     return f"{holder} runs it -- standing by here" if holder else "no claim could be made"
 
 
+def runs_here(
+    collector: config.Collector, assignment: Mapping[str, str], record: Mapping[str, dict]
+) -> bool:
+    """Whether this machine is the one writing `collector`'s data: set to `run` it and, for
+    a `failover` one, holding its claim. Stricter than `effective`, which goes by what the
+    last pass did: with no record yet, a machine set to `run` one has claimed nothing."""
+    if assignment.get(collector.project) != config.RUN:
+        return False
+    return not collector.failover or bool(record.get(collector.project, {}).get(HELD))
+
+
+def runner_elsewhere(
+    project: str, record: Mapping[str, dict], git: job_claims.Git, host: str, now: float
+) -> str:
+    """The other machine holding `project`'s claim, or "". Origin's answer where it has
+    one, else what the last pass here learned."""
+    held = job_claims.holder(git, job_claims.claim_ref(claim_id(project)))
+    if held is not None:
+        live = not job_claims.expired(held, job_claims.COLLECTOR, now)
+        return held.host if live and held.host != host else ""
+    known = record.get(project, {})
+    return "" if known.get(HELD) else str(known.get(HOLDER) or "")
+
+
 def resolve(
     collectors: Sequence[config.Collector],
     assignment: Mapping[str, str],

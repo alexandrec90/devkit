@@ -1818,7 +1818,25 @@ def refusal(collector: config.Collector, assignment: dict[str, str], here: Here)
         return f"{name}: this machine is not set to run it ({said}) -- `move` it from the one that does"
     if not (here.checkout(collector) / ".git").exists():
         return f"{name}: no checkout at {here.checkout(collector)} -- nothing to export from"
-    return ""
+    return standing_by(collector, here)
+
+
+def standing_by(collector: config.Collector, here: Here) -> str:
+    """Why a `failover` collector another machine is running is not moved from here, or "".
+    Its state here is as old as the last time this machine held the claim, and an import
+    puts that over the runner's: sports_betting's paid-quota ledger, twelve days old, was
+    once exported from a standby to the PC that had been spending since."""
+    if not collector.failover:
+        return ""
+    name, record = collector.project, lease.load(here.base / lease.RECORD)
+    runner = lease.runner_elsewhere(name, record, sweep.git_for(here.base), here.name, _clock())
+    if not runner:
+        return ""
+    return (
+        f"{name}: {runner} runs it and this machine stands by, so its data here is not the "
+        f"copy to hand over -- `stop-here {name}` takes this machine out of it, and `move` "
+        f"is for {runner}"
+    )
 
 
 def move(
@@ -2036,20 +2054,31 @@ def pick_up(
     handoff asks its store once a pass. Without the checkout there is nothing to ask
     with, and nothing is asked.
 
-    A machine set to `run` it is not asked: an import there would restore over the data
-    its own collector is writing."""
+    A machine that runs it is not asked: an import there would restore over the data its
+    own collector is writing. One set to `run` a `failover` collector and only standing by
+    writes nothing, so it is asked (`lease.runs_here`): a move to a standby once waited
+    for ever. While a handoff waits that such a machine could not import, it acts as
+    `stop` for this pass, since claiming the collector would make it the one never asked."""
+    record = lease.load(here.base / lease.RECORD)
     for collector in collectors:
-        if not collector.handoff or assignment.get(collector.project) == config.RUN:
+        if not collector.handoff or lease.runs_here(collector, assignment, record):
             continue
-        if (here.checkout(collector) / ".git").exists() and take_over(collector, here):
-            assignment = {**assignment, collector.project: config.RUN}
+        if not (here.checkout(collector) / ".git").exists():
+            continue
+        name = collector.project
+        taken = take_over(collector, here)
+        if taken:
+            assignment = {**assignment, name: config.RUN}
+        elif taken is None and assignment.get(name) == config.RUN:
+            assignment = {**assignment, name: config.STOP}
     return assignment
 
 
-def take_over(collector: config.Collector, here: Here) -> bool:
+def take_over(collector: config.Collector, here: Here) -> bool | None:
     """Import a handoff addressed to this machine and set it to `run` the collector; True
-    when it did. A store that cannot be read, or no answer in time, is silence -- the next
-    pass asks again, as `fix_migrate.py` does of a db that is down. A failed import is a
+    when it did, None when one waits and was not imported, False when none is known. A
+    store that cannot be read, or no answer in time, is silence -- the next pass asks
+    again, as `fix_migrate.py` does of a db that is down. A failed import is a
     failure of the pass and assigns nothing, so the next pass tries again. It runs under
     the pass's `PASS_LOCK`, whose bound allows for it (`pass_bound`), so a second import --
     a pass by hand, or the next scheduled one -- cannot start beside it."""
@@ -2066,7 +2095,7 @@ def take_over(collector: config.Collector, here: Here) -> bool:
             f"{name}: {pending.source} handed it here, but {stopped_part(collector)} could not "
             f"be stopped for the import: {why} -- the next pass tries again"
         )
-        return False
+        return None
     said = here.handoffs.restore(collector, checkout, here.name)
     if said.code != 0:
         here.report.fail(
@@ -2074,7 +2103,7 @@ def take_over(collector: config.Collector, here: Here) -> bool:
             f"see {checkout / handoff.PROJECT_LOG}; nothing assigned, the next pass tries again"
         )
         here.report.lines.extend(f"    {line}" for line in said.tail())
-        return False
+        return None
     set_mode(here, name, config.RUN)
     handoff.forget_outgoing(here.outgoing, name)
     here.report.say(f"{name}: taken over from {pending.source} -- its data is restored here")
@@ -2106,8 +2135,9 @@ def follow_handoffs(
         elif _clock() - record[handoff.AT] >= HANDOFF_GRACE:
             here.report.fail(
                 f"{name}: handed off to {dest}, which has not taken it over within "
-                f"{HANDOFF_GRACE // 60} minutes -- nothing runs it until it does. Is {dest} on, "
-                "with devkit-collectors running?"
+                f"{HANDOFF_GRACE // 60} minutes. Either {dest} is off or its devkit-collectors is "
+                f"not running, and nothing runs {name}; or {dest} already ran it, and a machine "
+                "that runs a collector imports nothing (`collectors.py status` there says which)"
             )
         else:
             here.report.say(
@@ -2122,6 +2152,7 @@ def handoff_status(
     and one addressed to this machine and waiting. Asks the project's store once for each,
     and only of a collector with a `handoff` and a checkout here."""
     sent = handoff.load_outgoing(here.outgoing)
+    record = lease.load(here.base / lease.RECORD)
     for collector in collectors:
         name, checkout = collector.project, here.checkout(collector)
         if not collector.handoff or not (checkout / ".git").exists():
@@ -2133,7 +2164,7 @@ def handoff_status(
             here.report.say(
                 f"{name}: handed off to {dest} -- {said.get(state, 'the store could not say')}"
             )
-        if assignment.get(name) != config.RUN:
+        if not lease.runs_here(collector, assignment, record):
             pending = here.handoffs.pending(collector, checkout, here.name)
             if pending.state == handoff.WAITING:
                 here.report.say(
@@ -2548,7 +2579,9 @@ def pass_bound(
     database."""
     containers = [c for c in collectors if not c.scheduled]
     takers = [
-        c for c in collectors if picks_up and c.handoff and assignment.get(c.project) != config.RUN
+        c
+        for c in collectors
+        if picks_up and c.handoff and (c.failover or assignment.get(c.project) != config.RUN)
     ]
     acted_on = {c.project for c in containers if c.project in assignment}
     acted_on |= {c.project for c in takers if not c.scheduled}
