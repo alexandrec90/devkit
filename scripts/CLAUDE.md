@@ -307,7 +307,8 @@ records is **prefixed with its project**, since `fix_cycle.shared_signatures` fo
 id seen in two projects into a devkit session. **An acceptance check's verdict is never
 the fixer's** (`acceptance.py` says why): keep the checker's inputs to the request and the
 check, the numbers recorded by `measure` rather than by the agent, and every missing
-reading a fail. The heavy tier's skip of a checkout off
+reading a fail, at once or, where ssh could not connect to the PC it reads, after
+`acceptance.UNREACHED_DEADLINE`. The heavy tier's skip of a checkout off
 its default branch is a status line for a day and a failure of the job after
 (`e2e-pass.SKIP_CEILING`): tvshell's sat on a spent `land/` branch for eleven days with
 its health test inside that tier, unrun.
