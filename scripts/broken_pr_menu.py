@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import concurrent.futures as futures
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +67,9 @@ FAILED_STATES = frozenset({"FAILURE", "ERROR"})
 # The workflow file every consumer's gate lives at, as `gh run list --workflow` takes it.
 # Owned here because the scan needs it; `gate_evidence.GATE_WORKFLOW` rebinds this one.
 GATE_WORKFLOW = "pr-gate.yml"
+
+# The run a check's URL names. Owned here, like `GATE_WORKFLOW`, and rebound there.
+RUN_URL = re.compile(r"/actions/runs/(\d+)")
 
 # What GitHub says of a PR whose rollup is clean but whose head commit carries a red
 # check the rollup does not show: a gate run dispatched at the head (`dispatched_gate`).
@@ -148,23 +152,60 @@ def current_checks(rollup: list, failing: bool = False) -> list[dict]:
     run still holds, since a newer `pull_request` run can be testing a moved base
     (`adoption_prs._gate_green`). Either way a check with nothing but cancelled runs is
     red: a job no runner picked up is cancelled with no other run beside it. Asked what is
-    red, a newer skip replaces a cancelled run (`_supersedes`).
+    red, a newer skip replaces a cancelled run (`_supersedes`); asked what is green, only a
+    skip in a run that passed something does (`_drop_replaced_cancels`).
     """
     weight = _failing_weight if failing else _green_weight
     newest: dict[tuple[str, str], dict] = {}
     kept: list[dict] = []
-    for node in rollup:
+    for node in rollup if failing else _drop_replaced_cancels(rollup):
         if not isinstance(node, dict):
             continue
         name = node.get("name")
         if not isinstance(name, str) or not name:
             kept.append(node)
             continue
-        key = (str(node.get("workflowName") or ""), name)
+        key = _check_key(node)
         held = newest.get(key)
         if held is None or _supersedes(node, held, weight):
             newest[key] = node
     return kept + list(newest.values())
+
+
+def _drop_replaced_cancels(rollup: list) -> list[dict]:
+    """The rollup's dict nodes less each cancelled check that a run with a passing job
+    later chose to skip.
+
+    homelab #95's gate started twice: the first run was cancelled, E2E with it, and the
+    second passed every job and skipped E2E, which runs on the default branch alone. The
+    cancel outranked that skip, so the pass neither merged the PR nor swept it (d8f332ca).
+    A run whose every job skipped replaces nothing: it tested nothing.
+    """
+    nodes = [node for node in rollup if isinstance(node, dict)]
+    passed = {_run_id(node) for node in nodes if _conclusion(node) == "SUCCESS"} - {""}
+    skipped: dict[tuple[str, str], tuple[str, str]] = {}
+    for node in nodes:
+        if node.get("name") and _conclusion(node) == "SKIPPED" and _run_id(node) in passed:
+            key = _check_key(node)
+            skipped[key] = max(skipped.get(key, ("", "")), _started(node))
+    return [
+        node
+        for node in nodes
+        if _conclusion(node) != "CANCELLED"
+        or _check_key(node) not in skipped
+        or _started(node) > skipped[_check_key(node)]
+    ]
+
+
+def _check_key(node: dict) -> tuple[str, str]:
+    """What makes two check runs the same check: the workflow and the job name."""
+    return (str(node.get("workflowName") or ""), str(node.get("name") or ""))
+
+
+def _run_id(node: dict) -> str:
+    """The workflow run a check run belongs to, off its `detailsUrl`; "" for none."""
+    hit = RUN_URL.search(str(node.get("detailsUrl") or ""))
+    return hit.group(1) if hit else ""
 
 
 def _conclusion(node: dict) -> str:

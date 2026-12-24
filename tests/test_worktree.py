@@ -3802,10 +3802,18 @@ def test_rollup_takes_the_worst_check_not_the_last():
     assert worktree.rollup_conclusion(rollup) == worktree.CHECKS_FAILURE
 
 
-def test_a_running_check_is_pending_whatever_its_conclusion_field_says():
+def test_a_check_with_no_conclusion_yet_is_pending():
     assert worktree.rollup_conclusion([{"status": "IN_PROGRESS", "conclusion": ""}]) == (
         worktree.CHECKS_PENDING
     )
+
+
+def test_a_check_with_a_conclusion_is_finished_whatever_its_status_says():
+    """d8f332ca: GitHub left a passed job `IN_PROGRESS` for good."""
+    stuck = [{"status": "IN_PROGRESS", "conclusion": "SUCCESS"}]
+    assert worktree.rollup_conclusion(stuck) == worktree.CHECKS_SUCCESS
+    stuck[0]["conclusion"] = "FAILURE"
+    assert worktree.rollup_conclusion(stuck) == worktree.CHECKS_FAILURE
 
 
 def test_legacy_commit_statuses_are_read_through_state():

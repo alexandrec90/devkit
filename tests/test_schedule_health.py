@@ -11,6 +11,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
+from pathlib import Path
 
 import pytest
 from support import load_script
@@ -552,6 +554,28 @@ def test_a_resident_job_whose_console_closed_is_not_a_failure():
     for code in (health.STATUS_CONTROL_C_EXIT, health.STATUS_CONTROL_C_EXIT_UNSIGNED):
         logger = job(name="D2R Net Logger", last_result=code, next_run=None, event_only=True)
         assert health.problems([logger], NOW) == []
+
+
+@pytest.mark.parametrize("name", sorted(health.RESIDENT_JOBS))
+def test_a_resident_job_with_a_restart_clock_may_be_stopped_but_not_fail(name):
+    """e8599657: `devkit-dashboards` runs until something ends it, and its clock only
+    restarts it, so the stop before a Windows reinstall was no failed run. Its own exit
+    code still is."""
+    for code in health.RESIDENT_ENDS:
+        assert health.problems([job(name=name, last_result=code)], NOW) == []
+    assert "failed (exit 1)" in health.problems([job(name=name, last_result=1)], NOW)[0]
+
+
+def test_the_resident_jobs_are_the_ones_installed_with_no_time_limit():
+    """A run is resident when its installer lets it run for good."""
+    scripts = Path(health.__file__).parent
+    unlimited = {
+        match.group(1)
+        for path in scripts.glob("install-*.py")
+        if '= "PT0S"' in (text := path.read_text(encoding="utf-8"))
+        and (match := re.search(r'^TASK_NAME = "([^"]+)"', text, re.M))
+    }
+    assert unlimited == health.RESIDENT_JOBS
 
 
 def test_a_clocked_job_whose_console_closed_is_still_reported():

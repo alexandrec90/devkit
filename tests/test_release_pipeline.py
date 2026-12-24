@@ -102,6 +102,13 @@ def test_a_running_check_holds_the_whole_gate_pending():
     assert rp.gate_verdict(gate, [])[0] == rp.VERDICT_WAIT
 
 
+def test_a_check_with_a_conclusion_is_finished_whatever_its_status_says():
+    """d8f332ca: GitHub left a passed job `IN_PROGRESS` for good."""
+    assert rp.gate_state([check("A", status="IN_PROGRESS")]).state == "PASSED"
+    stuck = check("A", conclusion="FAILURE", status="IN_PROGRESS")
+    assert rp.gate_state([stuck]).failed == ("A",)
+
+
 def test_a_skipped_or_neutral_check_is_not_a_failure():
     gate = rp.gate_state([check("A", "SKIPPED"), check("B", "NEUTRAL")])
     assert gate.state == "PASSED"

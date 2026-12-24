@@ -23,9 +23,10 @@ Task Scheduler UI leaves on a task a person made -- that no project claims and t
 devkit's. Vendors' tasks carry their author (`NVIDIA Corporation`, `Microsoft
 Corporation`), devkit's carry `devkit`, and Windows' own live in subfolders, so none of
 them is asked about. Its fixer gives the task an owner: claims it in the project whose
-code it runs, or moves its script into one first. Two kinds are not asked about either: a
-vendor's task registered with no author (`VENDOR_TASKS`, `runs_only_installed`), and one the PC's machine file
-lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo.
+code it runs, or moves its script into one first. Three kinds are not asked about either: a
+vendor's task registered with no author (`VENDOR_TASKS`, `runs_only_installed`), one the PC's machine file
+lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo, and
+one with no trigger (`NO_TRIGGER`), which the scheduler never starts.
 
     project_tasks.py            # every claimed task and its project, then the unowned
 
@@ -156,14 +157,23 @@ def declared_remotely(
     return owners
 
 
+# `Schedule Type` of a task with no trigger: the scheduler never starts it, so it is no
+# scheduled job and cannot go unwatched. An SSH session makes one to run a command in the
+# desktop session, then deletes it: `as-alexa-once` lived minutes and was filed (d5a4346c).
+NO_TRIGGER = "On demand only"
+
+
 def hand_made(stdout: str) -> list[str]:
-    """The root-folder tasks in `schtasks /Query /FO CSV /V` output with no `Author`."""
+    """The root-folder tasks in `schtasks /Query /FO CSV /V` output with a trigger and no
+    `Author`."""
     names: set[str] = set()
     for row in csv.DictReader(io.StringIO(stdout)):
         raw = row.get("TaskName") or ""
         name = raw.lstrip("\\")
         if raw == "TaskName" or not name or "\\" in name:
             continue  # a repeated header, or a task in a subfolder: Windows' own
+        if (row.get("Schedule Type") or "").strip() == NO_TRIGGER:
+            continue
         # `schtasks` prints a blank author as `N/A`, as it does every empty field.
         if (row.get("Author") or "").strip() in ("", schedule_health.NEVER):
             names.add(name)
