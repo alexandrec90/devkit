@@ -52,8 +52,6 @@ updates:
       minor-and-patch:
         patterns:
           - "*"
-        exclude-patterns:
-          - "*/pre-commit-hooks"
 
   - package-ecosystem: github-actions
     directory: /
