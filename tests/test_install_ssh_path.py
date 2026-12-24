@@ -18,8 +18,8 @@ FIXED = f"%USERPROFILE%\\bin;{REAL};C:\\Links;C:\\npm"
 @pytest.fixture
 def registry(monkeypatch):
     """A PC whose `uv` is a link in `C:\\Links`; a write lands in the dict."""
-    held = {"user": USER, "links": {"C:\\Links\\uv.exe": f"{REAL}\\uv.exe"}}
     files = {f"{REAL}\\uv.exe", "C:\\Own\\uv.exe"}
+    held = {"user": USER, "links": {"C:\\Links\\uv.exe": f"{REAL}\\uv.exe"}, "files": files}
     real = inst.machine_path.linked_folder
 
     def readlink(candidate):
@@ -96,9 +96,51 @@ def test_nothing_is_applied_unless_yes_is_spelled():
 
 
 def test_the_pure_halves(registry):
-    assert inst.real_folder(USER) == inst.real_folder(FIXED) == REAL
-    assert inst.with_folder("C:\\Links", REAL) == f"{REAL};C:\\Links"
+    assert inst.real_folder("uv", USER) == inst.real_folder("uv", FIXED) == REAL
+    assert inst.real_folder("node", USER) == ""
+    assert inst.with_folder("uv", "C:\\Links", REAL) == f"{REAL};C:\\Links"
     assert inst.without_folder(f"C:\\a;{REAL.upper()}\\;%X%", REAL) == "C:\\a;%X%"
+
+
+# desktop-b9fc8vp's on 2026-12-24: nvm's `.nodejs` is a link to the folder of its shims.
+NVM = "C:\\Author Software\\nvm"
+NVM_USER = f"{NVM};{NVM}\\\\.nodejs;C:\\npm"
+NVM_FIXED = f"{NVM};{NVM}\\.shim;{NVM}\\\\.nodejs;C:\\npm"
+
+
+@pytest.fixture
+def nvm(registry):
+    registry["user"] = NVM_USER
+    registry["links"] = {f"{NVM}\\\\.nodejs": f"\\\\?\\{NVM}\\.shim"}
+    registry["files"].add(f"{NVM}\\.shim\\node.exe")
+    return registry
+
+
+def test_nvms_node_is_reached_past_its_linked_folder(nvm):
+    """#1240: the nightly `nvm use` made the link again, and SSH sessions lost `node`."""
+    assert inst.main(["--check"]) == 1
+    assert inst.main(["--yes"]) == 0
+    assert nvm["user"] == NVM_FIXED
+    assert inst.main(["--check"]) == 0
+    assert inst.main(["--uninstall", "--yes"]) == 0
+    assert nvm["user"] == NVM_USER
+
+
+def test_a_link_to_one_version_of_node_is_left_alone(nvm):
+    """nvm's link mode: that folder on PATH would hold the PC on this Node for good."""
+    nvm["links"] = {f"{NVM}\\\\.nodejs": f"{NVM}\\installs\\v26.15.1"}
+    nvm["files"].add(f"{NVM}\\installs\\v26.15.1\\node.exe")
+    assert inst.main(["--yes"]) == 2
+    assert nvm["user"] == NVM_USER
+
+
+def test_one_pass_puts_both_tools_right(nvm, capsys):
+    nvm["links"]["C:\\Links\\uv.exe"] = f"{REAL}\\uv.exe"
+    nvm["user"] = f"{USER};{NVM_USER}"
+    assert inst.main(["--yes"]) == 0
+    assert nvm["user"] == f"{FIXED};{NVM_FIXED}"
+    said = capsys.readouterr().out
+    assert REAL in said and f"{NVM}\\.shim" in said
 
 
 def test_write_user_path_refuses_where_there_is_no_registry(monkeypatch):

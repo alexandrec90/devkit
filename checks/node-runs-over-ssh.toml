@@ -1,0 +1,31 @@
+request = """
+(Robo QA, failing devkit #1240, "every runtime updated automatically on every PC".) The
+owner's words there: "Not only do the upgrade but this should also be automatically updated
+everywhere. [...] That goes for every library, framework, etc." A runtime moved by itself
+still has to start for every session that could start it before, one over SSH included.
+"""
+symptom = """
+On desktop-b9fc8vp on 2026-12-24 `node --version` over SSH answered v24.21.0 until the 05:00
+`devkit-machine-apps` run moved nvm's default to 26.15.1. After it: "'node' is not recognized
+as an internal or external command", and nvm's `.nodejs` folder "cannot be traversed because it
+contains an untrusted mount point". A window there ran v26.15.1, and the job logged success.
+"""
+asked = "2026-12-24"
+# The PC whose Node nvm installs, and so reaches through a link.
+on = "DESKTOP-B9FC8VP"
+run = ["{python} {checkout}/checks/node_over_ssh.py"]
+
+# A process that could not be put under the SSH server's link policy has measured nothing.
+[measure.policy_enforced]
+min = 1
+
+# With no Node on that PC's PATH there would be nothing to judge.
+[measure.node_installed]
+min = 1
+
+# `node` and `npm`, as a new login finds them, that will not start under that policy.
+[measure.node_unusable]
+max = 0
+
+[measure.npm_unusable]
+max = 0
