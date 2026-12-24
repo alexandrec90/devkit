@@ -9,6 +9,7 @@ import pytest
 import fix_findings
 import fix_stranded
 import harness_triage as triage
+import session_trees
 import worktree
 
 BOX = "devkit--fix-pr750-1111"
@@ -111,6 +112,61 @@ def test_retire_unstranded_retires_a_box_no_longer_stranded(tmp_path):
     assert line.startswith(f"retired [{triage.item_id(gone)}] -- the last reconcile")
     left = triage.open_items(triage.load(tmp_path))
     assert [item.id for item in left] == [triage.item_id(kept)]
+
+
+def _locked_report(monkeypatch, tree: Path) -> str:
+    """The reap's own line for `tree`, as `session_trees.admin_only` words it."""
+    st = session_trees
+    monkeypatch.setattr(st.wt_profile, "is_elevated", lambda: False)
+    monkeypatch.setattr(st.box_teardown, "unopenable", lambda path: [str(path / "a"), "b"])
+    return f"session tree devkit:{tree.name}: {st.admin_only(tree)}"
+
+
+def test_a_tree_only_an_administrator_can_delete_is_filed_until_it_is_gone(tmp_path, monkeypatch):
+    """The fleet audit of 2026-12-24: a husk holding one empty pytest cache was named, with
+    its command, in every reap's log for months, and nothing sent anyone."""
+    tree = tmp_path / "groovy"
+    tree.mkdir()
+    log = tmp_path / fix_stranded.REAP_LOG
+    log.parent.mkdir()
+    line = _locked_report(monkeypatch, tree)
+    log.write_text(f"# reap-stale\nnothing left behind\n{line}\n", encoding="utf-8")
+    [found] = fix_stranded.findings(tmp_path)
+    assert (found.kind, found.project) == (fix_stranded.LOCKED_KIND, "devkit")
+    assert "devkit:groovy" in found.detail and str(tree) in found.detail
+    assert triage.PERSON_STEP not in found.detail, "a fixer's step, not the owner's"
+
+    row = fix_findings.harness_events.event_line(
+        "2026-12-24T11:00:00+00:00", found.event, found.fields()
+    )
+    (tmp_path / "logs" / "harness-events.log").write_text(row + "\n", encoding="utf-8")
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "still locked"
+    log.write_text("# reap-stale\nnothing left behind\n", encoding="utf-8")
+    [retired] = fix_stranded.retire_unstranded(tmp_path)
+    assert retired.endswith("the last reap no longer finds the tree locked: it is gone")
+
+
+def test_locked_trees_reads_the_tree_and_its_whole_command(tmp_path, monkeypatch):
+    tree = tmp_path / "groovy"
+    tree.mkdir()
+    line = _locked_report(monkeypatch, tree)
+    other = "session tree devkit:other: a husk a removal left behind -- removed"
+    [(name, command)] = fix_stranded.locked_trees(f"{other}\n{line}\n")
+    assert name == "devkit:groovy"
+    assert line.endswith(f"run: {command}") and str(tree) in command
+    assert fix_stranded.locked_trees("") == []
+
+
+def test_locked_detail_leads_with_the_host_and_carries_the_command(monkeypatch):
+    monkeypatch.setenv(fix_findings.harness_events.HOST_ENV, "some-pc")
+    said = fix_stranded.locked_detail("devkit:groovy", "the-command")
+    assert said.startswith("on some-pc ")
+    assert "devkit:groovy" in said and "`the-command`" in said
+
+
+def test_the_reap_log_is_reap_stales_own():
+    source = Path(fix_stranded.__file__).with_name("reap-stale.py").read_text(encoding="utf-8")
+    assert f'ARTIFACT = Path("{fix_stranded.REAP_LOG.as_posix()}")' in source
 
 
 def test_retire_unstranded_with_no_report_retires_nothing(tmp_path):

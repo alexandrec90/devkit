@@ -311,6 +311,43 @@ def test_tripped_reads_every_checkout_and_devkit(tmp_path, monkeypatch):
     ]
 
 
+def test_a_project_checked_out_only_on_another_pc_is_read_by_its_slug(tmp_path, monkeypatch):
+    """2026-12-24: sprite-bench's main was red over ten hours. Its only checkout was on a
+    PC that was off, and the two that were on skipped a project they had no checkout of."""
+    (tmp_path / "devkit").mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    monkeypatch.setattr(tw.fix_verify, "elsewhere", lambda _dir: {"sprite-bench": "o/sprite-bench"})
+    asked = []
+
+    def gh_for(path):
+        def gh(*args):
+            asked.append((path.name, args))
+            away = "o/sprite-bench" in args
+            if args[0] == "api":
+                return subprocess.CompletedProcess(args, 0, "trunk\n", "")
+            pulls = args[:2] == ("pr", "list")
+            payload = ([pr()] if pulls else [run("failure", 10)]) if away else []
+            return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+        return gh
+
+    trips = tw.tripped(tmp_path, [], tmp_path / "d.json", NOW, gh_for)
+    assert trips.read == {"devkit", "sprite-bench", tw.SPIRAL}
+    assert [f.detail.split(" -- ")[0] for f in trips.findings] == [
+        "sprite-bench #183 green and labelled automerge, unmerged past 2h",
+        "sprite-bench trunk red past 6h",
+    ]
+    assert {path for path, _args in asked} == {"devkit"}, "gh runs where there is a checkout"
+    assert trips.sweep == [], "no checkout to dispatch it from"
+
+
+def test_a_remote_default_branch_gh_will_not_name_reads_as_main():
+    def gh(*args):
+        return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+
+    assert tw._remote_base(gh, "o/r") == "main"
+
+
 def test_read_project_judges_prs_and_the_default_branch_together(tmp_path, monkeypatch):
     monkeypatch.setattr(tw, "_base", lambda project_dir: "trunk")
     found = tw.read_project(

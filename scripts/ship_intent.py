@@ -969,6 +969,61 @@ def retired_at(tree: Path, branch: str, gh_for=sweep.gh_for) -> str:
     return max(times) if times else ""
 
 
+def off_retired_name(intent: Intent, runner: Runner, gh_for) -> Intent:
+    """`intent`, moved to a free branch when a PR already merged from its own.
+
+    The branch policy asks this at the commit, but only on a PC that installed it, and one
+    that never opted in has nothing to ask. Two PCs cut `agent/fix-harness-ledger-1224-2`
+    at once; #1247 merged from it, and desktop-900mt6f, with no policy, opened #1248 from
+    the same retired name. The PC that has the policy could then never push to that PR.
+    A move that fails leaves the intent where it is, for the policy to refuse and record.
+    """
+    if not retired_at(intent.tree, intent.branch, gh_for):
+        return intent
+    moved = _carry_to_free_branch(intent, branch_stem(intent.branch), runner, set())
+    return moved if isinstance(moved, Intent) else intent
+
+
+# What the PR a carried intent leaves behind is told as it is closed.
+CARRIED_COMMENT = (
+    "Superseded by {url}: a PR had already merged from `{branch}`, which retires the name, "
+    "so this work was carried to `{carried}` with every commit here in it."
+)
+
+
+def close_left_behind(intent: Intent, named: str, url: str, runner: Runner, gh) -> str:
+    """Close each open PR still headed by `named`, the branch `intent` was carried off,
+    whose head is in what was just shipped; what was done, for the record, or "".
+
+    #1248's resolver merged `main` and the ship carried its commit off the retired name:
+    #1249 merged the work, and #1248 stayed open and conflicting, with the pass waiting
+    on a session that had finished. An open PR whose head this tree lacks is other work,
+    and so is one `gh` or git cannot place: left alone.
+    """
+    if intent.branch == named:
+        return ""
+    listed = gh("pr", "list", "--head", named, "--state", "open", "--json", "number,headRefOid")
+    try:
+        rows = json.loads(listed.stdout or "[]") if listed.returncode == 0 else []
+    except ValueError:
+        rows = []
+    said = ""
+    for row in rows if isinstance(rows, list) else []:
+        number, oid = (
+            (row.get("number"), row.get("headRefOid")) if isinstance(row, dict) else (0, "")
+        )
+        if not number or not oid:
+            continue
+        held = runner(["git", "merge-base", "--is-ancestor", str(oid), "HEAD"], cwd=intent.tree)
+        if held.returncode != 0:
+            continue
+        comment = CARRIED_COMMENT.format(url=url, branch=named, carried=intent.branch)
+        closed = gh("pr", "close", str(number), "--comment", comment)
+        done = "closed" if closed.returncode == 0 else "could not close"
+        said += f"; {done} #{number}, which it supersedes"
+    return said
+
+
 def refresh_base(tree: Path, base: str, runner: Runner) -> None:
     """`origin/<base>` fetched, so `commits_ahead` and `lands_nothing` read where the base
     is now. A fetch that fails leaves the ref as it was, and they answer from that.
@@ -1242,6 +1297,15 @@ def pr_body(intent: Intent) -> str:
     return f"{body}\n\n{closes}"
 
 
+def pr_words(intent: Intent, named: str, gh) -> tuple[str, tuple[str, ...]]:
+    """The PR's body and labels. An intent carried off `named` takes that branch's hold
+    with it, in both: the new PR is all a later ship can read the hold off (`held_pr`)."""
+    body, labels = pr_body(intent), intent_labels(intent, gh)
+    if intent.branch == named or asks_hold(body) or not held_pr(named, gh):
+        return body, labels
+    return f"{body}\n\nHold: yes", labels_for(intent.direct, held=True)
+
+
 def ship_one(
     intent: Intent,
     python: str,
@@ -1267,6 +1331,8 @@ def ship_one(
             _record_failure(intent, "rename", adopted, when)
             return Outcome(intent, FAILED, f"rename: {adopted}")
         intent = adopted
+    named = intent.branch
+    intent = off_retired_name(intent, runner, gh_for)
     if porcelain.strip() or merging(tree, runner):
         intent, step, output = _commit_carrying(intent, python, runner)
         if step:
@@ -1278,12 +1344,13 @@ def ship_one(
     if stopped := _push(intent, runner, when):
         return stopped
 
+    body, labels = pr_words(intent, named, gh_for(tree))
     plan = sweep.Plan(
         pr_title=intent.subject,
-        pr_body=pr_body(intent),
+        pr_body=body,
         pr_head=intent.branch,
         pr_base=base,
-        pr_labels=intent_labels(intent, gh_for(tree)),
+        pr_labels=labels,
     )
     url = ""
 
@@ -1306,7 +1373,8 @@ def ship_one(
         tree, {"stage": SHIPPED, "sha": sha, "url": url, "when": when, "intent": intent.digest}
     )
     set_aside(tree, SHIPPED_FILE)
-    return Outcome(intent, SHIPPED, url, url)
+    left = close_left_behind(intent, named, url, runner, gh_for(tree))
+    return Outcome(intent, SHIPPED, f"{url}{left}", url)
 
 
 # --- a refusal as a failure the plan can place ---------------------------------------

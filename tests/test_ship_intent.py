@@ -1029,6 +1029,91 @@ def test_an_intent_on_a_retired_branch_is_carried_to_the_next_free_name(tmp_path
     assert ["git", "push", "-u", "origin", "agent/labels-0919-3"] in argv
 
 
+def _gh_retired(asked: list, branch="agent/labels-0919", left="[]", close=0):
+    """A `gh_for` where a PR merged from `branch`, and `left` is what `gh pr list` says of
+    the open PRs still on it."""
+
+    def gh_for(_tree):
+        def gh(*args):
+            asked.append(args)
+            if args[:2] == ("pr", "close"):
+                return subprocess.CompletedProcess(args, close, "", "")
+            if args[:2] != ("pr", "list"):
+                return subprocess.CompletedProcess(args, 0, "https://x/pull/1249", "")
+            on, state = args[args.index("--head") + 1], args[args.index("--state") + 1]
+            merged = '[{"mergedAt": "2026-12-24T07:00:51Z"}]'
+            out = {"merged": merged, "open": left}.get(state, "[]") if on == branch else "[]"
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        return gh
+
+    return gh_for
+
+
+def test_a_retired_name_is_left_even_where_no_branch_policy_is_installed(tmp_path):
+    """devkit #1248: desktop-900mt6f has no global git policy, so nothing refused a commit
+    on the name #1247 had merged from, and a second PR opened on it that the PC with the
+    policy could never push to."""
+    asked: list = []
+    run = Runner()  # commits on any name, as that PC does
+    out = ship_intent.ship_one(intent(tmp_path), "py", "main", run, _gh_retired(asked), NOW)
+    assert out.stage == ship_intent.SHIPPED and out.intent.branch == "agent/labels-0919-2"
+    argv = [argv for argv, _c, _e in run.calls]
+    moved = argv.index(["git", "symbolic-ref", "HEAD", "refs/heads/agent/labels-0919-2"])
+    assert moved < next(i for i, call in enumerate(argv) if call[:2] == ["git", "commit"])
+    assert ["git", "push", "-u", "origin", "agent/labels-0919-2"] in argv
+    assert not [call for call in asked if call[:2] == ("pr", "close")]
+
+
+def test_a_name_that_cannot_be_left_is_shipped_as_it_was(tmp_path):
+    stuck = Runner({"git branch": (128, "", "fatal: no")})
+    one = intent(tmp_path)
+    assert ship_intent.off_retired_name(one, stuck, _gh_retired([])) is one
+    assert ship_intent.off_retired_name(one, Runner(), gh_ok) is one, "no PR merged from it"
+
+
+def test_the_open_pr_a_carried_resolution_leaves_behind_is_closed(tmp_path):
+    """#1248 again: its resolver's merge was carried to a fresh name and merged as #1249,
+    while #1248 stayed open, conflicting, and "already dispatched" for hours."""
+    asked: list = []
+    left = '[{"number": 1248, "headRefOid": "7531838", "body": ""}]'
+    gh_for = _gh_retired(asked, left=left)
+    out = ship_intent.ship_one(intent(tmp_path), "py", "main", Runner(), gh_for, NOW)
+    [closed] = [call for call in asked if call[:2] == ("pr", "close")]
+    assert closed[2] == "1248"
+    assert "agent/labels-0919-2" in closed[-1] and "https://x/pull/1249" in closed[-1]
+    assert out.detail.endswith("closed #1248, which it supersedes") and "closed" not in out.url
+
+
+def test_an_open_pr_holding_other_work_is_not_closed(tmp_path):
+    one = ship_intent.replace(intent(tmp_path), branch="agent/labels-0919-2")
+    left = '[{"number": 9, "headRefOid": "other"}, {"number": 0}, 3]'
+
+    def close(run, gh_for, named="agent/labels-0919"):
+        return ship_intent.close_left_behind(one, named, "u", run, gh_for(one.tree))
+
+    asked: list = []
+    lacks = Runner({"git merge-base": (1, "", "")})
+    assert close(lacks, _gh_retired(asked, left=left)) == ""
+    assert close(Runner(), _gh_retired(asked, left="not json")) == ""
+    assert close(Runner(), _gh_retired(asked, left=left), named=one.branch) == "", "not carried"
+    assert not [call for call in asked if call[:2] == ("pr", "close")]
+    said = close(Runner(), _gh_retired(asked, left=left, close=1))
+    assert said == "; could not close #9, which it supersedes"
+
+
+def test_a_hold_follows_the_work_carried_off_a_held_pr(tmp_path, monkeypatch):
+    """The label alone is not enough: a later ship reads the hold off the new PR's body."""
+    plans = capture_plans(monkeypatch)
+    left = '[{"number": 5, "headRefOid": "a", "body": "Wait.\\n\\nHold: yes"}]'
+    gh_for = _gh_retired([], left=left)
+    ship_intent.ship_one(intent(tmp_path), "py", "main", Runner(), gh_for, NOW)
+    assert plans[0].pr_labels == () and plans[0].pr_body == "Because.\n\nHold: yes"
+    free = ship_intent.replace(intent(tmp_path), branch="agent/labels-0919-2")
+    words = ship_intent.pr_words(free, "agent/labels-0919", _gh_retired([])(None))
+    assert words == ("Because.", ("automerge",))
+
+
 def _resolving(tmp_path, resolution: str):
     """carameli's tree in f95dffbc, as a real repository: `feat` bumped `f`, the trunk
     bumped it another way (`m1`), and a resolver is mid-merge of `m1` with `f` set to
