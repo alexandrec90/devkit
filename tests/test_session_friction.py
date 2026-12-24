@@ -664,6 +664,50 @@ def test_settle_read_is_one_bounded_sleep_then_one_outside_read():
     assert sf.settle_read("echo hi") is None
 
 
+LEFT_BEHIND = (
+    'sleep 45; cd "$CLAUDE_JOB_DIR/tmp/clone"; git worktree list --porcelain | '
+    "grep -c '^worktree.*local-'; git worktree list --porcelain | grep locked; "
+    'powershell -NoProfile -Command "@(Get-CimInstance Win32_Process | ? { \\$_.Name -eq '
+    "'cmd.exe' -and \\$_.CommandLine -match 'qa-client-up' }) | % { \\$_.ProcessId }\""
+)
+
+
+def test_one_wait_then_one_look_at_what_the_session_left_running_is_not_a_poll():
+    """8e503a7f: a QA session closed eleven tabs mid-start, gave the app 45 s to clean up,
+    and asked git and Windows once what was left. No notice says a lock was released. The
+    group's fifth shape: each fix had named one more program a session may ask."""
+    assert classes([call(LEFT_BEHIND, "1")]) == []
+    assert classes([call(LEFT_BEHIND, "1"), call(LEFT_BEHIND, "2")]) == ["poll"], "asked again"
+
+
+def test_settle_read_judges_what_is_asked_and_not_which_program_asks():
+    for command in (
+        "sleep 60; python qa.py tabs",
+        "python qa.py close 3; sleep 20; git worktree list | grep locked",
+        "cd x && sleep 20 && cd y && nvidia-smi",
+        "app new\nsleep 60\napp tabs",
+    ):
+        assert sf.settle_read(command) is not None, command
+        assert classes([call(command, "1"), call(command, "2")]) == ["poll"], command
+    for command, why in (
+        ("sleep 60", "it asks nothing"),
+        ("sleep 60; echo done; date", "nor does this"),
+        ("sleep 20; cd logs; tail -5 run.out", "a file, whose writer is noticed"),
+        ("sleep 20; python qa.py tabs; cat run.out", "a file beside another question"),
+        ("sleep 60; cd x; gh run view 9", "a gh read keeps SETTLE_MAX"),
+        ("python qa.py tabs; sleep 20; python qa.py tabs", "one question asked twice"),
+        ("python qa.py new; sleep 20; python qa.py tabs; sleep 20; app", "a second wait"),
+        ("for i in 1 2; do sleep 20; python qa.py tabs; done", "a loop"),
+        ("echo 'x; sleep 20; app'", "a sleep in quoted text"),
+    ):
+        assert sf.settle_read(command) is None, why
+
+
+def test_statements_splits_as_the_shell_does_and_keeps_quoted_text():
+    assert sf.statements("a 'x; y' && b | c; \nd") == ["a 'x; y'", "b | c", "d"]
+    assert sf.statements(" ;; ") == []
+
+
 SERVING = "Command running in background with ID: b9jrplscp. Output is being written to: x.output"
 READY_WAIT = (
     'cd "$CLAUDE_JOB_DIR/tmp" && P=C:/w/.venv/Scripts/python.exe\n'
@@ -1571,6 +1615,33 @@ def test_a_scratch_heredoc_printed_back_with_cat_is_a_probe_not_a_write():
     ):
         assert not sf.printed_back(write), write
         assert sf.damageable_heredoc(write), write
+
+
+def test_a_cat_before_a_heredoc_program_does_not_make_it_a_write():
+    """c486a22c: `cat x 2>/dev/null | head; grep ...; python - <<'E'` over a program that
+    only read a transcript. The `cat` of one statement, its stderr redirect and the
+    heredoc of a third were read as one `cat > file <<E`."""
+    reads = "import json\nfor l in open(f, encoding='utf8'):\n  if '\\\\qa\\\\' in l: print(l)\nE"
+    c486a22c = (
+        "cat scripts/deploy.py 2>/dev/null | head -60; "
+        'grep -n -i "agent-terminal\\|deploy" .claude/ship-intent.md | head; '
+        f"python - <<'E'\n{reads}"
+    )
+    assert sf.damageable_heredoc(c486a22c), "the body is one the tool alters"
+    assert classes([call(c486a22c, "1")]) == []
+    for harmless in (
+        f"cat a > b; python - <<'E'\n{reads}",
+        f"cat a 2>>err.log <<'E'\n{reads}",
+        f"tee a < b && python - <<'E'\n{reads}",
+    ):
+        assert classes([call(harmless, "1")]) == [], harmless
+    for write in (
+        f"cat scripts/a.py 2>/dev/null; cat > b.py <<'E'\n{reads}",
+        f"cat > b.py 2>&1 <<'E'\n{reads}",
+        f"cd x && cat >> b.py <<'E'\n{reads}",
+        f"echo x | tee b.py <<'E'\n{reads}",
+    ):
+        assert classes([call(write, "1")]) == ["heredoc-write"], write
 
 
 def test_heredoc_target_names_the_file_a_heredoc_statement_writes():
@@ -2937,6 +3008,26 @@ def test_a_dispatched_session_ending_on_a_decision_for_someone_else_is_friction(
     assert classes(working) == [], "a harvest mid-session: it went on working"
     asked = [opening, say("This needs your decision."), _tool("AskUserQuestion", "2")]
     assert classes(asked) == ["asked-user", "handed-back"]
+
+
+def test_a_programs_own_words_quoted_in_an_ending_hand_nothing_back():
+    """6ae47ab3: a QA session that passed its batch and shipped reported the label a tab
+    showed, `needs your input`, and was filed as ending on a decision for nobody."""
+    opening = user("Test the batch. ... the fix pass commits, pushes, opens or updates the PR")
+    for ending in (
+        "For the first 4 seconds it still shows the old `needs your input`.",
+        'The dialog now asks "Do you want to close it?" once.',
+        "It prints:\n```\nShould I go on? [y/n]\n```\nand closes.",
+    ):
+        assert classes([opening, say(ending)]) == [], ending
+    for ending in ("`#12` needs your decision.", 'Do you want "a" or "b"?'):
+        assert classes([opening, say(ending)]) == ["handed-back"], ending
+
+
+def test_own_words_blanks_code_and_quotes_only():
+    assert sf.own_words('a `b` c "d" e').split() == ["a", "c", "e"]
+    assert sf.own_words("a\n```\nb\n```\nc").split() == ["a", "c"]
+    assert sf.own_words('5" wide\nand 6" tall') == '5" wide\nand 6" tall', "no pair on a line"
 
 
 # Real endings, each read off a session on this machine. The detector's job is to file the

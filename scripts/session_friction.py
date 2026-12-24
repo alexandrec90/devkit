@@ -128,10 +128,23 @@ ONE_WAIT = re.compile(r"\A\s*sleep\s+(?P<seconds>\d+)\s*(?:&&|;)(?P<read>.*)\Z",
 # (ac8b347c). Under the 180 s at which Claude Code moves a call to the background, so a
 # wait that long still files: it is one the session should have backgrounded.
 READ_ONCE_MAX = 120
-# Only a read of what no notice reaches: another host, a service, a URL. A sleep before
-# `tail` of the session's own output is waiting on what its completion notice would say.
+# What the one bounded wait of a call is judged by is the question after it, not the
+# program that asks: the poll group came back five times while each fix named one more
+# program or shape a session may ask, the last a QA session asking git and Windows what
+# eleven closed tabs had left running (8e503a7f). So anything may be asked once, except a
+# file: a sleep before `tail` of the session's own output is waiting on what its completion
+# notice would say. A read of another host or a service may print a file after it.
+ASKING_PAUSE = re.compile(
+    r"(?:\A|&&|\|\||[;\n])\s*sleep\s+(?P<seconds>\d+)\s*(?:&&|[;\n])(?P<read>.*)\Z", re.S
+)
+WAITS = re.compile(r"\b(?:sleep|Start-Sleep|until|while)\b")
+ASKS_NOTHING = re.compile(r"(?:cd|pushd|popd|echo|printf|date|true)\b")
+READS_FILE = re.compile(
+    r"(?:!\s*)?(?:(?:cat|tail|head|grep|sed|awk|ls|wc|less|test|type|Get-Content|gc|"
+    r"Select-String)\b|\[)"
+)
 OUTSIDE_READ = re.compile(
-    r"\A(?:ssh|curl|wget|gh|docker|tailscale|ping|Invoke-WebRequest|Invoke-RestMethod|"
+    r"(?:ssh|curl|wget|gh|docker|tailscale|ping|Invoke-WebRequest|Invoke-RestMethod|"
     r"Test-NetConnection)\b"
 )
 # But one look at a job the session backgrounded and that is still running asks what no
@@ -346,7 +359,9 @@ COMMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "heredoc-write",
         re.compile(
-            r"(?:^|[;&|]\s*)(?:cat\s[^\n<]*>|tee\s)[^\n<]*<<|"
+            # One statement's own `>` and `<<`: `cat a 2>/dev/null; python - <<E` writes
+            # no file (c486a22c).
+            r"(?:^|[;&|]\s*)(?:cat\s(?:[^\n<;&|]|>&)*(?<![\d&>])>|tee\s)(?:[^\n<;&|]|>&)*<<|"
             r"<<-?\s*['\"]?\w+['\"]?\n(?=[\s\S]*?(?:\.write_text\(|\.write\(|open\([^)\n]*,\s*(?:mode\s*=\s*)?['\"][wa]))",
             re.M,
         ),
@@ -620,6 +635,13 @@ HANDED_BACK = re.compile(
     r"\b(?:should|shall) I\b|\bwant me to\b",
     re.I,
 )
+# What an ending quotes is a program's words, not the session's: a tab's label `needs your
+# input`, reported by a QA session that had passed its batch and shipped (6ae47ab3).
+QUOTED_WORDS = re.compile(
+    r"```.*?(?:```|\Z)|`[^`\n]*`|\"[^\"\n]*\"|"
+    r"\N{LEFT DOUBLE QUOTATION MARK}[^\n]*?\N{RIGHT DOUBLE QUOTATION MARK}",
+    re.S,
+)
 # A session's last words giving the person a job, which they will forget: "you need to run
 # X", "once this merges, rebuild Y", "run Z on each PC". What such a session owed instead
 # is a task in `QUEUE_DIR` (`.claude/ship-intent.md`'s last section). Narrow on purpose, matched a
@@ -718,6 +740,11 @@ def left_to_do(text: str) -> str:
 
 
 # --- the detectors ------------------------------------------------------------------------
+
+
+def own_words(text: str) -> str:
+    """`text` less what it quotes -- see `QUOTED_WORDS`."""
+    return QUOTED_WORDS.sub(" ", text)
 
 
 def normalize(text: str) -> str:
@@ -1061,26 +1088,37 @@ def settles(command: str) -> bool:
 
 
 def settle_read(command: str) -> str | None:
-    """What `command` reads once after one bounded sleep, or None when it is not that shape.
+    """What `command` asks once after one bounded sleep, or None when it is not that shape.
 
-    The shape is `ONE_WAIT`: the call opens with one sleep of at most `READ_ONCE_MAX`
-    seconds and goes on to a single `OUTSIDE_READ` with no loop and no second sleep. A session
-    is excused one of these for each distinct read. Asking once is not a poll; asking the
-    same thing again is (`fixer.md`, the *second* identical poll).
+    The call holds one sleep of at most `READ_ONCE_MAX` seconds, no loop, and then asks
+    something it had not asked before the sleep -- see `ASKING_PAUSE`. A session is excused
+    one of these for each distinct question. Asking once is not a poll; asking the same
+    thing again is (`fixer.md`, the *second* identical poll).
     """
-    found = ONE_WAIT.match(command)
-    if found is None:
+    found = ASKING_PAUSE.search(_masked(command))
+    if found is None or len(WAITS.findall(command)) != 1 or _loops(command):
         return None
-    read = found["read"].strip()
-    if not OUTSIDE_READ.match(read) or _loops(command):
+    asked = [
+        step for step in statements(command[found.start("read") :]) if not ASKS_NOTHING.match(step)
+    ]
+    if not asked or set(asked) & set(statements(command[: found.start()])):
+        return None
+    if any(map(READS_FILE.match, asked)) and not OUTSIDE_READ.match(asked[0]):
         return None
     # A `gh` read asks GitHub, whose settle is a run attaching: `SETTLE_MAX`.
-    bound = SETTLE_MAX if re.match(r"gh\b", read) else READ_ONCE_MAX
-    if int(found["seconds"]) > bound:
-        return None
-    if re.search(r"\b(?:sleep|Start-Sleep|until|while)\b", read):
-        return None
-    return read
+    asks_github = any(re.match(r"gh\b", step) for step in asked)
+    bound = SETTLE_MAX if asks_github else READ_ONCE_MAX
+    return "; ".join(asked) if int(found["seconds"]) <= bound else None
+
+
+def statements(command: str) -> list[str]:
+    """Each statement of `command`, a pipeline being one, with a separator inside quotes
+    ending none."""
+    parts, at = [], 0
+    for end in STATEMENT.finditer(_masked(command)):
+        parts.append(command[at : end.start()])
+        at = end.end()
+    return [part.strip() for part in [*parts, command[at:]] if part.strip()]
 
 
 def written_files(command: str) -> set[str]:
@@ -1661,7 +1699,7 @@ class _Session:
     def ending(self) -> None:
         """Judge the last thing the agent said, once the session's events are read."""
         said = self.last_said
-        if self.dispatched and said and HANDED_BACK.search(said.text):
+        if self.dispatched and said and HANDED_BACK.search(own_words(said.text)):
             self.note("handed-back", "a dispatched session ended on a decision for nobody", said)
         owed = said and not self.queued and not self.dispatched and not self.checker
         if said and owed and (job := left_to_do(said.text)):
