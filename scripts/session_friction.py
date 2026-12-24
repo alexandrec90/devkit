@@ -665,7 +665,12 @@ TODO_EXCUSED = re.compile(
     # A site's lock on the owner's account, reported: only they can answer its captcha or
     # code (`harness_triage.PERSON_ONLY`), and the scrape that met it files the step
     # (c385011e, whose session was sent at a sign-in no fixer can do).
-    r"\baccount is (?:locked|challenged)\b[^.\n]*\bneeds you to (?:log|sign) ?in\b",
+    r"\baccount is (?:locked|challenged)\b[^.\n]*\bneeds you to (?:log|sign) ?in\b|"
+    # What does not happen at the next Windows sign-in: "nothing of pathswitch runs after you
+    # sign in" (e58abd46), of a program its owner keeps off. A sign-in something waits on is
+    # said with "until", or as what does start after it, and is still a job.
+    r"\b(?:nothing|never|(?:does|do|will) not|doesn't|don't|won't)\b"
+    r"(?:(?!\buntil\b)[^.,;:\n])*\bafter you (?:log|sign) ?in\W*$",
     re.I,
 )
 # Someone else's words being reported: a session sent at a `left-to-do` row says what the
