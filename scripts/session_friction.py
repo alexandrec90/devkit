@@ -1225,6 +1225,7 @@ def _result_class(text: str, command: str = "") -> tuple[str, str]:
                 _quoted(text, found.start())
                 or (probe and REWRITTEN_REV.match(found.group()))
                 or _answers_probe(text, found.start(), probed)
+                or _scratch_venv_said(text, found.start())
                 or (projectless and MISSING_MODULE_MATCH.match(found.group()))
             ):
                 continue
@@ -1370,6 +1371,24 @@ def _answers_probe(text: str, start: int, probed: frozenset[str]) -> bool:
     end = text.find("\n", start)
     named = MISSING_MODULE_NAMED.search(text[start : end if end >= 0 else None])
     return named is not None and named.group(1).split(".")[0] in probed
+
+
+# What `python -m` puts before "No module named x": the interpreter saying it, by its path.
+VENV_SPEAKER = re.compile(
+    r"(?P<home>\S.*)[\\/]\.venv[\\/](?:Scripts|bin)[\\/]python[\w.]*: $", re.I
+)
+
+
+def _scratch_venv_said(text: str, start: int) -> bool:
+    """The complaint at `start` comes from the `.venv` of a scratch directory, by the path
+    on its own line: a clone a session made to try something, which nothing provisions.
+
+    The command cannot say so. 7c7426be is a devkit fixer reading a background task's
+    output file with `cat`; the task had started photolab's album in a clone under the
+    job's `tmp/`, where `uv run` built an empty `.venv`. No session's own tree is scratch:
+    `session_findings` reads only those under the workspace root."""
+    speaker = VENV_SPEAKER.match(text[text.rfind("\n", 0, start) + 1 : start])
+    return speaker is not None and bool(SCRATCH_DIR.search(speaker["home"]))
 
 
 def _complaint(event: Event, spoken_before: int) -> str:

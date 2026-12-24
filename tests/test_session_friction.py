@@ -3427,6 +3427,35 @@ def test_a_packages_file_run_by_its_path_is_not_friction(tmp_path, command, miss
     assert sf.package_file_by_path(row) is not filed
 
 
+SCRATCH_PYTHON = r"C:\Users\a\.claude\jobs\a2d2\tmp\photolab-noenv\.venv\Scripts\python.exe"
+OWN_PYTHON = r"C:\ws\devkit\.claude\worktrees\t\.venv\Scripts\python.exe"
+
+
+@pytest.mark.parametrize(
+    ("said", "filed"),
+    [
+        (f"{SCRATCH_PYTHON}: No module named alembic", []),
+        ("/home/a/tmp/clone/.venv/bin/python3: No module named alembic", []),
+        (f"{OWN_PYTHON}: No module named alembic", ["environment"]),
+        (r"C:\ws\templates\.venv\Scripts\python.exe: No module named alembic", ["environment"]),
+        ("No module named alembic", ["environment"]),
+        (f"see {SCRATCH_PYTHON}\nNo module named alembic", ["environment"]),
+        (
+            f"{SCRATCH_PYTHON}: No module named alembic\n{OWN_PYTHON}: No module named pytest",
+            ["environment"],
+        ),
+    ],
+)
+def test_a_module_a_scratch_clones_venv_lacks_is_not_friction(said, filed):
+    """7c7426be: a devkit fixer started photolab's album in a clone under its job's `tmp/`
+    and read the background task's output with `cat`, so only the complaint's own line
+    said whose `.venv` lacked alembic. A miss by the tree's own is still filed beside it."""
+    command = 'cat "C:/x/tasks/b7kix6mlx.output"; git status --short'
+    output = f"Creating virtual environment at: .venv\n{said}\r\n[album] failed with 1: uv run"
+    assert classes([call(command, "1"), result(output, "1", error=False)]) == filed
+    assert classes([call("python scripts/album.py", "1"), result(output, "1")]) == filed
+
+
 @pytest.mark.parametrize(
     ("command", "home"),
     [
