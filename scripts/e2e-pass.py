@@ -119,6 +119,7 @@ import robo_qa
 import runtime_health
 import sweep
 import task_branch as tb
+import venv_pin
 import worktree_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -261,12 +262,18 @@ def unprovisioned(project_dir: Path, runner=sweep.run_bounded) -> str:
     696d77ac: productivity-tracker's checkout on this PC had never been provisioned, so
     its tier ran under the machine's Python, which has pytest but not the project's
     Pillow, and `test_the_icon_draws_a_row_per_colour` was red on `No module named 'PIL'`
-    -- and two fixers left it red, since nothing in the project was wrong."""
+    -- and two fixers left it red, since nothing in the project was wrong.
+
+    A `.venv` the project's Python pin has moved past is rebuilt (`venv_pin.rebuild`)."""
     if not (project_dir / "pyproject.toml").is_file():
         return ""
+
+    def provision() -> str:
+        return disposable_tree.provision(project_dir, runner)
+
     if e2e_results.venv_interpreter(project_dir, ""):
-        return ""
-    return disposable_tree.provision(project_dir, runner)
+        return venv_pin.rebuild(project_dir, provision)
+    return provision()
 
 
 def fresh_path(windows: bool = os.name == "nt") -> None:
@@ -311,6 +318,12 @@ def missing_tool(unready: str) -> str:
     """`TOOL_MISSING` and the step, when `unready` says a step could not start; else ""."""
     found = _COULD_NOT_RUN.search(unready)
     return f"{TOOL_MISSING}: `{found[1]}` ({found[2]})" if found else ""
+
+
+def machines_fault(unready: str) -> str:
+    """The skip's reason when `unready` is this PC's state rather than the project's: a
+    missing tool, or a `.venv` a running program keeps on the old Python; else ""."""
+    return unready if unready.startswith(venv_pin.IN_USE) else missing_tool(unready)
 
 
 def machine_unready(project_dir: Path) -> str:
@@ -412,12 +425,14 @@ def run_project(
     why = seams.machine(project_dir)
     if why:
         return record_skip(result, why, seams)
-    clear_skip(name, seams.root)
     # A failure still runs the contract: its own red is the honest verdict, and says why.
-    # A step that could not start is a tool this PC lacks, so a skip like a silent engine.
+    # One that is this PC's fault is a skip like a silent engine, and the skip on record is
+    # cleared only past it, or each fire would restart the clock `SKIP_CEILING` reads.
     unready = unprovisioned(project_dir, seams.runner)
-    if missing_tool(unready):
-        return record_skip(result, missing_tool(unready), seams)
+    why = machines_fault(unready)
+    if why:
+        return record_skip(result, why, seams)
+    clear_skip(name, seams.root)
     done = run_contract(project_dir, timeout, seams.runner)
     output = f"{getattr(done, 'stdout', '') or ''}\n{getattr(done, 'stderr', '') or ''}"
     if unready:

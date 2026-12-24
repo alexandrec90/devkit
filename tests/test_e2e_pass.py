@@ -1131,6 +1131,58 @@ def test_a_python_checkout_with_no_venv_is_provisioned_before_its_tier_runs(tmp_
     assert argv[-3:] == ["provision", str(tmp_path), "--yes"]
 
 
+def _behind_its_pin(project: Path, monkeypatch) -> None:
+    """`project` with a `.venv` on 3.12, pinned to 3.14."""
+    (project / ".venv" / "Scripts").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (project / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+    (project / ".venv" / "pyvenv.cfg").write_text("version_info = 3.12\n", encoding="utf-8")
+    monkeypatch.setattr(e2e_pass.worktree_env, "manifest_python", lambda _here: ("", "3.14"))
+
+
+def test_a_venv_its_python_pin_moved_past_is_provisioned_again(tmp_path, monkeypatch):
+    """cecc8ec0: any `.venv` at all counted as provisioned, so d2r-tools' tier was red on
+    `.venv runs Python 3.12; .devkit.toml pins 3.14` and host-scripts' stayed on 3.12."""
+    _behind_its_pin(tmp_path, monkeypatch)
+    calls = []
+
+    def runner(argv, timeout, **kwargs):
+        calls.append(list(argv))
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text("version_info = 3.14\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert e2e_pass.unprovisioned(tmp_path, runner) == ""
+    assert [argv[-3:] for argv in calls] == [["provision", str(tmp_path), "--yes"]]
+
+
+def test_a_venv_a_program_holds_on_the_old_python_is_a_skip_that_ages(tmp_path, monkeypatch):
+    """No change to the project closes that program, so it is never the project's red; and
+    the refusal keeps its first date over the fires, or the job would never say so."""
+    monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
+    monkeypatch.setattr(e2e_pass.venv_pin, "in_use", lambda _venv: True)
+    _behind_its_pin(tmp_path / "carameli", monkeypatch)
+    runner, calls = _calls()
+    root = tmp_path / "devkit"
+    for now in (NIGHT, NIGHT + _dt.timedelta(days=1)):
+        seams = e2e_pass.Seams(
+            root=root, now=lambda at=now: at, git_for=lambda _p: fake_git(), runner=runner
+        )
+        result = e2e_pass.run_project("carameli", tmp_path / "carameli", 60, seams)
+        assert result.status == results.SKIPPED
+        assert result.reason.startswith(e2e_pass.venv_pin.IN_USE)
+    assert calls == []
+    assert e2e_pass.skipped_since("carameli", root)[0] == NIGHT
+    assert e2e_pass.stuck(["carameli"], root, NIGHT + _dt.timedelta(days=1))
+
+
+def test_only_this_pcs_state_is_the_machines_fault():
+    held = f"{e2e_pass.venv_pin.IN_USE} (3.12 to 3.14)"
+    assert e2e_pass.machines_fault(held) == held
+    assert e2e_pass.machines_fault("FAILED provision: npm ci could not run (gone)")
+    assert e2e_pass.machines_fault("uv: no network") == ""
+
+
 def test_a_failed_provision_is_said_ahead_of_the_tiers_own_red(tmp_path, monkeypatch):
     monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
     (tmp_path / "carameli").mkdir()
