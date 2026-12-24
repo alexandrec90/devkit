@@ -19,6 +19,8 @@ from support import REPO_ROOT
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import acceptance
+import fix_plan
+import fix_prompts
 import fix_reports
 import qa_state
 import robo_qa
@@ -1883,6 +1885,35 @@ def test_a_suite_wide_change_excuses_one_whole_run_and_nothing_else():
     assert classes(synced, besides=NOT_PROVISIONING) == ["full-suite"], "not a change"
     gate = call("python scripts/hooks/run_push_gate.py", "g")
     assert classes([floors, gate]) == ["full-suite"], "the push gate is still the gate's job"
+
+
+def test_a_runtime_move_is_excused_its_baseline_run_and_one_on_the_result():
+    """817904fc: skinamp's fixer, sent to move python 3.12 to 3.14, ran the suite whole
+    before it touched a pin, and that baseline was filed as the habit."""
+    red = fix_plan.Failure(
+        kind=fix_plan.DEPENDABOT,
+        project="skinamp",
+        number=0,
+        title="skinamp has 1 thing(s) no updater moves",
+        url="",
+        base="main",
+        signature=(f"{fix_plan.RUNTIME_ENTRY}python 3.12 -> 3.14",),
+    )
+    sent = user(fix_prompts.coverage_prompt(red, "agent/fix-d"))
+    baseline = call(".venv/Scripts/python scripts/run-tests.py --all 2>&1 | tail -15", "1")
+    result_run = call(".venv/Scripts/python scripts/run-tests.py --all", "2")
+    again = call(".venv/Scripts/python scripts/run-tests.py --all", "3")
+    pin = _tool("Edit", "e", file_path=".python-version")
+    assert classes([sent, baseline]) == []
+    assert classes([sent, baseline, pin, result_run]) == []
+    assert classes([sent, baseline, result_run]) == ["full-suite"], "nothing moved between"
+    assert classes([sent, baseline, pin, result_run, again]) == ["full-suite"]
+
+    other = replace(red, signature=(f"{fix_plan.UNCOVERED_ENTRY}npm in /",))
+    entry = user(fix_prompts.coverage_prompt(other, "agent/fix-d"))
+    assert classes([entry, baseline]) == ["full-suite"], "no runtime to move"
+    person = user("What does ' Move each runtime: ' in that prompt do?")
+    assert classes([person, baseline]) == ["full-suite"], "nobody dispatched it"
 
 
 def test_each_suite_root_is_excused_once_after_a_suite_wide_change():

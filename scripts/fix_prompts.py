@@ -1103,6 +1103,18 @@ def service_prompt(failure: Failure, branch: str, move: str) -> str:
     )
 
 
+# A runtime is read by every test, so FINISH's targeted run cannot check one: skinamp's
+# fixer, told both to test the result and that a whole suite is not its to run, ran it
+# whole once and then in hand-picked halves (817904fc). `session_friction.RUNTIME_MOVE`
+# reads the prompt that carries this, so the runs it asks for are not filed as the habit.
+RUNTIME_TESTS = (
+    " A new runtime changes what every test reads, so in this session the whole suite is "
+    "yours to run, whatever is said below of whole suites: once before you change anything "
+    "and once on the result, with python scripts/run-tests.py --all where its --help lists "
+    "--all and with no arguments where it does not."
+)
+
+
 def coverage_prompt(failure: Failure, branch: str) -> str:
     """What no updater moves in a project (`update_coverage`): old runtimes, and manifests
     Dependabot's config does not name. No quotes or backticks, as in every prompt here."""
@@ -1118,7 +1130,7 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
         "code or the tests. A dependency with no release for it yet is upgraded or replaced; "
         "where neither exists, move to the newest version it does support and say which "
         "dependency holds the rest. Leave requires-python and engines floors alone unless the "
-        "code now needs more: a floor is not a pin."
+        f"code now needs more: a floor is not a pin.{RUNTIME_TESTS}"
         if runtimes
         else ""
     )

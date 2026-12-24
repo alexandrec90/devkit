@@ -490,6 +490,10 @@ CHECKER_MARK = "You are the acceptance checker"
 # before each iteration (3db42b06, filed at a supervisor's rehearsal run). Held to that
 # by `tests/test_session_friction.py`, which fails once a named skill stops asking.
 WHOLE_SUITE_SKILLS = frozenset({"supervise-fix-pass"})
+# How `fix_prompts.coverage_prompt` sends a fixer to move a runtime (held equal by a test).
+# Its first whole run is the baseline of a change to what every test reads, though no file
+# has changed yet: 817904fc filed skinamp's, before its move from python 3.12 to 3.14.
+RUNTIME_MOVE = " Move each runtime: "
 INVOKED_SKILL = re.compile(r"<command-name>/([\w:-]+)</command-name>")
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"})
 
@@ -532,15 +536,16 @@ SUITE_ROOTS = frozenset(
 # `$p`, `${files[@]}`, `$env:T`, `%TARGET%`, PowerShell's splat `@t`: an argument the
 # shell fills in, which the detector cannot see, so it reads as narrowing, not as nothing.
 SHELL_VARIABLE = re.compile(r"\$\{?[A-Za-z_]|%[A-Za-z_]\w*%|^@[A-Za-z_]\w*$")
-# Files every test in a suite reads: the dependency set, the lock that pins it, the
-# runner's own configuration. The first test run after a change to one is targeted at
-# the whole suite, because the whole suite is what the change touches -- retired as that
-# four times before the detector learned it (7458ed23 a pytest `addopts`, 77e3c01d a
+# Files every test in a suite reads: the interpreter's pin, the dependency set, the lock
+# that pins it, the runner's own configuration. The first test run after a change to one
+# is targeted at the whole suite, because that is what the change touches -- retired as
+# that four times before the detector learned it (7458ed23 a pytest `addopts`, 77e3c01d a
 # library's dependency floors and its relock).
 SUITE_WIDE_FILE = re.compile(
     r"(?:^|[\\/])(?:pyproject\.toml|uv\.lock|poetry\.lock|setup\.(?:cfg|py)|tox\.ini|"
     r"pytest\.ini|conftest\.py|requirements[\w.-]*\.txt|package(?:-lock)?\.json|"
-    r"pnpm-lock\.yaml|yarn\.lock|(?:vitest|jest)\.config\.\w+)$"
+    r"pnpm-lock\.yaml|yarn\.lock|\.(?:python|node)-version|\.nvmrc|"
+    r"(?:vitest|jest)\.config\.\w+)$"
 )
 # The same change made by a command: a relock, a dependency added or removed. Not
 # `uv sync`, which installs what the lock already said.
@@ -1419,8 +1424,8 @@ class _Session:
     # line -> every class noted there: what `outdated` re-judges a filed row by, since
     # `found` keeps only each class's first event.
     at: dict[int, set[str]] = field(default_factory=dict)
-    # After a suite-wide change (`changes_the_suite`, `reports_suite_change`), the suite
-    # roots run whole since it; None while there has been none.
+    # After a suite-wide change (`changes_the_suite`, `reports_suite_change`), or from the
+    # start of a `RUNTIME_MOVE`, the suite roots run whole since; None while there is none.
     checked: set[str] | None = None
     # call id -> the roots its whole runs added to `checked`, until its result says.
     claimed: dict[str, set[str]] = field(default_factory=dict)
@@ -1466,6 +1471,8 @@ class _Session:
             self.dispatched = any(mark in event.text for mark in DISPATCHED_MARKS)
             self.checker = event.text.lstrip().startswith(CHECKER_MARK)
             self.prompt = event.text
+            if self.dispatched and RUNTIME_MOVE in event.text:
+                self.checked = set()
         self.request = event.text
         if any(name in WHOLE_SUITE_SKILLS for name in INVOKED_SKILL.findall(event.text)):
             self.suite_asked = True
