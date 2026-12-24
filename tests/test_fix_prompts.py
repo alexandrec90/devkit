@@ -1226,3 +1226,11 @@ def test_every_fixer_is_told_to_read_in_parts_and_run_tests_twice():
         assert not any(q in sentence for q in "\"'`"), "the prompt crosses a wt command line"
     assert "offset and limit" in fix_prompts.READ_SENTENCE
     assert "once before you change anything and once after" in fix_prompts.TEST_RUNS_SENTENCE
+
+
+def test_every_fixer_is_told_how_the_failing_run_takes_seconds():
+    """6769612a: a fixer's failing-first run of one 2 s test file brought the contract tests
+    along, over a minute of them, so it moved to the background and the fixer slept on it."""
+    said = fix_prompts.TEST_RUNS_SENTENCE
+    assert "python scripts/run-tests.py --only" in said
+    assert "where its --help lists it" in said, "an older project's runner has no --only"
