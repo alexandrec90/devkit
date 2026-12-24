@@ -1037,7 +1037,9 @@ def _fires(cls: str, pattern: re.Pattern[str], command: str) -> bool:
     ):
         return False
     if cls == "hand-provision":
-        return bool(pattern.search(command_position(command))) and not in_scratch(command)
+        # Each by the directory it runs in: a later `cd` back moves nothing (0efc78bb).
+        shown = command_position(command)
+        return any(not in_scratch(command[: hit.start()]) for hit in pattern.finditer(shown))
     return bool(pattern.search(command))
 
 
@@ -1924,7 +1926,7 @@ QUOTED_BINDING = re.compile(
 
 def in_scratch(command: str) -> bool:
     """The last directory `command` changes into is a scratch one, by its name or through
-    a variable it bound."""
+    a variable it bound. To ask it of one statement, pass only what runs before that."""
     names = {found["name"]: found["value"] for found in QUOTED_BINDING.finditer(command)}
     steps = [found["dir"].strip() for found in CD_INTO.finditer(command)]
     return bool(steps) and bool(
