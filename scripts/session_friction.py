@@ -490,6 +490,10 @@ CHECKER_MARK = "You are the acceptance checker"
 # before each iteration (3db42b06, filed at a supervisor's rehearsal run). Held to that
 # by `tests/test_session_friction.py`, which fails once a named skill stops asking.
 WHOLE_SUITE_SKILLS = frozenset({"supervise-fix-pass"})
+# What a dispatch prompt moving a runtime says (`fix_prompts.coverage_prompt`, held equal
+# by a test): every test reads the interpreter, so its session was asked for the whole
+# run, the baseline before its first edit included (d14ab424).
+RUNTIME_MOVE_MARK = "Move each runtime: "
 INVOKED_SKILL = re.compile(r"<command-name>/([\w:-]+)</command-name>")
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"})
 
@@ -1424,7 +1428,7 @@ class _Session:
     checked: set[str] | None = None
     # call id -> the roots its whole runs added to `checked`, until its result says.
     claimed: dict[str, set[str]] = field(default_factory=dict)
-    suite_asked: bool = False  # it invoked a `WHOLE_SUITE_SKILLS` skill
+    suite_asked: bool = False  # by a `WHOLE_SUITE_SKILLS` skill or `RUNTIME_MOVE_MARK`
     targeted_runner: bool = False  # its `RUNNER` runs the tests for what changed, bare
     # (line, `declared_text`) of each call that declared dependencies.
     declared: list[tuple[int, str]] = field(default_factory=list)
@@ -1466,6 +1470,7 @@ class _Session:
             self.dispatched = any(mark in event.text for mark in DISPATCHED_MARKS)
             self.checker = event.text.lstrip().startswith(CHECKER_MARK)
             self.prompt = event.text
+            self.suite_asked = self.dispatched and RUNTIME_MOVE_MARK in event.text
         self.request = event.text
         if any(name in WHOLE_SUITE_SKILLS for name in INVOKED_SKILL.findall(event.text)):
             self.suite_asked = True

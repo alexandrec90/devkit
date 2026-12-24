@@ -509,7 +509,7 @@ def _reexec(module: str) -> int | None:
         import project_python
     except ImportError:
         return None
-    return project_python.re_exec(REPO_ROOT, module, sys.argv)
+    return project_python.rerun_in_venv(REPO_ROOT, module, sys.argv)
 
 
 def _parallel_args() -> list[str]:
@@ -717,12 +717,13 @@ def echo_in_ci(artifact: Path) -> None:
 
 
 if __name__ == "__main__":
-    # Re-exec under the project's own virtualenv when this interpreter cannot import
-    # pytest. Invoked as `python scripts/run-tests.py` from an agent's shell, `python` is
-    # whatever is on PATH -- which on a workstation is the bare install, not the `.venv`
-    # holding the dev tools -- and the whole run died on "No module named pytest" with an
-    # artifact carrying only that line. `project_python` explains why an interpreter is
-    # resolved rather than a PATH: an agent's shell is never an activated one.
+    # Re-exec under the project's own virtualenv, built first when it is missing, unless
+    # this interpreter is the one to use. Invoked as `python scripts/run-tests.py` from an
+    # agent's shell, `python` is whatever is on PATH -- which on a workstation is the bare
+    # install, not the `.venv` holding the dev tools -- and the whole run died on "No
+    # module named pytest" with an artifact carrying only that line. `project_python`
+    # explains why an interpreter is resolved rather than a PATH: an agent's shell is
+    # never an activated one.
     #
     # In the `__main__` guard rather than inside `main()` so that a test calling `main()`
     # directly stays in-process and testable.

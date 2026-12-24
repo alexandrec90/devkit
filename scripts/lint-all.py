@@ -307,7 +307,7 @@ def _reexec(module: str) -> int | None:
         import project_python
     except ImportError:
         return None
-    return project_python.re_exec(REPO_ROOT, module, sys.argv)
+    return project_python.rerun_in_venv(REPO_ROOT, module, sys.argv)
 
 
 def not_clean_reason() -> str:

@@ -12,6 +12,7 @@ import e2e_results
 import fix_plan
 import fix_prompts
 import fix_reports
+import session_friction
 from support import REPO_ROOT, load_script
 
 
@@ -594,8 +595,13 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
     assert "Bump only what is named" not in text, "that is an alert's prompt"
     assert not set('`"') & set(text), "the prompt crosses a wt command line"
 
+    # d14ab424: told only to run the project's tests, then never to run a whole suite.
+    assert "python scripts/run-tests.py --all" in text, "every test reads the runtime"
+    assert session_friction.RUNTIME_MOVE_MARK in text, "so its whole run is not friction"
+
     only = fix_prompts.dependabot_prompt(_dependabot(manifest), "agent/f")
     assert "Move each runtime" not in only
+    assert "--all" not in only and session_friction.RUNTIME_MOVE_MARK not in only
     assert "No Dependabot entry" not in fix_prompts.dependabot_prompt(
         _dependabot(runtime), "agent/f"
     )
@@ -1222,3 +1228,11 @@ def test_every_fixer_is_told_to_read_in_parts_and_run_tests_twice():
         assert not any(q in sentence for q in "\"'`"), "the prompt crosses a wt command line"
     assert "offset and limit" in fix_prompts.READ_SENTENCE
     assert "once before you change anything and once after" in fix_prompts.TEST_RUNS_SENTENCE
+
+
+def test_every_fixer_is_told_how_the_failing_run_takes_seconds():
+    """6769612a: a fixer's failing-first run of one 2 s test file brought the contract tests
+    along, over a minute of them, so it moved to the background and the fixer slept on it."""
+    said = fix_prompts.TEST_RUNS_SENTENCE
+    assert "python scripts/run-tests.py --only" in said
+    assert "where its --help lists it" in said, "an older project's runner has no --only"

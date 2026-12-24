@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -328,6 +329,62 @@ def test_the_child_is_marked_so_it_cannot_recurse(tmp_path, monkeypatch):
 
 
 # --- the spawn callers build ------------------------------------------------
+
+
+def fake_toolchain(root: Path, monkeypatch, answer: int | None = 7) -> list[tuple]:
+    """A tree holding the vendored toolchain, and a stand-in recording what it is asked."""
+    asked: list[tuple] = []
+
+    def rerun_in_venv(*args):
+        asked.append(args)
+        return answer
+
+    (root / "scripts" / "hooks").mkdir(parents=True)
+    (root / "scripts" / "hooks" / "toolchain.py").touch()
+    monkeypatch.setitem(
+        sys.modules, "toolchain", types.SimpleNamespace(rerun_in_venv=rerun_in_venv)
+    )
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(project_python, "re_exec", lambda *_a, **_k: pytest.fail("not asked"))
+    return asked
+
+
+@pytest.mark.parametrize("script", ["run-tests", "lint-all"])
+def test_devkits_runners_run_in_the_trees_own_venv_built_when_missing(
+    script, tmp_path, monkeypatch
+):
+    """2952a2b9: in a fresh `git worktree add` tree with no `.venv`, `python
+    scripts/lint-all.py` ran the machine's mypy 1.19.1, not the locked 2.5.0, because
+    that Python had ruff. The vendored toolchain, which every project's runner asks,
+    provisions the tree and leaves such a Python; devkit's own runners never asked it."""
+    asked = fake_toolchain(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, "project_python", project_python)
+    runner = load_script(f"scripts/{script}.py")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    path = tmp_path / "scripts" / f"{script}.py"
+    monkeypatch.setattr(sys, "argv", [str(path), "--changed"])
+    assert runner._reexec("ruff") == 7
+    assert asked == [(tmp_path, "ruff", path, ["--changed"])]
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_asking_a_runner_for_its_help_installs_nothing(flag, tmp_path, monkeypatch):
+    asked = fake_toolchain(tmp_path, monkeypatch)
+    assert project_python.rerun_in_venv(tmp_path, "ruff", ["x.py", flag]) is None
+    assert asked == []
+
+
+def test_the_toolchains_answer_to_carry_on_here_is_kept(tmp_path, monkeypatch):
+    fake_toolchain(tmp_path, monkeypatch, answer=None)
+    assert project_python.rerun_in_venv(tmp_path, "ruff", ["x.py"]) is None
+
+
+def test_a_tree_without_the_vendored_toolchain_still_finds_a_venv(tmp_path, monkeypatch):
+    """The suite copies a runner and this module into a bare temp repo."""
+    seen: list[tuple] = []
+    monkeypatch.setattr(project_python, "re_exec", lambda *args: seen.append(args) or 3)
+    assert project_python.rerun_in_venv(tmp_path, "ruff", ["x.py", "-q"]) == 3
+    assert seen == [(tmp_path, "ruff", ["x.py", "-q"])]
 
 
 def test_tool_command_is_the_dash_m_form(tmp_path, monkeypatch):

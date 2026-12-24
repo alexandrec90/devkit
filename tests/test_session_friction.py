@@ -2657,6 +2657,22 @@ def test_a_session_whose_skill_runs_the_suite_whole_was_asked_for_the_whole_run(
     assert classes([invoked, gate]) == [], "the gate is on the supervisor's checklist too"
 
 
+def test_a_session_sent_to_move_a_runtime_was_asked_for_the_whole_run():
+    """d14ab424: a fixer sent to move host-scripts from Python 3.12 to 3.14 ran the suite
+    whole for its baseline, before any edit. Every test reads the interpreter, so the
+    whole suite is what the move touches. The exact call."""
+    ran = (
+        ".venv/Scripts/python.exe scripts/run-tests.py --all 2>&1 | tail -20; "
+        "git ls-files host_scripts README.md; grep -n -i python README.md"
+    )
+    sent = "You are a fixer session dispatched by the fix pass. "
+    move = user(f"{sent}Move each runtime: python 3.12 -> 3.14. Every place that pins it")
+    assert classes([move, call(ran, "1")]) == []
+    assert classes([user(f"{sent}Bump urllib3."), call(ran, "1")]) == ["full-suite"]
+    asked = user("What does Move each runtime: mean in that prompt?")
+    assert classes([asked, call(ran, "1")]) == ["full-suite"], "nobody dispatched it"
+
+
 @pytest.mark.parametrize("skill", sorted(sf.WHOLE_SUITE_SKILLS))
 def test_each_skill_excused_a_whole_run_still_asks_for_one(skill):
     """The exemption holds only while the skill's own checklist runs the suite whole:

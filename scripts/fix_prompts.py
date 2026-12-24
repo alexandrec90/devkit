@@ -105,8 +105,11 @@ READ_SENTENCE = (
 )
 TEST_RUNS_SENTENCE = (
     "Run the failing tests once before you change anything and once after, then the "
-    "checks below once: do not re-run them after each edit, since the output of every run also "
-    "stays in every later turn. "
+    "checks below once. Give the run before the change just those files, python "
+    "scripts/run-tests.py --only tests/test_a.py where its --help lists it, so that it "
+    "takes seconds: without --only the contract tests come along, a minute or more of them, "
+    "and the bare run at the end has them anyway. Do not re-run the tests after each edit, "
+    "since the output of every run also stays in every later turn. "
 )
 
 # The checks a session runs before it ships. Apart from `FINISH` because the daily audit
@@ -1118,7 +1121,9 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
         "code or the tests. A dependency with no release for it yet is upgraded or replaced; "
         "where neither exists, move to the newest version it does support and say which "
         "dependency holds the rest. Leave requires-python and engines floors alone unless the "
-        "code now needs more: a floor is not a pin."
+        "code now needs more: a floor is not a pin. Every test reads the runtime, so the whole "
+        "suite is the test of this change, whatever is said below about whole suites: python "
+        "scripts/run-tests.py --all once before the move and once after, in the background."
         if runtimes
         else ""
     )

@@ -27,9 +27,10 @@ next. The interpreter, by contrast, is a path on disk that needs no ambient stat
 resolve an interpreter here and spawn `-m <tool>`, rather than hoping for a `PATH` that
 agent sessions structurally do not have.
 
-**Never installs anything.** A missing venv is reported, not provisioned: this runs
-inside a pre-commit hook and a PostToolUse lint pass, neither of which may take the
-minutes an install costs, and both of which run in repos this module does not own.
+**Installs nothing itself.** A missing venv is reported, not provisioned: this runs
+inside a pre-commit hook, which may not take the minutes an install costs, in repos this
+module does not own. `rerun_in_venv` is the one exception, for the two runners a session
+starts by hand, and it leaves the install to the vendored toolchain.
 
 Stdlib only -- `scripts/precommit/run_ruff.py` imports it from inside a pre-commit
 hook, which runs before any venv is guaranteed to exist. Tested in
@@ -38,6 +39,7 @@ hook, which runs before any venv is guaranteed to exist. Tested in
 
 from __future__ import annotations
 
+import importlib
 import os
 import subprocess
 import sys
@@ -238,6 +240,29 @@ def re_exec(
         # interpreter reproduces the original diagnosis rather than replacing it with a
         # spawn error the reader cannot act on.
         return None
+
+
+def rerun_in_venv(root: Path, module: str, argv: list[str]) -> int | None:
+    """`re_exec` for the runners a session starts by hand: `run-tests.py`, `lint-all.py`.
+
+    A tree that holds the vendored `scripts/hooks/toolchain.py` answers through it, as
+    every project's runner does: a missing `.venv` is built, one older than its lock is
+    synced, and a machine Python that has `module` is left for the tree's own. `re_exec`
+    does none of the three, so a bare worktree was linted by the machine's mypy, a major
+    behind the lock, and failed on code the lock accepts (2952a2b9). It stays the answer
+    for a tree without that module, and for the callers that may not install.
+
+    Asking for help never installs: `ship.py` probes a runner's `--help`.
+    """
+    if {"-h", "--help"} & set(argv[1:]):
+        return None
+    hooks = root / "scripts" / "hooks"
+    if not (hooks / "toolchain.py").is_file():
+        return re_exec(root, module, argv)
+    sys.path.insert(0, str(hooks))
+    toolchain = importlib.import_module("toolchain")
+    code: int | None = toolchain.rerun_in_venv(root, module, Path(argv[0]).resolve(), argv[1:])
+    return code
 
 
 def tool_command(root: Path, module: str, args: list[str]) -> list[str]:
