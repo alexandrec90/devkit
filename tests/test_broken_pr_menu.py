@@ -233,6 +233,40 @@ def test_a_cancelled_run_a_newer_skip_replaced_is_not_failing(order):
     assert menu.failing_checks([failed, cancelled, skipped][::order]) == 1
 
 
+def in_run(node: dict, run_id: int) -> dict:
+    url = f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}7"
+    return {**node, "detailsUrl": url}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_asked_what_is_green_a_skip_in_a_run_that_passed_replaces_an_older_cancel(order):
+    """d8f332ca: homelab #95's gate started twice. The cancelled run's E2E outranked the
+    E2E the passing run skipped, so the PR read as not green to the pass."""
+    twice = [
+        in_run(check("Tests", "CANCELLED", "2026-12-23T16:57:00Z"), 1),
+        in_run(check("E2E", "CANCELLED", "2026-12-23T16:57:02Z"), 1),
+        in_run(check("Tests", "SUCCESS", "2026-12-23T16:57:09Z"), 2),
+        in_run(check("E2E", "SKIPPED", "2026-12-23T16:57:15Z"), 2),
+    ]
+    found = menu.current_checks(twice[::order])
+    assert {node["name"]: node["conclusion"] for node in found} == {
+        "Tests": "SUCCESS",
+        "E2E": "SKIPPED",
+    }
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_asked_what_is_green_a_run_that_only_skipped_replaces_no_cancel(order):
+    """A twin whose every job skipped tested nothing, so the cancelled gate still holds;
+    and a cancel newer than the skip was replaced by nothing."""
+    cancelled = in_run(check("Tests", "CANCELLED", "2026-12-23T16:57:00Z"), 1)
+    skipped = in_run(check("Tests", "SKIPPED", "2026-12-23T16:57:09Z"), 2)
+    assert menu.current_checks([cancelled, skipped][::order]) == [cancelled]
+    lint = in_run(check("Lint", "SUCCESS", "2026-12-23T16:57:09Z"), 2)
+    late = in_run(check("Tests", "CANCELLED", "2026-12-23T16:58:00Z"), 3)
+    assert late in menu.current_checks([late, skipped, lint][::order])
+
+
 def test_unnamed_nodes_are_each_counted():
     rollup = [{"conclusion": "FAILURE"}, {"conclusion": "FAILURE"}, {"state": "ERROR"}]
     assert menu.failing_checks(rollup) == 3

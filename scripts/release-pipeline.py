@@ -276,7 +276,8 @@ def gate_state(rollup: Sequence[dict]) -> Gate:
         status = str(check.get("status") or "").upper()
         # A CheckRun reports `conclusion`; a legacy commit status reports `state`.
         conclusion = str(check.get("conclusion") or check.get("state") or "").upper()
-        if status and status != "COMPLETED":
+        # One with a conclusion is finished: GitHub can leave `status` behind (homelab #95).
+        if status and status != "COMPLETED" and not conclusion:
             pending.append(name)
         elif conclusion in ("SUCCESS", "NEUTRAL", "SKIPPED"):
             continue

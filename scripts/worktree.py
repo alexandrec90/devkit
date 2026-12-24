@@ -2341,7 +2341,8 @@ def rollup_conclusion(rollup: object) -> str:
         status = str(entry.get("status") or "")
         raw = str(entry.get("conclusion") or entry.get("state") or "")
         verdict = raw.upper()
-        if status and status.upper() not in ("COMPLETED", ""):
+        # A conclusion ends a check even where GitHub left `status` behind (homelab #95).
+        if status and status.upper() != "COMPLETED" and not verdict:
             return CHECKS_PENDING  # still running -- nothing worse can be concluded yet
         if verdict in ("SUCCESS", "NEUTRAL", "SKIPPED"):
             continue

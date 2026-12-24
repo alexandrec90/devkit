@@ -230,6 +230,18 @@ def test_a_task_running_only_an_installed_program_is_not_asked_about():
     assert project_tasks.unowned(stdout.getvalue(), []) == ["Mine"]
 
 
+def test_a_task_with_no_trigger_is_not_asked_about():
+    """d5a4346c: an SSH session registered `as-alexa-once` with no trigger, to run one
+    command in the desktop session, and removed it when the command ended."""
+    stdout = io.StringIO()
+    rows = csv.writer(stdout)
+    rows.writerow(["TaskName", "Author", "Schedule Type"])
+    rows.writerow(["\\as-alexa-once", "N/A", "On demand only"])
+    rows.writerow(["\\Mine", "N/A", "Daily"])
+    rows.writerow(["\\Watcher", "N/A", "When an event occurs"])
+    assert project_tasks.unowned(stdout.getvalue(), []) == ["Mine", "Watcher"]
+
+
 @pytest.mark.parametrize(
     ("action", "installed"),
     [
