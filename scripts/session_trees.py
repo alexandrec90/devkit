@@ -83,9 +83,9 @@ and so is never finished by hand.
 **What only an administrator can delete is named, not failed.** An elevated session's
 pytest left a `.pytest_cache` in a carameli tree that grants Administrators alone
 (`box_teardown.unopenable`), and the unelevated scheduled reap failed on it every run --
-so the ledger sent a fixer after it every run, and no fixer, unelevated by design, could
-act. The line says which directory and gives the elevated command; an elevated pass that
-still fails is an ordinary failure.
+so the ledger sent a fixer after it every run. The line says which directory and gives the
+elevated command, and `fix_stranded.py` files it once, for a fixer to run over SSH; an
+elevated pass that still fails is an ordinary failure.
 
 **A stopped Docker engine keeps the tree, and is not a failure.** `compose down` cannot
 reach it, so the scheduled reap failed on every tree with a stack while Docker Desktop

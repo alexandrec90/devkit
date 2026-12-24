@@ -46,6 +46,7 @@ import fix_ledger
 import fix_plan
 import fix_reports
 import fix_stall
+import fix_verify
 import gate_evidence
 import sweep
 
@@ -320,22 +321,35 @@ def _base(project_dir: Path) -> str:
     return name.partition("/")[2] or "main"
 
 
+def _remote_base(gh: Callable, slug: str) -> str:
+    """The default branch of a repository with no checkout here; `main` when unsaid."""
+    asked = gh("api", f"repos/{slug}", "--jq", ".default_branch")
+    return (asked.stdout or "").strip() if asked.returncode == 0 and asked.stdout else "main"
+
+
 def _read(
     project_dir: Path,
     now: _dt.datetime,
     gh_for: Callable,
     ledger: dict,
     history: Iterable[dict] = (),
+    slug: str = "",
 ) -> tuple[list[fix_findings.Finding], bool] | None:
-    gh = gh_for(project_dir)
+    """One project's findings, and whether its sweep is due; None when unreadable. `slug`
+    (`owner/name`) is for a project with no checkout here, asked from devkit's instead."""
+    name = project_dir.name
+    asker = gh_for(project_dir.parent / "devkit" if slug else project_dir)
+
+    def gh(*args: str):
+        return asker(*args, "--repo", slug) if slug else asker(*args)
+
     rows = gate_evidence.gh_json(
         gh("pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS)
     )
     if not isinstance(rows, list):
         return None
-    name = project_dir.name
     found = pr_trips(name, rows, now)
-    base = _base(project_dir)
+    base = _remote_base(asker, slug) if slug else _base(project_dir)
     runs = gate_evidence.default_branch_runs(gh, base, limit=RUN_LIMIT)
     found += red_main_trip(name, base, runs, now, ledger, history)
     return found, wants_sweep(rows, now)
@@ -375,20 +389,29 @@ def tripped(
     history: Iterable[dict] = (),
 ) -> Trips:
     """Every tripwire across the workspace, devkit included; the projects read.
-    `history` is the pass's own (`fix_stall.read_history`), for `last_hold`."""
+    `history` is the pass's own (`fix_stall.read_history`), for `last_hold`.
+
+    A registered project with no checkout here is read by its slug (`fix_verify.elsewhere`).
+    Its own PC's pass reads it too, but not while that PC is off: sprite-bench's main sat
+    red over ten hours on 2026-12-24 with its only checkout on a PC that was asleep, and
+    both PCs that were on skipped it without a word. One finding tripped on two PCs has
+    one signature, so it is sent at once. The merge sweep stays with a checkout's PC."""
     trips = Trips()
     history = list(history)
     ledger = fix_ledger.read_ledger(ledger_path)
-    for name in sorted({*projects, "devkit"}):
+    remote = fix_verify.elsewhere(root / "devkit")
+    for name in sorted({*projects, "devkit", *remote}):
         project_dir = root / name
-        if not project_dir.is_dir():
+        here = project_dir.is_dir()
+        if not here and name not in remote:
             continue
-        read = _read(project_dir, now, gh_for, ledger, history)
+        slug = "" if here else remote[name]
+        read = _read(project_dir, now, gh_for, ledger, history, slug)
         if read is None:
             continue
         trips.read.add(name)
         trips.findings += read[0]
-        if read[1]:
+        if here and read[1]:
             trips.sweep.append(project_dir)
     trips.findings += spiral_trips(ledger, now)
     trips.read.add(SPIRAL)
