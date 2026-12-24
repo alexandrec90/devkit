@@ -66,6 +66,7 @@ import job_claims
 import ship_intent
 import harness_triage as triage
 import project_tasks
+import red_seen
 import schedule_health
 import self_retiring
 import session_friction
@@ -909,8 +910,9 @@ def collector_findings(
     collector's own project, citing `collectors.py`'s log, which holds the health output.
     Bar a failing health verdict taken from code older than its group's fix
     (`_verdict_predates_fix`), one failing on name lookups lately
-    (`_unresolved_lately`) or one that has only just begun (`_failing_lately`), and bar a
-    silent engine (`collectors.NOT_ANSWERING`).
+    (`_unresolved_lately`) or one that has only just begun (`_failing_lately`), bar a
+    container not down for long (`_down_lately`), and bar a silent engine
+    (`collectors.NOT_ANSWERING`).
     `health` is the verdicts the rows were drawn from.
 
     A silent engine is the machine's, not a project's, and `collectors.py maintain` --
@@ -927,10 +929,13 @@ def collector_findings(
     items = _history(ctx) if health else []
     found: list[Finding] = []
     for name, level, detail in rows:
-        if level == collectors.OK or detail == collectors.NOT_ANSWERING:
+        if detail == collectors.NOT_ANSWERING:
             continue
         project = name.removeprefix(collectors.ROW_PREFIX)
         state = _COLLECTOR_PARTICULARS.split(detail, maxsplit=1)[0]
+        # Asked of a green row too: that is what ends a down one's clock.
+        if _down_lately(ctx, project, state) or level == collectors.OK:
+            continue
         verdict = (health or {}).get(project, {})
         finding = Finding(
             COLLECTOR_KIND,
@@ -944,6 +949,27 @@ def collector_findings(
         if not (state.startswith(collectors.HEALTH_FAILING) and held):
             found.append(finding)
     return found
+
+
+# The `red_seen` clock a collector's container is timed by, and its two keys.
+CONTAINER_CLOCK = "collector-container"
+DOWN, UP = "down", "up"
+
+
+def _down_lately(ctx: Context, project: str, state: str) -> bool:
+    """Whether `project`'s container is down and the passes have read it so for less than
+    `collectors.DOWN_GRACE`. Every read moves the clock, so one that finds it up ends it.
+
+    2fbcf10e: ibkr_trader's Tasks page recreated its `app`, and the pass read the row in
+    the seconds between the old container and the new. `collectors.IN_PASS` speaks only
+    for `collectors.py`'s own redeploys, and anyone may run compose, so what tells a
+    recreate from a collector that is down is that it does not last. A start that fails
+    fails `devkit-collectors` itself, so this hides none."""
+    down = state in (collectors.NOT_RUNNING, collectors.NO_CONTAINER)
+    since = red_seen.first_seen(
+        ctx.devkit_dir, project, CONTAINER_CLOCK, DOWN if down else UP, ctx.now, write=ctx.writes
+    )
+    return down and (ctx.now - since).total_seconds() < collectors.DOWN_GRACE
 
 
 def _offline_peer_step(state: str, verdict: dict) -> str:

@@ -347,6 +347,14 @@ ROW_PREFIX = "collector: "
 HEALTH_FAILING = "health check failing"
 # A `run` row's state when the engine itself is silent: the machine's, not the project's.
 NOT_ANSWERING = "docker is not answering"
+# A `run` row's states when its container is down. This pass is not the only thing that
+# recreates one: a project's own dashboard runs `docker compose up -d --build`, which
+# leaves the service `Exited`, `Created` or absent for seconds (2fbcf10e). So the fix pass
+# files one only once it has read it down for `DOWN_GRACE` seconds
+# (`fix_loop._down_lately`): two fires of this job, which starts whatever it finds down.
+NOT_RUNNING = "not running"
+NO_CONTAINER = "no container"
+DOWN_GRACE = 30 * 60
 # The failure a silent engine gets when Windows says its VM ran out of memory
 # (`docker_memory.silent_vm_evidence`), filed before any restart: a restart brings the
 # engine back into the same squeeze, and on 2026-10-09 eight of them named nothing else.
@@ -2234,8 +2242,8 @@ def down_row(box: Container | None, busy: bool, held: str = "") -> tuple[str, st
     if held:
         return OK, f"{held} is acting on it ({box.status if box else 'no container'})"
     if box is None:
-        return FAIL, "no container -- see logs/collectors.log"
-    return FAIL, f"not running ({box.status})"
+        return FAIL, f"{NO_CONTAINER} -- see logs/collectors.log"
+    return FAIL, f"{NOT_RUNNING} ({box.status})"
 
 
 def holding(target: Target, moving: dict[str, str], sent: dict[str, dict]) -> str:
