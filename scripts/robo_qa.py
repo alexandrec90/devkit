@@ -270,8 +270,11 @@ machine, for real.
    use the feature as its user would, read its real output, and measure on real content
    (the owner's real data, recordings or programs), never on a stand-in such as a test
    tone, a mock or a unit test. A change with no behaviour a user could see (a refactor,
-   docs, tests) passes once you have confirmed that, saying so. What shows within
-   minutes (a dashboard's next refresh, a job's next fire) you wait for in one Bash call
+   docs, tests) passes once you have confirmed that, saying so.
+   The suites passed with these changes in, so do not run a whole suite or an end-to-end
+   tier again, a runtime or dependency move included: it says nothing new and is filed as
+   friction. Where a promise is itself a test, run that test file alone.
+   What shows within minutes (a dashboard's next refresh, a job's next fire) you wait for in one Bash call
    with run_in_background, an until loop ending `|| [ $SECONDS -gt 900 ]`, then end
    your turn: its notice wakes you. A command already running in the background wakes
    you the same way when it exits, so never poll its output file. To go on at a file
