@@ -2955,7 +2955,24 @@ NOT_TO_DOS = (
     # c385011e: a lock only the account's owner can clear, which the scrape's row asks for.
     "- social-scraper's X account is locked and needs you to log in; its collection is "
     "paused until 16:04Z on 12-25.",
+    # e58abd46: what a program switched off does at the next Windows sign-in.
+    "While it's off, nothing of pathswitch runs after you sign in.",
+    "The tray never starts by itself after you log in.",
 )
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        "Nothing is collected until after you sign in.",
+        "The scrape won't start until you log in.",
+        "Collection starts after you sign in.",
+        "Nothing runs after you sign in, so you need to run `make`.",
+    ],
+)
+def test_a_sign_in_something_waits_on_is_still_a_job(job):
+    """The other side of e58abd46: only "nothing happens after it" says none is owed."""
+    assert sf.left_to_do(job) == job
 
 
 def test_restarting_the_program_in_use_at_the_persons_moment_is_no_job():
