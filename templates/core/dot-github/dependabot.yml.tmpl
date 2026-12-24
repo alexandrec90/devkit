@@ -129,7 +129,9 @@ updates:
 
 {{/electron}}
   # The revs `.pre-commit-config.yaml` pins. Not devkit's own: that one moves with the
-  # vendored files it is checked against, in the adoption's PR.
+  # vendored files it is checked against, in the adoption's PR. Grouped by name, because
+  # Dependabot cannot read a rev's leading `v` as a version and leaves every such hook out
+  # of an `update-types` group. `pre-commit-hooks` stays out: its releases are mostly majors.
   - package-ecosystem: pre-commit
     directory: /
     schedule:
@@ -140,9 +142,10 @@ updates:
       - dependency-name: "*devkit*"
     groups:
       minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "*/pre-commit-hooks"
 
   # The actions the workflows pin. Majors land as individual PRs, and auto-merge takes
   # each one the gate passes.

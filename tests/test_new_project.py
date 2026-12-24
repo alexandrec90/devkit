@@ -2664,6 +2664,24 @@ def test_a_frontend_project_is_told_to_turn_npm_on_when_it_turns_the_tier_on(tmp
     assert ".github/dependabot.yml" in (root / ".devkit.toml").read_text(encoding="utf-8")
 
 
+def test_the_pre_commit_group_is_by_name_here_and_in_a_generated_project(tmp_path):
+    """819f3d96: Dependabot reads no version in a `v0.16.0` rev, so a group selecting by
+    `update-types` holds no such hook. `project_dependabot` must have nothing to redo."""
+    yaml = pytest.importorskip("yaml")
+    import project_dependabot
+
+    root = generate(tmp_path, {})
+    for config in (root / project_dependabot.DEPENDABOT_FILE, REPO_ROOT / ".github/dependabot.yml"):
+        text = config.read_text(encoding="utf-8")
+        hooks = next(
+            u for u in yaml.safe_load(text)["updates"] if u["package-ecosystem"] == "pre-commit"
+        )
+        assert hooks["groups"] == {
+            "minor-and-patch": {"patterns": ["*"], "exclude-patterns": ["*/pre-commit-hooks"]}
+        }, config
+        assert project_dependabot.with_named_hook_group(text) == text
+
+
 def test_generated_dependabot_never_lets_the_python_runtime_move_by_bot(tmp_path):
     """A base-image bump 3.12 -> 3.14 is semver-MINOR, so it would auto-merge.
 
