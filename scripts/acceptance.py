@@ -82,6 +82,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_tabs
 import bg_sessions
+import deploy_merged
 import fix_loop
 import notices
 import projects_root
@@ -120,6 +121,10 @@ NEVER_CONNECTED = re.compile(r"^ssh: (?:connect to host|Could not resolve hostna
 # Each command's bound when the check names none, and the most it may name.
 DEFAULT_TIMEOUT = 300.0
 MAX_TIMEOUT = 1800.0
+# When the build running now was installed (`installed_at`). pathswitch's tray-false-alarms
+# counted one missed notice from a log, and with no moment to count from, no fix could ever
+# turn it green again (96a98c8f).
+SINCE_ENV = "DEVKIT_ACCEPTANCE_SINCE"
 OUTPUT_KEPT = 4000
 
 PENDING = "pending"  # on origin, never checked, or edited since
@@ -430,15 +435,24 @@ def measure(
     work: Path,
     runner: Runner = sweep.run_bounded,
     now: Callable[[], _dt.datetime] = _dt.datetime.now,
+    since: str = "",
 ) -> Measurement:
     """Run `check`'s commands in order, in a fresh `work` folder, and judge what they print.
 
     Through the shell, since a check is written as the owner would type it. The first
-    command that fails stops the run and fails the check.
+    command that fails stops the run and fails the check. `since` is handed to them as
+    `SINCE_ENV` (`installed_at`).
     """
-    text, error, unreached = _steps(check.run, check.timeout, checkout, work, runner)
+    text, error, unreached = _steps(check.run, check.timeout, checkout, work, runner, since)
     result = judge(check, readings(text), error, now_stamp(now()))
     return replace(result, output=text[-OUTPUT_KEPT:], unreached=unreached)
+
+
+def installed_at(project: str, root: Path = REPO_ROOT) -> str:
+    """When this machine last installed `project` cleanly, "" when it never has: what a
+    check that counts events in a log counts from, so one a fix has since ended is history.
+    A failed deploy leaves the build before it running, so that one's moment stands."""
+    return deploy_merged.passed_before(deploy_merged.read(project, root))
 
 
 def never_connected(command: str, code: int, output: str) -> bool:
@@ -448,7 +462,12 @@ def never_connected(command: str, code: int, output: str) -> bool:
 
 
 def _steps(
-    commands: Iterable[str], timeout: float, checkout: Path, work: Path, runner: Runner
+    commands: Iterable[str],
+    timeout: float,
+    checkout: Path,
+    work: Path,
+    runner: Runner,
+    since: str = "",
 ) -> tuple[str, str, bool]:
     """Run `commands` in order in a fresh `work` folder: `(what they printed, why they
     stopped, whether that was a PC ssh could not reach)`, the second empty when every one
@@ -462,6 +481,8 @@ def _steps(
         "home": str(Path.home()),
     }
     env = {**os.environ, "PYTHONUTF8": "1", "DEVKIT_ACCEPTANCE": "1"}
+    if since:
+        env[SINCE_ENV] = since
     output, error, unreached = [], "", False
     for step, command in enumerate(commands, 1):
         line = expand(command, places)
@@ -898,7 +919,8 @@ def now_passes(project: str, check: Check, checkout: Path, state: State, seams: 
     if state.why not in (MISSED, NO_VERDICT, NO_MEASUREMENT):
         return False
     work = check_dir(project, check.id, seams.root) / WORK_DIR
-    result = measure(check, checkout, work, seams.runner, seams.now)
+    since = installed_at(project, seams.root)
+    result = measure(check, checkout, work, seams.runner, seams.now, since)
     if not (result.passed or result.waiting):
         return False
     record_measured(project, check.id, result, seams.root)
@@ -949,7 +971,8 @@ def _measure_again(
     """Measure a PASSED or WAITING check, by this module alone. So is one PENDING on a PC
     that was unreachable, since a checker sent before it answers could measure nothing."""
     work = check_dir(project, check.id, seams.root) / WORK_DIR
-    result = measure(check, checkout, work, seams.runner, seams.now)
+    since = installed_at(project, seams.root)
+    result = measure(check, checkout, work, seams.runner, seams.now, since)
     record_measured(project, check.id, result, seams.root)
     if result.unreached:
         state, held = _hold_unreached(project, check, state, result.error, seams)
@@ -1066,7 +1089,7 @@ def cmd_measure(args: argparse.Namespace) -> int:
         print(f"the check cannot run: {'; '.join(check.problems)}")
         return 2
     work = check_dir(args.project, args.id) / (TREE_WORK_DIR if args.checkout else WORK_DIR)
-    result = measure(check, checkout, work)
+    result = measure(check, checkout, work, since=installed_at(args.project))
     if not args.checkout:
         record_measured(args.project, args.id, result)
     print(result.output)

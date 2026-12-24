@@ -410,6 +410,51 @@ def test_a_project_gh_cannot_read_is_not_read(tmp_path, monkeypatch):
     assert trips.read == {tw.SPIRAL} and trips.findings == []
 
 
+def claimed(project, hours):
+    at = (NOW - _dt.timedelta(hours=hours)).timestamp()
+    return tw.job_claims.Ref(f"refs/devkit/claim/collector-{project}", "1", at)
+
+
+def test_a_collector_whose_claim_went_stale_trips_and_one_with_none_does_not():
+    """a1f46c2f: ibkr_trader's only PC was reinstalled, and no other could see it stop."""
+    claims = [claimed("ibkr_trader", 25), claimed("sports_betting", 23), claimed("gone", 99)]
+    [found] = tw.idle_trips(["sports_betting", "ibkr_trader", "off-by-choice"], claims, NOW)
+    assert found.project == "devkit"
+    assert found.detail.startswith("collector ibkr_trader has run on no PC for 24h -- ")
+
+
+def test_idle_collectors_reads_the_claims_off_origin(tmp_path, monkeypatch):
+    devkit = tmp_path / "devkit"
+
+    def git(where, *args):
+        subprocess.run(["git", *args], cwd=where, check=True, capture_output=True)
+
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(tmp_path, "init", "-q", "devkit")
+    git(devkit, "remote", "add", "origin", (tmp_path / "origin.git").as_posix())
+    assert tw.idle_collectors(devkit, NOW) is None, "no registry to read is no answer"
+    declared = [tw.collectors_config.Collector("ibkr_trader", "app")]
+    monkeypatch.setattr(tw.collectors_config, "declared", lambda _root: (declared, []))
+    assert tw.idle_collectors(devkit, NOW) == [], "never claimed"
+    jc = tw.job_claims
+    old = (NOW - _dt.timedelta(hours=30)).timestamp()
+    won = jc.claim(tw.sweep.git_for(devkit), "collector-ibkr_trader", jc.COLLECTOR, "pc-b", now=old)
+    assert won.won
+    assert len(tw.idle_collectors(devkit, NOW)) == 1
+    trips = tw.tripped(tmp_path, [], tmp_path / "d.json", NOW, gh_answering([], []))
+    assert tw.COLLECTORS in trips.read and len(trips.findings) == 1
+    (tmp_path / "origin.git").rename(tmp_path / "away.git")
+    assert tw.idle_collectors(devkit, NOW) is None, "origin unread retires nothing"
+
+
+def test_a_collector_that_runs_again_is_retired_only_when_the_claims_were_read():
+    [found] = tw.idle_trips(["ibkr_trader"], [claimed("ibkr_trader", 25)], NOW)
+    row = Row("devkit", found.headline)
+    assert tw.cleared(tw.Trips(read={"devkit"}), [row]) == []
+    assert tw.cleared(tw.Trips(read={tw.COLLECTORS}), [row]) == [row]
+    assert tw.cleared(tw.Trips(findings=[found], read={tw.COLLECTORS}), [row]) == []
+
+
 class Row:
     def __init__(self, project: str, detail: str):
         self.fields = {"project": project, "detail": detail}

@@ -172,6 +172,64 @@ def test_a_record_that_does_not_parse_is_empty(tmp_path):
     assert lease.load(path) == {}
 
 
+PLAIN = config.Collector("sports", "collector")
+
+
+def vouching(tmp_path, name, at, assignment=RUN, collector=PLAIN):
+    """One `vouch` on machine `name`; what it said."""
+    said: list[str] = []
+    path = tmp_path / name
+    lease.vouch(
+        [collector],
+        assignment,
+        path / "vouched.json",
+        lease.Claimant(sweep.git_for(path), name, said.append, now=lambda: at),
+    )
+    return said
+
+
+def claim_on(pc):
+    done = subprocess.run(
+        ["git", "for-each-ref", "--format=%(committerdate:unix) %(subject)", "refs/devkit/claim"],
+        cwd=pc.remote,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_a_collector_without_failover_is_claimed_to_be_seen_and_let_go_by_choice(pc, tmp_path):
+    pc("a", NOW, {}, collector=PLAIN)  # only makes the checkout
+    assert vouching(tmp_path, "a", NOW) == []
+    assert claim_on(pc).startswith(f"{int(NOW)} claim collector by a")
+    vouching(tmp_path, "a", NOW + lease.VOUCH_EVERY - 1)
+    assert claim_on(pc).startswith(str(int(NOW))), "not pushed again on every pass"
+    vouching(tmp_path, "a", NOW + lease.VOUCH_EVERY)
+    assert claim_on(pc).startswith(str(int(NOW + lease.VOUCH_EVERY)))
+    vouching(tmp_path, "a", NOW + 5000, {"sports": config.STOP})
+    assert claim_on(pc) == "", "stopped by choice: nothing left to go stale"
+    assert lease.load(tmp_path / "a" / "vouched.json") == {}
+
+
+def test_vouch_never_claims_a_failover_collector_nor_one_not_run_here(pc, tmp_path):
+    pc("a", NOW, {}, collector=PLAIN)
+    vouching(tmp_path, "a", NOW, collector=C)
+    vouching(tmp_path, "a", NOW, {})
+    assert claim_on(pc) == ""
+
+
+def test_vouch_says_who_still_claims_it_and_a_push_that_stopped_working(pc, tmp_path):
+    for name in ("a", "b"):
+        pc(name, NOW, {}, collector=PLAIN)
+    vouching(tmp_path, "a", NOW)
+    [said] = vouching(tmp_path, "b", NOW + 60)
+    assert "a still claims it" in said
+    pc.remote.rename(pc.remote.with_name("gone.git"))
+    [said] = vouching(tmp_path, "a", NOW + lease.VOUCH_EVERY)
+    assert "could not say on origin that it runs here" in said
+
+
 @pytest.mark.parametrize(
     ("entry", "why"),
     [

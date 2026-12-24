@@ -1398,6 +1398,11 @@ as happens when a PC is stood down by hand with its assignment left behind. That
 collector runs nowhere. Move it with `fleet.py move`, or `collectors.py run-here` on the
 PC that should run it and `stop-here` on the one standing down.
 
+A PC that is off or reinstalled can report nothing, so each PC running a collector also
+says so on devkit's origin (`collector_lease.vouch`). When no PC has said it for a day, the
+fix pass on any PC reports the collector as running nowhere. `stop-here` and `release` take
+the claim back, so one you turned off is never reported.
+
 `rebalance` picks only a collector declaring `"rebalance": true`, and only when the
 destination keeps at least four gigabytes afterwards. `memoryGb` declares what a collector
 costs where `docker stats` cannot see it. A named `move` needs only a `handoff`, and is

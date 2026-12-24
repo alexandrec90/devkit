@@ -382,6 +382,20 @@ def test_a_workstation_does_not_hold_a_fixer_for_a_worker_whose_fix_pass_is_off(
     assert run_git(remotes / "carameli.git", "for-each-ref", jc.CLAIM).stdout, "claimed"
 
 
+def test_a_workstation_does_not_hold_a_fixer_for_a_worker_without_the_project(pcs, monkeypatch):
+    """245b4c8e: sprite-bench's red main was held for two workers with no checkout of it."""
+    a, b, _ = pcs
+    monkeypatch.setattr(jc, "_WORKER_READS", {})
+    beat = jc.sweep.git_for(b / fix_cycle.DEVKIT)
+    assert jc.worker_beat(beat, [], "pc-b", time.time(), dispatches=True, projects=["devkit"])
+    os.environ[HOST_ENV] = "pc-a"
+    desk = fix_claims.Turn(a, True, None, "tree", role="workstation")
+    decision = session()
+    assert desk.held(decision) == ""
+    assert "none that takes carameli" in desk.note(decision)
+    assert desk.held(harness()).startswith(jc.HELD_FOR_WORKER), "devkit it does have"
+
+
 def test_a_workstation_with_no_worker_beating_sends_at_once_and_says_why(pcs, monkeypatch):
     """The regression: the only worker offline for two weeks, and the devkit session at
     a red main held half an hour on the workstation all the same."""

@@ -248,7 +248,7 @@ class Turn:
             return ""
         # The heartbeat read is a fetch, held to the pass's deadline like every other call.
         with self._within(job_claims.PUSH_SECONDS):
-            return self.sightings.hold(self.role, claim_id)
+            return self.sightings.hold(self.role, claim_id, project=repo_of(decision))
 
     def note(self, decision: fix_plan.Decision) -> str:
         """What `decision`'s record line owes: that a workstation found no worker to

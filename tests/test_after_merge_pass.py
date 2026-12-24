@@ -505,6 +505,16 @@ def test_a_worker_beat_says_whether_its_own_fix_pass_dispatches(world):
     assert jc.DISPATCHES in subject, "a switched pass restamps the beat on the next fire"
 
 
+def test_a_worker_beat_names_the_projects_it_has(world):
+    world.add_project("devkit")
+    world.host = "pc-b"
+    world.run(role=lambda _root: "worker")
+    subject = out(world.remote("devkit"), "log", "-1", "--format=%s", jc.worker_ref("pc-b"))
+    beat = jc.Ref(jc.worker_ref("pc-b"), "1", 0.0, subject.strip())
+    assert jc.TAKES in subject and jc.takes(beat, "devkit")
+    assert not jc.takes(beat, "sprite-bench")
+
+
 def test_a_worker_whose_login_is_refused_does_not_say_it_dispatches(world):
     """Both workers' logins were refused, so every fixer they sent died at its first
     reply, and the workstation still held each red half an hour for them (4a252280)."""

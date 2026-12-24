@@ -461,10 +461,12 @@ def _left_to_a_worker(task: Task, cycle: Cycle) -> str:
     host, refs = cycle.seams.host, cycle.devkit_refs
 
     def workers(now: float) -> job_claims.Workers:
-        return None if refs is None else job_claims.live_workers(refs, now, host)
+        if refs is None:
+            return None
+        return job_claims.live_workers(refs, now, host, project=task.project)
 
     return job_claims.Sightings(cycle.seams.root, SIGHTINGS, host, workers).hold(
-        cycle.role, task.id, cycle.seams.now()
+        cycle.role, task.id, cycle.seams.now(), project=task.project
     )
 
 
@@ -1043,7 +1045,7 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
     happens once, since this refresh is what ends the absence. A `worker` says here too
     that it is alive (`job_claims.worker_beat`), which is what a workstation waits on, and
     whether its own fix pass dispatches with a login that works, without which a fix-pass
-    send does not wait."""
+    send does not wait, and which projects it has, since it takes no job of another."""
     devkit = boards.get(DEVKIT)
     if devkit is None:
         return  # no list to read: `removable` keeps what every machine owes
@@ -1055,7 +1057,9 @@ def _heartbeat(boards: dict[str, Board], cycle: Cycle) -> None:
         dispatches = seams.dispatches(seams.root) and not seams.login_refused(
             cycle.journal.devkit_dir
         )
-        job_claims.worker_beat(cycle.git(devkit), devkit.refs, host, now, dispatches=dispatches)
+        job_claims.worker_beat(
+            cycle.git(devkit), devkit.refs, host, now, dispatches=dispatches, projects=boards
+        )
     last_seen = job_claims.heartbeat(cycle.git(devkit), devkit.refs, host, now)
     cycle.hosts = job_claims.live_hosts(devkit.refs, now) | {host}
     unseen = job_claims.HOST_UNSEEN_AFTER.total_seconds()

@@ -94,7 +94,7 @@ def _seams(tmp_path: Path, runs=None, **fields):
         "claim": lambda _c, _j: True,
         "provision": lambda _tree: "",
         "disk": lambda: None,
-        "hold": lambda _j, _r: "",
+        "hold": lambda _j, _r, _p: "",
         "finish": lambda _c, _j: None,
     }
     return tier_pass.Seams(**(base | fields))
@@ -589,14 +589,15 @@ def test_a_machine_short_of_disk_claims_no_run(tmp_path):
 
 
 def test_a_workstation_leaves_a_run_to_a_worker_and_claims_nothing(tmp_path, capsys):
-    claims = []
+    claims, asked = [], []
     seams = _seams(
         tmp_path,
-        hold=lambda _j, _r: "held for a worker: later",
+        hold=lambda _j, _r, project: asked.append(project) or "held for a worker: later",
         claim=lambda *a: claims.append(a) or True,
     )
-    assert tier_pass.judge(_target(tmp_path), 60.0, seams) is None
-    assert claims == []
+    target = _target(tmp_path)
+    assert tier_pass.judge(target, 60.0, seams) is None
+    assert claims == [] and asked == [target.name]
     assert "held for a worker" in capsys.readouterr().out
 
 

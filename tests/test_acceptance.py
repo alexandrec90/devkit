@@ -335,6 +335,25 @@ def test_measure_runs_every_step_through_the_shell_in_a_fresh_work_folder(tmp_pa
     assert not (work / "out.wav").exists(), "a file from the last run is not this one's"
 
 
+def test_a_checks_commands_are_told_when_the_running_build_was_installed(tmp_path, monkeypatch):
+    """96a98c8f: a check counting misses in a log had no moment to count from, so the one
+    miss a deployed fix had ended kept it red for good."""
+    monkeypatch.delenv(ac.SINCE_ENV, raising=False)
+    dm = ac.deploy_merged
+    assert ac.installed_at("tvshell", tmp_path) == ""
+    dm.write(dm.Deployed("tvshell", "a", dm.PASSED, "2026-12-24T07:00:00"), "", tmp_path)
+    assert ac.installed_at("tvshell", tmp_path) == "2026-12-24T07:00:00"
+    red = dm.Deployed("tvshell", "b", dm.FAILED, "2026-12-24T09:00:00", "", "2026-12-24T07:00:00")
+    dm.write(red, "", tmp_path)
+    since = ac.installed_at("tvshell", tmp_path)
+    assert since == "2026-12-24T07:00:00", "a failed deploy leaves the older build running"
+    runner = Runner()
+    ac.measure(speaker(), tmp_path, tmp_path / "work", runner, Clock(), since)
+    assert {k["env"][ac.SINCE_ENV] for _, k in runner.calls} == {since}
+    ac.measure(speaker(), tmp_path, tmp_path / "work", runner, Clock())
+    assert ac.SINCE_ENV not in runner.calls[-1][1]["env"], "unset when never installed"
+
+
 def test_a_failed_step_stops_the_run_and_fails_the_check(tmp_path):
     runner = Runner(fail_at=2)
     result = ac.measure(speaker(), tmp_path, tmp_path / "work", runner, Clock())
@@ -692,11 +711,16 @@ def test_cmd_measure_records_the_numbers_itself_and_exits_on_the_verdict(
     monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, speaker()))
     monkeypatch.setattr(ac, "record_measured", lambda _p, _i, result: recorded.append(result))
     args = ac.build_parser().parse_args(["measure", "tvshell", "speaker-levels"])
-    monkeypatch.setattr(ac, "measure", lambda *_a: ac.Measurement(True, lines=("a=1 ok",)))
+    monkeypatch.setattr(ac, "installed_at", lambda project: f"installed {project}")
+    since: list[str] = []
+    answers = iter(
+        [ac.Measurement(True, lines=("a=1 ok",)), ac.Measurement(False, lines=("a=9 FAIL",))]
+    )
+    monkeypatch.setattr(ac, "measure", lambda *_a, **k: since.append(k["since"]) or next(answers))
     assert ac.cmd_measure(args) == 0
-    monkeypatch.setattr(ac, "measure", lambda *_a: ac.Measurement(False, lines=("a=9 FAIL",)))
     assert ac.cmd_measure(args) == 1
     assert [r.passed for r in recorded] == [True, False]
+    assert since == ["installed tvshell"] * 2, "the checker counts from what the module does"
     assert "FAIL: a=9 FAIL" in capsys.readouterr().out
     broken = ac.parse("speaker-levels", 'request = "x"\n')
     monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, broken))
@@ -715,7 +739,7 @@ def test_cmd_measure_of_a_tree_runs_its_own_check_there_and_records_nothing(
     monkeypatch.setattr(ac, "record_measured", lambda *_a: pytest.fail("recorded"))
     ran: list[tuple] = []
 
-    def measured(check, checkout, work):
+    def measured(check, checkout, work, since):
         ran.append((check.id, checkout, work.name))
         return ac.Measurement(True, lines=("a=1 ok",))
 
@@ -1068,7 +1092,7 @@ def test_cmd_measure_says_waiting_and_exits_on_neither_pass_nor_fail(tmp_path, m
     monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, waits()))
     monkeypatch.setattr(ac, "record_measured", lambda *_a: None)
     waiting = ac.judge(waits(), ac.readings(NOT_YET))
-    monkeypatch.setattr(ac, "measure", lambda *_a: waiting)
+    monkeypatch.setattr(ac, "measure", lambda *_a, **_k: waiting)
     args = ac.build_parser().parse_args(["measure", "tvshell", "desk-media"])
     assert ac.cmd_measure(args) == 3
     assert "WAITING: " in capsys.readouterr().out

@@ -76,6 +76,7 @@ import sys
 import tempfile
 import time as _time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -2150,30 +2151,46 @@ def handoff_status(
 ) -> None:
     """`status`'s lines on handoffs, read-only: one sent from here and not yet taken over,
     and one addressed to this machine and waiting. Asks the project's store once for each,
-    and only of a collector with a `handoff` and a checkout here."""
+    and only of a collector with a `handoff` and a checkout here. All are asked at once,
+    so a store whose PC is off costs one `handoff.STATUS_TIMEOUT`, not one per question."""
     sent = handoff.load_outgoing(here.outgoing)
     record = lease.load(here.base / lease.RECORD)
+    asks: list[tuple[config.Collector, str]] = []
     for collector in collectors:
-        name, checkout = collector.project, here.checkout(collector)
-        if not collector.handoff or not (checkout / ".git").exists():
+        if not collector.handoff or not (here.checkout(collector) / ".git").exists():
             continue
-        if name in sent:
-            dest = sent[name][handoff.TO]
-            state = here.handoffs.pending(collector, checkout, dest).state
-            said = {handoff.NONE: "taken over", handoff.WAITING: "not taken over yet"}
-            here.report.say(
-                f"{name}: handed off to {dest} -- {said.get(state, 'the store could not say')}"
-            )
+        if collector.project in sent:
+            asks.append((collector, sent[collector.project][handoff.TO]))
         if not lease.runs_here(collector, assignment, record):
-            pending = here.handoffs.pending(collector, checkout, here.name)
-            if pending.state == handoff.WAITING:
-                here.report.say(
-                    f"{name}: handed to this machine by {pending.source} -- the next pass takes it over"
-                )
-            elif pending.state != handoff.NONE:
-                here.report.say(
-                    f"{name}: could not ask whether a handoff waits here ({pending.said.summary()})"
-                )
+            asks.append((collector, here.name))
+    if not asks:
+        return
+
+    def ask(asked: tuple[config.Collector, str]) -> handoff.Pending:
+        collector, host = asked
+        return here.handoffs.pending(
+            collector, here.checkout(collector), host, handoff.STATUS_TIMEOUT
+        )
+
+    with ThreadPoolExecutor(max_workers=len(asks)) as pool:
+        answers = list(pool.map(ask, asks))
+    for (collector, host), pending in zip(asks, answers, strict=True):
+        line = handoff_line(host, pending, incoming=host == here.name)
+        if line:
+            here.report.say(f"{collector.project}: {line}")
+
+
+def handoff_line(host: str, pending: handoff.Pending, incoming: bool) -> str:
+    """`handoff_status`'s line for one answer: on a handoff to this machine (`incoming`),
+    "" when none waits, else on the one this machine sent to `host`."""
+    if not incoming:
+        said = {handoff.NONE: "taken over", handoff.WAITING: "not taken over yet"}
+        return f"handed off to {host} -- {said.get(pending.state, 'the store could not say')}"
+    if pending.state == handoff.WAITING:
+        return f"handed to this machine by {pending.source} -- the next pass takes it over"
+    if pending.state == handoff.NONE:
+        return ""
+    return f"could not ask whether a handoff waits here ({pending.said.summary()})"
 
 
 # --- the status half ------------------------------------------------------------
@@ -2615,16 +2632,15 @@ def run_pass(
         if args.mode == "maintain":
             assignment = pick_up(collectors, assignment, here)
             follow_handoffs(collectors, assignment, here)
-        assignment = lease.resolve(
-            [c for c in collectors if args.mode == "maintain" or c.project in assignment],
-            assignment,
-            here.base / lease.RECORD,
-            lease.Claimant(sweep.git_for(here.base), here.name, here.report.say),
-        )
+        mine = [c for c in collectors if args.mode == "maintain" or c.project in assignment]
+        claimant = lease.Claimant(sweep.git_for(here.base), here.name, here.report.say)
+        assignment = lease.resolve(mine, assignment, here.base / lease.RECORD, claimant)
         chosen = targets(collectors, assignment, here.workspace)
         if not chosen:
             here.report.say("no collector is assigned to this machine -- nothing to do")
         act(chosen, here.base, here.docker, here.report, run)
+    # Past the lock: its pushes gate nothing, so they add nothing to `pass_bound`.
+    lease.vouch(mine, assignment, here.base / lease.VOUCHED, claimant)
 
 
 def act(
