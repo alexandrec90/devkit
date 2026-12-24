@@ -708,6 +708,9 @@ at a new commit is the base moving again, not a fix that did not take.
 A fixer whose failure is only another site's outage writes `Waits on:` and the URL that has
 to answer: the problem is held, not escalated, until it does, and then the red run is
 re-run (`scripts/fix_waits.py`).
+A project whose fix was made in devkit gets no fixer until a release carries it, whether a
+fixer named the devkit PR or the devkit session resolved the escalation
+(`scripts/fix_delivery.py`).
 The one daily cap is on Dependabot's own sessions (`fix_budget.DEPENDABOT_DAILY` per
 rolling day, its runs, alerts and red PRs together); otherwise `/supervise-fix-pass`'s
 spend watch is what catches a pass spending on something that is not moving. A dispatched session found dead frees its entry at once; an

@@ -59,11 +59,13 @@ _NOT_AN_ANSWER = ("auth login", "HTTP 401", "Bad credentials", "HTTP 403")
 
 @dataclass(frozen=True)
 class Pr:
-    """One PR a resolution's `pr=` matched: its state, and when and where it merged."""
+    """One PR a resolution's `pr=` matched: its state, and when and where it merged.
+    `commit` is its merge commit, which only `gh_lookup` reads (`fix_delivery`)."""
 
     state: str
     merged_at: str = ""
     url: str = ""
+    commit: str = ""
 
 
 PR_FIELDS = "state,mergedAt,url"
@@ -392,7 +394,9 @@ def _from_rest(row: object) -> Pr:
     row = row if isinstance(row, dict) else {}
     merged = str(row.get("merged_at") or "")
     state = LANDED if merged else str(row.get("state", "")).upper()
-    return Pr(state, merged, str(row.get("html_url") or ""))
+    # On a PR not merged, REST's `merge_commit_sha` is a trial merge, on no branch.
+    commit = str(row.get("merge_commit_sha") or "") if merged else ""
+    return Pr(state, merged, str(row.get("html_url") or ""), commit)
 
 
 def gh_mentions(

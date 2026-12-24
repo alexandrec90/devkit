@@ -243,6 +243,8 @@ STOP = (
     "it is one of those four, and sends the next fixer at anything else. A fix that waits on another open PR, in any repository, is "
     "none of the three and not yours to merge: put a line Waits on: and the full "
     "github.com URL of that PR in the same file, and the pass holds this until it closes. "
+    "A fix merged in devkit that no devkit release carries yet is the same wait: name that "
+    "devkit PR, and the pass holds this until a release has it. "
     "Nor is a failure that is only an outage at a site this repository reads: put Waits on: "
     "and the https URL that has to answer, and the pass holds this until a GET of it "
     "returns a body, then re-runs the red run."

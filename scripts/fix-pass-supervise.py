@@ -92,6 +92,8 @@ TRACKED_WAITS = (
     "held for time",  # fix_send.HELD_FOR_TIME: the next pass, with a fresh deadline
     "held for github",  # fix_send.HELD_FOR_GITHUB: the next pass asks again
     "pending devkit #",  # fix_send.named_by: the PR it names lifts it, merged or closed
+    "waits on https://",  # fix_budget.WAITS_ON: the PR, release or site it names lifts it
+    "waits for devkit branch",  # fix_delivery.UNOPENED: that branch's PR lifts it
 )
 # Record lines that are a failure, and the finding kind that must be open for each.
 FAILURE_KINDS = (

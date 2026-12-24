@@ -297,6 +297,26 @@ def test_pr_state_reads_any_repositorys_pr_by_url_and_an_unreadable_one_as_empty
     assert after_merge_pass.fix_send.pr_state(gh, WAITED) == "MERGED"
 
 
+def test_a_merged_devkit_pr_holds_the_task_until_a_release_has_it(world, monkeypatch):
+    """71c34c35: the merge of a vendored fix gives a project nothing before its tag."""
+    delivery = after_merge_pass.fix_delivery
+    released = []
+    monkeypatch.setattr(
+        delivery.Devkit,
+        "wait",
+        lambda self, url, state: state if released else delivery.UNRELEASED,
+    )
+    _stopped_waiting(world, "MERGED")
+    for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
+        world.run()
+    assert len(world.launches) == 1
+    released.append("v2")
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert len(world.launches) == 2
+
+
 def test_a_session_waiting_on_a_pr_already_closed_spends_its_attempt(world):
     task = _stopped_waiting(world, "CLOSED")
     for _cycle in range(2 * am.MAX_ATTEMPTS + 2):
