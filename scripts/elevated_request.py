@@ -43,11 +43,13 @@ VERBS = (
     "upgrade-machine-apps",
     "clear-pytest-roots",
     "defender-exclusions",
+    "scheduler-log",
 )
 FLEET_AUTHORIZE = "fleet-authorize"
 UPGRADE_MACHINE_APPS = "upgrade-machine-apps"
 CLEAR_PYTEST_ROOTS = "clear-pytest-roots"
 DEFENDER_EXCLUSIONS = "defender-exclusions"
+SCHEDULER_LOG = "scheduler-log"
 
 ROOT = r"C:\ProgramData\devkit"
 SPOOL = ROOT + r"\requests"

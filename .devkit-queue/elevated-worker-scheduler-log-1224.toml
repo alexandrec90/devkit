@@ -1,0 +1,26 @@
+# The elevated worker runs a copy in C:\ProgramData\devkit\elevated, which a merge never
+# reaches, so the `scheduler-log` verb reaches a PC only once the worker is reinstalled there.
+when = "merged"
+on = "every-machine"
+agent = """
+Reinstall devkit's elevated worker on this PC from devkit's merged default branch, so
+`C:\\ProgramData\\devkit\\elevated\\elevated_worker.py` matches `scripts/elevated_worker.py`.
+
+In devkit's static checkout on this PC (the one the worktrees hang off, never a worktree:
+the installer refuses any other as "a temporary checkout"), fetch and fast-forward the
+default branch, then run
+`python scripts/install-elevated-worker.py --check` there. Exit 0 means it is current: go
+on to the last paragraph. Exit 1 means it is outdated or missing: run the installer as an
+administrator, `python -I -S scripts/install-elevated-worker.py --yes`, from that same
+static checkout. Every PC's SSH
+login is an administrator's at High integrity, so run it over `ssh` to this PC through a
+fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Over SSH,
+`python` may be uv's shim in `~\\.local\\bin`, which fails there with "uv trampoline failed
+to spawn Python child process": name a real `python.exe`, such as one under
+`%APPDATA%\\uv\\python\\cpython-3.14.*`.
+
+Finished is `python scripts/install-elevated-worker.py --check` exiting 0 on this PC and,
+within ten minutes of the install, `wevtutil gl Microsoft-Windows-TaskScheduler/Operational`
+printing `enabled: true`: the worker turns that log on by itself. If it does not,
+`C:\\ProgramData\\devkit\\elevated\\worker.log` says why.
+"""

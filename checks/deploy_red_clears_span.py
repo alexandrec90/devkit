@@ -88,7 +88,7 @@ def when(stamp: object) -> _dt.datetime | None:
 
 def rows(text: str) -> list[tuple[_dt.datetime, dict]]:
     """The dated JSON objects in `text`, one a line, oldest first; a line cut short is
-    passed over."""
+    passed over, and so is a switched-off pass, which looked at no deploy."""
     found = []
     for line in text.splitlines():
         try:
@@ -96,7 +96,7 @@ def rows(text: str) -> list[tuple[_dt.datetime, dict]]:
         except ValueError:
             continue
         at = when(row.get("when")) if isinstance(row, dict) else None
-        if at:
+        if at and row.get("mode") != "off":
             found.append((at, row))
     return sorted(found, key=lambda pair: pair[0])
 

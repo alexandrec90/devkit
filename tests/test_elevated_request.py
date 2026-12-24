@@ -41,6 +41,7 @@ def test_the_verb_list_is_defined_once_and_the_workers_copy_matches():
         request.UPGRADE_MACHINE_APPS,
         request.CLEAR_PYTEST_ROOTS,
         request.DEFENDER_EXCLUSIONS,
+        request.SCHEDULER_LOG,
     )
     assert set(request.VERBS) == set(worker.VERBS)
 

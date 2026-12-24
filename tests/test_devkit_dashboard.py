@@ -149,6 +149,17 @@ def test_a_pass_that_sends_nothing_by_its_mode_says_so():
     )
 
 
+def test_a_switched_off_fire_is_shown_and_keeps_what_the_last_real_pass_said_waits():
+    real = pass_row(waiting={"devkit #1": "held"}, person=["reboot"])
+    off = {"when": "2026-11-27T17:45:00+00:00", "mode": "off"}
+    view = dash.passes_view([real, off], NOW)
+    assert (view["state"], view["last"]["mode"]) == (dash.OK, "off")
+    assert view["waiting"] == {"devkit #1": "held"}
+    assert [step["step"] for step in view["person"]] == ["reboot"]
+    alone = dash.passes_view([off], NOW)
+    assert (alone["waiting"], alone["person"]) == ({}, [])
+
+
 def test_groups_awaiting_one_step_are_one_step_that_counts_them():
     billing = "settle the GitHub account's Actions billing"
     steps = [

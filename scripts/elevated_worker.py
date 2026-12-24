@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one thing devkit runs as an administrator: five verbs, taking no input.
+"""The one thing devkit runs as an administrator: six verbs, taking no input.
 
 Merged code here is unreviewed, so a dispatcher that ran tasks as admin would hand one bad
 merge the machine. This is the opposite shape. Task Scheduler runs a *copy* of this file
@@ -175,7 +175,7 @@ disks held about 15% of an always-on PC's CPU, around the clock (measured 2026-1
 The owner wants it broad. Exclusions need an administrator, and a Windows reset, a new PC
 or a new tool folder each undo them silently, so this verb keeps them.
 
-- **It is the one standing verb** (`Verb.standing`): `cycle` checks it once every
+- **It is a standing verb** (`Verb.standing`): `cycle` checks it once every
   `DEFENDER_EVERY` with no request, because nothing in it comes from a caller. The
   folders are `DEFENDER_FOLDERS`, relative to each profile under `USERS` (only an
   administrator adds one) whose name `PROFILE_NAME` accepts, every step a plain
@@ -189,6 +189,15 @@ or a new tool folder each undo them silently, so this verb keeps them.
 write.** Malware a user-level process drops in one is not scanned on write. That is the
 owner's choice (2026-12-22), made for the CPU and the battery; a process exclusion by bare
 name, such as `python.exe`, skips whatever that name runs from.
+
+## The sixth verb, `scheduler-log`
+
+Task Scheduler keeps its own account of every start, skip and refusal in an event log that
+Windows ships switched off. On 2026-12-24 a PC came back from a Windows upgrade and ran no
+devkit job for five hours, and nothing on it could say why. Only an administrator may
+enable the log, and an upgrade or a new PC starts with it off again, so this is a standing
+verb too. Its two argvs are constants, it reads nothing a user can write, and it never
+disables the log. Output that does not say `enabled: false` is left alone.
 
 Windows-only by nature; on any other platform `main` says so and exits 0.
 
@@ -492,6 +501,15 @@ DEFENDER_PROCESSES = (
 )
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 
+# `scheduler-log`: Task Scheduler's own history, off by default in Windows.
+WEVTUTIL = SYSTEM32 + r"\wevtutil.exe"
+SCHEDULER_LOG = "Microsoft-Windows-TaskScheduler/Operational"
+SCHEDULER_LOG_QUERY = (WEVTUTIL, "gl", SCHEDULER_LOG)
+SCHEDULER_LOG_ENABLE = (WEVTUTIL, "sl", SCHEDULER_LOG, "/e:true")
+SCHEDULER_LOG_OFF = re.compile(r"^enabled:\s*false\s*$", re.M | re.I)
+SCHEDULER_LOG_TIMEOUT = 30
+SCHEDULER_LOG_EVERY = 6 * 60 * 60
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -555,6 +573,9 @@ class Machine:
     # Defender's exclusions as `DEFENDER_QUERY` prints them, "" when it does not answer.
     # None here is no Defender at all, and `defender-exclusions` is then never checked.
     defender: Callable[[], str] | None = None
+    # Task Scheduler's log as `SCHEDULER_LOG_QUERY` prints it, "" when it does not answer.
+    # None here is no such log, and `scheduler-log` is then never checked.
+    scheduler_log: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1454,6 +1475,19 @@ def defender_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]
     return True, lines
 
 
+def scheduler_log_unhealthy(machine: Machine) -> str:
+    said = machine.scheduler_log() if machine.scheduler_log else ""
+    return "Task Scheduler's log is off" if SCHEDULER_LOG_OFF.search(said) else ""
+
+
+def scheduler_log_recover(machine: Machine) -> tuple[bool, list[str]]:
+    """Enable the log, then read it back."""
+    code = machine.run(SCHEDULER_LOG_ENABLE, SCHEDULER_LOG_TIMEOUT)
+    if code != 0 or scheduler_log_unhealthy(machine):
+        return False, [f"wevtutil exited {code}"]
+    return True, [f"enabled {SCHEDULER_LOG}"]
+
+
 @dataclass(frozen=True)
 class Verb:
     unhealthy: Callable[[Machine, Layout], str]
@@ -1507,6 +1541,15 @@ VERBS: dict[str, Verb] = {
         unfixed="an exclusion did not take; worker.log says which",
         standing=True,
         applies=lambda machine: machine.defender is not None,
+    ),
+    "scheduler-log": Verb(
+        lambda machine, _layout: scheduler_log_unhealthy(machine),
+        lambda machine, _layout: scheduler_log_recover(machine),
+        SCHEDULER_LOG_EVERY,
+        fixed="Task Scheduler's log is on",
+        unfixed="it could not be enabled; worker.log has the exit code",
+        standing=True,
+        applies=lambda machine: machine.scheduler_log is not None,
     ),
 }
 
@@ -1916,6 +1959,7 @@ def main() -> int:
         packaged=packaged_version,
         owner=path_owner,
         defender=lambda: query_step(DEFENDER_QUERY, DEFENDER_TIMEOUT),
+        scheduler_log=lambda: query_step(SCHEDULER_LOG_QUERY, SCHEDULER_LOG_TIMEOUT),
     )
     return guarded(Layout(), machine)
 

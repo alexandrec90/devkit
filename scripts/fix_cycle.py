@@ -715,3 +715,15 @@ def history_line(account: Account, now: _dt.datetime) -> str:
             "owed": account.owed,
         }
     )
+
+
+def off_line(now: _dt.datetime) -> str:
+    """A switched-off fire's history line. It judged nothing, so it says only that it ran:
+    a pass that was off and one that was dead used to leave the same gap (e7fd48ff)."""
+    return json.dumps({"when": now.isoformat(timespec="seconds"), "mode": OFF})
+
+
+def judged(history: list[dict]) -> list[dict]:
+    """`history` without its switched-off fires, whose empty fields mean "not looked at"
+    and never "nothing waiting": what anything measuring a wait has to read."""
+    return [row for row in history if row.get("mode") != OFF]
