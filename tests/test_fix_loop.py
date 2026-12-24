@@ -2104,8 +2104,69 @@ def test_each_unhealthy_job_a_collector_names_is_its_own_group(ctx):
     ],
 )
 def test_a_collector_findings_detail_survives_its_recurrences(ctx, detail, state):
-    [found] = fix_loop.collector_findings(ctx, [("collector: x", fix_loop.collectors.FAIL, detail)])
+    [found] = _lasting(ctx, ("collector: x", fix_loop.collectors.FAIL, detail))
     assert found.detail == f"x: {state}"
+
+
+def _read_at(ctx, minutes: float, row, health=None) -> list:
+    """What a pass `minutes` after `ctx`'s own reads off `row`."""
+    now = ctx.now + _dt.timedelta(minutes=minutes)
+    return fix_loop.collector_findings(dataclasses.replace(ctx, now=now), [row], health)
+
+
+def _lasting(ctx, row, health=None) -> list:
+    """What the pass files for a down `row` it first read `DOWN_GRACE` ago."""
+    grace = fix_loop.collectors.DOWN_GRACE / 60
+    assert _read_at(ctx, -grace, row, health) == [], "a first sight of it is held"
+    return _read_at(ctx, 0, row, health)
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "not running (Exited (137) 3 seconds ago)",
+        "not running (Created)",
+        "no container -- see logs/collectors.log",
+    ],
+)
+def test_a_container_read_mid_recreate_is_not_filed(ctx, detail):
+    """2fbcf10e: ibkr_trader's Tasks page ran `docker compose up -d --build app`, and the
+    fix pass read the row in the seconds between the old container and the new. 3cc7de43
+    had excused only the collectors pass's own redeploys (`collectors.IN_PASS`), and this
+    was not one, so the group came back."""
+    down = ("collector: ibkr_trader", fix_loop.collectors.FAIL, detail)
+    up = ("collector: ibkr_trader", fix_loop.collectors.OK, "running (Up 6 minutes)")
+    assert _read_at(ctx, 0, down) == []
+    assert _read_at(ctx, 10, up) == []
+    assert _read_at(ctx, 60, down) == [], "another recreate, not an hour of being down"
+
+
+def test_a_collector_still_down_past_the_grace_is_filed_in_whatever_state(ctx):
+    """`collectors.py maintain` had its turns and it is down yet: crashing on each start,
+    or on a PC whose collectors job is not running. An engine silent in between says
+    nothing of the container, so it does not start the clock again."""
+    fail = fix_loop.collectors.FAIL
+    name = "collector: ibkr_trader"
+    grace = fix_loop.collectors.DOWN_GRACE / 60
+    assert _read_at(ctx, 0, (name, fail, "no container -- see logs/collectors.log")) == []
+    assert _read_at(ctx, 5, (name, fail, fix_loop.collectors.NOT_ANSWERING)) == []
+    crashed = (name, fail, "not running (Exited (1) 2 seconds ago)")
+    assert _read_at(ctx, grace - 1, crashed) == []
+    assert [f.detail for f in _read_at(ctx, grace, crashed)] == ["ibkr_trader: not running"]
+
+
+def test_one_collector_down_starts_no_other_s_clock(ctx):
+    fail = fix_loop.collectors.FAIL
+    assert _read_at(ctx, -60, ("collector: x", fail, "not running (Exited (1))")) == []
+    assert _read_at(ctx, 0, ("collector: y", fail, "not running (Exited (1))")) == []
+
+
+def test_a_read_only_pass_starts_no_down_clock(ctx):
+    looking = dataclasses.replace(ctx, mode=fix_cycle.OFF)
+    assert not looking.writes
+    row = ("collector: x", fix_loop.collectors.FAIL, "not running (Exited (1))")
+    assert _read_at(looking, -60, row) == []
+    assert _read_at(ctx, 0, row) == []
 
 
 def test_a_verdict_failing_on_name_lookups_is_held_for_a_grace(ctx):
@@ -2152,7 +2213,7 @@ def test_a_verdict_naming_an_offline_tailnet_peer_awaits_a_person(ctx):
     awaiting = triage.awaiting_person(triage.open_items(triage.load(ctx.devkit_dir)))
     assert list(awaiting.values()) == [step]
     down = ("collector: ibkr_trader", fix_loop.collectors.FAIL, "not running (Exited (1))")
-    [other] = fix_loop.collector_findings(ctx, [down], health)
+    [other] = _lasting(ctx, down, health)
     assert triage.PERSON_STEP not in other.detail, "only a failing health verdict carries it"
 
 
@@ -2212,7 +2273,7 @@ def test_only_a_health_row_is_weighed_against_its_verdict(ctx):
     _row, made = _resolved_collector(ctx)
     down = ("collector: ibkr_trader", fix_loop.collectors.FAIL, "not running (Exited (1))")
     old = {"ibkr_trader": {"ok": False, fix_loop.collectors.CODE_AT: made - 86400}}
-    assert len(fix_loop.collector_findings(ctx, [down], old)) == 1
+    assert len(_lasting(ctx, down, old)) == 1
 
 
 def test_the_read_back_reads_the_verdicts_the_rows_were_drawn_from(ctx, monkeypatch):
