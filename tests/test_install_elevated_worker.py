@@ -136,6 +136,16 @@ def document() -> str:
 # --- the task --------------------------------------------------------------------
 
 
+def test_no_queued_task_sends_the_installer_to_a_worktree():
+    """elevated-worker-successors-1223 offered a fresh worktree to install from, which
+    `refusal` turns down, so a session lost its turns to it (4ff2a7d7)."""
+    assert "temporary checkout" in installer.refusal(elevated=True, static_checkout=False)
+    for task in sorted((REPO_ROOT / ".devkit-queue").glob("*.toml")):
+        text = task.read_text(encoding="utf-8")
+        if "install-elevated-worker.py --yes" in " ".join(text.split()):
+            assert "agent-worktree.py" not in text, task.name
+
+
 def test_it_runs_every_five_minutes_as_system():
     """da2db431: as the logged-on user at `HighestAvailable`, a standard account's PC ran
     the worker unelevated, so it never ran there at all."""

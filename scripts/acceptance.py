@@ -25,10 +25,12 @@ work was also the one judging it. So the judging moves out of that session:
 3. **Only a pass closes it.** A pass is the recorded numbers inside every bound *and* a
    checker that says the check measures the request. "Couldn't verify", a missing
    measurement, a step that failed, or no verdict by `CHECKER_DEADLINE` are all fails.
-   Two silences say nothing about the fix, so they are none: a checker is not started
-   while the checkout is off origin's tip, where `measure` refuses to run (801fca17), and
-   one that measured nothing before the tip moved past it is started again at the new tip
-   (45dfce5f). A fail goes back to the project's fixer as a runtime health red, with the
+   Three silences say nothing about the fix, so they are none: a checker is not started
+   while the checkout is off origin's tip, where `measure` refuses to run (801fca17), one
+   that measured nothing before the tip moved past it is started again at the new tip
+   (45dfce5f), and a check whose own `ssh` step could not connect to the PC it reads is
+   measured again on the next run, a fail only after `UNREACHED_DEADLINE`
+   (`_hold_unreached`). A fail goes back to the project's fixer as a runtime health red, with the
    numbers and the commit judged in its output. Once origin's tip moves (the fixer's fix
    merged and deployed), the checker runs again. The `MAX_FAILS`th fail is reported to the owner on the
    dashboard's Notices tab (`notices.py`, amber), not retried: the check then stays
@@ -109,6 +111,12 @@ MAX_FAILS = 2
 CHECKER_DEADLINE = _dt.timedelta(hours=2)
 # How long a check may wait for the owner's case before its absence is read as a fail.
 CASE_DEADLINE = _dt.timedelta(days=14)
+# How long a PC the check reads over ssh may stay unreachable before that is a fail.
+UNREACHED_DEADLINE = _dt.timedelta(days=1)
+# The exit ssh keeps for its own failures, and the line it prints when it never connected.
+# Both are asked for: a refused key or host key is 255 too, and waiting mends neither.
+SSH_FAILED = 255
+NEVER_CONNECTED = re.compile(r"^ssh: (?:connect to host|Could not resolve hostname) ", re.MULTILINE)
 # Each command's bound when the check names none, and the most it may name.
 DEFAULT_TIMEOUT = 300.0
 MAX_TIMEOUT = 1800.0
@@ -366,6 +374,8 @@ class Measurement:
     output: str = ""
     # Nothing missed but the count of the owner's case (`Check.case`). Never with `passed`.
     waiting: bool = False
+    # The run stopped where ssh could not connect to the PC it reads. Never with `passed`.
+    unreached: bool = False
 
     def verdict(self) -> str:
         return "PASS" if self.passed else "WAITING" if self.waiting else "FAIL"
@@ -426,16 +436,23 @@ def measure(
     Through the shell, since a check is written as the owner would type it. The first
     command that fails stops the run and fails the check.
     """
-    text, error = _steps(check.run, check.timeout, checkout, work, runner)
+    text, error, unreached = _steps(check.run, check.timeout, checkout, work, runner)
     result = judge(check, readings(text), error, now_stamp(now()))
-    return replace(result, output=text[-OUTPUT_KEPT:])
+    return replace(result, output=text[-OUTPUT_KEPT:], unreached=unreached)
+
+
+def never_connected(command: str, code: int, output: str) -> bool:
+    """Whether `command` is an ssh that never reached its host, so nothing was measured."""
+    is_ssh = command.split(maxsplit=1)[:1] in (["ssh"], ["ssh.exe"])
+    return is_ssh and code == SSH_FAILED and bool(NEVER_CONNECTED.search(output))
 
 
 def _steps(
     commands: Iterable[str], timeout: float, checkout: Path, work: Path, runner: Runner
-) -> tuple[str, str]:
+) -> tuple[str, str, bool]:
     """Run `commands` in order in a fresh `work` folder: `(what they printed, why they
-    stopped)`, the second empty when every one exited 0."""
+    stopped, whether that was a PC ssh could not reach)`, the second empty when every one
+    exited 0."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     places = {
@@ -445,7 +462,7 @@ def _steps(
         "home": str(Path.home()),
     }
     env = {**os.environ, "PYTHONUTF8": "1", "DEVKIT_ACCEPTANCE": "1"}
-    output, error = [], ""
+    output, error, unreached = [], "", False
     for step, command in enumerate(commands, 1):
         line = expand(command, places)
         done = runner(line, timeout, cwd=str(work), env=env, shell=True)  # noqa: S604 - a check is the project's own committed command line, reviewed like its code
@@ -455,8 +472,9 @@ def _steps(
         if code != 0:
             last = [s for s in out.splitlines() if s.strip()]
             error = f"step {step} exited {code}: {last[-1].strip() if last else 'no output'}"
+            unreached = never_connected(line, code, out)
             break
-    return "\n".join(output), error
+    return "\n".join(output), error, unreached
 
 
 def switched_off(check: Check, checkout: Path, work: Path, runner: Runner) -> bool:
@@ -468,7 +486,7 @@ def switched_off(check: Check, checkout: Path, work: Path, runner: Runner) -> bo
     """
     if not check.owner_switch:
         return False
-    text, error = _steps(check.owner_switch, check.timeout, checkout, work, runner)
+    text, error, _ = _steps(check.owner_switch, check.timeout, checkout, work, runner)
     return not error and readings(text).get(SWITCH_READING) == 0
 
 
@@ -488,6 +506,8 @@ class State:
     measured: dict = field(default_factory=dict)
     verdict: dict = field(default_factory=dict)
     why: str = ""
+    # When the PC the check reads was first found unreachable, until it answers again.
+    unreached: str = ""
 
 
 def check_dir(project: str, ident: str, root: Path = REPO_ROOT) -> Path:
@@ -773,6 +793,11 @@ def _conclude(
     seams.stop(where / SESSION_DIR)  # its verdict is read, or its time is up
     if not measured and tip != state.tip:
         return _dispatch(project, checkout, check, state, tip, seams), []
+    if measured.get("unreached"):
+        held, lines = _hold_unreached(project, check, state, str(measured.get("error")), seams)
+        if lines:
+            return replace(held, status=PENDING), lines
+        state = held
     state = replace(state, measured=measured, verdict=verdict, concluded=now_stamp(now))
     if not verdict:
         why = NO_VERDICT
@@ -785,6 +810,27 @@ def _conclude(
     else:
         return _close(project, check, state, PASSED if measured.get("passed") else WAITING, seams)
     return _fail(project, check, state, why, seams)
+
+
+def _hold_unreached(
+    project: str, check: Check, state: State, error: str, seams: Seams
+) -> tuple[State, list[str]]:
+    """`state` with this outage's start kept, and the line that says so while the PC has
+    been unreachable for less than `UNREACHED_DEADLINE`; no line once it is a fail.
+
+    A PC that is off says nothing about the fix. Counted as a fail, one ssh timeout took
+    after-merge-trees-let-go halfway to the owner as a fix that failed twice (2026-12-24)."""
+    now = seams.now()
+    state = replace(state, unreached=state.unreached or now_stamp(now))
+    since = _time(state.unreached)
+    if since is None or now - since >= UNREACHED_DEADLINE:
+        return state, []
+    said = (
+        f"acceptance {project}/{check.id}: not measured, its PC unreachable since "
+        f"{state.unreached} -- {error}"
+    )
+    print(said, flush=True)
+    return state, [said]
 
 
 def _close(
@@ -890,13 +936,29 @@ def tend(
         if tip == state.tip and not now_passes(project, check, checkout, state, seams):
             return state, failed_lines(project, check, state, state.why)
         state = replace(state, status=PENDING)
-    if state.status == PENDING:
+    if state.status == PENDING and not state.unreached:
         return _dispatch(project, checkout, check, state, tip, seams), []
     if state.status == CHECKING:
         return _conclude(project, checkout, check, state, tip, seams)
-    # PASSED or WAITING: measured again, by this module alone.
+    return _measure_again(project, checkout, check, state, tip, seams)
+
+
+def _measure_again(
+    project: str, checkout: Path, check: Check, state: State, tip: str, seams: Seams
+) -> tuple[State, list[str]]:
+    """Measure a PASSED or WAITING check, by this module alone. So is one PENDING on a PC
+    that was unreachable, since a checker sent before it answers could measure nothing."""
+    work = check_dir(project, check.id, seams.root) / WORK_DIR
     result = measure(check, checkout, work, seams.runner, seams.now)
     record_measured(project, check.id, result, seams.root)
+    if result.unreached:
+        state, held = _hold_unreached(project, check, state, result.error, seams)
+        if held:
+            return state, held
+    else:
+        state = replace(state, unreached="")
+        if state.status == PENDING:
+            return _dispatch(project, checkout, check, state, tip, seams), []
     return _remeasure(project, check, state, tip, result, seams)
 
 

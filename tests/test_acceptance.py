@@ -1074,6 +1074,119 @@ def test_cmd_measure_says_waiting_and_exits_on_neither_pass_nor_fail(tmp_path, m
     assert "WAITING: " in capsys.readouterr().out
 
 
+# --- a peer that cannot be reached ------------------------------------------------------------
+
+# after-merge-trees-let-go (2026-12-24): its one command reads desktop-b9fc8vp over ssh,
+# and that PC was off, so the fix was failed on a run that measured nothing.
+AWAY = "ssh: connect to host 100.64.0.1 port 22: Connection timed out"
+REMOTE = WAITS.replace(
+    """'{python} "{checkout}/checks/desk_media.py" report'""", "'ssh peer report'"
+)
+
+
+class Peer:
+    """The peer's ssh: `said` on stderr at exit `code`, or `out` once `code` is 0."""
+
+    def __init__(self, said: str = AWAY, code: int = 255):
+        self.said, self.code, self.out, self.calls = said, code, NOT_YET, 0
+
+    def __call__(self, command, _timeout, **_kwargs):
+        self.calls += 1
+        if self.code:
+            return subprocess.CompletedProcess(command, self.code, "", f"{self.said}\n")
+        return subprocess.CompletedProcess(command, 0, self.out, "")
+
+
+def _peer_check() -> ac.Check:
+    check = waits(REMOTE)
+    assert check.run == ("ssh peer report",)
+    return check
+
+
+def _checked_while_away(world: World) -> tuple[ac.State, list[str]]:
+    """A checker that ran the check while the peer was away, and said it could not verify."""
+    world.tend(_peer_check())
+    world.clock.advance(minutes=5)
+    result = ac.measure(_peer_check(), world.checkout, world.root / "w", world.runner, world.clock)
+    ac.record_measured("tvshell", "desk-media", result, world.root)
+    stamp = ac.now_stamp(world.clock())
+    ac.record_verdict("tvshell", "desk-media", True, "Could not verify.", stamp, world.root)
+    return world.tend(_peer_check())
+
+
+@pytest.mark.parametrize(
+    ("said", "code", "unreached"),
+    [
+        (AWAY, 255, True),
+        ("ssh: Could not resolve hostname peer: No such host is known.", 255, True),
+        (AWAY, 1, False),
+        ("me@peer: Permission denied (publickey).", 255, False),
+        ("Host key verification failed.", 255, False),
+        ("the remote command's own 255", 255, False),
+    ],
+)
+def test_only_sshs_own_failure_to_connect_reads_as_unreached(tmp_path, said, code, unreached):
+    result = ac.measure(_peer_check(), tmp_path, tmp_path / "work", Peer(said, code), Clock())
+    assert result.unreached is unreached
+    assert not result.passed and not result.waiting, "unreached is never a pass"
+
+
+def test_a_step_that_is_not_ssh_is_never_unreached(tmp_path):
+    """A script that prints ssh's words still says for itself what it could not read."""
+    result = ac.measure(waits(), tmp_path, tmp_path / "work", Peer(), Clock())
+    assert not result.unreached
+    assert ac.never_connected("ssh.exe peer report", 255, AWAY)
+    assert not ac.never_connected("", 255, AWAY)
+
+
+def test_a_checker_that_ran_while_the_peer_was_away_counts_no_fail(tmp_path):
+    world = World(tmp_path, Peer())
+    state, lines = _checked_while_away(world)
+    assert (state.status, state.fails) == (ac.PENDING, 0)
+    assert not any(line.startswith("FAILED") for line in lines)
+    world.clock.advance(minutes=30)
+    state, [line] = world.tend(_peer_check())
+    assert (state.status, len(world.launched)) == (ac.PENDING, 1), "no checker while it is away"
+    assert "not measured" in line and AWAY in line
+    world.runner.code = 0
+    state, lines = world.tend(_peer_check())
+    assert (state.status, state.unreached, lines) == (ac.CHECKING, "", [])
+    assert len(world.launched) == 2
+
+
+@pytest.mark.parametrize("status", [ac.PASSED, ac.WAITING])
+def test_a_peer_away_reddens_neither_a_passed_check_nor_a_waiting_one(tmp_path, status):
+    peer = Peer(code=0)
+    world = World(tmp_path, peer)
+    world.tend(_peer_check())
+    out = HELD_ON if status == ac.PASSED else NOT_YET
+    peer.out = out
+    world.checker_says(_peer_check(), out, measures=True)
+    assert world.tend(_peer_check())[0].status == status
+    peer.code = 255
+    state, lines = world.tend(_peer_check())
+    assert (state.status, state.fails) == (status, 0)
+    assert not any(line.startswith("FAILED") for line in lines)
+    peer.code, peer.out = 0, WENT_DARK
+    state, lines = world.tend(_peer_check())
+    assert state.unreached == "" and lines[0].startswith("FAILED"), "a real miss is still red"
+
+
+@pytest.mark.parametrize("status", [ac.PENDING, ac.PASSED, ac.WAITING])
+def test_a_peer_away_past_the_deadline_is_red(tmp_path, status):
+    world = World(tmp_path, Peer())
+    began = ac.now_stamp(world.clock())
+    held = ac.State(status=status, digest=_peer_check().digest, unreached=began)
+    ac.save_state("tvshell", "desk-media", held, world.root)
+    world.clock.at += ac.UNREACHED_DEADLINE - _dt.timedelta(minutes=1)
+    assert not world.tend(_peer_check())[1][0].startswith("FAILED")
+    world.clock.advance(minutes=1)
+    state, lines = world.tend(_peer_check())
+    assert lines[0].startswith("FAILED health::check::tvshell::desk-media")
+    assert any(AWAY in line for line in lines)
+    assert state.unreached == began, "the outage is one outage until the peer answers"
+
+
 def test_every_check_devkit_commits_parses_clean():
     """A broken check file shows only at the next health run on its PC, as a red nobody
     asked for; parsing it here puts the mistake on the change that made it."""
