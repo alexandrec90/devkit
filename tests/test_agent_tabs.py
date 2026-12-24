@@ -279,13 +279,26 @@ def test_a_session_tree_needs_no_word_on_isolation(monkeypatch, tmp_path):
     every fixer pays for must not be spent saying what the prompt says."""
     tree = tmp_path / "devkit" / ".claude" / "worktrees" / "fix-harness-ledger-1104"
     tree.mkdir(parents=True)
-    assert _launched_rules(monkeypatch, tree) == tabs.FILE_WRITES
+    rules = _launched_rules(monkeypatch, tree)
+    assert rules.startswith(tabs.FILE_WRITES)
+    assert "isolate" not in rules
 
 
 def test_a_tree_that_is_no_box_is_never_told_it_is_isolated():
     """The claim is true of a box and of nothing else: a static checkout told this would
     edit its default branch in place."""
-    assert tabs.system_rules(Path("C:/ws/carameli")) == tabs.FILE_WRITES
+    assert "isolate" not in tabs.system_rules(Path("C:/ws/carameli"))
+
+
+def test_every_background_session_is_handed_a_load_that_starves_nothing(monkeypatch, tmp_path):
+    """ebcc124f: a robo QA session wrote its own CPU burner, which outranked every
+    scheduled job for eight minutes. The tool that does it safely is named by a path that
+    exists, since the session may be any project's."""
+    rules = _launched_rules(monkeypatch, tmp_path)
+    assert tabs.load_rule() in rules
+    named = tabs.load_rule().split('"')[3]
+    assert Path(named).is_absolute() and Path(named).name == "under-load.py"
+    assert Path(named).is_file()
 
 
 def test_a_background_session_may_not_ask_and_the_flag_cannot_swallow_the_prompt():

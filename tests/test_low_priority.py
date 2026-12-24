@@ -50,3 +50,14 @@ def test_a_machine_that_refuses_is_an_answer(monkeypatch):
     monkeypatch.setattr(low_priority.sys, "platform", "linux")
     monkeypatch.setattr(low_priority.os, "nice", refuse, raising=False)
     assert low_priority.lower() is False
+    assert low_priority.lowest() is False
+
+
+def test_lowest_goes_further_down_than_lower(monkeypatch):
+    """A tie with the scheduled jobs, which is all `lower` gives, still takes their CPU."""
+    asked = []
+    monkeypatch.setattr(low_priority.sys, "platform", "linux")
+    monkeypatch.setattr(low_priority.os, "nice", asked.append, raising=False)
+    assert low_priority.lower() and low_priority.lowest()
+    assert asked == [low_priority.NICE, low_priority.LOWEST_NICE]
+    assert low_priority.LOWEST_NICE > low_priority.NICE

@@ -204,7 +204,21 @@ IN_A_BOX = (
 def system_rules(tree: Path) -> str:
     """What a background session in `tree` gets appended to its system prompt."""
     in_a_box = tree.parent.name == sweep.BOXES_DIR_NAME
-    return f"{FILE_WRITES} {IN_A_BOX}" if in_a_box else FILE_WRITES
+    return " ".join([FILE_WRITES, load_rule(), *([IN_A_BOX] if in_a_box else [])])
+
+
+def load_rule() -> str:
+    """How a background session may see something run on a busy PC. By absolute path: the
+    session is any project's, and the tool is devkit's. ebcc124f: a robo QA session burned
+    every core for eight minutes at normal priority, and no scheduled job, all of which
+    run below it, got a turn."""
+    tool = REPO_ROOT / "scripts" / "under-load.py"
+    return (
+        "This PC also runs scheduled jobs and may be in use, so never saturate its CPU with "
+        "a loop or burner of your own. To see how a command behaves on a busy PC, run "
+        f'"{sweep.console_python()}" "{tool}" --after SECONDS -- COMMAND, which loads '
+        "every core at the lowest priority, the command included, so nothing else is slowed."
+    )
 
 
 def session_name(tree: Path) -> str:
