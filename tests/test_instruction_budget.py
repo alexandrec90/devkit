@@ -156,6 +156,13 @@ def test_the_escape_warning_spells_an_escape_the_edit_tool_leaves_alone():
     assert clause.isascii(), "the warning was decoded into the character it warns about"
 
 
+def test_the_edit_warning_says_what_to_do_in_the_rule_itself():
+    """bca140ec: the rule only said the evidence file held "Edit's trailing-space quirk",
+    so a session that had read it still ended both strings in a space and lost one."""
+    rule = (REPO_ROOT / ".claude/rules/engineering.md").read_text(encoding="utf-8")
+    assert "Never end an Edit string in a space" in " ".join(rule.split())
+
+
 def test_manifest_paths_is_empty_when_devkit_manifest_is_missing(tmp_path: Path):
     assert budget.manifest_paths(tmp_path) == frozenset()
 
