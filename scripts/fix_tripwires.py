@@ -383,8 +383,34 @@ def _read(
     found = pr_trips(name, rows, now)
     base = _remote_base(asker, slug) if slug else _base(project_dir)
     runs = gate_evidence.default_branch_runs(gh, base, limit=RUN_LIMIT)
-    found += red_main_trip(name, base, runs, now, ledger, history)
+    red = red_main_trip(name, base, runs, now, ledger, history)
+    if red and not green_since(gh, base, red_since(runs)):
+        found += [finding.at(newest_red(runs)) for finding in red]
     return found, wants_sweep(rows, now)
+
+
+def newest_red(runs: Iterable[object]) -> str:
+    """The URL of the newest run that judged the branch: what a red trip was read from."""
+    for run in runs:
+        if isinstance(run, dict) and str(run.get("status", "")) == "completed":
+            if str(run.get("conclusion", "")).lower() not in gate_evidence.NO_VERDICT:
+                return str(run.get("url", "") or "")
+    return ""
+
+
+def green_since(gh: Callable, base: str, since: str) -> bool:
+    """Whether GitHub, asked for the green runs alone, names one newer than `since`, the
+    start of a red streak: the listing that streak was read from was then incomplete.
+
+    65aceebe: tvshell's main tripped as red past six hours at 18:50Z on 2026-12-24, with
+    ten green gate runs and no red one in the day before. An answer nobody could give
+    leaves the trip standing."""
+    start = _when(since)
+    for run in gate_evidence.default_branch_runs(gh, base, limit=1, status="success"):
+        when = _when(run.get("createdAt"))
+        if run.get("conclusion") == "success" and when and start and when > start:
+            return True
+    return False
 
 
 def read_project(
@@ -433,7 +459,9 @@ def sweep_stalled(trips: Trips, gh_for: Callable = sweep.gh_for) -> list[str]:
     record each. A failed dispatch is said, not raised: the tripwire still stands behind it."""
     lines = []
     for project_dir in trips.sweep:
-        done = gh_for(project_dir)("workflow", "run", SWEEP_WORKFLOW)
+        # With no `--ref`, `gh` spends a GraphQL call on the default branch (29a15417).
+        ref = _base(project_dir)
+        done = gh_for(project_dir)("workflow", "run", SWEEP_WORKFLOW, "--ref", ref)
         if done.returncode == 0:
             lines.append(f"{project_dir.name}: dispatched {SWEEP_WORKFLOW} for a green PR waiting")
         else:

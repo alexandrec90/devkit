@@ -71,7 +71,6 @@ scripts/reclaim.py::running_container_names
 scripts/reclaim.py::tempdir
 scripts/reclaim.py::top_memory_holders
 scripts/reclaim.py::username
-scripts/release-pipeline.py::dispatch_tag_workflow
 scripts/release-pipeline.py::download_failing_tests
 scripts/release-pipeline.py::main_fallback
 scripts/release-pipeline.py::newest_workflow_run

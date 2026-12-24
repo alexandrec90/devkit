@@ -1695,13 +1695,45 @@ def test_the_release_pr_merges_as_a_merge_commit_under_the_release_subject():
 def test_the_tag_dispatch_names_the_commit_only_when_there_is_one():
     assert rp.tag_inputs("v0.0.2", "abc") == [
         "-f",
-        "version=v0.0.2",
+        "inputs[version]=v0.0.2",
         "-f",
-        "phase=tag",
+        "inputs[phase]=tag",
         "-f",
-        "commit=abc",
+        "inputs[commit]=abc",
     ]
-    assert rp.tag_inputs("v0.0.2", "") == ["-f", "version=v0.0.2", "-f", "phase=tag"]
+    assert rp.tag_inputs("v0.0.2", "") == [
+        "-f",
+        "inputs[version]=v0.0.2",
+        "-f",
+        "inputs[phase]=tag",
+    ]
+
+
+def test_the_tag_is_dispatched_on_rest_with_its_branch_named(monkeypatch):
+    """29a15417: `gh workflow run` with no `--ref` asked GraphQL for the default branch,
+    whose quota was spent, so v0.11.160 merged and was not tagged."""
+    calls: list[list[str]] = []
+    newest = iter([7, 8])
+
+    def run(cmd, *_a, **_kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(rp, "_run", run)
+    monkeypatch.setattr(rp, "newest_workflow_run", lambda _devkit: next(newest))
+    assert rp.dispatch_tag_workflow(Path("devkit"), "v0.0.2", "abc") == (8, "")
+    [argv] = calls
+    assert argv == rp.tag_dispatch_argv("v0.0.2", "abc")
+    assert argv[:4] == ["gh", "api", "-X", "POST"]
+    assert argv[4] == "repos/{owner}/{repo}/actions/workflows/release.yml/dispatches"
+    assert "ref=main" in argv and "inputs[commit]=abc" in argv
+
+
+def test_a_refused_tag_dispatch_is_returned_in_githubs_words(monkeypatch):
+    monkeypatch.setattr(rp, "newest_workflow_run", lambda _devkit: 7)
+    refused = subprocess.CompletedProcess([], 1, stdout="", stderr="HTTP 403: no\n")
+    monkeypatch.setattr(rp, "_run", lambda *_a, **_kw: refused)
+    assert rp.dispatch_tag_workflow(Path("devkit"), "v0.0.2") == (0, "HTTP 403: no")
 
 
 def test_the_tag_commit_is_read_off_main_after_a_fetch(monkeypatch):
