@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -456,7 +457,12 @@ def test_retest_held_marks_only_the_medium_tier_reds_the_disk_floor_holds():
 def _came_back(**fields) -> fix_plan.Failure:
     """A medium tier red seen at `a`, again at `b`, with the tip at `c` by now."""
     red = _red("devkit", fix_plan.MEDIUM_TIER)
-    base = {"base": "main", "sha": "b" * 12, "tip": "c" * 12, "first_seen": "a" * 12}
+    base: dict[str, Any] = {
+        "base": "main",
+        "sha": "b" * 12,
+        "tip": "c" * 12,
+        "first_seen": "a" * 12,
+    }
     return dataclasses.replace(red, signature=("exited 124",), **(base | fields))
 
 
