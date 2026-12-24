@@ -41,7 +41,7 @@ updates:
           - "minor"
           - "patch"
 
-  # The revs CI's `pre-commit` job resolves.
+  # The revs CI's `pre-commit` job resolves. Grouped by name: see the template.
   - package-ecosystem: pre-commit
     directory: /
     schedule:
@@ -50,9 +50,10 @@ updates:
       - alexandrec90
     groups:
       minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "*/pre-commit-hooks"
 
   - package-ecosystem: github-actions
     directory: /

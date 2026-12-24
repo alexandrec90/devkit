@@ -3398,6 +3398,36 @@ def test_a_scratch_program_under_another_checkouts_venv_is_not_friction(tmp_path
 
 
 @pytest.mark.parametrize(
+    ("command", "missing", "filed"),
+    [
+        ("python homelab/dashboard.py --port 8977", "homelab", False),
+        (r"& .venv\Scripts\python.exe .\homelab\dashboard.py", "homelab.config", False),
+        ("python homelab/dashboard.py --port 8977", "yaml", True),
+        ("python -m homelab dashboard", "homelab", True),
+        ("cd /c/ws && python homelab/scripts/report.py", "homelab", True),
+        ("python scripts/homelab.py", "homelab", True),
+    ],
+)
+def test_a_packages_file_run_by_its_path_is_not_friction(tmp_path, command, missing, filed):
+    """d9781096: a QA session ran homelab's dashboard as `python homelab/dashboard.py`, not
+    the documented `python -m homelab dashboard`. Python then puts `homelab/` on the path
+    and not its parent, so `import homelab` fails whatever is installed. A package the
+    project depends on, or a script outside the package, is still the environment's."""
+    said = (
+        "Exit code 1\nTraceback (most recent call last):\n"
+        f"ModuleNotFoundError: No module named '{missing}'"
+    )
+    tree = _git_tree(tmp_path / "devkit", {"src/a.py": "import homelab\nimport yaml\n"})
+    rows = [call(command, "1"), result(said, "1")]
+    events = [e for n, row in enumerate(rows, 1) for e in st.claude_events(row, n)]
+    assert classes(rows) == ["environment"], "the premise: the detector fires"
+    judged = [row[0] for row in sf.judged(events, str(tree), tmp_path)]
+    assert judged == (["environment"] if filed else [])
+    [row] = sf.detect(events)
+    assert sf.package_file_by_path(row) is not filed
+
+
+@pytest.mark.parametrize(
     ("command", "home"),
     [
         ("cd /c/ws/ibkr_trader && .venv/Scripts/python.exe -c 'x'", "/c/ws/ibkr_trader"),

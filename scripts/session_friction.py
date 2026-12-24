@@ -2095,6 +2095,20 @@ def _whole_run_excused(found: list, cwd: str, workspace_root: Path, project: str
     )
 
 
+def package_file_by_path(row: tuple[str, str, Event]) -> bool:
+    """`row` is a package's file run by its path and missing that package:
+    `python homelab/dashboard.py`. Python puts the file's own directory on the path and
+    not the one above it, so `import homelab` fails whatever is installed; `python -m` is
+    how to run it (d9781096). Only the file's own directory counts: a checkout named as
+    its package has scripts too, and theirs do miss an install."""
+    named = MISSING_MODULE.search(row[1])
+    if not named:
+        return False
+    package = named.group(1).split(".")[0]
+    scripts = (found["script"] for found in PYTHON_SCRIPT.finditer(row[2].command))
+    return any(script.replace("\\", "/").split("/")[-2:-1] == [package] for script in scripts)
+
+
 def _environment_excused(
     row: tuple[str, str, Event], cwd: str, roots: list[Path], workspace_root: Path
 ) -> bool:
@@ -2106,9 +2120,12 @@ def _environment_excused(
     interpreter in a tree that has not built its `.venv` yet (27c0d85a): a test run is not
     throwaway, so one failing that way there is still filed. Or a tool this PC has and
     cmd.exe cannot see past a quote left open in PATH (885c2b14), which
-    `fix_machine_path.py` files once, as the administrator's step it is."""
+    `fix_machine_path.py` files once, as the administrator's step it is. Or a package's
+    file run by its path (`package_file_by_path`)."""
     if row[0] != "environment":
         return False
+    if package_file_by_path(row):
+        return True
     if CMD_WORDS in row[2].text and machine_path.hides(row[1].partition(":")[0]):
         return True
     if has_own_venv(cwd) and BARE_INTERPRETER.search(row[2].command):
