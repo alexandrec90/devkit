@@ -270,6 +270,21 @@ def test_a_first_run_and_a_green_run_carry_nothing():
     assert e2e_results.carried(green, _run(e2e_results.FAILED, "b", "t")) == green
 
 
+def test_the_last_pass_is_the_passing_run_or_what_a_later_one_kept():
+    assert e2e_results.passed_before(None) == ""
+    passed = _run(e2e_results.PASSED, "a", finished="t2", last_passed="t1")
+    assert e2e_results.passed_before(passed) == "t2"
+    red = _run(e2e_results.FAILED, "b", "t", finished="t3", last_passed="t2")
+    assert e2e_results.passed_before(red) == "t2"
+
+
+def test_a_local_stamp_is_read_as_utc_and_an_unreadable_one_as_none():
+    noon = _dt.datetime(2026, 12, 7, 12, 0)
+    said = _dt.datetime.fromisoformat(e2e_results.utc(noon.isoformat()))
+    assert said == noon.astimezone(_dt.UTC) and said.utcoffset() == _dt.timedelta(0)
+    assert e2e_results.utc("") == "" and e2e_results.utc("yesterday") == ""
+
+
 def test_a_red_after_a_green_names_it_as_the_good_end():
     after = e2e_results.carried(_run(e2e_results.FAILED, "b", "t"), _run(e2e_results.PASSED, "a"))
     assert (after.last_green, after.first_red) == ("a", "")

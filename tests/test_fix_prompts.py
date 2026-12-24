@@ -589,6 +589,10 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
     assert text.startswith(fix_prompts.ROLE)
     assert "Move each runtime: python 3.12 -> 3.14." in text
     assert "fix whatever the new version breaks" in text
+    # cf931ead: at ruff's py314 its formatter writes syntax a 3.12 floor cannot parse, and
+    # rewrites vendored files the drift check compares byte for byte.
+    assert "any lint or type-check target" not in text
+    assert "ruff's target-version and mypy's python_version follow the requires-python" in text
     assert "No Dependabot entry reads these: npm in /." in text
     assert f"{fix_plan.EVIDENCE_DIR}/{fix_plan.DEPENDABOT_EVIDENCE}" in text
     assert "Bump only what is named" not in text, "that is an alert's prompt"

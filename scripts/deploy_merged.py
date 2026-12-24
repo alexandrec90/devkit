@@ -149,13 +149,8 @@ def passed_before(last: Deployed | None) -> str:
 
 def green_at(result: Deployed) -> str:
     """`last_passed` as the UTC stamp `fix_plan.Failure.green_at` is compared as; "" when
-    there is none. The record's stamps are local with no offset, and the dispatch
-    ledger's carry one: Python refuses to compare the two."""
-    try:
-        passed = _dt.datetime.fromisoformat(result.last_passed)
-        return passed.astimezone(_dt.UTC).isoformat(timespec="seconds")
-    except (OSError, OverflowError, TypeError, ValueError):
-        return ""
+    there is none."""
+    return e2e_results.utc(result.last_passed)
 
 
 def path_for(checkout: Path, sha: str) -> Path:

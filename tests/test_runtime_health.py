@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import acceptance
 import deploy_merged
 import e2e_results
+import fix_budget
+import fix_ledger
 import fix_plan
 import runtime_health as rh
 
@@ -80,6 +82,50 @@ def test_a_healthy_program_is_recorded_green_at_origins_tip(tmp_path):
     assert result is not None
     assert (result.status, result.sha, result.signature) == (e2e_results.PASSED, TIP, ())
     assert e2e_results.read("tvshell", tmp_path / "devkit", rh.TIER) == result
+
+
+def _collected(tmp_path: Path) -> fix_plan.Failure:
+    """The recorded red as the fix pass reads it, at an unmoved tip."""
+    result = e2e_results.read("tvshell", tmp_path / "devkit", rh.TIER)
+    assert result is not None
+    failure = e2e_results.to_failure(result, TIP, tmp_path / "devkit", rh.TIER)
+    assert failure is not None
+    return failure
+
+
+def test_a_red_after_a_pass_does_not_count_the_fixers_sent_before_it(tmp_path):
+    """d88e374a: data-lake's dashboard-hypertable had two fixers on 2026-12-19 and passed
+    for days. On 12-24 a new cause made it red, and it was filed fixers-exhausted with no
+    fixer sent."""
+    red = Runner(code=1, out=CRASH)
+    _check(tmp_path, red)
+    assert _collected(tmp_path).green_at == "", "none ever passed here"
+    _check(tmp_path, Runner())
+    _check(tmp_path, red)
+    _check(tmp_path, red)
+    failure = _collected(tmp_path)
+    passed = NOON.astimezone(_dt.UTC)
+    assert _dt.datetime.fromisoformat(failure.green_at) == passed, "kept from red to red"
+    [decision] = fix_plan.plan([failure], "", ())
+    problem = fix_ledger.problem_key(decision)
+
+    def sent(offset: _dt.timedelta) -> dict[str, dict]:
+        when = (passed + offset).isoformat()
+        return {f"sent-{n}": {"when": when, "problem": problem} for n in range(2)}
+
+    now = passed + _dt.timedelta(days=2)
+    hour = _dt.timedelta(hours=1)
+    assert fix_budget.budget(decision, sent(-hour), now).go, "fixed in between"
+    spent = fix_budget.budget(decision, sent(hour), now)
+    assert spent.finding is not None and spent.finding.kind == "fixers-exhausted"
+
+
+def test_a_check_dropped_and_restored_keeps_when_it_last_passed(tmp_path):
+    _check(tmp_path, Runner())
+    gone = _check(tmp_path, Runner(), contract=False)
+    assert gone is not None and gone.status == e2e_results.SKIPPED
+    _check(tmp_path, Runner(code=1, out=CRASH))
+    assert _collected(tmp_path).green_at
 
 
 def test_the_check_runs_in_a_tree_at_the_tip_never_the_persons_checkout(tmp_path):

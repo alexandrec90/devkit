@@ -346,7 +346,8 @@ class Failure:
     unsent: bool = False
     # BRANCH: when the gate last passed on the branch (`gate_evidence.last_green`), ISO,
     # among the runs read; "" when none of them did. A red deploy: when one last passed
-    # here (`deploy_merged.green_at`). Sessions sent at this problem before then were at
+    # here (`deploy_merged.green_at`), and a runtime health red: when the check last did
+    # (`e2e_results.Result.last_passed`). Sessions sent at this problem before then were at
     # another failure that was fixed (`fix_budget.since_for`).
     green_at: str = ""
     # PR or BRANCH: the runs read whose only red jobs GitHub never gave a runner
