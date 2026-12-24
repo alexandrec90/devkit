@@ -213,6 +213,13 @@ def test_every_session_is_told_to_run_an_elevated_command_itself():
     assert "`Start-Process pwsh -Verb RunAs -Wait`" in text
 
 
+def test_the_scope_rule_names_the_shell_an_ssh_login_can_start():
+    """The rule named `pwsh` alone, so a QA session sent `pwsh -File` through the hop, to a
+    PC whose SSH login cannot start it (ad6a9a89)."""
+    hop = _flat(SCOPE).split("`ssh` to a peer and back", 1)[1]
+    assert "`powershell -ExecutionPolicy Bypass -File`, never `pwsh`" in hop
+
+
 def test_a_hold_is_the_persons_call_alone():
     text = _flat(DOC)
     assert "`Hold: yes`" in text
