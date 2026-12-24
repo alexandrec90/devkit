@@ -18,8 +18,9 @@ four in five of its findings were a file that merely quoted an error.
 
 Only sessions whose working directory is under the workspace root are read. The
 cursor (`CURSOR_NAME`, beside the dispatch ledger) keeps a byte offset per transcript,
-so each line is read once; a transcript first seen is read only if it
-was written in the last `LOOKBACK`, so adopting this does not file a month at once.
+so each line is read once, wherever its session moves it (`_moved_from`); a transcript
+first seen is read only if it was written in the last `LOOKBACK`, so adopting this does
+not file a month at once.
 
 Tested in `tests/test_session_friction.py`.
 """
@@ -665,7 +666,12 @@ TODO_EXCUSED = re.compile(
     # A site's lock on the owner's account, reported: only they can answer its captcha or
     # code (`harness_triage.PERSON_ONLY`), and the scrape that met it files the step
     # (c385011e, whose session was sent at a sign-in no fixer can do).
-    r"\baccount is (?:locked|challenged)\b[^.\n]*\bneeds you to (?:log|sign) ?in\b",
+    r"\baccount is (?:locked|challenged)\b[^.\n]*\bneeds you to (?:log|sign) ?in\b|"
+    # What does not happen at the next Windows sign-in: "nothing of pathswitch runs after you
+    # sign in" (e58abd46), of a program its owner keeps off. A sign-in something waits on is
+    # said with "until", or as what does start after it, and is still a job.
+    r"\b(?:nothing|never|(?:does|do|will) not|doesn't|don't|won't)\b"
+    r"(?:(?!\buntil\b)[^.,;:\n])*\bafter you (?:log|sign) ?in\W*$",
     re.I,
 )
 # Someone else's words being reported: a session sent at a `left-to-do` row says what the
@@ -2353,6 +2359,23 @@ def _load_cursor(path: Path) -> dict[str, dict]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def _moved_from(path: Path, cursor: dict[str, dict]) -> dict | None:
+    """The cursor's entry for the transcript now at `path`, taken off the path it left.
+
+    Claude Code moves a session's transcript when the session changes tree, and its name
+    is the session's id. Unrecognised, it was read again from the top, and a call from
+    weeks before was judged by today's rules (b56710c2). Of several paths it left, the
+    one read furthest is the latest.
+    """
+    left = [
+        key
+        for key, seen in cursor.items()
+        if isinstance(seen, dict) and Path(key).name == path.name and not Path(key).exists()
+    ]
+    entries = [cursor.pop(key) for key in left]
+    return max(entries, key=lambda seen: int(seen.get("offset", 0)), default=None)
+
+
 def _start_of(path: Path, now: _dt.datetime) -> int:
     """Where a transcript never seen before is read from: the top when it is recent,
     else its end, so adopting the harvest does not file a month at once."""
@@ -2401,7 +2424,7 @@ def harvest(
     cursor = _load_cursor(cursor_path)
     found: list[fix_findings.Finding] = []
     for path in st.transcripts() if paths is None else paths:
-        seen = cursor.get(str(path))
+        seen = cursor.get(str(path)) or _moved_from(path, cursor)
         seen = seen if isinstance(seen, dict) else {}
         offset = int(seen.get("offset", 0)) if seen else _start_of(path, now)
         chunk = st.read_new(path, offset)

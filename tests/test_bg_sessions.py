@@ -127,6 +127,20 @@ def test_a_transcript_is_gone_only_when_a_listing_shows_no_live_session_of_it_or
     assert bg_sessions.gone([*ROWS, exited], tree, transcript), "a row with no process is gone"
 
 
+def test_a_tree_is_finished_when_only_idle_background_sessions_are_left_in_it():
+    x, y = (f"c:/ws/{name}/.claude/worktrees" for name in ("devkit", "carameli"))
+    transcript = Path("C:/home/.claude/projects/y/5e55-10a.jsonl")
+    assert bg_sessions.finished(ROWS, f"{x}/nobody", transcript), "gone"
+    assert bg_sessions.finished(ROWS, f"{y}/y", transcript), "d4 is alive with nothing in flight"
+    a1, b2, c3, _ = ROWS
+    assert bg_sessions.finished([a1], f"{x}/x", transcript)
+    assert not bg_sessions.finished([a1, b2], f"{x}/x", transcript), "b2 is working"
+    assert not bg_sessions.finished([a1, c3], f"{x}/x", transcript), "a person's, between prompts"
+    assert not bg_sessions.finished([], f"{x}/x", transcript), "an empty listing could not say"
+    moved = {"pid": 8, "kind": "interactive", "cwd": "C:\\elsewhere", "sessionId": "5e55-10a"}
+    assert not bg_sessions.finished([a1, moved], f"{x}/x", transcript), "its own session, listed"
+
+
 def test_only_an_idle_background_session_is_stoppable():
     assert [r["id"] for r in ROWS if bg_sessions.stoppable(r)] == ["a1", "d4"]
 

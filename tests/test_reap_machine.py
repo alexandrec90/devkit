@@ -508,6 +508,56 @@ def test_a_python_command_line_that_merely_names_pytest_is_not_a_run(cmdline):
     assert reap_machine.dev_servers([P(1, 999, "python", cmdline)]) == []
 
 
+SHIMMED = [
+    P(12, 1, "claude", f"{CLAUDE} -w", created=100.0),
+    P(15, 1, "node", "node other.js", created=100.0),
+    # npm's launcher is a `#!/usr/bin/env bash` script: MSYS replaced the process that
+    # started this bash, so its parent pid names nothing.
+    P(20, 995, "bash", "bash npm run dev", created=200.0),
+    P(21, 20, "node", f'{NODE} "C:\\nvm\\npm-cli.js" run dev', created=201.0),
+    P(22, 20, "python", "python -m pytest", created=201.0),
+]
+
+
+@pytest.mark.parametrize(
+    ("session", "reaped"),
+    [
+        pytest.param(12, False, id="its-session-is-alive"),
+        pytest.param(77, True, id="its-session-has-ended"),
+        pytest.param(15, True, id="the-pid-is-something-else-now"),
+        pytest.param(0, True, id="no-session-started-it"),
+        pytest.param(None, False, id="unreadable-is-busy"),
+    ],
+)
+def test_a_dev_server_whose_chain_broke_is_owned_by_the_session_it_names(session, reaped):
+    """27b8443c: `npm run dev` in a live session's background shell was reaped within 15
+    minutes, twice, as `no living owner above it`."""
+    found = {row.pid for row in reap_machine.dev_servers(SHIMMED, session_of=lambda _: session)}
+    assert (21 in found) is reaped
+    assert 22 in found, "a cut-off pytest is a leftover while its session lives (58c73e03)"
+
+
+def test_a_session_younger_than_the_server_is_a_recycled_pid():
+    server = SHIMMED[3]
+    assert reap_machine.held_by_session(SHIMMED, server, lambda _: 12)
+    table = [P(12, 1, "claude", CLAUDE, created=900.0), *SHIMMED[2:]]
+    assert not reap_machine.held_by_session(table, server, lambda _: 12)
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({"CLAUDE_PID": "25336"}, 25336),
+        ({"PATH": "x"}, 0),
+        ({"CLAUDE_PID": "soon"}, 0),
+        (None, None),
+    ],
+)
+def test_the_session_pid_is_read_off_the_environment(environment, expected):
+    assert reap_machine.session_pid(5, lambda _: environment, windows=True) == expected
+    assert reap_machine.session_pid(5, lambda _: environment, windows=False) == 0
+
+
 def test_the_pattern_is_a_parameter():
     custom = [P(1, 999, "node", "node my-server.js")]
     assert reap_machine.dev_servers(custom, pattern=r"my-server") == custom

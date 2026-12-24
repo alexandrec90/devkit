@@ -394,7 +394,7 @@ def test_the_first_wake_starts_it_and_the_next_reuses_it(tmp_path):
     assert machine.started == [["serve", str(port)]]
     assert backend.wake() == port
     assert len(machine.started) == 1
-    assert backend.awake and backend.started_at == "c1"
+    assert backend.awake and backend.code.started == "c1"
 
 
 def test_a_dashboard_that_exits_before_serving_is_a_wake_error(tmp_path):
@@ -536,6 +536,76 @@ def test_a_merge_on_the_default_branch_stops_it_for_the_next_request(tmp_path):
     machine.head = Head("main", "c2")
     backend.tick()
     assert not backend.awake and machine.stopped
+
+
+def test_a_request_right_after_a_merge_does_not_wait_for_the_tick(tmp_path):
+    """87fd19a3: a session POSTed 5 s after its merge reached the checkout, was answered
+    by the old code, and killed the dashboard 6 s later, inside the clock's 30 s."""
+    reflog = tmp_path / ".git" / "logs" / "HEAD"
+    reflog.parent.mkdir(parents=True)
+    reflog.write_text("c1\n", encoding="utf-8")
+    machine = Machine()
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    backend.refresh()
+    assert not machine.commands, "asleep: nothing to refresh"
+    backend.wake()
+    asked = len(machine.commands)
+    backend.refresh()
+    assert len(machine.commands) == asked, "an unmoved checkout costs a request no git call"
+    reflog.write_text("c1\nc2\n", encoding="utf-8")
+    machine.head = Head("topic", "c2")
+    backend.refresh()
+    assert backend.awake, "a feature branch redeploys nothing here either"
+    reflog.write_text("c1\nc2\nc3\n", encoding="utf-8")
+    machine.head = Head("main", "c3")
+    backend.refresh()
+    assert not backend.awake and machine.stopped
+    backend.wake()
+    assert backend.code.started == "c3" and len(machine.started) == 2
+
+
+def test_code_never_started_here_has_not_moved(tmp_path):
+    """A container's or another PC's: a request to it must not tick the gateway."""
+    reflog = tmp_path / ".git" / "logs" / "HEAD"
+    reflog.parent.mkdir(parents=True)
+    reflog.write_text("c1\n", encoding="utf-8")
+    code = dashboards.RunningCode(tmp_path, Machine().run)
+    assert not code.moved() and not code.merged()
+
+
+def test_start_container_answers_the_published_port_or_says_why_not(tmp_path):
+    assert dashboards.start_container(CONTAINER, tmp_path, Machine().run) == 19100
+    with pytest.raises(dashboards.WakeError, match="compose up failed"):
+        dashboards.start_container(CONTAINER, tmp_path, Machine(up_code=1).run)
+
+
+def test_a_checkout_with_no_reflog_has_no_stamp_and_one_that_moves_a_new_one(tmp_path):
+    assert dashboards.reflog_stamp(tmp_path) is None
+    reflog = tmp_path / ".git" / "logs" / "HEAD"
+    reflog.parent.mkdir(parents=True)
+    reflog.write_text("c1\n", encoding="utf-8")
+    first = dashboards.reflog_stamp(tmp_path)
+    reflog.write_text("c1\nc2\n", encoding="utf-8")
+    assert first is not None and dashboards.reflog_stamp(tmp_path) != first
+
+
+def test_a_connection_refreshes_the_dashboard_before_it_is_answered(monkeypatch):
+    order: list[str] = []
+
+    class Backend:
+        def refresh(self):
+            order.append("refresh")
+
+    def answered(_client, _first, _backend):
+        order.append("answered")
+        return True
+
+    monkeypatch.setattr(dashboards, "answered_here", answered)
+    here, there = socket.socketpair()
+    with there:
+        there.sendall(b"POST /api/plan HTTP/1.1\r\n\r\n")
+        dashboards.serve_connection(here, Backend())
+    assert order == ["refresh", "answered"]
 
 
 def test_a_feature_branch_in_the_checkout_redeploys_nothing(tmp_path):
@@ -739,6 +809,9 @@ class FakeBackend:
         self.wakes = 0
         self.touches = 0
         self.losses = 0
+
+    def refresh(self):
+        """Its checkout never moves."""
 
     def wake(self):
         self.wakes += 1

@@ -131,6 +131,101 @@ def test_template_entries_leave_out_what_is_rendered_per_project():
     assert ra.template_entries("[lint]\n") == {}
 
 
+BASE = '"E101", "E401", "E501", "E701", "E702", "E703", "E731", "E741", "E742", "E743"'
+SUM = "def lift(rest):\n    return rest + [0, 0.5, 0]\n"
+
+
+def lint_of(root: Path, config: str, dotted: str) -> dict:
+    table = ra.lint_table((root / config).read_text(encoding="utf-8"), dotted)
+    assert table is not None
+    return table
+
+
+def test_an_older_projects_array_sum_survives_unsafe_fixes_after_adoption(tmp_path):
+    """85fcb0d9: driven through `refresh`, then the fix command `lint-all.py` runs."""
+    root = project(tmp_path, OLD)
+    target = root / "a.py"
+
+    def fix() -> str:
+        target.write_text(SUM, encoding="utf-8")
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ruff",
+                "check",
+                "--no-cache",
+                "--fix",
+                "--unsafe-fixes",
+                "a.py",
+            ],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        return target.read_text(encoding="utf-8")
+
+    assert "[*rest, 0, 0.5, 0]" in fix(), "the defect: the sum became a longer list"
+    refresh.refresh(root, REPO_ROOT)
+    assert fix() == SUM
+
+
+@pytest.mark.parametrize(
+    ("config", "dotted", "select", "ignored", "unfixable"),
+    [
+        ("ruff.toml", "lint", '"E", "RUF"', ["RUF005"], ["E711", "E712", "RUF100"]),
+        ("pyproject.toml", "tool.ruff.lint", '"E", "F", "B"', [], ["E711", "E712"]),
+    ],
+)
+def test_codes_reach_either_config_for_the_rules_it_selects(
+    tmp_path, config, dotted, select, ignored, unfixable
+):
+    text = f"[{dotted}]\nselect = [{select}]\nignore = [{BASE}]\n\n[other]\nignore = []\n"
+    (tmp_path / config).write_bytes(text.replace("\n", "\r\n").encode())
+    said = ra.adopt_codes(tmp_path, REPO_ROOT)
+    assert said is not None and said.startswith(f"{config}: ")
+    table = lint_of(tmp_path, config, dotted)
+    assert table["ignore"][: len(ignored)] == ignored
+    assert len(table["ignore"]) == 10 + len(ignored)
+    assert table["unfixable"] == unfixable
+    data = (tmp_path / config).read_bytes()
+    assert data.count(b"\n") == data.count(b"\r\n")
+    assert ra.adopt_codes(tmp_path, REPO_ROOT) is None
+    assert (tmp_path / config).read_bytes() == data
+
+
+def test_a_code_the_project_names_itself_is_declined():
+    wanted = {"ignore": ["RUF005"], "unfixable": ["E711", "RUF100"]}
+    assert ra.missing_codes({"select": ["ALL"]}, wanted) == wanted
+    held = {"select": ["E", "RUF"], "extend-select": ["RUF005"], "extend-fixable": ["E711"]}
+    assert ra.missing_codes(held, wanted) == {"unfixable": ["RUF100"]}
+    # A prefix it already lists covers the code.
+    assert ra.missing_codes({"select": ["RUF"], "ignore": ["RUF"]}, wanted) == {
+        "unfixable": ["RUF100"]
+    }
+
+
+def test_adopt_codes_leaves_what_it_cannot_edit(tmp_path, monkeypatch):
+    assert ra.adopt_codes(tmp_path, REPO_ROOT) is None
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    assert ra.adopt_codes(tmp_path, REPO_ROOT) is None
+    root = project(tmp_path / "p", OLD)
+    assert ra.adopt_codes(root, tmp_path) is None
+    monkeypatch.setattr(ra, "with_codes", lambda text, *rest: text + "[lint\n")
+    assert "add by hand" in str(ra.adopt_codes(root, REPO_ROOT))
+    assert (root / ra.CONFIG).read_bytes() == OLD.encode()
+
+
+def test_lint_table_and_with_codes_at_their_edges():
+    assert ra.lint_table("[lint\n", "lint") is None
+    assert ra.lint_table("lint = 1\n", "lint") is None
+    assert ra.lint_table("tool = 1\n", "tool.ruff.lint") is None
+    assert ra.with_codes("[format]\n", "lint", "ignore", ["E1"]) == "[format]\n"
+    for text in ("[lint]", "[lint]\nignore = []\n", '[lint]\nignore = [\n    "F1",\n]\n'):
+        table = ra.lint_table(ra.with_codes(text, "lint", "ignore", ["E1"]), "lint")
+        assert table is not None and table["ignore"][0] == "E1"
+
+
 def test_ignores_and_with_entries_at_their_edges():
     assert ra.ignores("lint = 1\n") is None
     assert ra.ignores("[lint]\nper-file-ignores = 1\n") is None

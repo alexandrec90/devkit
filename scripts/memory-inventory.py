@@ -144,16 +144,18 @@ def mcp_section(table: Sequence[reap_machine.Process]) -> str:
 
 
 def dev_servers_section(
-    table: Sequence[reap_machine.Process], pattern: str = reap_machine.DEV_SERVER_PATTERN
+    table: Sequence[reap_machine.Process],
+    pattern: str = reap_machine.DEV_SERVER_PATTERN,
+    session_of: reap_machine.SessionOf = reap_machine.no_session,
 ) -> list[str]:
     """Every dev server and who, if anyone, still owns it."""
     lines = []
-    orphans = {row.pid for row in reap_machine.dev_servers(table, pattern)}
+    orphans = {row.pid for row in reap_machine.dev_servers(table, pattern, session_of=session_of)}
     for row in reap_machine.dev_servers(table, pattern, hosts=frozenset()):
         chain = reap_machine.ancestors(table, row.pid)
         host = next((parent.name for parent in chain if parent.name in reap_machine.HOSTS), "")
-        owner = f"owned by {host}" if host else "NO LIVING OWNER"
-        if row.pid in orphans or not host:
+        owner = f"owned by {host}" if host else "kept for the session that started it"
+        if row.pid in orphans:
             owner = "NO LIVING OWNER -- reap-stale would stop it"
         shown = " ".join(
             token.strip('"').replace("\\", "/").rsplit("/", 1)[-1]
@@ -263,7 +265,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
         ),
         ("MCP servers:", [mcp_section(table)]),
-        ("Dev servers:", dev_servers_section(table)),
+        ("Dev servers:", dev_servers_section(table, session_of=reap_machine.session_pid)),
         ("What `reap-stale.py reap` would stop:", reap_status(root, checkouts)),
     ]
     text = render(when, totals_line(reclaim.snapshot()), sections)

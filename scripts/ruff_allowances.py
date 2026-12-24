@@ -17,6 +17,12 @@ added there needs no edit to reach the projects.
 - A project with no such table in a `ruff.toml` is left alone: the two that configure ruff
   in `pyproject.toml` do not select the `S` rules these entries relax.
 
+`adopt_codes` does the same for the rule codes in the template's `ignore` and `unfixable`,
+in `ruff.toml` or under `[tool.ruff.lint]`: every generated project's `lint-all.py`
+applies unsafe fixes, so a rule whose fix breaks correct code has to be switched off in
+each of them (85fcb0d9). A code whose rule the project does not select is left out, and
+naming the code itself in `extend-select` or `extend-fixable` declines it.
+
 Tested in `tests/test_ruff_allowances.py`.
 """
 
@@ -104,3 +110,93 @@ def adopt(project: Path, devkit: Path) -> str | None:
         return f"{CONFIG}: {globs} would not parse in place -- add by hand"
     path.write_bytes(edited.encode("utf-8"))
     return f"{CONFIG}: lint allowance for {globs} added from devkit's template"
+
+
+# Where a project keeps ruff's lint table: the file, and the table's dotted name in it.
+LINT_TABLES = ((CONFIG, "lint"), ("pyproject.toml", "tool.ruff.lint"))
+# Each list of codes `adopt_codes` carries, and the lists that decline a code by naming it.
+CODE_LISTS = {
+    "ignore": ("select", "extend-select"),
+    "unfixable": ("fixable", "extend-fixable"),
+}
+# ruff's own default `select`, near enough to ask whether a rule is on.
+DEFAULT_SELECT = ["E", "F"]
+
+
+def lint_table(text: str, dotted: str) -> dict | None:
+    """The table named `dotted` in TOML `text`; None when it is absent or unreadable."""
+    try:
+        table: object = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    for part in dotted.split("."):
+        table = table.get(part) if isinstance(table, dict) else None
+    return table if isinstance(table, dict) else None
+
+
+def missing_codes(held: dict, wanted: dict) -> dict[str, list[str]]:
+    """List name -> the codes of `wanted`'s that `held` lacks, selects, and has not declined."""
+    selected = [*held.get("select", DEFAULT_SELECT), *held.get("extend-select", [])]
+    missing = {}
+    for name, declining in CODE_LISTS.items():
+        has = [*held.get(name, []), *held.get(f"extend-{name}", [])]
+        declined = {code for key in declining for code in held.get(key, [])}
+        missing[name] = [
+            code
+            for code in wanted.get(name, [])
+            if code not in declined
+            and not code.startswith(tuple(has))
+            and ("ALL" in selected or code.startswith(tuple(selected)))
+        ]
+    return {name: codes for name, codes in missing.items() if codes}
+
+
+def with_codes(text: str, dotted: str, name: str, codes: list[str]) -> str:
+    """`text` with `codes` at the head of the list `name` in table `dotted`, which is
+    created under the table's header when absent; unchanged when there is no such header."""
+    header = re.search(rf"^\[{re.escape(dotted)}\][^\r\n]*(\r?\n|$)", text, re.M)
+    if header is None:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    quoted = ", ".join(f'"{code}"' for code in codes)
+    note = f"# {', '.join(codes)}: from devkit's {TEMPLATE}, which says why.{newline}"
+    after = re.search(r"^\[", text[header.end() :], re.M)
+    end = header.end() + after.start() if after else len(text)
+    held = re.compile(rf"^{name}\s*=\s*\[", re.M).search(text, header.end(), end)
+    if held is not None:
+        return f"{text[: held.start()]}{note}{held.group()}{quoted}, {text[held.end() :]}"
+    sep = "" if header.group(1) else newline
+    line = f"{name} = [{quoted}]{newline}"
+    return f"{text[: header.end()]}{sep}{note}{line}{text[header.end() :]}"
+
+
+def adopt_codes(project: Path, devkit: Path) -> str | None:
+    """Write the template's `ignore` and `unfixable` codes `project`'s lint table lacks,
+    and say which; None when there is no such table or nothing to add."""
+    try:
+        template = (devkit / TEMPLATE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    wanted = lint_table(template, "lint") or {}
+    for config, dotted in LINT_TABLES:
+        path = project / config
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        held = lint_table(text, dotted)
+        if held is None:
+            continue
+        missing = missing_codes(held, wanted)
+        if not missing:
+            return None
+        edited = text
+        for name, codes in missing.items():
+            edited = with_codes(edited, dotted, name, codes)
+        said = "; ".join(f"`{name}` {', '.join(codes)}" for name, codes in missing.items())
+        expected = {**held, **{n: [*codes, *held.get(n, [])] for n, codes in missing.items()}}
+        if lint_table(edited, dotted) != expected:
+            return f"{config}: {said} would not parse in place -- add by hand"
+        path.write_bytes(edited.encode("utf-8"))
+        return f"{config}: {said} added from devkit's template"
+    return None

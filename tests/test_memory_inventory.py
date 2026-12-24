@@ -150,6 +150,9 @@ def test_dev_servers_carry_their_owner_or_the_reap_verdict():
     )
     assert "owned by code" in owned
     assert inventory.dev_servers_section([]) == ["  none"]
+    held = inventory.dev_servers_section(table(), session_of=lambda _pid: None)
+    line = next(line for line in held if "pid 40 " in line)
+    assert "kept for the session that started it" in line
 
 
 def test_totals_read_the_commit_picture_and_name_paging():

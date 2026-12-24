@@ -24,7 +24,8 @@ different owner of record:
   the session on Windows, so the server's ancestry ends in a process that exists and a
   parent that does not. `is_hosted` asks the only question that separates that from a
   server a person started: does the chain reach something a person is sitting in front
-  of?
+  of? A shell script in between breaks the chain, so `held_by_session` also asks the
+  server's environment which session started it.
 - **An orphaned test run** -- `python -m pytest`, the same shape by a different road: a
   shell tool call cut off mid-run takes its shell down and leaves the interpreter under
   it running. Harmless in memory, not in effect: two such held pytest's shared temp root
@@ -106,9 +107,11 @@ HOSTS = frozenset(
 # first and the pattern second. The Python images are here for pytest alone, and the
 # pattern names it only as `-m pytest` or as the `pytest` launcher itself: a Python
 # command line is where a script's arguments go, and `--note "pytest ..."` is not a run.
-DEV_SERVER_NAMES = frozenset(
-    {"node", "npm", "npx", "bun", "deno", "python", "python3", "pythonw", "py", "pytest"}
-)
+TEST_RUN_NAMES = frozenset({"python", "python3", "pythonw", "py", "pytest"})
+DEV_SERVER_NAMES = TEST_RUN_NAMES | {"node", "npm", "npx", "bun", "deno"}
+
+# What Claude Code sets in every shell it starts, to its own pid; children inherit it.
+SESSION_VARIABLE = "CLAUDE_PID"
 
 DEV_SERVER_PATTERN = (
     r"\bvite\b|\bvitest\b|\bwebpack\b|\bnext(\.js)?\"?\s+dev\b"
@@ -519,16 +522,68 @@ def session_activity(session_id: str, project: Path | None, store: Path) -> floa
 # --- dev servers ---------------------------------------------------------------
 
 
+SessionOf = Callable[[int], "int | None"]
+
+
+def no_session(_pid: int) -> int:
+    """The `session_of` of a table with no machine behind it: ancestry alone decides."""
+    return 0
+
+
+def session_pid(
+    pid: int,
+    environment: Callable[[int], dict[str, str] | None] = win_process_table.process_environment,
+    windows: bool = WINDOWS,
+) -> int | None:
+    """The pid of the Claude session whose tool call started `pid`, off its environment.
+
+    0 when it names none, None when its environment cannot be read. Off Windows always 0:
+    the parent link this stands in for survives an `exec` there.
+    """
+    if not windows:
+        return 0
+    found = environment(pid)
+    if found is None:
+        return None
+    value = found.get(SESSION_VARIABLE, "")
+    return int(value) if value.isdecimal() else 0
+
+
+def held_by_session(table: Sequence[Process], row: Process, session_of: SessionOf) -> bool:
+    """Whether the session that started the dev server `row` is still running.
+
+    Ancestry misses it when a shell script is in between. MSYS runs a script's
+    interpreter by replacing the process, and Windows has no `exec`, so the child's
+    parent pid names a process that is gone; npm's own launcher is such a script
+    (27b8443c). `linked` mends that only while MSYS still lists the shells in between.
+    A pytest is never held: one cut off with its shell is the leftover this
+    looks for while its session lives on. A session younger than `row` is a recycled pid.
+    """
+    if row.name in TEST_RUN_NAMES:
+        return False
+    named = session_of(row.pid)
+    if named is None:
+        return True
+    return any(
+        owner.pid == named
+        and owner.name == "claude"
+        and not (owner.created and row.created and owner.created > row.created)
+        for owner in table
+    )
+
+
 def dev_servers(
     table: Sequence[Process],
     pattern: str = DEV_SERVER_PATTERN,
     hosts: frozenset[str] = HOSTS,
+    session_of: SessionOf = no_session,
 ) -> list[Process]:
     """Dev servers with no living owner -- the top of each orphaned tree only.
 
     `taskkill /T` takes a tree from the pid it is given, so of `npm run dev` and the
     `vite` it spawned only the `npm` is returned; naming both would kill the second one
-    twice and report a failure for the one that was already gone.
+    twice and report a failure for the one that was already gone. A caller that acts on
+    the answer passes `session_pid` as `session_of` (`held_by_session`).
     """
     regex = re.compile(pattern, re.IGNORECASE)
     matched = {
@@ -539,6 +594,8 @@ def dev_servers(
         if is_hosted(table, row.pid, hosts):
             continue
         if any(parent.pid in matched for parent in ancestors(table, row.pid)):
+            continue
+        if held_by_session(table, row, session_of):
             continue
         orphans.append(row)
     return sorted(orphans, key=lambda row: row.pid)

@@ -166,6 +166,8 @@ class Plan:
     known: frozenset[int] = frozenset()  # server pids `rc-servers.py` owns
     now: float = field(default_factory=time.time)
     unlinked: str = ""  # why Git Bash's parent links could not be read, "" when they were
+    # Which session started a process; `build_plan` asks the machine the table came from.
+    session_of: reap_machine.SessionOf = reap_machine.no_session
 
     def table_row(self, pid: int) -> reap_machine.Process:
         for row in self.table:
@@ -232,7 +234,9 @@ def assess_dev_servers(plan: Plan) -> list[Finding]:
     if not plan.settings.dev_servers:
         return []
     findings = []
-    for row in reap_machine.dev_servers(plan.table, plan.settings.dev_server_pattern):
+    for row in reap_machine.dev_servers(
+        plan.table, plan.settings.dev_server_pattern, session_of=plan.session_of
+    ):
         argv = reap_machine.argv_of(row.cmdline)
         shown = " ".join(re.split(r"[\\/]", token.strip('"'))[-1] for token in argv[:4])
         label = f"dev server pid {row.pid} `{shown}`"
@@ -403,6 +407,7 @@ def build_plan(
         known=frozenset(rc_machine.State.load(root / RC_STATE).servers.values()),
         root=checkouts,
         projects=rc_config.read_config(root).projects,
+        session_of=reap_machine.session_pid,
     )
     if not plan.projects:
         report.say(f"no `{rc_config.RC_SETTING}` projects -- no served projects, no stray servers")

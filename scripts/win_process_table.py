@@ -38,7 +38,9 @@ from typing import Any
 
 SYSTEM_PROCESS_INFORMATION_CLASS = 5
 PROCESS_COMMAND_LINE_INFORMATION = 60  # Windows 8.1 and later
+PROCESS_BASIC_INFORMATION_CLASS = 0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_VM_READ = 0x0010
 STATUS_INFO_LENGTH_MISMATCH = -0x3FFFFFFC  # 0xC0000004, as the signed NTSTATUS ctypes returns
 
 # The table is a few hundred KB; it is re-asked with a larger buffer while processes start
@@ -96,6 +98,26 @@ class SYSTEM_PROCESS_INFORMATION(ctypes.Structure):
     ]
 
 
+class PROCESS_BASIC_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("ExitStatus", ctypes.c_int32),
+        ("PebBaseAddress", ctypes.c_void_p),
+        ("AffinityMask", ctypes.c_size_t),
+        ("BasePriority", ctypes.c_int32),
+        ("UniqueProcessId", ctypes.c_size_t),
+        ("InheritedFromUniqueProcessId", ctypes.c_size_t),
+    ]
+
+
+# Where a 64-bit process keeps its environment: the PEB's pointer to its
+# `RTL_USER_PROCESS_PARAMETERS`, and in those the block's address and its size in bytes.
+PEB_PARAMETERS = 0x20
+PARAMETERS_ENVIRONMENT = 0x80
+PARAMETERS_ENVIRONMENT_SIZE = 0x3F0
+# Far past any real block, so a misread size cannot ask for gigabytes.
+ENVIRONMENT_LIMIT = 1 << 20
+
+
 # `<dll>.<function>` -> (restype, argtypes), for every call this module makes.
 SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "ntdll.NtQuerySystemInformation": (
@@ -114,6 +136,16 @@ SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     ),
     "kernel32.OpenProcess": (wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]),
     "kernel32.CloseHandle": (wintypes.BOOL, [wintypes.HANDLE]),
+    "kernel32.ReadProcessMemory": (
+        wintypes.BOOL,
+        [
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+        ],
+    ),
 }
 
 
@@ -254,6 +286,69 @@ def process_command_line(pid: int) -> str:
         if status < 0:
             return ""
         return unicode_text(UNICODE_STRING.from_buffer(buffer))
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def parse_environment(block: bytes) -> dict[str, str]:
+    """An environment block, UTF-16 `NAME=value` strings each ended by a NUL, as a dict.
+
+    An empty string ends the block. `=C:=C:\\path`, how `cmd` keeps a drive's directory,
+    has no name and is skipped.
+    """
+    found = {}
+    for entry in block.decode("utf-16-le", "replace").split("\0"):
+        if not entry:
+            break
+        name, equals, value = entry.partition("=")
+        if name and equals:
+            found[name] = value
+    return found
+
+
+def process_environment(pid: int) -> dict[str, str] | None:
+    """The environment `pid` was started with, or None when it cannot be read.
+
+    No query returns it, so it is read where the process keeps it: the PEB, the
+    parameters it points at, and the block those point at. That needs
+    `PROCESS_VM_READ`, which another user's or an elevated process refuses.
+    """
+    try:
+        kernel32, ntdll = _dlls()
+    except OSError:
+        return None
+    access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+    handle = kernel32.OpenProcess(access, False, pid)
+    if not handle:
+        return None
+
+    def memory(address: int, size: int) -> bytes:
+        buffer = ctypes.create_string_buffer(size)
+        got = ctypes.c_size_t(0)
+        if not kernel32.ReadProcessMemory(handle, address, buffer, size, ctypes.byref(got)):
+            raise OSError(f"{size} bytes of pid {pid} could not be read")
+        return buffer.raw[: got.value]
+
+    def word(address: int) -> int:
+        return int.from_bytes(memory(address, 8), "little")
+
+    try:
+        basic = PROCESS_BASIC_INFORMATION()
+        size = wintypes.ULONG(0)
+        status = ntdll.NtQueryInformationProcess(
+            handle,
+            PROCESS_BASIC_INFORMATION_CLASS,
+            ctypes.byref(basic),
+            ctypes.sizeof(basic),
+            ctypes.byref(size),
+        )
+        if status < 0 or not basic.PebBaseAddress:
+            return None
+        parameters = word(basic.PebBaseAddress + PEB_PARAMETERS)
+        length = min(word(parameters + PARAMETERS_ENVIRONMENT_SIZE), ENVIRONMENT_LIMIT)
+        return parse_environment(memory(word(parameters + PARAMETERS_ENVIRONMENT), length))
+    except OSError:
+        return None
     finally:
         kernel32.CloseHandle(handle)
 

@@ -2444,6 +2444,7 @@ def _intent_tree(tmp_path, monkeypatch, *, live=True, intent_at=1000.0):
     monkeypatch.setattr(
         fix_reports, "active_transcript", lambda tree, now: root / "t.jsonl" if live else None
     )
+    monkeypatch.setattr(fix_loop, "session_listing", list)
     porcelain = " M mirror.md\n?? puddle.ts\n D gone.ts\n"
     calls = []
 
@@ -2466,6 +2467,21 @@ def test_an_intent_is_not_outrun_once_the_session_is_quiet(tmp_path, monkeypatch
     root, runner, calls = _intent_tree(tmp_path, monkeypatch, live=False)
     assert fix_loop.outran_intent(root, NOW, runner) == ""
     assert calls == [], "no git call for a tree nobody is in"
+
+
+def test_an_intent_its_own_finished_fixer_edited_past_is_not_outrun(tmp_path, monkeypatch):
+    """0be89a3f: a fixer's last edit came two seconds after its intent and its turn ended
+    two minutes later, yet its transcript's age held the fix for `QUIET_AFTER`, and the
+    tripwire it fixed was filed again."""
+    root, runner, _ = _intent_tree(tmp_path, monkeypatch)
+    here = {"pid": 5, "cwd": str(root), "sessionId": "t"}
+    listing = [{"pid": 6, "kind": "interactive", "status": "idle", "cwd": str(tmp_path / "o")}]
+    monkeypatch.setattr(fix_loop, "session_listing", lambda: listing)
+    assert fix_loop.outran_intent(root, NOW, runner) == "", "its session has exited"
+    listing.append({**here, "kind": "background", "state": "done"})
+    assert fix_loop.outran_intent(root, NOW, runner) == "", "alive, with nothing in flight"
+    listing[-1] = {**here, "kind": "interactive", "status": "idle"}
+    assert fix_loop.outran_intent(root, NOW, runner) == "puddle.ts", "a person's, between prompts"
 
 
 def test_an_intent_written_after_every_edit_is_not_outrun(tmp_path, monkeypatch):

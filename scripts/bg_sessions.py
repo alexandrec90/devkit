@@ -120,6 +120,20 @@ def gone(rows: Iterable[dict], tree: object, transcript: Path) -> bool:
     return bool(live) and not own and not in_tree(live, tree)
 
 
+def finished(rows: Iterable[dict], tree: object, transcript: Path) -> bool:
+    """Whether the listing shows nobody can still be writing in `tree`: `transcript`'s
+    session is `gone`, or every live session there is a background one with nothing in
+    flight. An interactive one never counts: idle, it is between a person's prompts."""
+    if gone(rows, tree, transcript):
+        return True
+    here = [
+        row
+        for row in rows
+        if alive(row) and (row.get("sessionId") == transcript.stem or in_tree([row], tree))
+    ]
+    return bool(here) and all(stoppable(row) for row in here)
+
+
 def _key(path: str) -> str:
     """A path as text that compares equal across slashes and case, on any OS: `claude`
     reports Windows paths, and on the Linux gate `Path` keeps a backslash as a letter."""

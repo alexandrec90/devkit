@@ -1761,6 +1761,45 @@ def test_the_harvest_files_each_friction_once_and_moves_the_cursor(tmp_path):
     assert more.kind == "no-verify" and more.evidence.endswith("#L3")
 
 
+def test_a_transcript_moved_to_another_tree_is_read_on_not_again(tmp_path):
+    """b56710c2: Claude Code moves a session's transcript when the session changes tree.
+    One that began on 2026-12-01 was read from the top under its new path on 2026-12-24,
+    and a `uv sync` from before the rule against it was filed."""
+    workspace = tmp_path / "ws"
+    old = transcript(
+        tmp_path / "projects" / "ws-devkit-a" / "s.jsonl",
+        [user("go"), call("sleep 300", "1")],
+        str(workspace / "devkit"),
+    )
+    cursor = tmp_path / "cursor.json"
+    assert len(sf.harvest(workspace, cursor, NOW, [old])) == 1
+    new = tmp_path / "projects" / "ws-devkit-b" / "s.jsonl"
+    new.parent.mkdir(parents=True)
+    old.rename(new)
+    assert sf.harvest(workspace, cursor, NOW, [new]) == []
+    with new.open("a", encoding="utf-8") as handle:
+        row = {**call("git push --no-verify", "2"), "cwd": str(workspace / "devkit")}
+        handle.write(json.dumps(row) + "\n")
+    assert [f.kind for f in sf.harvest(workspace, cursor, NOW, [new])] == ["no-verify"]
+    assert list(json.loads(cursor.read_text(encoding="utf-8"))) == [str(new)]
+
+
+def test_a_copy_beside_a_transcript_still_there_is_its_own(tmp_path):
+    """Only a transcript that is gone was moved; one of the same name elsewhere is read."""
+    workspace = tmp_path / "ws"
+    paths = [
+        transcript(
+            tmp_path / "projects" / name / "s.jsonl",
+            [user("go"), call("sleep 300", "1")],
+            str(workspace / "devkit"),
+        )
+        for name in ("a", "b")
+    ]
+    cursor = tmp_path / "cursor.json"
+    assert len(sf.harvest(workspace, cursor, NOW, paths[:1])) == 1
+    assert len(sf.harvest(workspace, cursor, NOW, paths)) == 1
+
+
 def _rows(findings) -> list:
     """Findings as the ledger rows `record_all` would write, parsed back."""
     events = sf.fix_findings.harness_events
@@ -2955,7 +2994,24 @@ NOT_TO_DOS = (
     # c385011e: a lock only the account's owner can clear, which the scrape's row asks for.
     "- social-scraper's X account is locked and needs you to log in; its collection is "
     "paused until 16:04Z on 12-25.",
+    # e58abd46: what a program switched off does at the next Windows sign-in.
+    "While it's off, nothing of pathswitch runs after you sign in.",
+    "The tray never starts by itself after you log in.",
 )
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        "Nothing is collected until after you sign in.",
+        "The scrape won't start until you log in.",
+        "Collection starts after you sign in.",
+        "Nothing runs after you sign in, so you need to run `make`.",
+    ],
+)
+def test_a_sign_in_something_waits_on_is_still_a_job(job):
+    """The other side of e58abd46: only "nothing happens after it" says none is owed."""
+    assert sf.left_to_do(job) == job
 
 
 def test_restarting_the_program_in_use_at_the_persons_moment_is_no_job():

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import deploy_merged
 import fix_ledger
 import fix_tripwires as tw
 
@@ -280,6 +281,60 @@ def test_sends_older_than_the_window_do_not_count():
         "junk": "not an entry",
     }
     assert tw.spiral_trips(ledger, NOW) == []
+
+
+DEPLOY_PROBLEM = "local:pathswitch:0:231ceb45b806:dispatch"
+
+
+def deploy_sends(*sent):
+    """The ledger of a fixer sent at pathswitch's red deploy, `(hours ago, sends)` each."""
+    return {
+        f"local:pathswitch:0:sha{hours}:231ceb45b806:dispatch": {
+            "when": ago(hours),
+            "sent": count,
+            "problem": DEPLOY_PROBLEM,
+            "signature": ["pathswitch: scripts/deploy.py failed (exit 1)"],
+        }
+        for hours, count in sent
+    }
+
+
+def test_deploy_fixers_sent_before_the_last_clean_deploy_are_no_spiral():
+    """d6e7065e: pathswitch's deploy needs an administrator, so each merge is one fixer that
+    installs it. Four in two days, each followed by a clean deploy, read as a spiral."""
+    ledger = deploy_sends((37, 2), (11, 1), (0.5, 1))
+    assert tw.spiral_trips(ledger, NOW, {"pathswitch": ago(4)}) == []
+
+
+def test_deploy_fixers_since_the_last_clean_deploy_still_trip():
+    ledger = deploy_sends((37, 2), (11, 1), (0.5, 1))
+    for deployed in ({}, {"pathswitch": ""}, {"pathswitch": ago(40)}, {"tvshell": ago(0)}):
+        [found] = tw.spiral_trips(ledger, NOW, deployed)
+        assert found.project == "pathswitch"
+
+
+def test_a_clean_deploy_forgives_no_other_problem_of_its_project():
+    """A health red that comes back after each deploy is fixers failing."""
+    ledger = deploy_sends((37, 2), (11, 2))
+    for entry in ledger.values():
+        entry["signature"] = ["health::check::pathswitch::tray-false-alarms"]
+    assert len(tw.spiral_trips(ledger, NOW, {"pathswitch": ago(4)})) == 1
+
+
+def test_tripped_reads_the_last_clean_deploy_from_devkits_record(tmp_path, monkeypatch):
+    (tmp_path / "devkit").mkdir()
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    path = tmp_path / "dispatch.json"
+    path.write_text(json.dumps(deploy_sends((37, 2), (11, 1), (0.5, 1))), encoding="utf-8")
+
+    def spirals():
+        found = tw.tripped(tmp_path, ["pathswitch"], path, NOW, gh_answering([], [])).findings
+        return [f for f in found if DEPLOY_PROBLEM in f.detail]
+
+    assert len(spirals()) == 1
+    red = deploy_merged.Deployed("pathswitch", "s", "failed", ago(0.6), "exit 1", ago(4))
+    deploy_merged.write(red, "", tmp_path / "devkit")
+    assert spirals() == []
 
 
 # --- reading GitHub, and retiring -------------------------------------------------------
