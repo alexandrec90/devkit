@@ -15,7 +15,8 @@ business.
 `devkit.collectors`, keyed by project. An entry is one of two kinds:
 
 - **a host command** (`command`): argv run from the project's checkout, carrying a
-  `{port}` token that the gateway fills with a free loopback port for each wake.
+  `{port}` token that the gateway fills with a free loopback port for each wake. It may
+  listen on 127.0.0.1 or on `::1` (`LOOPBACKS`).
   `{python}` is the gateway's console interpreter, for a project script that is stdlib
   until it hands itself to the project's `.venv`. On a merge it is **redeployed**: the
   gateway stops it once the checkout's HEAD moves on the default branch, and the next
@@ -136,6 +137,12 @@ SETTING = "devkit.dashboards"
 HOST_SETTING = "devkit.dashboardHost"
 
 HOST = "127.0.0.1"
+# Where a dashboard may listen. A server told `localhost` (Vite's default) binds only the
+# address its runtime resolves that to, which on some PCs is `::1`.
+LOOPBACKS = (HOST, "::1")
+# Each backend port's address, as its last good probe found it. Kept rather than tried
+# again per connection: Windows takes two seconds to refuse a closed loopback port.
+ANSWERED_ON: dict[int, str] = {}
 DEFAULT_IDLE_MINUTES = 30
 DEFAULT_START_SECONDS = 120
 DEFAULT_PATH = "/"
@@ -759,12 +766,21 @@ def free_port() -> int:
 
 
 def probe_http(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> bool:
-    """Whether anything answers HTTP on `port`. Any status counts.
+    """Whether anything answers HTTP on `port`, on either loopback. Any status counts.
 
-    A connect alone is not enough: Docker Desktop's port proxy accepts a connection to a
-    published port before the container behind it listens, then resets it.
+    The address that answered is kept in `ANSWERED_ON` for `connect`.
     """
-    connection = http.client.HTTPConnection(HOST, port, timeout=timeout)
+    for host in LOOPBACKS:
+        if _answers(host, port, path, timeout):
+            ANSWERED_ON[port] = host
+            return True
+    return False
+
+
+def _answers(host: str, port: int, path: str, timeout: float) -> bool:
+    """A connect alone is not enough: Docker Desktop's port proxy accepts a connection to
+    a published port before the container behind it listens, then resets it."""
+    connection = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         connection.request("GET", path)
         connection.getresponse().read(0)
@@ -1194,7 +1210,8 @@ def pump(source: socket.socket, sink: socket.socket, touch: Callable[[], None]) 
 
 
 def connect(port: int) -> socket.socket:
-    return socket.create_connection((HOST, port), timeout=10)
+    """The dashboard on `port`, at the loopback address its probe found it on."""
+    return socket.create_connection((ANSWERED_ON.get(port, HOST), port), timeout=10)
 
 
 def answered_here(client: socket.socket, first: bytes, backend: Backend) -> bool:
