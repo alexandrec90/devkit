@@ -661,7 +661,11 @@ TODO_EXCUSED = re.compile(
     # How the pass recovers from a lapsed login: "After you run `claude auth login` there,
     # the next pass sends again" (fe117878), of a feature, with every PC signed in. A login
     # that does lapse is its own row, which asks the owner (`fix_loop.login_refused`).
-    r"^\W*(?:after|once) you (?:re-?)?run `claude auth login`[^,.]*, ",
+    r"^\W*(?:after|once) you (?:re-?)?run `claude auth login`[^,.]*, |"
+    # A site's lock on the owner's account, reported: only they can answer its captcha or
+    # code (`harness_triage.PERSON_ONLY`), and the scrape that met it files the step
+    # (c385011e, whose session was sent at a sign-in no fixer can do).
+    r"\baccount is (?:locked|challenged)\b[^.\n]*\bneeds you to (?:log|sign) ?in\b",
     re.I,
 )
 # Someone else's words being reported: a session sent at a `left-to-do` row says what the

@@ -2952,6 +2952,9 @@ NOT_TO_DOS = (
     "You'll need to log in again the next time you open the dashboard.",
     # fe117878: how a feature recovers from a lapsed login, which files its own row.
     "After you run `claude auth login` there, the next pass sends again.",
+    # c385011e: a lock only the account's owner can clear, which the scrape's row asks for.
+    "- social-scraper's X account is locked and needs you to log in; its collection is "
+    "paused until 16:04Z on 12-25.",
 )
 
 
