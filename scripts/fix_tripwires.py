@@ -13,7 +13,8 @@ dispatch ledger's send counts -- and trip without asking why the pass thinks it 
 - **a default branch red past `RED_MAIN_AFTER`**, dated from the first red run of its
   unbroken red streak, less a wait on a site that is down (`clock_start`): that one is
   another company's outage, and no session can end it;
-- **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling;
+- **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling
+  (a deploy's count from its last clean deploy);
 - **a collector no PC has claimed for `COLLECTOR_IDLE_AFTER`** (`idle_collectors`).
 
 One outcome the pass moves itself before tripping on it: a green, labelled PR unmerged
@@ -42,6 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broken_pr_menu as menu
 import collectors_config
+import deploy_merged
 import fix_budget
 import fix_findings
 import fix_ledger
@@ -293,9 +295,25 @@ def red_main_trip(
     return [fix_findings.Finding(KIND, project, detail)]
 
 
-def spiral_trips(ledger: dict, now: _dt.datetime) -> list[fix_findings.Finding]:
+def _deployed_since(problem: str, entry: dict, sent: _dt.datetime, deployed: dict) -> bool:
+    """Whether `entry` was sent at a red deploy that has deployed cleanly since."""
+    project = (problem.split(":") + [""])[1]
+    clean = _when(deployed.get(project))
+    red = deploy_merged.is_deploy_red(entry.get("signature"), project)
+    return red and clean is not None and sent <= clean
+
+
+def spiral_trips(
+    ledger: dict, now: _dt.datetime, deployed: dict[str, str] | None = None
+) -> list[fix_findings.Finding]:
     """A finding per problem sent `SPIRAL_SENDS` or more fixers, counting every key under
-    it last sent within `SPIRAL_WINDOW`: a new commit is a new key, the same problem."""
+    it last sent within `SPIRAL_WINDOW`: a new commit is a new key, the same problem.
+
+    `deployed` is `deploy_merged.last_clean`. A deploy fixer sent before then did its job:
+    the signature of a red deploy names no commit, so pathswitch's, which needs an
+    administrator at each merge, is one problem for life, and four merges in two days read
+    as a spiral (d6e7065e). `fix_budget.since_for` counts from the same moment. No other
+    problem is forgiven by a deploy: a health red that returns after each is a spiral."""
     sent: dict[str, int] = {}
     for key, entry in ledger.items():
         # The ledger session is re-sent at each new backlog by design, a different
@@ -307,6 +325,8 @@ def spiral_trips(ledger: dict, now: _dt.datetime) -> list[fix_findings.Finding]:
             continue
         last = _when(entry.get("when"))
         if last is None or now - last > SPIRAL_WINDOW:
+            continue
+        if _deployed_since(problem, entry, last, deployed or {}):
             continue
         sent[problem] = sent.get(problem, 0) + fix_ledger.sends(entry)
     found = []
@@ -442,7 +462,7 @@ def tripped(
     both PCs that were on skipped it without a word. One finding tripped on two PCs has
     one signature, so it is sent at once. The merge sweep stays with a checkout's PC."""
     trips = Trips()
-    history = list(history)
+    projects, history = list(projects), list(history)
     ledger = fix_ledger.read_ledger(ledger_path)
     remote = fix_verify.elsewhere(root / "devkit")
     for name in sorted({*projects, "devkit", *remote}):
@@ -458,7 +478,7 @@ def tripped(
         trips.findings += read[0]
         if here and read[1]:
             trips.sweep.append(project_dir)
-    trips.findings += spiral_trips(ledger, now)
+    trips.findings += spiral_trips(ledger, now, deploy_merged.last_clean(projects, root / "devkit"))
     trips.read.add(SPIRAL)
     idle = idle_collectors(root / "devkit", now)
     if idle is not None:

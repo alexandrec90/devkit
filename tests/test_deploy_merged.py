@@ -352,6 +352,27 @@ def test_a_red_deploy_with_no_readable_last_pass_has_no_green_at(stamp):
     assert dm.passed_before(red) == stamp and dm.passed_before(None) == ""
 
 
+def test_last_clean_is_a_passes_finish_or_what_a_red_one_kept(tmp_path):
+    stamp = "2026-12-24T09:00:38"
+    records = {
+        "green": dm.Deployed("green", TIP, dm.PASSED, stamp),
+        "red": dm.Deployed("red", TIP, dm.FAILED, "2026-12-24T12:30:31", "exit 1", stamp),
+        "never": dm.Deployed("never", TIP, dm.FAILED, stamp, "exit 1"),
+    }
+    for record in records.values():
+        dm.write(record, "", tmp_path)
+    utc = _dt.datetime.fromisoformat(stamp).astimezone(_dt.UTC).isoformat()
+    assert dm.last_clean([*records, "unread"], tmp_path) == {"green": utc, "red": utc}
+
+
+def test_a_ledger_signature_is_a_red_deploy_of_its_own_project_only():
+    red = dm.Deployed("pathswitch", TIP, dm.FAILED, "", "timed out")
+    assert dm.is_deploy_red(list(dm.signature_of(red)), "pathswitch")
+    assert not dm.is_deploy_red(list(dm.signature_of(red)), "tvshell")
+    for other in (None, [], "pathswitch", ["health::check::pathswitch::x"]):
+        assert not dm.is_deploy_red(other, "pathswitch")
+
+
 def test_a_red_deploy_at_a_commit_origin_moved_past_is_held_for_the_next_deploy(tmp_path):
     red = dm.Deployed("p", "old", dm.FAILED, "t", "exit 1")
     failure = dm.to_failure(red, "main", "new", tmp_path)

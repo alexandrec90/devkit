@@ -153,6 +153,20 @@ def green_at(result: Deployed) -> str:
     return e2e_results.utc(result.last_passed)
 
 
+def last_clean(projects: Iterable[str], root: Path = REPO_ROOT) -> dict[str, str]:
+    """When each of `projects` last deployed cleanly on this machine, a UTC stamp; one
+    with no record, or never clean, is left out."""
+    stamps = {name: e2e_results.utc(passed_before(read(name, root))) for name in projects}
+    return {name: stamp for name, stamp in stamps.items() if stamp}
+
+
+def is_deploy_red(signature: object, project: str) -> bool:
+    """Whether a dispatch-ledger entry's `signature` is a red deploy of `project`, as
+    `signature_of` words it, whatever the reason."""
+    lines = signature if isinstance(signature, list | tuple) else ()
+    return any(str(line).startswith(f"{project}: {CONTRACT} failed") for line in lines)
+
+
 def path_for(checkout: Path, sha: str) -> Path:
     return disposable_tree.aw.default_root(checkout) / f"{PREFIX}{sha[:12]}"
 
