@@ -52,7 +52,8 @@ PC's collector stopped, its claimed tasks exported and deleted, `docker compose 
 (volumes kept), and the GitHub repo archived, which is what stops Dependabot opening PRs
 for a fixer to chase. `--plug NAME` unarchives the repo before it clones, and puts back
 what this PC's record says was running. On a second PC, the same flag does the local
-half alone (`RETIRE_HERE`, `RESTORE_HERE`): the registry and the repo are global.
+half alone (`RETIRE_HERE`, `RESTORE_HERE`): the registry and the repo are global. That
+holds from the moment the first PC makes the edit, not only once it merges (`claim_edits`).
 
 Pure helpers (`inventory`, `render`, `parse_command`, `plan`, `edit_verdict`,
 `toggled_selection`, `clone_picks`, `scripted_selection`, `with_local_halves`) carry the
@@ -73,6 +74,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import canonical_handoff
 import devkit_project
+import job_claims
 import project_registry
 import project_retire
 import sweep
@@ -110,6 +112,10 @@ REGISTRY_EDITS = (PLUG, UNPLUG)
 
 class PlugError(RuntimeError):
     """A step could not be carried out. Carries the message the user should read."""
+
+
+class LocalHalfError(PlugError):
+    """This PC's half failed, after the registry edit was made."""
 
 
 # --- the three sources ------------------------------------------------------------
@@ -842,6 +848,71 @@ def hand_off_registry(steps: list[Step], registry: Path, runner=subprocess.run) 
     )
 
 
+def edit_claim(step: Step) -> str:
+    """The claim id of `step`'s registry edit, the same on every PC (`job_claims`)."""
+    return f"{job_claims.REGISTRY}-{step.action}-{step.name}"
+
+
+def claim_edits(steps: list[Step], git, host: str, out) -> list[Step]:
+    """`steps`, with each registry edit another PC is already shipping cut to this PC's
+    own half.
+
+    The registry here still reads as it did until that PC's edit merges, so nothing on
+    this disk says it was made: a second `--unplug` cut a second branch for the same edit
+    (a15dd805). A claim that could not be made changes nothing, as offline a duplicate
+    branch is better than a project that cannot be unplugged."""
+    kept = []
+    for step in steps:
+        if step.action not in REGISTRY_EDITS:
+            kept.append(step)
+            continue
+        got = job_claims.claim(git, edit_claim(step), job_claims.REGISTRY, host)
+        if got.outcome != job_claims.LOST:
+            kept.append(step)
+            continue
+        out(
+            f"  NOTE    {got.holder or 'another PC'} already made the registry's {step.action} "
+            f"of {step.name}, and is shipping it"
+        )
+        kept.extend(own_half(step))
+    return kept
+
+
+def own_half(step: Step) -> list[Step]:
+    """What is left of a plug or an unplug whose registry edit is another PC's."""
+    if step.action == PLUG and step.clone:
+        return [replace(step, action=CLONE)]
+    if not step.local:
+        return []
+    if step.action == UNPLUG:
+        return [Step(RETIRE_HERE, step.name, local=True)]
+    return [Step(RESTORE_HERE, step.name, unarchive=step.unarchive, local=True)]
+
+
+def release_edits(steps: list[Step], git, host: str) -> None:
+    """Give back the claims of a run that failed, so another PC may make the edits."""
+    for step in steps:
+        if step.action in REGISTRY_EDITS:
+            job_claims.release(git, edit_claim(step), host)
+
+
+def apply_claimed(steps: list[Step], owner: str, git, out) -> tuple[list[Step], bool]:
+    """`_apply` what `claim_edits` leaves of `steps`: `(what ran, whether it was handed off)`.
+
+    A run that failed before its registry edit was made gives its claims back. One that
+    failed in this PC's half keeps them: the edit is on its way, and running the same
+    command again does the half that is left."""
+    host = job_claims.harness_events.host_name()
+    steps = claim_edits(steps, git, host, out)
+    try:
+        return steps, _apply(steps, owner, out)
+    except LocalHalfError:
+        raise
+    except (PlugError, project_registry.RegistryError, OSError):
+        release_edits(steps, git, host)
+        raise
+
+
 def _apply(steps: list[Step], owner: str, out) -> bool:
     """Run every step's disk half, then write the registry; whether its edit was handed
     off onto a task branch (`hand_off_registry`). This PC's half of a retire or a
@@ -897,7 +968,9 @@ def local_halves(steps: list[Step], owner: str, out, run=sweep.run_bounded) -> N
             out(f"  restore {step.name} on this PC")
             failed = project_retire.restore(step.name, checkout, run, out)
         if failed:
-            raise PlugError(f"{step.name}: {failed} -- fix that and run the same command again")
+            raise LocalHalfError(
+                f"{step.name}: {failed} -- fix that and run the same command again"
+            )
 
 
 def named_halves(
@@ -1053,7 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     try:
-        handed = _apply(steps, args.owner, print)
+        steps, handed = apply_claimed(steps, args.owner, git, print)
     except (PlugError, project_registry.RegistryError, OSError) as exc:
         print(f"ERROR   {exc}", file=sys.stderr)
         write_artifact([str(exc)])

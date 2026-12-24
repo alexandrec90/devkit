@@ -1024,6 +1024,93 @@ def test_unarchiving_calls_gh_and_a_refusal_raises():
         plug_projects.unarchive_repo("acme", "geo", lambda argv: done(code=1, stderr="no"))
 
 
+@pytest.fixture
+def two_pcs(tmp_path):
+    """devkit's checkout on two PCs, as the `git` each hands `claim_edits`."""
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    gits = []
+    for name in ("one", "two"):
+        path = tmp_path / name
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        add = ["git", "-C", str(path), "remote", "add", "origin", remote.as_posix()]
+        subprocess.run(add, check=True)
+        gits.append(plug_projects.sweep.git_for(path))
+    return gits
+
+
+def test_a_second_pc_leaves_a_registry_edit_the_first_is_still_shipping(two_pcs):
+    """a15dd805: the registry there still names the project until the first PC's edit
+    merges, so the second PC cut a second branch for the same edit."""
+    one, two = two_pcs
+    said: list[str] = []
+    steps = [
+        Step(plug_projects.UNPLUG, "geo", local=True),
+        Step(plug_projects.UNPLUG, "ticked"),
+        Step(plug_projects.CLONE, "alpha", clone=True),
+    ]
+    assert plug_projects.claim_edits(steps, one, "pc-1", said.append) == steps
+    assert said == []
+    assert plug_projects.claim_edits(steps, two, "pc-2", said.append) == [
+        Step(plug_projects.RETIRE_HERE, "geo", local=True),
+        Step(plug_projects.CLONE, "alpha", clone=True),
+    ]
+    assert "pc-1 already made the registry's unplug of geo" in said[0]
+    plug_projects.release_edits(steps, one, "pc-1")
+    assert plug_projects.claim_edits(steps, two, "pc-2", said.append) == steps, "it failed there"
+
+
+def test_an_edit_that_could_not_be_claimed_is_made_all_the_same():
+    steps = [Step(plug_projects.UNPLUG, "geo", local=True)]
+
+    def offline(*_a, **_k):
+        return done(code=1, stderr="could not resolve host")
+
+    assert plug_projects.claim_edits(steps, offline, "pc-1", lambda _line: None) == steps
+
+
+def test_own_half_of_a_plug_clones_or_restores_and_never_registers():
+    plug = Step(plug_projects.PLUG, "new", clone=True, local=True)
+    assert plug_projects.own_half(plug) == [
+        Step(plug_projects.CLONE, "new", clone=True, local=True)
+    ]
+    here = Step(plug_projects.PLUG, "old", unarchive=True, local=True)
+    assert plug_projects.own_half(here) == [
+        Step(plug_projects.RESTORE_HERE, "old", unarchive=True, local=True)
+    ]
+    assert plug_projects.own_half(Step(plug_projects.PLUG, "tick")) == []
+    assert plug_projects.edit_claim(plug) != plug_projects.edit_claim(
+        Step(plug_projects.UNPLUG, "new")
+    )
+
+
+def test_a_run_that_failed_gives_its_claims_back_unless_its_edit_was_made(two_pcs, monkeypatch):
+    one, two = two_pcs
+    steps = [Step(plug_projects.UNPLUG, "alpha", local=True)]
+    monkeypatch.setattr(plug_projects.job_claims.harness_events, "host_name", lambda: "pc-1")
+
+    def fail_with(error):
+        def fails(*_a):
+            raise error
+
+        monkeypatch.setattr(plug_projects, "_apply", fails)
+        with pytest.raises(type(error)):
+            plug_projects.apply_claimed(steps, "acme", one, lambda _line: None)
+        return plug_projects.claim_edits(steps, two, "pc-2", lambda _line: None)
+
+    half = [Step(plug_projects.RETIRE_HERE, "alpha", local=True)]
+    assert fail_with(plug_projects.LocalHalfError("containers")) == half, "the edit is on its way"
+    plug_projects.release_edits(steps, one, "pc-1")
+    assert fail_with(PlugError("no registry")) == steps
+
+
+def test_an_applied_run_says_what_ran_and_whether_it_was_handed_off(two_pcs, monkeypatch):
+    monkeypatch.setattr(plug_projects, "_apply", lambda *_a: True)
+    steps = [Step(plug_projects.UNPLUG, "alpha")]
+    ran = plug_projects.apply_claimed(steps, "acme", two_pcs[0], lambda _line: None)
+    assert ran == (steps, True)
+
+
 def test_local_halves_retire_after_an_unplug_and_restore_after_a_plug(monkeypatch):
     seen = []
     monkeypatch.setattr(

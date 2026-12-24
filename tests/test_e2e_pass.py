@@ -978,7 +978,8 @@ def test_a_role_with_no_hosts_claims_each_run_and_a_named_host_stands(tmp_path):
 def _worker_alive(monkeypatch, alive: bool = True) -> None:
     """Stand in for the heartbeat read off devkit's origin: a worker beating, or none."""
 
-    def workers(_root: Path, now: float, _me: str) -> dict[str, float]:
+    def workers(_root: Path, now: float, _me: str, project: str = "") -> dict[str, float]:
+        assert project in ("", "carameli"), "'' asks which hosts are up, the name who takes it"
         return {"laptop": now} if alive else {}
 
     monkeypatch.setattr(e2e_pass.job_claims, "workers_alive", workers)

@@ -54,6 +54,8 @@ job the workstation takes when the window closes, late rather than lost. **A fix
 send waits only for a worker whose own pass dispatches** (`DISPATCHES`, said in the beat's
 subject): alex-pc beat as a worker with `devkit.fixPass` off, so it could never send a
 fixer, and every fixer on the workstation sat out the whole window for it (2026-12-11).
+**And every job waits only for a worker that has its project** (`TAKES`, in the same
+subject).
 
 **A disk floor stands beside the memory one** (`DISK_FLOOR_MB`, `disk_refusal`): every
 heavy job cuts or fills a tree, so a machine short of disk on the drive holding its
@@ -77,6 +79,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parent / "hooks"))
@@ -106,7 +109,9 @@ ELEVATED = "elevated"  # a queue task's spool request
 TIDY = "tidy"  # the queue's daily clean-up PR
 FIX = "fix"  # one fixer at one problem at one commit
 HARNESS = "harness"  # the single devkit session
-COLLECTOR = "collector"  # one `failover` collector, renewed every pass (`collector_lease`)
+COLLECTOR = "collector"  # one collector, renewed by the PC that runs it (`collector_lease`)
+COLLECTOR_CLAIM = "collector-"  # how a collector's claim id starts, before its project
+REGISTRY = "registry"  # one project's edit to `projects.toml` (`plug-projects.py`)
 TIER = "tier"  # one medium-tier run of one project at one commit (`tier-pass.py`)
 E2E = "e2e"  # one local end-to-end run of one project at one commit (`e2e-pass.py`)
 AUDIT = "audit"  # the day's fleet audit, on one PC (`fleet-audit.py`)
@@ -138,6 +143,9 @@ TTL: dict[str, _dt.timedelta] = {
     # Past the prepare PR's gate and the tag run, minutes each. Once the tag lands the
     # next release is another version, so only a killed run's claim ever waits this out.
     RELEASE: _dt.timedelta(hours=1, minutes=30),
+    # From the edit to its merge, a ship and a gate away. Once it merges the registry
+    # answers, so only an edit whose PC died before shipping it waits this out.
+    REGISTRY: _dt.timedelta(hours=2),
 }
 DEFAULT_TTL = _dt.timedelta(hours=1)
 
@@ -454,11 +462,14 @@ def heartbeat(git: Git, refs: Iterable[Ref], host: str, now: float) -> float | N
 
 
 def prunable(refs: Iterable[Ref], now: float, keep: _dt.timedelta = PRUNE_AFTER) -> list[str]:
-    """The claim refs old enough that nothing can still be waiting on them."""
+    """The claim refs old enough that nothing can still be waiting on them. Never a
+    collector's: an old one is what says no PC runs it (`fix_tripwires.idle_collectors`)."""
     return [
         ref.name
         for ref in refs
-        if ref.name.startswith(CLAIM) and now - ref.at >= keep.total_seconds()
+        if ref.name.startswith(CLAIM)
+        and not ref.name.startswith(claim_ref(COLLECTOR_CLAIM))
+        and now - ref.at >= keep.total_seconds()
     ]
 
 
@@ -615,24 +626,44 @@ Workers = dict[str, float] | None
 DISPATCHES = "dispatches fixers"
 
 
-def beat_subject(host: str, dispatches: bool = False) -> str:
-    """The subject of `host`'s worker beat."""
-    return f"worker {host} alive" + (f", {DISPATCHES}" if dispatches else "")
+# What a worker's beat subject ends with: the projects it can take a job of, which are the
+# ones it has a checkout of. The checkouts differ per PC, and a project no worker holds is
+# one no worker will ever claim: sprite-bench's red main waited on 2026-12-24 for two
+# workers that had never cloned it (245b4c8e).
+TAKES = "takes: "
+
+
+def beat_subject(host: str, dispatches: bool = False, projects: Iterable[str] | None = None) -> str:
+    """The subject of `host`'s worker beat; `projects` None says nothing of what it takes."""
+    said = f"worker {host} alive" + (f", {DISPATCHES}" if dispatches else "")
+    return said if projects is None else f"{said}, {TAKES}{' '.join(sorted(projects))}".rstrip()
+
+
+def takes(beat: Ref, project: str) -> bool:
+    """Whether the worker behind `beat` can take a job of `project`. A beat that does not
+    say, from a copy older than `TAKES`, is taken to: that costs a wait, never a job."""
+    _, says, listed = f"{beat.subject} ".partition(TAKES)
+    return not project or not says or project in listed.split()
 
 
 def worker_beat(
-    git: Git, refs: Iterable[Ref], host: str, now: float, dispatches: bool = False
+    git: Git,
+    refs: Iterable[Ref],
+    host: str,
+    now: float,
+    dispatches: bool = False,
+    projects: Iterable[str] | None = None,
 ) -> bool:
     """Say `host` is a worker and alive, at most `WORKER_BEAT_EVERY`; whether it pushed.
     `refs` is the last fetch of devkit's refs, whose copy of the beat is the lease. A beat
-    whose subject no longer says what `dispatches` does is restamped at once, so a fix
-    pass switched off stops holding the workstation's fixers on the next fire."""
+    whose subject no longer says what is so is restamped at once: a fix pass switched off,
+    or a checkout removed, stops holding the workstation's jobs on the next fire."""
     held = keys_under(refs, WORKER_REFS).get(host)
-    subject = beat_subject(host, dispatches)
+    subject = beat_subject(host, dispatches, projects)
     if (
         held is not None
         and now - held.at < WORKER_BEAT_EVERY.total_seconds()
-        and (DISPATCHES in held.subject) == dispatches
+        and held.subject == subject
     ):
         return False
     return stamp(git, worker_ref(host), subject, held.sha if held else "", now)
@@ -644,9 +675,11 @@ def live_workers(
     myself: str = "",
     alive: _dt.timedelta = WORKER_ALIVE,
     dispatching: bool = False,
+    project: str = "",
 ) -> dict[str, float]:
     """Each worker host but `myself` whose beat is younger than `alive`, with its moment;
-    with `dispatching`, only those whose beat says their fix pass dispatches."""
+    with `dispatching`, only those whose beat says their fix pass dispatches, and with
+    `project`, only those that can take a job of it (`takes`)."""
     seconds = alive.total_seconds()
     return {
         host: ref.at
@@ -654,6 +687,7 @@ def live_workers(
         if host != myself
         and now - ref.at < seconds
         and (not dispatching or DISPATCHES in ref.subject)
+        and takes(ref, project)
     }
 
 
@@ -668,7 +702,9 @@ def read_worker_refs(git: Git) -> list[Ref] | None:
 _WORKER_READS: dict[str, tuple[float, list[Ref] | None]] = {}
 
 
-def workers_alive(root: Path, now: float, myself: str, dispatching: bool = False) -> Workers:
+def workers_alive(
+    root: Path, now: float, myself: str, dispatching: bool = False, project: str = ""
+) -> Workers:
     """`live_workers` off the devkit checkout at `root`, read at most once a
     `WORKERS_CACHED_SECONDS`; None when its origin could not be read."""
     key = str(root)
@@ -677,7 +713,9 @@ def workers_alive(root: Path, now: float, myself: str, dispatching: bool = False
         cached = (time.monotonic(), read_worker_refs(sweep.git_for(root)))
         _WORKER_READS[key] = cached
     refs = cached[1]
-    return None if refs is None else live_workers(refs, now, myself, dispatching=dispatching)
+    if refs is None:
+        return None
+    return live_workers(refs, now, myself, dispatching=dispatching, project=project)
 
 
 # A machine is taken for gone, and the work assigned to it taken over, only once neither
@@ -709,14 +747,15 @@ def hosts_alive(root: Path, now: float, myself: str) -> frozenset[str] | None:
     return frozenset(workers) | seen
 
 
-def no_worker_note(workers: Workers) -> str:
+def no_worker_note(workers: Workers, project: str = "") -> str:
     """What a workstation says when it runs a heavy job at once because no worker is
-    there to wait for; "" when one is."""
+    there to wait for, or none that takes `project`; "" when one is."""
     if workers is None:
         return "no worker to wait for: the worker heartbeats could not be read, so it runs here now"
     if not workers:
         minutes = WORKER_ALIVE.total_seconds() / 60
-        return f"no worker to wait for: none has beaten in {minutes:.0f} min, so it runs here now"
+        none = f"none that takes {project}" if project else "none"
+        return f"no worker to wait for: {none} has beaten in {minutes:.0f} min, so it runs here now"
     return ""
 
 
@@ -792,12 +831,13 @@ class Sightings:
         self.dispatching = dispatching
         self.notes: dict[str, str] = {}
 
-    def _workers(self, now: float) -> Workers:
+    def _workers(self, now: float, project: str) -> Workers:
         if self.workers is not None:
             return self.workers(now)
-        if self.dispatching:
-            return workers_alive(self.root, now, self.host, dispatching=True)
-        return workers_alive(self.root, now, self.host)
+        asked: dict[str, Any] = {"dispatching": True} if self.dispatching else {}
+        if project:
+            asked["project"] = project
+        return workers_alive(self.root, now, self.host, **asked)
 
     def _read(self) -> dict:
         try:
@@ -806,11 +846,12 @@ class Sightings:
             return {}
         return loaded if isinstance(loaded, dict) else {}
 
-    def hold(self, role: str, key: str, now: float | None = None) -> str:
+    def hold(self, role: str, key: str, now: float | None = None, project: str = "") -> str:
         """`worker_first` for `key`, recording the sighting. A machine that is not a
         workstation reads and writes nothing: the file is the workstation's alone. The
         heartbeats are read only while the window is open, which is the only time they
-        can change the answer."""
+        can change the answer. `project` is whose job it is, so only a worker that can
+        take it is waited for (`takes`)."""
         if role != machine_role.WORKSTATION:
             return ""
         now = time.time() if now is None else now
@@ -823,8 +864,8 @@ class Sightings:
             )
         if now - first >= WORKER_FIRST.total_seconds():
             return ""
-        workers = self._workers(now)
-        if note := no_worker_note(workers):
+        workers = self._workers(now, project)
+        if note := no_worker_note(workers, project):
             self.notes[key] = note
             print(f"{key}: {note}", flush=True)
         return worker_first(role, first, now, workers)

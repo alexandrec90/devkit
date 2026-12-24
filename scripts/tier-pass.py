@@ -271,10 +271,12 @@ def finished(
         print(f"{job}: could not mark the claim finished", flush=True)
 
 
-def held_for_worker(job: str, root: Path = REPO_ROOT) -> str:
-    """Why this machine leaves `job` to a worker for now (`job_claims.worker_first`),
-    by the role the machine file beside the devkit checkout at `root` gives it."""
-    return job_claims.Sightings(root, SIGHTINGS).hold(machine_role.role_beside(root), job)
+def held_for_worker(job: str, root: Path = REPO_ROOT, project: str = "") -> str:
+    """Why this machine leaves `job`, a run of `project`, to a worker that has it for now
+    (`job_claims.worker_first`), by the role the machine file beside the devkit checkout
+    at `root` gives it."""
+    role = machine_role.role_beside(root)
+    return job_claims.Sightings(root, SIGHTINGS).hold(role, job, project=project)
 
 
 def memory_needed(starved: bool = False) -> int:
@@ -306,7 +308,7 @@ class Seams:
     claim: Callable[[Path, str], bool] = claimed
     provision: Callable[[Path], str] = disposable_tree.provision
     disk: Callable[[], int | None] = job_claims.disk_here
-    hold: Callable[[str, Path], str] = held_for_worker
+    hold: Callable[[str, Path, str], str] = held_for_worker
     finish: Callable[[Path, str], None] = finished
 
 
@@ -444,7 +446,7 @@ def judge(target: Target, timeout: float, seams: Seams) -> e2e_results.Result | 
             raise NoRoom(f"{room} MB free, a run needs {memory_needed(starved)}")
         if why := job_claims.disk_refusal(seams.disk()):
             raise NoDisk(why)
-        if why := seams.hold(job, seams.root):
+        if why := seams.hold(job, seams.root, target.name):
             print(f"{target.name}: {why}", flush=True)
             return None
         if not seams.claim(target.checkout, job):

@@ -13,6 +13,12 @@ one pass. That holds for a machine whose passes run; an engine that restarts a c
 by itself at boot (`restart: unless-stopped`) may run it until the first pass.
 
 **No data moves.** A `failover` collector is one whose copies merge afterwards.
+
+**Every other collector's machine claims it too, to be seen and nothing more** (`vouch`).
+Each PC's assignment is its own file, so when the one running ibkr_trader was reinstalled
+in December 2026 no other could tell, and it ran nowhere for days unreported (a1f46c2f).
+A claim left to go stale says that to every PC (`fix_tripwires.idle_collectors`); one
+given back by `stop-here` or `release` says the collector is off by choice.
 """
 
 from __future__ import annotations
@@ -37,6 +43,10 @@ HELD, HOLDER, AT = "held", "holder", "at"
 # Seconds a holder keeps running on a claim it can no longer renew.
 GRACE = 40 * 60
 
+# The same, for the claims of `vouch`, and how old one gets before it is renewed.
+VOUCHED = Path("logs/collectors.vouched.json")
+VOUCH_EVERY = 40 * 60
+
 # The longest one claim takes: its turn, a push, the read of who holds it, a second push.
 BOUND = job_claims.MAX_DELAY_SECONDS + 2 * job_claims.PUSH_SECONDS + sweep.NETWORK_TIMEOUT
 
@@ -54,7 +64,7 @@ class Claimant:
 
 
 def claim_id(project: str) -> str:
-    return f"collector-{project}"
+    return f"{job_claims.COLLECTOR_CLAIM}{project}"
 
 
 def load(path: Path) -> dict[str, dict]:
@@ -149,6 +159,41 @@ def resolve(
     if changed:
         save(path, record)
     return acted
+
+
+def vouch(
+    collectors: Sequence[config.Collector],
+    assignment: Mapping[str, str],
+    path: Path,
+    here: Claimant,
+) -> None:
+    """Claim, on origin, each collector without `failover` this machine is set to `run`,
+    and give the claim back once it no longer is. It decides nothing: one machine is
+    assigned each of these, and it runs whatever this comes to."""
+    record = load(path)
+    changed = False
+    for collector in collectors:
+        if collector.failover:
+            continue
+        name = collector.project
+        known = record.get(name, {})
+        if assignment.get(name) != config.RUN:
+            if known and _let_go(name, known, here):
+                record.pop(name)
+                changed = True
+            continue
+        moment = here.now()
+        if known and 0 <= moment - float(known.get(AT, 0)) < VOUCH_EVERY:
+            continue
+        got = job_claims.claim(here.git, claim_id(name), job_claims.COLLECTOR, here.host, moment)
+        if got.won:
+            record[name] = {HELD: True, HOLDER: here.host, AT: moment}
+            changed = True
+        elif known or got.outcome == job_claims.LOST:
+            why = f"{got.holder} still claims it" if got.holder else got.said or got.outcome
+            here.say(f"{name}: could not say on origin that it runs here ({why})")
+    if changed:
+        save(path, record)
 
 
 def _let_go(name: str, known: Mapping, here: Claimant) -> bool:

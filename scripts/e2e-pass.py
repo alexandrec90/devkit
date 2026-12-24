@@ -834,7 +834,8 @@ def not_ours(name: str, project_dir: Path, job: str, role: str, seams: Seams) ->
     """Why another machine runs `job`, or "" with it claimed here: a workstation's window
     for a worker, then the claim. A claim that could not be made fails open, as the medium
     tier's does: a commit tested twice costs a run, one tested nowhere hides a red."""
-    if why := job_claims.Sightings(seams.root, SIGHTINGS, seams.host).hold(role, job):
+    sightings = job_claims.Sightings(seams.root, SIGHTINGS, seams.host)
+    if why := sightings.hold(role, job, project=name):
         return why
     attempt = job_claims.claim(seams.git_for(project_dir), job, job_claims.E2E, seams.host)
     if attempt.outcome == job_claims.LOST:

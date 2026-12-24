@@ -19,6 +19,7 @@ import functools
 import json
 import os
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 from types import SimpleNamespace
@@ -4290,6 +4291,55 @@ def test_follow_handoffs_forgets_one_no_longer_declared_with_a_handoff(tmp_path,
     collectors.handoff.record_outgoing(here.outgoing, "retired", OTHER, 0.0)
     collectors.follow_handoffs(declared_here(here), {}, here)
     assert collectors.handoff.load_outgoing(here.outgoing) == {} and here.handoffs.log == []
+
+
+def test_handoff_status_asks_every_store_at_once_under_the_short_bound(tmp_path, monkeypatch):
+    """8f23c801: with the store's PC off, `status` waited each question out in turn and
+    printed nothing for a quarter of an hour."""
+    met = threading.Barrier(2, timeout=20)
+
+    def down(_flags):
+        met.wait()  # raises unless the other question is being asked meanwhile
+        return Said(124, "", "timed out")
+
+    here = here_at(tmp_path, monkeypatch, handoffs=FakeHandoff(pending=down))
+    collectors.handoff.record_outgoing(here.outgoing, "ibkr_trader", OTHER, 0.0)
+    collectors.handoff_status(declared_here(here), {}, here)
+    assert here.report.lines == [
+        f"ibkr_trader: handed off to {OTHER} -- the store could not say",
+        "ibkr_trader: could not ask whether a handoff waits here (exit 124: timed out)",
+    ]
+    assert {c[4] for c in here.handoffs.log} == {collectors.handoff.STATUS_TIMEOUT}
+
+
+def test_handoff_line_is_empty_only_for_a_handoff_here_that_does_not_wait():
+    pending = collectors.handoff.Pending
+    none = pending(collectors.handoff.NONE)
+    assert collectors.handoff_line(THIS, none, incoming=True) == ""
+    assert collectors.handoff_line(OTHER, none, incoming=False).endswith("-- taken over")
+
+
+def test_a_maintain_vouches_for_what_this_machine_runs_past_the_lock(tmp_path, monkeypatch):
+    root = handoff_home(tmp_path, monkeypatch, {"ibkr_trader": RUN})
+    seen = []
+
+    def vouch(mine, assignment, path, _claimant):
+        seen.append(([c.project for c in mine], assignment, path))
+        assert not (root / collectors.PASS_LOCK).exists()
+
+    monkeypatch.setattr(collectors.lease, "vouch", vouch)
+    collectors.main(
+        ["maintain"],
+        docker=FakeDocker([project(tmp_path, "c1", "app")]),
+        handoffs=FakeHandoff(),
+    )
+    assert seen == [
+        (
+            ["ibkr_trader", "sports_betting"],
+            {"ibkr_trader": RUN},
+            root / collectors.lease.VOUCHED,
+        )
+    ]
 
 
 def test_handoff_status_says_nothing_when_nothing_waits(tmp_path, monkeypatch):

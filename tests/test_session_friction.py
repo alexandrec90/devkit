@@ -1018,6 +1018,9 @@ def test_the_rule_prescribes_every_wait_the_poll_detector_excuses():
     assert sf.WAITING_CLAUSE in engineering, "a person's session is told how to wait too"
     clause = engineering.split(sf.WAITING_CLAUSE, 1)[1].split("\n\n", 1)[0]
     assert "run_in_background" in clause and "Monitor" in clause
+    # e7bffaf6: a session that had backgrounded one wait sent the next as a foreground loop
+    # beside two Reads, taking them for work done meanwhile; it held all three 6.5 minutes.
+    assert "beside other calls" in " ".join(clause.split())
     section = rule.split("## Waiting", 1)[1].split("\n## ", 1)[0]
     assert "run_in_background" in section and "`until` loop" in section
     assert all(f"`{tool}`" in section for tool in sf.WAIT_TOOLS)

@@ -13,7 +13,8 @@ dispatch ledger's send counts -- and trip without asking why the pass thinks it 
 - **a default branch red past `RED_MAIN_AFTER`**, dated from the first red run of its
   unbroken red streak, less a wait on a site that is down (`clock_start`): that one is
   another company's outage, and no session can end it;
-- **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling.
+- **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling;
+- **a collector no PC has claimed for `COLLECTOR_IDLE_AFTER`** (`idle_collectors`).
 
 One outcome the pass moves itself before tripping on it: a green, labelled PR unmerged
 past `SWEEP_AFTER` gets its project's merge sweep dispatched (`sweep_stalled`). The
@@ -40,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broken_pr_menu as menu
+import collectors_config
 import fix_budget
 import fix_findings
 import fix_ledger
@@ -48,6 +50,7 @@ import fix_reports
 import fix_stall
 import fix_verify
 import gate_evidence
+import job_claims
 import sweep
 
 KIND = "tripwire"
@@ -70,6 +73,15 @@ SPIRAL = "<spiral>"  # stands in `Trips.read` for the dispatch ledger, always re
 ASK = "get it moving now, then fix what in devkit let it sit unnoticed"
 # What it asks instead once a site has been down past `fix_stall.SITE_STALL_AFTER`.
 SITE_ASK = "treat the source as gone: replace it in the project, or retire what reads it"
+# Past a night's sleep of the PC that runs one.
+COLLECTOR_IDLE_AFTER = _dt.timedelta(hours=24)
+COLLECTORS = "<collectors>"  # stands in `Trips.read` for their claims, once origin gave them
+ON_NO_PC = "has run on no PC"
+COLLECTOR_ASK = (
+    "`git log -1` of its `refs/devkit/claim/collector-*` ref names the PC that ran it: start "
+    "it there again, or on another PC with `collectors.py run-here`; delete that ref from "
+    "origin only if the owner turned the collector off"
+)
 
 
 @dataclass
@@ -363,6 +375,39 @@ def read_project(
     return None if read is None else read[0]
 
 
+def idle_trips(
+    projects: Iterable[str], claims: Iterable[job_claims.Ref], now: _dt.datetime
+) -> list[fix_findings.Finding]:
+    """A finding per collector in `projects` whose claim nobody has renewed for
+    `COLLECTOR_IDLE_AFTER`. One with no claim runs nowhere by choice (`stop-here`), or has
+    never run: neither is a stall."""
+    held = job_claims.keys_under(claims, job_claims.claim_ref(job_claims.COLLECTOR_CLAIM))
+    limit = COLLECTOR_IDLE_AFTER.total_seconds()
+    return [
+        fix_findings.Finding(
+            KIND,
+            "devkit",
+            f"collector {name} {ON_NO_PC} for {_hours(COLLECTOR_IDLE_AFTER)}h -- {COLLECTOR_ASK}",
+        )
+        for name in sorted(projects)
+        if name in held and now.timestamp() - held[name].at >= limit
+    ]
+
+
+def idle_collectors(devkit: Path, now: _dt.datetime) -> list[fix_findings.Finding] | None:
+    """`idle_trips` of the collectors the checkout at `devkit` declares, by their claims as
+    origin has them; None when either cannot be read. Every PC asks, since the one that ran
+    the collector is the one that may be off (`collector_lease.vouch`)."""
+    declared, notes = collectors_config.declared(devkit)
+    if not declared:
+        return None if notes else []
+    git = sweep.git_for(devkit)
+    claims = f"{job_claims.claim_ref(job_claims.COLLECTOR_CLAIM)}*"
+    if git("fetch", "--quiet", "--prune", "origin", f"+{claims}:{claims}").returncode != 0:
+        return None
+    return idle_trips([c.project for c in declared], job_claims.read_refs(git, claims), now)
+
+
 def sweep_stalled(trips: Trips, gh_for: Callable = sweep.gh_for) -> list[str]:
     """Dispatch the merge sweep in each checkout `trips.sweep` names; a line for the
     record each. A failed dispatch is said, not raised: the tripwire still stands behind it."""
@@ -415,6 +460,10 @@ def tripped(
             trips.sweep.append(project_dir)
     trips.findings += spiral_trips(ledger, now)
     trips.read.add(SPIRAL)
+    idle = idle_collectors(root / "devkit", now)
+    if idle is not None:
+        trips.findings += idle
+        trips.read.add(COLLECTORS)
     return trips
 
 
@@ -428,6 +477,8 @@ def cleared(trips: Trips, items: Iterable) -> list:
             continue
         spiral = " fixers in " in detail and "without going green" in detail
         judged = SPIRAL if spiral else str(item.fields.get("project", ""))
+        if ON_NO_PC in detail:
+            judged = COLLECTORS
         if judged in trips.read:
             gone.append(item)
     return gone

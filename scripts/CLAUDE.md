@@ -370,7 +370,8 @@ unset is the memory order. Keep four things when touching it:
 - **A workstation waits only for a worker that says it is alive.** Each worker's
   after-merge pass refreshes `refs/devkit/worker/<host>` on devkit's origin
   (`job_claims.worker_beat`), and a workstation defers only while another host's beat is
-  younger than `job_claims.WORKER_ALIVE`. No beat readable fails toward running here, said
+  younger than `job_claims.WORKER_ALIVE` and names the job's project (`job_claims.takes`):
+  PCs hold different checkouts. No beat readable fails toward running here, said
   in the log: with the only worker offline for two weeks, every heavy job on the
   workstation -- the devkit session at a red main among them -- had waited half an hour
   for nobody.

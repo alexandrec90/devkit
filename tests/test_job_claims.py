@@ -536,6 +536,50 @@ def test_a_fix_pass_send_counts_only_a_worker_whose_beat_says_it_dispatches():
     assert jc.DISPATCHES not in jc.beat_subject("idle")
 
 
+def test_a_job_waits_only_for_a_worker_that_has_its_project():
+    """245b4c8e: sprite-bench's red main waited for two workers that never cloned it."""
+
+    def beat(host, *said):
+        return jc.Ref(jc.worker_ref(host), "1", NOW - 60, jc.beat_subject(host, True, *said))
+
+    refs = [beat("laptop", ["devkit", "tvshell"]), beat("bare", []), beat("older")]
+    assert set(jc.live_workers(refs, NOW, "desk", project="tvshell")) == {"laptop", "older"}
+    assert set(jc.live_workers(refs, NOW, "desk", project="tv")) == {"older"}, "whole names"
+    assert set(jc.live_workers(refs, NOW, "desk")) == {"laptop", "bare", "older"}
+    assert jc.takes(refs[2], "tv") and not jc.takes(refs[1], "tv")
+    assert set(jc.live_workers(refs, NOW, "desk", dispatching=True, project="devkit")) == {
+        "laptop",
+        "older",
+    }
+
+
+def test_a_worker_whose_checkouts_changed_restamps_its_beat_at_once(pcs):
+    a, _, remote = pcs
+    ref = jc.worker_ref("pc-a")
+    assert jc.worker_beat(a, [], "pc-a", NOW, projects=["b", "a"])
+    fresh = [jc.Ref(ref, on_remote(remote, ref), NOW, jc.beat_subject("pc-a", projects="ab"))]
+    assert not jc.worker_beat(a, fresh, "pc-a", NOW + 1, projects=["a", "b"])
+    assert jc.worker_beat(a, fresh, "pc-a", NOW + 1, projects=["a"])
+
+
+def test_a_hold_asks_for_the_jobs_own_project_and_says_when_no_worker_takes_it(
+    tmp_path, monkeypatch
+):
+    asked: list[dict] = []
+    monkeypatch.setattr(jc, "workers_alive", lambda *_a, **k: asked.append(k) or {})
+    sightings = jc.Sightings(tmp_path, "fix", "desk", dispatching=True)
+    assert sightings.hold("workstation", "job", NOW, project="sprite-bench") == ""
+    assert asked == [{"dispatching": True, "project": "sprite-bench"}]
+    assert "none that takes sprite-bench has beaten" in sightings.notes["job"]
+
+
+def test_a_collectors_claim_is_never_pruned():
+    """Its age is what says that no PC runs the collector."""
+    old = NOW - jc.PRUNE_AFTER.total_seconds()
+    refs = [jc.Ref(jc.claim_ref(name), "1", old) for name in ("collector-ibkr", "fix-1")]
+    assert jc.prunable(refs, NOW) == [jc.claim_ref("fix-1")]
+
+
 def test_a_worker_whose_fix_pass_switched_restamps_its_beat_at_once(pcs):
     a, _, remote = pcs
     ref = jc.worker_ref("pc-a")

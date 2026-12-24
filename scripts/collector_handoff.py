@@ -66,6 +66,10 @@ PROJECT_LOG = Path("logs/handoff.json")
 # so it is one GET plus `uv run` starting in the checkout, and its bound is short: a
 # timeout reads as "cannot tell", like exit 2, and the next pass asks again.
 PENDING_TIMEOUT = 120
+# The same question from `status`, which a person or a session is sitting at. With the
+# store's PC off, `status` waited out `PENDING_TIMEOUT` for each question in turn and
+# printed nothing for a quarter of an hour (8f23c801). An answer takes a few seconds.
+STATUS_TIMEOUT = 45
 # A dump of ibkr_trader's database (about 6.5 GB on disk, about 1.8 GB compressed) and its
 # upload over a home uplink: at 5 Mbit/s the upload alone is about 50 minutes. Generous,
 # because an export cut short is a move that did not happen -- `move` starts the service
@@ -215,8 +219,14 @@ class Handoff:
         command = argv(collector, EXPORT, "--from", source, "--to", dest)
         return self.run(command, checkout, EXPORT_TIMEOUT, echo=True)
 
-    def pending(self, collector: config.Collector, checkout: Path, host: str) -> Pending:
-        said = self.run(argv(collector, PENDING, "--host", host), checkout, PENDING_TIMEOUT)
+    def pending(
+        self,
+        collector: config.Collector,
+        checkout: Path,
+        host: str,
+        timeout: int = PENDING_TIMEOUT,
+    ) -> Pending:
+        said = self.run(argv(collector, PENDING, "--host", host), checkout, timeout)
         return read_pending(said)
 
     def restore(self, collector: config.Collector, checkout: Path, host: str) -> Said:
