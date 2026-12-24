@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 import _ctypes
+import pytest
 from support import box_teardown
 
 
@@ -461,6 +462,69 @@ def test_unopenable_names_each_directory_this_process_may_not_list(tmp_path):
         "C:\\ws\\declarative-finding-sky\\.pytest_cache"
     ]
     assert box_teardown.unopenable(husk) == []
+
+
+def _icacls(monkeypatch, locked: list[str], opens: dict[str, list[str]]):
+    """A fake `run` for `icacls /reset`: resetting an entry of `opens` unlocks it and
+    uncovers the entries it maps to; any other stays locked, as one an administrator
+    owns does. Returns `(run, the entries reset, in order)`."""
+    asked: list[str] = []
+
+    def run(argv, **_kwargs):
+        assert argv[0] == "icacls" and argv[2:] == ["/reset", "/Q"]
+        asked.append(argv[1])
+        if argv[1] in opens:
+            locked.remove(argv[1])
+            locked.extend(opens[argv[1]])
+        return subprocess.CompletedProcess(argv, 0 if argv[1] in opens else 5, b"", b"")
+
+    monkeypatch.setattr(box_teardown, "unopenable", lambda path: list(locked))
+    return run, asked
+
+
+def test_reopen_resets_each_locked_directory_and_what_opening_it_uncovers(tmp_path, monkeypatch):
+    run, asked = _icacls(monkeypatch, ["a", "b"], {"a": ["a/v"], "a/v": [], "b": []})
+    assert box_teardown.reopen(tmp_path, run) is True
+    assert asked == ["a", "b", "a/v"]
+
+
+def test_reopen_gives_up_on_a_directory_an_administrator_owns(tmp_path, monkeypatch):
+    run, asked = _icacls(monkeypatch, ["mine", "theirs"], {"mine": []})
+    assert box_teardown.reopen(tmp_path, run) is False
+    assert asked == ["mine", "theirs", "theirs"]
+
+
+def test_reopen_asks_nothing_of_an_open_tree_and_survives_a_missing_icacls(tmp_path, monkeypatch):
+    assert box_teardown.reopen(tmp_path, pytest_fail) is True
+
+    def missing(argv, **_kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(box_teardown, "unopenable", lambda path: ["a"])
+    assert box_teardown.reopen(tmp_path, missing) is False
+
+
+def test_force_remove_deletes_at_once_what_reopen_took_back(tmp_path, monkeypatch):
+    box_dir = tmp_path / "mossy-jumping-clarke"
+    _released_after(box_dir, monkeypatch, refusals=2)
+    run, asked = _icacls(monkeypatch, [".pytest_cache"], {".pytest_cache": []})
+    assert box_teardown.force_remove_box(box_dir, run, pytest_fail) == ("", [])
+    assert asked == [".pytest_cache"] and not box_dir.exists()
+
+
+@pytest.mark.local  # a real Windows ACL, made and reset by icacls
+def test_force_remove_takes_back_a_cache_this_user_owns_but_may_not_open(tmp_path):
+    """ad752bfb and thirteen more, 2026-12-24: the reap named husks "only an administrator
+    can remove" whose `.pytest_cache` this user owned, under an ACL granting it nothing."""
+    husk = tmp_path / "toasty-wiggling-lake"
+    cache = husk / ".pytest_cache"
+    (cache / "v").mkdir(parents=True)
+    (cache / "README.md").write_text("cache", encoding="utf-8")
+    grant = ["/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)F"]  # SYSTEM alone
+    subprocess.run(["icacls", str(cache), *grant], check=True, capture_output=True)
+    assert box_teardown.unopenable(husk) == [str(cache)]
+    assert box_teardown.force_remove_box(husk, sleep=pytest_fail) == ("", [])
+    assert not husk.exists()
 
 
 BOX = "C:\\ws\\.worktrees\\carameli--up-0929"

@@ -1693,7 +1693,8 @@ goes the same way once its PR was closed unmerged at its `HEAD`, `.venv` and
 and `logs/reap-stale.log` names that tree until the stack moves to the checkout. A tree holding something only an administrator
 may open -- pytest run elevated leaves such a `.pytest_cache` -- is not counted as a
 failure: its line in `logs/reap-stale.log` gives the command to run from an elevated
-shell. The settings sit beside
+shell. One whose owner is the user running the pass needs none: the pass resets its
+permissions and removes it. The settings sit beside
 `devkit.remoteControl` in `projects.toml`, unset there so the defaults hold:
 
 ```toml
