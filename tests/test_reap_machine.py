@@ -282,6 +282,46 @@ def test_a_chain_that_ends_in_a_shell_or_in_nothing_is_not():
     assert not reap_machine.is_hosted(TABLE, 60)
 
 
+def git_bash_run(session):
+    """451d7a56 as Windows lists it: `timeout`'s parent 9160 was the bash it replaced."""
+    return [
+        *TABLE,
+        P(21100, session, "bash", "bash -c ..."),
+        P(8584, 9160, "timeout", "timeout 600 python scripts/run-tests.py"),
+        P(17420, 8584, "timeout", "timeout 600 python scripts/run-tests.py"),
+        P(17532, 17420, "python", "python scripts/run-tests.py"),
+        P(3096, 17532, "python", "python.exe -m pytest --basetemp pytest-dqpr6ef8"),
+    ]
+
+
+GIT_BASH_LINKS = {21100: (), 8584: (21100,), 17532: (8584, 21100)}
+
+
+def test_a_run_git_bash_started_is_owned_by_the_session_its_shell_is_under():
+    """The reap pass ended a session's live test run, started through `timeout`."""
+    table = git_bash_run(session=12)
+    assert 3096 in {row.pid for row in reap_machine.dev_servers(table)}
+    table, why = reap_machine.linked(table, lambda: (GIT_BASH_LINKS, ""))
+    assert why == ""
+    assert 3096 not in {row.pid for row in reap_machine.dev_servers(table)}
+
+
+def test_a_git_bash_run_whose_session_has_gone_is_still_an_orphan():
+    table, _ = reap_machine.linked(git_bash_run(session=997), lambda: (GIT_BASH_LINKS, ""))
+    assert 3096 in {row.pid for row in reap_machine.dev_servers(table)}
+
+
+def test_linking_takes_the_nearest_ancestor_listed_and_leaves_the_rest_alone():
+    table = [P(1, 0, "bash", ""), P(5, 99, "python", ""), P(6, 98, "python", "")]
+    links = {5: (77, 1), 6: (77,)}
+    rows, _ = reap_machine.linked(table, lambda: (links, ""))
+    assert [(row.pid, row.ppid) for row in rows] == [(1, 0), (5, 1), (6, 98)]
+
+
+def test_unreadable_links_leave_the_table_and_say_why():
+    assert reap_machine.linked(TABLE, lambda: (None, "no answer")) == (TABLE, "no answer")
+
+
 def test_shells_are_not_hosts_because_an_orphan_is_a_shell_whose_owner_left():
     for shell in ("bash", "pwsh", "cmd", "powershell", "python"):
         assert shell not in reap_machine.HOSTS

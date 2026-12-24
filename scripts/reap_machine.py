@@ -39,7 +39,9 @@ different owner of record:
 
 **Unknown is busy**, as in `rc_machine`: a table that cannot be read is `None` and the
 pass reaps nothing; a transcript store that cannot be read makes every session active;
-an ancestry that reaches a living host is owned however old it is.
+an ancestry that reaches a living host is owned however old it is. A process Git Bash
+started is judged by Git Bash's own parent links (`linked`), and kept while those cannot
+be read.
 """
 
 from __future__ import annotations
@@ -53,11 +55,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_clis
+import msys_links
 import rc_machine
 import win_process_table
 
@@ -386,6 +389,30 @@ def ancestors(table: Sequence[Process], pid: int) -> list[Process]:
         seen.add(parent.pid)
         current = parent
     return chain
+
+
+LinkReader = Callable[[], "tuple[msys_links.Links | None, str]"]
+
+
+def linked(
+    table: Sequence[Process], read: LinkReader = msys_links.read
+) -> tuple[list[Process], str]:
+    """`table` with each Git Bash process under its real parent, and why not if it is not.
+
+    A row Git Bash `exec`ed names a Windows parent that is already dead (`msys_links`),
+    so the ancestry here would read a live session's `timeout ... pytest` as ownerless.
+    The parent becomes the nearest MSYS ancestor the table holds; a row with none keeps
+    its own. A reason means the links are unknown, and so is every verdict of "no owner".
+    """
+    links, why = read()
+    if links is None:
+        return list(table), why or "its process list could not be read"
+    pids = {row.pid for row in table}
+    rows = []
+    for row in table:
+        parent = next((pid for pid in links.get(row.pid, ()) if pid in pids), row.ppid)
+        rows.append(replace(row, ppid=parent))
+    return rows, ""
 
 
 def is_hosted(table: Sequence[Process], pid: int, hosts: frozenset[str] = HOSTS) -> bool:

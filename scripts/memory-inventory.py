@@ -243,6 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(text, end="")
         write_artifact(text, root)
         return 2
+    table, _ = reap_machine.linked(table)
 
     known = frozenset(rc_machine.State.load(root / RC_STATE).servers.values())
     holder_lines = [

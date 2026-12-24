@@ -165,6 +165,7 @@ class Plan:
     projects: tuple[str, ...] = ()
     known: frozenset[int] = frozenset()  # server pids `rc-servers.py` owns
     now: float = field(default_factory=time.time)
+    unlinked: str = ""  # why Git Bash's parent links could not be read, "" when they were
 
     def table_row(self, pid: int) -> reap_machine.Process:
         for row in self.table:
@@ -218,8 +219,16 @@ def assess_strays(plan: Plan, session_findings: Sequence[Finding]) -> list[Findi
     return findings
 
 
+def ownerless(plan: Plan, row: reap_machine.Process, label: str, reason: str) -> Finding:
+    """An orphan's finding: reaped, unless Git Bash's links are unknown. Without them a
+    live session's own run reads as an orphan (451d7a56), so nothing is ended on that."""
+    if plan.unlinked:
+        reason = f"{reason}, but Git Bash could not be asked who owns it: {plan.unlinked}"
+    return Finding(row, label, reason, not plan.unlinked)
+
+
 def assess_dev_servers(plan: Plan) -> list[Finding]:
-    """Orphaned dev servers, every one of which is reapable: the test *is* the verdict."""
+    """Orphaned dev servers, every one of which `ownerless` reaps: the test *is* the verdict."""
     if not plan.settings.dev_servers:
         return []
     findings = []
@@ -227,7 +236,7 @@ def assess_dev_servers(plan: Plan) -> list[Finding]:
         argv = reap_machine.argv_of(row.cmdline)
         shown = " ".join(re.split(r"[\\/]", token.strip('"'))[-1] for token in argv[:4])
         label = f"dev server pid {row.pid} `{shown}`"
-        findings.append(Finding(row, label, "no living owner above it", True))
+        findings.append(ownerless(plan, row, label, "no living owner above it"))
     return findings
 
 
@@ -254,7 +263,7 @@ def assess_docker_clis(plan: Plan) -> list[Finding]:
         if not row.cmdline.strip():
             findings.append(Finding(row, label, f"{reason}, but {OUT_OF_REACH}", False))
             continue
-        findings.append(Finding(row, label, reason, True))
+        findings.append(ownerless(plan, row, label, reason))
     return findings
 
 
@@ -441,7 +450,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         report.fail(f"{NO_TABLE} ({why}) -- nothing assessed")
         return finish(2)
 
+    table, unlinked = reap_machine.linked(table)
     plan = build_plan(table, checkouts, root, report)
+    plan.unlinked = unlinked
     findings = assess(plan)
     if not findings:
         report.say("nothing left behind")
