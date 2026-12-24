@@ -198,6 +198,16 @@ def test_the_bash_tools_own_shell_missing_its_coreutils_is_not_filed():
         assert classes([call(command, "1"), result(said, "1")]) == [], command
 
 
+def test_an_unzip_git_for_windows_left_out_is_not_filed():
+    """0f8f4664, a4c08f0e: Git for Windows 2.56.1.2 shipped without the `unzip` every
+    earlier one had. Which tools it carries is its maintainers' to say, like `ls`'s."""
+    said = "Exit code 127\n/usr/bin/bash: line 1: unzip: command not found"
+    command = "mkdir ../cli && unzip -q *.zip -d ../cli && ls ../cli"
+    assert classes([call(command, "1"), result(said, "1")]) == []
+    beside = said + "\n/usr/bin/bash: line 2: uv: command not found"
+    assert classes([call(command + "\nuv run x", "1"), result(beside, "1")]) == ["environment"]
+
+
 def test_a_missing_tool_is_filed_under_its_own_name():
     """The snippet ran from "command not found" on, so the tool's name -- the one thing a
     sweep needs -- was cut, and whatever followed made each recurrence its own group."""
