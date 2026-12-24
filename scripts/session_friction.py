@@ -234,10 +234,14 @@ SHELL_MISSING = re.compile(r"(?:^|: )([\w.+-]+|[%?]): command not found(?!:)", r
 # shell, which nothing in devkit sets (no settings `env` names PATH) -- not a toolchain
 # the harness owes. The one session it hit ran in a minute when every sibling session,
 # started from the same terminals, had a working Bash (8bdaf003).
+#
+# `unzip` is the one Git for Windows itself left out, in 2.56.1.2 alone: git-for-windows
+# #6585 put it back on 2026-12-16 for the next release, which `machine-apps.py` installs
+# (0f8f4664, a4c08f0e). Until then `/c/Windows/System32/tar.exe -xf` opens a zip.
 SHELL_OWN = frozenset(
     {"ls", "cat", "head", "tail", "wc", "grep", "sed", "awk", "find", "sort", "uniq"}
     | {"cut", "tr", "tee", "xargs", "env", "mkdir", "rm", "cp", "mv", "dirname"}
-    | {"basename", "touch", "date", "which", "git"}
+    | {"basename", "touch", "date", "which", "git", "unzip"}
 )
 # What a session asks about the hardware. Its absence is the answer, and no tree is owed
 # one: a photolab session surveying the machine for a GPU, `nvidia-smi` beside `node
