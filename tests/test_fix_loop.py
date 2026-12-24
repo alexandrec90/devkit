@@ -818,6 +818,24 @@ def test_a_person_step_job_not_passed_since_stays_open(ctx, ran, code):
     assert len(triage.open_items(triage.load(ctx.devkit_dir))) == 1
 
 
+def test_a_pass_that_still_names_the_step_does_not_retire_it(ctx):
+    """c385011e: the scrape passed every half hour while X was paused on the owner's lock,
+    and each pass took the step off their list."""
+    seed(ctx, collectors_failed(NOW - _dt.timedelta(hours=2)))
+    _collectors_ran(ctx, NOW - _dt.timedelta(hours=1), 0)
+    artifact = ctx.devkit_dir / "logs" / "scheduled-collectors.log"
+    ran = artifact.read_text(encoding="utf-8")
+    step = f"{triage.PERSON_STEP} start Docker Desktop"
+    artifact.write_text(f"{ran}\nok -- x -- {step} -- details in x.json\n", encoding="utf-8")
+    assert fix_loop.retire_passed_jobs(ctx) == []
+    artifact.write_text(f"{ran}\nok -- {triage.PERSON_STEP} another\n", encoding="utf-8")
+    assert len(fix_loop.retire_passed_jobs(ctx)) == 1, "another step's is not this one's"
+
+
+def test_a_run_with_no_artifact_owes_nothing(tmp_path):
+    assert not fix_loop.still_owed(tmp_path, "Scheduled: Collectors", "start Docker Desktop")
+
+
 def test_a_person_step_job_with_no_artifact_stays_open(ctx):
     seed(ctx, collectors_failed(NOW - _dt.timedelta(hours=2)))
     assert fix_loop.retire_passed_jobs(ctx) == []

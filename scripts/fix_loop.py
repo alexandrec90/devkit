@@ -1371,6 +1371,19 @@ def last_pass(checkout: Path, title: str) -> _dt.datetime | None:
     return _dt.datetime.fromisoformat(found["when"]).astimezone(_dt.UTC)
 
 
+def still_owed(checkout: Path, title: str, step: str) -> bool:
+    """Whether the newest run of `title`, though it passed, says `step` is still owed.
+
+    social-scraper's X lock (c385011e): the scrape fails once, pauses X for a day and
+    passes every half hour without it, so its pass was read as the owner's sign-in and
+    the step was on their list for half an hour a day."""
+    try:
+        text = (checkout / "logs" / f"{_job_slug(title)}.log").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return f"{triage.PERSON_STEP} {step}" in text
+
+
 def retire_passed_jobs(ctx: Context) -> list[str]:
     """Retire each group of failed runs naming a step whose job has passed since its
     newest row on this machine; lines for the record.
@@ -1380,19 +1393,24 @@ def retire_passed_jobs(ctx: Context) -> list[str]:
     on 2026-10-25, while `devkit-collectors` passed every fifteen minutes. Keyed on the
     step, not on `awaiting_person`, since most steps are a fixer's (`PERSON_ONLY`).
     `retire_trusted`'s reason -- the job's own artifact is the proof the step asked for,
-    so the group goes as of that run, and a later failure files afresh.
+    so the group goes as of that run, and a later failure files afresh. A pass that
+    itself names the step (`still_owed`) proves nothing, and the group stays.
     """
     items = triage.open_items(triage.load(ctx.devkit_dir))
     host = triage.harness_events.host_name()
     lines = []
     for _signature, bucket in triage.groups(items):
         named = UNATTENDED_FAILED.match(bucket[0].fields.get("message", ""))
-        if not triage.person_step(bucket[0]) or named is None:
+        step = triage.person_step(bucket[0])
+        if not step or named is None:
             continue
         mine = [item for item in bucket if item.event == FAILED_RUN_EVENT and item.host == host]
         if len(mine) != len(bucket):
             continue  # another machine's runs, which this one's artifact cannot speak for
-        passed = last_pass(ctx.root / bucket[0].project, named["title"])
+        checkout = ctx.root / bucket[0].project
+        passed = last_pass(checkout, named["title"])
+        if still_owed(checkout, named["title"], step):
+            continue
         try:
             newest = max(_dt.datetime.fromisoformat(item.stamp) for item in bucket)
         except ValueError:  # a stamp no ledger writer produces
