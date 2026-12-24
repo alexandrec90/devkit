@@ -781,6 +781,74 @@ def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     assert classes([call(loop, "1")]) == ["poll"], "in the foreground it holds the turn"
 
 
+LOOK = 'sleep 45; cat "$CLAUDE_JOB_DIR/tmp/awake.out"; date'
+LOOK_JOB = 'cd "$CLAUDE_JOB_DIR/tmp" && python awake_probe.py > awake.out 2>&1; tail -40 awake.out'
+
+
+def looked(*looks: str, job: str = LOOK_JOB, notice: str = "", answer: str = "") -> list[str]:
+    """`classes` of a session that backgrounded `job` at 09:40:26, made each of `looks` in
+    the same second, and was told the job had ended at `notice`, if it was."""
+    began = "2026-12-24T09:40:26Z"
+    given = {"command": job, "run_in_background": True}
+    block = {"type": "tool_use", "id": "job", "name": "Bash", "input": given}
+    rows = [{"type": "assistant", "message": {"content": [block]}, "timestamp": began}]
+    rows.append({**result(BACKGROUNDED, "job", error=False), "timestamp": began})
+    for n, look in enumerate(looks):
+        rows.append({**call(look, f"look{n}"), "timestamp": began})
+        if answer:
+            rows.append(result(answer, f"look{n}"))
+    if notice:
+        said = "<task-notification>\n<tool-use-id>job</tool-use-id>\n</task-notification>"
+        rows.append(user(said, timestamp=notice))
+    events = st.events(Path("x.jsonl"), tuple(enumerate(rows, 1)))
+    return sorted(cls for cls, _, _ in sf.detect(events))
+
+
+def test_one_look_at_a_running_jobs_own_output_is_asking_once_not_a_poll():
+    """27df86fd: a QA session backgrounded a 14-minute probe and looked at its output once,
+    45 s in, to see that it had started. The notice that would have told it came 13 minutes
+    later. The second look at the same job is the poll."""
+    late = "2026-12-24T09:54:42Z"
+    assert looked(LOOK, notice=late) == []
+    assert looked(LOOK) == [], "still running when the transcript was read"
+    assert looked("sleep 30; tail -5 C:/T/tasks/bfv3i82di.output", notice=late) == []
+    assert looked(LOOK, LOOK, notice=late) == ["poll"], "the second look"
+
+
+def test_a_look_that_only_waited_for_the_job_to_end_is_still_a_poll():
+    """What 6769612a and e6ab6b5a were about: a run that ends within moments of the sleep
+    was being waited for, and its notice was the wait."""
+    assert looked(LOOK, notice="2026-12-24T09:41:30Z") == ["poll"]
+    assert looked(LOOK, notice="unreadable") == ["poll"], "no time to excuse it by"
+
+
+def test_a_sleep_that_is_no_look_at_a_running_job_is_still_a_poll():
+    assert looked(LOOK, job="python other.py > other.out") == ["poll"], "not that job's file"
+    assert looked("sleep 121; cat awake.out") == ["poll"], "longer than one look"
+    assert looked("sleep 45; cat awake.out; sleep 45; cat awake.out") == ["poll"]
+    assert looked("until grep -q x awake.out; do sleep 5; done") == ["poll"]
+    assert classes([call(LOOK, "1")]) == ["poll"], "it started nothing"
+
+
+def test_the_parts_of_a_look_read_a_command_as_the_shell_would():
+    assert sf.written_files('a > "C:/x y/one.out" 2>&1; b >> logs/two.log') == {
+        "one.out",
+        "two.log",
+    }
+    assert sf.written_files("a 2>/dev/null | tail -5") == set(), "stderr is not the output"
+    assert sf.peeks_at("sleep 45; tail -5 logs/one.out", {"one.out"})
+    assert not sf.peeks_at("sleep 45; tail -5 logs/one.out.old", {"one.out"})
+    assert not sf.peeks_at("sleep 45; python one.out", {"one.out"}), "no reader"
+    look = st.Event("call", 1, command="sleep 45; cat a", at="2026-12-24T09:00:00Z")
+    assert sf.waited_out(look, "2026-12-24T09:02:45Z")
+    assert not sf.waited_out(look, "2026-12-24T09:02:46Z")
+
+
+def test_a_look_claude_code_refused_is_not_filed_when_its_job_ends():
+    refusal = "<tool_use_error>Blocked: sleep 45 followed by: cat awake.out</tool_use_error>"
+    assert looked(LOOK, answer=refusal, notice="2026-12-24T09:41:00Z") == []
+
+
 STARVED_NOTICE = (
     "<task-notification>\n<task-id>b8vhnvo3r</task-id>\n<status>killed</status>\n"
     '<summary>Background command "Wait for and watch main\'s gate on #901" was stopped '
