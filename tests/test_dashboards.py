@@ -901,6 +901,40 @@ def test_probe_http_counts_any_answer_and_nothing_else(upstream):
     assert not dashboards.probe_http(dashboards.free_port(), "/", timeout=0.5)
 
 
+def test_a_dashboard_listening_only_on_ipv6_loopback_is_served():
+    """Vite binds `localhost`, which Node resolved to `::1` alone on the dashboard host:
+    photolab served there and the gateway waited out its whole wake (1e104b0e)."""
+
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = Server(("::1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        assert dashboards.probe_http(port, "/")
+        with dashboards.connect(port) as sock:
+            assert sock.getpeername()[:2] == ("::1", port)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_port_that_moves_back_to_ipv4_is_dialled_there(upstream, monkeypatch):
+    monkeypatch.setitem(dashboards.ANSWERED_ON, upstream, "::1")
+    assert dashboards.probe_http(upstream, "/")
+    with dashboards.connect(upstream) as sock:
+        assert sock.getpeername() == ("127.0.0.1", upstream)
+
+
 def test_a_taken_port_is_logged_once_and_retried(tmp_path):
     lines: list[str] = []
     backend = Machine().backend(HOST_DASHBOARD, tmp_path)
