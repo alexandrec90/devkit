@@ -596,6 +596,10 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
 
     only = fix_prompts.dependabot_prompt(_dependabot(manifest), "agent/f")
     assert "Move each runtime" not in only
+    # A runtime is what every test reads, so its fixer runs the whole suite, and is told so
+    # ahead of FINISH, which says a whole suite is not a fixer's (817904fc).
+    assert text.index(fix_prompts.RUNTIME_TESTS) < text.index(fix_prompts.RUNNER_SENTENCE.strip())
+    assert fix_prompts.RUNTIME_TESTS not in only
     assert "No Dependabot entry" not in fix_prompts.dependabot_prompt(
         _dependabot(runtime), "agent/f"
     )
