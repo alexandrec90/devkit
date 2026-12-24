@@ -599,6 +599,17 @@ def test_the_brief_says_how_to_wait_for_a_file_its_own_background_run_writes(tmp
     assert "`Monitor`" in flat
 
 
+def test_the_brief_keeps_the_suites_that_already_passed_off_the_session(tmp_path):
+    """1c3d4074: a QA of skinamp's move to Python 3.14 ran `scripts/e2e.py --ci` and then
+    `pytest tests` whole, on the commit every tier had just passed. The brief said the
+    tiers were green and that fixer.md's tests were the session's, and never that running
+    them again was not."""
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), tmp_path)
+    flat = " ".join(prompt.split())
+    assert "do not run a whole suite or an end-to-end tier again" in flat
+    assert "run that test file alone" in flat
+
+
 def test_check_refusal_holds_a_defer_to_new_written_checks(tmp_path):
     tree = tmp_path / "tree"
     (tree / "checks").mkdir(parents=True)
