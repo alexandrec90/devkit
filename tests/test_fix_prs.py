@@ -728,16 +728,32 @@ def test_an_upstream_fix_is_named_for_the_failing_test_under_the_agent_prefix():
     assert branch.endswith("-0918")
 
 
-def test_a_nightly_fix_is_named_for_the_workflow():
+def test_a_nightly_fix_is_named_for_the_workflow_and_this_pc(monkeypatch):
+    monkeypatch.setenv("DEVKIT_HOST", "DESKTOP-ML5F3PJ")
     nightly = failure(kind=fix_plan.NIGHTLY, workflow="Nightly", head="")
     decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (nightly,))
-    assert fix_prs.fix_branch(decision, NOW) == "agent/fix-nightly-0918"
+    assert fix_prs.fix_branch(decision, NOW) == "agent/fix-nightly-ml5f3pj-0918"
 
 
-def test_an_upstream_fix_with_no_test_id_is_named_for_the_workflow():
+def test_an_upstream_fix_with_no_test_id_is_named_for_the_workflow(monkeypatch):
+    monkeypatch.setenv("DEVKIT_HOST", "alex-pc")
     red = failure(kind=fix_plan.BRANCH, workflow="PR Gate", head="", signature=("Drift",))
     decision = fix_plan.Decision(fix_plan.UPSTREAM, "n", (red,))
-    assert fix_prs.fix_branch(decision, NOW) == "agent/fix-pr-gate-0918"
+    assert fix_prs.fix_branch(decision, NOW) == "agent/fix-pr-gate-alex-pc-0918"
+
+
+def test_two_pcs_never_cut_one_branch_name_and_a_carry_keeps_the_pc(monkeypatch):
+    """0be89a3f: two PCs each had a `fix-harness-ledger-1224-24`, neither pushed. The
+    other's merged as #1280 and settled the group this one's unshipped fix was for."""
+    red = failure(kind=fix_plan.BRANCH, workflow="harness-ledger", head="", signature=())
+    decision = fix_plan.Decision(fix_plan.UPSTREAM, "n", (red,))
+    names = []
+    for host in ("desktop-ml5f3pj", "desktop-900mt6f"):
+        monkeypatch.setenv("DEVKIT_HOST", host)
+        names.append(fix_prs.fix_branch(decision, NOW))
+    assert len(set(names)) == 2
+    stem = fix_trees.ship_intent.branch_stem(f"{names[0]}-24")
+    assert stem == names[0]
 
 
 def fresh_with(monkeypatch, tmp_path, taken: tuple[str, ...] = (), merged: tuple[str, ...] = ()):
@@ -1278,6 +1294,7 @@ def test_a_red_default_branch_prompt_names_the_commit_its_tree_was_cut_at(monkey
 
 
 def test_a_nightly_decision_opens_in_its_own_project_off_its_default_branch(monkeypatch, root):
+    monkeypatch.setenv("DEVKIT_HOST", "desktop-pc1")
     nightly = failure(
         kind=fix_plan.NIGHTLY, head="", base="master", workflow="Nightly", number=9, run_id="55"
     )
@@ -1299,7 +1316,7 @@ def test_a_nightly_decision_opens_in_its_own_project_off_its_default_branch(monk
             root / "carameli",
             # Local, as `task_branch.branch_name` dates it: a UTC date here failed
             # every push gate west of Greenwich for the hours after UTC midnight.
-            "agent/fix-nightly-" + _dt.date.today().strftime("%m%d"),
+            "agent/fix-nightly-pc1-" + _dt.date.today().strftime("%m%d"),
             "master",
         )
     ]
