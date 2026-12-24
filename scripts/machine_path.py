@@ -92,24 +92,34 @@ def linked_folder(
     is_file: Callable[[str], bool] = os.path.isfile,
 ) -> str:
     """The folder holding the real `tool`.exe when the first one on `path`, a Windows PATH
-    value, is a symbolic link; "" when it is a file of its own or there is none.
+    value, is a symbolic link or its PATH entry is one; "" when it is a file of its own or
+    there is none.
 
-    winget puts a portable tool on PATH as a link in `WinGet\\Links`. A link an unelevated
-    user made is one an SSH login refuses to follow (WinError 448, "untrusted mount
-    point"), so there the tool reads as not installed (8fa5ca07). Reading where a link
-    points is not following it, so this answers the same in both logins."""
+    winget puts a portable tool on PATH as a link in `WinGet\\Links`; nvm puts Node there
+    through `.nodejs`, a junction to the folder of its shims. A link an unelevated user made
+    is one an SSH login refuses to follow (WinError 448, "untrusted mount point"), so there
+    the tool reads as not installed (8fa5ca07, #1240). Reading where a link points is not
+    following it, so this answers the same in both logins."""
+
+    def points_to(link: str, folder: str) -> str:
+        try:
+            target = readlink(link)
+        except (OSError, ValueError):  # absent, or no link
+            return ""
+        return ntpath.normpath(ntpath.join(folder, target.removeprefix("\\\\?\\")))
+
     for raw in path.split(";"):
         folder = os.path.expandvars(raw.strip().strip('"'))
         if not folder:
             continue
         candidate = ntpath.join(folder, f"{tool}.exe")
-        try:
-            target = readlink(candidate)
-        except (OSError, ValueError):  # absent, or a file that is no link
-            if is_file(candidate):
-                return ""
-            continue
-        return ntpath.dirname(ntpath.normpath(ntpath.join(folder, target.removeprefix("\\\\?\\"))))
+        if program := points_to(candidate, folder):
+            return ntpath.dirname(program)
+        behind = points_to(folder, folder)
+        if behind and is_file(ntpath.join(behind, f"{tool}.exe")):
+            return behind
+        if is_file(candidate):
+            return ""
     return ""
 
 

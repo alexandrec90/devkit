@@ -16,6 +16,9 @@ across; without that, switching would take each of their commands off PATH. npm 
 corepack come with Node, and copying them would put the old npm over the new one, so with
 nothing else installed nothing is copied.
 
+`nvm use`, run here unelevated, makes the junction PATH reaches Node through again, and an SSH
+login is refused one made so. `install-ssh-path.py` keeps the folder behind it on PATH too.
+
 `host` and `report` are `machine-apps.py`'s `Host` and `Report`. Stdlib only, tested in
 `tests/test_nvm_node.py`.
 """

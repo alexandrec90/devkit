@@ -79,6 +79,27 @@ def test_linked_folder_is_where_the_first_tool_on_path_points():
     assert find("uv", "C:\\Own;C:\\Links", links, own) == "", "a real one before the link wins"
 
 
+def test_linked_folder_follows_an_entry_that_is_itself_the_link():
+    # #1240: nvm's `.nodejs`, a junction to the folder of its shims. Another tool's linked
+    # folder on the way there says nothing about this one.
+    def readlink(at):
+        return {"C:\\Other": "C:\\Elsewhere", "C:\\nvm\\.nodejs": "\\\\?\\C:\\nvm\\.shim"}[at]
+
+    def links(at):
+        try:
+            return readlink(at)
+        except KeyError:
+            raise OSError("not a link") from None
+
+    # A window sees node.exe through the link as well; an SSH login does not.
+    ssh = {"C:\\nvm\\.shim\\node.exe"}
+    for files in (ssh, ssh | {"C:\\nvm\\.nodejs\\node.exe"}):
+        found = machine_path.linked_folder(
+            "node", "C:\\Other;C:\\nvm\\.nodejs", links, files.__contains__
+        )
+        assert found == "C:\\nvm\\.shim"
+
+
 def test_holds_reads_an_entry_however_it_is_spelled(monkeypatch):
     monkeypatch.setenv("DEVKIT_TEST_HOME", "C:\\Users\\a")
     path = 'C:\\Windows;"$DEVKIT_TEST_HOME\\Bin\\"'

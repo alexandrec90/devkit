@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Put the real folder of a winget-linked `uv` on the user PATH, so an SSH login finds it.
+"""Put the real folder of a linked `uv` or Node on the user PATH, so an SSH login finds it.
 
 winget installs a portable tool under `WinGet\\Packages` and puts it on PATH as a symbolic
 link in `WinGet\\Links`. Windows refuses an SSH login a link an unelevated user made
@@ -12,11 +12,18 @@ reads where the link points; this puts that folder on the user PATH.
 SSH login lands in, takes the first `uv.exe` on PATH and fails on it ("No application is
 associated with the specified file"); only some programs go on to the next one.
 
-**Only `uv`**, because devkit provisions nothing without it. The folder's name carries no
-version, so a winget upgrade does not move it.
+**Node, where nvm for Windows installed it.** nvm's PATH entry, `.nodejs`, is a junction to
+the folder of its shims, and `nvm use` makes it again each time. An SSH login follows one an
+administrator's process made and not one the user's did, so on desktop-b9fc8vp the first
+Node `machine-apps.py` moved by itself took `node` away from every SSH session, while each
+window there had the new one (#1240, 2026-12-24). The shims' own folder never moves.
+
+**Never a folder named for a version.** One PATH held on to would keep the PC on it after
+the next upgrade: nvm's link mode, where `.nodejs` points at one Node, is left alone. The
+folder winget gives `uv` carries no version either.
 
 **Exit codes**, matching every other installer: 0 current, 1 needs installing, 2 left
-alone -- not Windows, a user PATH that cannot be read, or a `uv` that needs no link.
+alone -- not Windows, a user PATH that cannot be read, or no tool here behind a link.
 
 No `TASK_NAME`/`GROUP`: this registers no scheduled job, like `install-agent-env.py`.
 `installers.py` runs it on every maintenance pass. Stdlib only, every decision an
@@ -26,14 +33,17 @@ importable function, tested in `tests/test_install_ssh_path.py`.
 from __future__ import annotations
 
 import argparse
+import ntpath
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_path
 
-TOOL = "uv"
+TOOLS = ("uv", "node")
 NAME = "install-ssh-path"
+ONE_VERSION = re.compile(r"\d+\.\d+\.\d+")
 
 
 def without_folder(path: str, folder: str) -> str:
@@ -41,22 +51,24 @@ def without_folder(path: str, folder: str) -> str:
     return ";".join(raw for raw in path.split(";") if not machine_path.holds(raw, folder))
 
 
-def with_folder(path: str, folder: str) -> str:
+def with_folder(tool: str, path: str, folder: str) -> str:
     """The PATH value `path` with `folder` once, right before the entry whose link points
     into it, and every other entry as it was. A value already so comes back unchanged."""
     entries = without_folder(path, folder).split(";")
-    links = (i for i, raw in enumerate(entries) if machine_path.linked_folder(TOOL, raw) == folder)
+    links = (i for i, raw in enumerate(entries) if machine_path.linked_folder(tool, raw) == folder)
     at = next(links, len(entries))
     return ";".join([*entries[:at], folder, *entries[at:]])
 
 
-def real_folder(path: str) -> str:
-    """The folder `TOOL`'s link on the user PATH `path` points into, whether or not it is on
-    `path` already; "" with no link, or with an install of its own ahead of the link."""
-    folder = machine_path.linked_folder(TOOL, path, is_file=lambda _candidate: False)
-    if folder and machine_path.linked_folder(TOOL, without_folder(path, folder)):
-        return folder
-    return ""
+def real_folder(tool: str, path: str) -> str:
+    """The folder `tool`'s link on the user PATH `path` points into, whether or not it is on
+    `path` already; "" with no link, with an install of its own ahead of the link, or with a
+    folder that is one version's."""
+    linked = (machine_path.linked_folder(tool, raw) for raw in path.split(";"))
+    folder = next(filter(None, linked), "")
+    if not folder or ONE_VERSION.search(ntpath.basename(folder)):
+        return ""
+    return folder if machine_path.linked_folder(tool, without_folder(path, folder)) else ""
 
 
 def write_user_path(value: str) -> None:
@@ -90,17 +102,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes",
         dest="dry_run",
         action="store_false",
-        help="apply: add the folder, or confirm an --uninstall",
+        help="apply: add the folders, or confirm an --uninstall",
     )
     mode.add_argument(
         "--check",
         action="store_true",
-        help="report whether an SSH login can run uv; exit 1 when it cannot",
+        help="report whether an SSH login can find uv and Node; exit 1 when it cannot",
     )
     mode.add_argument(
         "--uninstall",
         action="store_true",
-        help="take the folder off the user PATH (dry run unless --yes)",
+        help="take the folders off the user PATH (dry run unless --yes)",
     )
     return parser
 
@@ -112,23 +124,33 @@ def main(argv: list[str] | None = None) -> int:
     if user is None:
         print(f"{NAME}: no user PATH to read here -- left alone")
         return 2
-    folder = real_folder(user)
-    if not folder:
-        print(f"{NAME}: no {TOOL} on the user PATH through a link -- left alone")
+    folders = {tool: folder for tool in TOOLS if (folder := real_folder(tool, user))}
+    if not folders:
+        print(f"{NAME}: no {' or '.join(TOOLS)} on the user PATH through a link -- left alone")
         return 2
-    wanted = (without_folder if args.uninstall else with_folder)(user, folder)
-    if wanted == user:
-        print(f"{NAME}: up to date ({folder})")
+    wanted, moves = user, {}
+    for tool, folder in folders.items():
+        before = wanted
+        wanted = (
+            without_folder(before, folder) if args.uninstall else with_folder(tool, before, folder)
+        )
+        if wanted != before:
+            moves[tool] = folder
+    if not moves:
+        print(f"{NAME}: up to date ({', '.join(folders.values())})")
         return 0
     if args.check:
-        print(
-            f"{NAME}: the first {TOOL} on the user PATH is a link, which an SSH login cannot "
-            f"follow; {folder} is not ahead of it. Re-run: python scripts/{NAME}.py --yes",
-            file=sys.stderr,
-        )
+        for tool, folder in moves.items():
+            print(
+                f"{NAME}: the first {tool} on the user PATH is behind a link, which an SSH "
+                f"login cannot follow; {folder} is not ahead of it. "
+                f"Re-run: python scripts/{NAME}.py --yes",
+                file=sys.stderr,
+            )
         return 1
     verb = "take off the user PATH" if args.uninstall else "put ahead of its link on the user PATH"
-    print(f"Would {verb}: {folder}")
+    for folder in moves.values():
+        print(f"Would {verb}: {folder}")
     if args.dry_run:
         print("\nDry run -- nothing changed. Re-run with --yes.")
         return 0
