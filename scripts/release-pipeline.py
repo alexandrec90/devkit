@@ -1037,8 +1037,26 @@ def release_tag_commit(devkit: Path, version: str) -> str:
 
 def tag_inputs(version: str, commit: str) -> list[str]:
     """The `-f` inputs of the tag dispatch; `commit` only when there is one to name."""
-    named = ["-f", f"commit={commit}"] if commit else []
-    return ["-f", f"version={version}", "-f", "phase=tag", *named]
+    named = ["-f", f"inputs[commit]={commit}"] if commit else []
+    return ["-f", f"inputs[version]={version}", "-f", "inputs[phase]=tag", *named]
+
+
+def tag_dispatch_argv(version: str, commit: str) -> list[str]:
+    """The tag dispatch, on REST like the merge before it (`PULLS_PATH`).
+
+    `gh workflow run` with no `--ref` asks GraphQL for the default branch first, and on
+    2026-12-24 that quota was spent: v0.11.160's PR had merged and its tag was refused with
+    "unable to determine default branch" (29a15417)."""
+    return [
+        "gh",
+        "api",
+        "-X",
+        "POST",
+        f"repos/{{owner}}/{{repo}}/actions/workflows/{RELEASE_WORKFLOW}/dispatches",
+        "-f",
+        f"ref={release.MAIN.removeprefix('origin/')}",
+        *tag_inputs(version, commit),
+    ]
 
 
 def dispatch_tag_workflow(devkit: Path, version: str, commit: str = "") -> tuple[int, str]:
@@ -1051,9 +1069,7 @@ def dispatch_tag_workflow(devkit: Path, version: str, commit: str = "") -> tuple
     is the one ref that must name a commit whose suite passed *as tagged*.
     """
     before = newest_workflow_run(devkit)
-    dispatch = _run(
-        ["gh", "workflow", "run", RELEASE_WORKFLOW, *tag_inputs(version, commit)], cwd=devkit
-    )
+    dispatch = _run(tag_dispatch_argv(version, commit), cwd=devkit)
     if dispatch.returncode != 0:
         return 0, (dispatch.stderr or dispatch.stdout).strip()
     deadline = time.monotonic() + RUN_DISCOVERY_TIMEOUT

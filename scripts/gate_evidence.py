@@ -440,10 +440,15 @@ def newest_release(devkit: Path) -> str:
 
 
 def default_branch_runs(
-    gh: Gh, base: str, workflow: str = GATE_WORKFLOW, limit: int = RUN_LIMIT
+    gh: Gh,
+    base: str,
+    workflow: str = GATE_WORKFLOW,
+    limit: int = RUN_LIMIT,
+    status: str = "",
 ) -> list[dict]:
-    """The newest `limit` runs of `workflow` on `base`, newest first; empty when `gh`
-    cannot say."""
+    """The newest `limit` runs of `workflow` on `base`, newest first, of `status` alone
+    when given; empty when `gh` cannot say."""
+    only = ("--status", status) if status else ()
     listed = gh_json(
         gh(
             "run",
@@ -452,6 +457,7 @@ def default_branch_runs(
             base,
             "--workflow",
             workflow,
+            *only,
             "--limit",
             str(limit),
             "--json",

@@ -411,6 +411,59 @@ def test_read_project_judges_prs_and_the_default_branch_together(tmp_path, monke
     assert [f.detail.split(" -- ")[0] for f in found] == ["data-lake trunk red past 6h"]
 
 
+def listing(all_runs, green):
+    """`gh_for` whose unfiltered run list is `all_runs` and whose green-only one is `green`."""
+
+    def gh_for(_path):
+        def gh(*args):
+            payload = [] if args[0] == "pr" else green if "--status" in args else all_runs
+            code = 1 if payload is None else 0
+            return subprocess.CompletedProcess(["gh", *args], code, json.dumps(payload), "")
+
+        return gh
+
+    return gh_for
+
+
+def test_a_red_read_off_an_incomplete_listing_does_not_trip(tmp_path, monkeypatch):
+    """65aceebe: tvshell's main tripped with ten green gates since its last red one."""
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
+    old = [{**run("failure", 39), "url": "https://github.com/o/r/actions/runs/1"}]
+    project = tmp_path / "tvshell"
+    assert tw.read_project(project, NOW, listing(old, [run("success", 3)])) == []
+    # A green older than the streak, none at all, or no answer: the red stands, with the
+    # run it was read from.
+    for green in ([run("success", 40)], [], None):
+        [found] = tw.read_project(project, NOW, listing(old, green))
+        assert found.detail.startswith("tvshell main red past 6h -- ")
+        assert found.evidence == old[0]["url"]
+
+
+def test_green_since_asks_for_the_newest_green_gate_run_alone():
+    asked = []
+
+    def gh(*args):
+        asked.append(args)
+        return subprocess.CompletedProcess(args, 0, json.dumps([run("success", 3)]), "")
+
+    assert tw.green_since(gh, "main", ago(39))
+    assert not tw.green_since(gh, "main", ago(2)), "older than the streak"
+    assert asked[0][asked[0].index("--status") + 1] == "success"
+    assert asked[0][asked[0].index("--limit") + 1] == "1"
+
+
+def test_newest_red_is_the_newest_run_with_a_verdict():
+    runs = [
+        "junk",
+        run("", 0.1, status="in_progress"),
+        run("cancelled", 1),
+        {**run("failure", 2), "url": "u2"},
+        {**run("failure", 7), "url": "u7"},
+    ]
+    assert tw.newest_red(runs) == "u2"
+    assert tw.newest_red([]) == ""
+
+
 def test_wants_sweep_from_half_an_hour_and_never_for_a_hold_a_draft_or_a_red():
     """2026-12-01: photolab #37 and sports_betting #134/#135, green, sat past the tripwire
     because GitHub ran their hourly sweep every eight to ten hours."""
@@ -431,7 +484,8 @@ def test_tripped_names_the_checkouts_whose_sweep_is_due(tmp_path, monkeypatch):
     assert quiet.sweep == []
 
 
-def test_sweep_stalled_dispatches_the_merge_sweep_and_says_a_refusal(tmp_path):
+def test_sweep_stalled_dispatches_the_merge_sweep_and_says_a_refusal(tmp_path, monkeypatch):
+    monkeypatch.setattr(tw, "_base", lambda project_dir: "main")
     calls = []
 
     def gh_for(project_dir):
@@ -445,8 +499,8 @@ def test_sweep_stalled_dispatches_the_merge_sweep_and_says_a_refusal(tmp_path):
     trips = tw.Trips(sweep=[tmp_path / "photolab", tmp_path / "sports_betting"])
     lines = tw.sweep_stalled(trips, gh_for)
     assert calls == [
-        ("photolab", ("workflow", "run", tw.SWEEP_WORKFLOW)),
-        ("sports_betting", ("workflow", "run", tw.SWEEP_WORKFLOW)),
+        ("photolab", ("workflow", "run", tw.SWEEP_WORKFLOW, "--ref", "main")),
+        ("sports_betting", ("workflow", "run", tw.SWEEP_WORKFLOW, "--ref", "main")),
     ]
     assert lines[0] == f"photolab: dispatched {tw.SWEEP_WORKFLOW} for a green PR waiting"
     assert lines[1].endswith("could not dispatch dependabot-automerge.yml: HTTP 403: no")
