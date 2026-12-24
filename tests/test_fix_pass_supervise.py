@@ -94,6 +94,17 @@ def test_a_wait_on_a_devkit_pr_that_names_the_failure_is_tracked():
     assert supervise.check_record(line, 0, set()) == []
 
 
+def test_a_wait_on_a_devkit_fix_is_tracked_at_every_stage():
+    """71c34c35: the PR, the release or the branch the hold names is what lifts it."""
+    fix_delivery = load_script("scripts/fix_delivery.py")
+    url = "https://github.com/o/devkit/pull/1264"
+    for why in (
+        f"{fix_delivery.fix_budget.WAITS_ON}{url}: {fix_delivery.UNRELEASED.lower()}",
+        f"{fix_delivery.UNOPENED}agent/x-1224, which holds the fix, to open its PR",
+    ):
+        assert supervise.check_record(f"capped   carameli #1 -- {why}", 0, set()) == [], why
+
+
 def test_a_failure_needs_its_finding_open():
     line = "shipped  carameli agent/x-0919 -- failed: push: rejected"
     [found] = supervise.check_record(line, 1, set())

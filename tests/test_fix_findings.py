@@ -270,9 +270,9 @@ def test_escalation_reads_back_open_then_resolved_by_the_problem_key(tmp_path):
     assert fix_findings.escalation("p", items).open
     assert fix_findings.escalation("q", items) == fix_findings.NOT_ESCALATED
     [item] = triage.open_items(items)
-    triage.resolve([item.id], "fixed in the harness", root=tmp_path)
+    triage.resolve([item.id], "fixed in the harness", pr="agent/x-1224", root=tmp_path)
     state = fix_findings.escalation("p", triage.load(tmp_path))
-    assert not state.open and state.resolved_at
+    assert not state.open and state.resolved_at and state.fixed_by == "agent/x-1224"
 
 
 def test_after_compares_iso_stamps_and_everything_follows_nothing():

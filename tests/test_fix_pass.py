@@ -1925,6 +1925,82 @@ def test_a_wait_outlives_its_own_fixer_shrinking_the_red(world, tmp_path, monkey
     assert send.send_all([red], ctx, "claude")[0] == ["carameli #1 -- rerun"]
 
 
+def _devkit_fix_merged(monkeypatch, tags: list[str]) -> str:
+    """devkit #1264, which changed a vendored file, merged and in `tags`; its URL."""
+    send = fix_pass.fix_send
+    url = "https://github.com/o/devkit/pull/1264"
+    pr = {
+        "state": "closed",
+        "merged_at": "2026-12-24T11:30:50Z",
+        "html_url": url,
+        "merge_commit_sha": "08cb9faf",
+    }
+
+    def gh(*args):
+        if args[0] == "api":
+            answer = [pr] if "head=" in args[1] else pr
+            return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
+        return subprocess.CompletedProcess(args, 0, '{"state": "MERGED"}', "")
+
+    def git(*args, **_kwargs):
+        said = {"tag": "\n".join(tags), "diff": ".claude/fixer.md\n"}.get(args[0], "")
+        return subprocess.CompletedProcess(args, 0, said, "")
+
+    monkeypatch.setattr(send.sweep, "gh_for", lambda _path: gh)
+    monkeypatch.setattr(send.sweep, "git_for", lambda _path: git)
+    return url
+
+
+def test_a_fix_merged_in_devkit_holds_the_project_until_a_release_has_it(
+    world, tmp_path, monkeypatch
+):
+    """71c34c35: resolving the escalation freed the budget, so a second fixer went at
+    tvshell #177 four minutes after devkit's fix merged and before any tag held it."""
+    send = fix_pass.fix_send
+    ctx = _ctx(tmp_path)
+    triage = fix_findings.triage
+
+    def resolved(decision):
+        """The ledger once `decision`'s escalation was resolved against a devkit branch."""
+        named = {"key": fix_ledger.problem_key(decision)}
+        filed = triage.Item("2026-12-24T11:05:00+00:00", fix_findings.FINDING, named, "row")
+        fix = {"ref": filed.id, "pr": "agent/fix-harness-ledger-1224-12"}
+        return [filed, triage.Item("2026-12-24T11:28:45+00:00", triage.RESOLVED_EVENT, fix)]
+
+    tags: list[str] = []
+    url = _devkit_fix_merged(monkeypatch, tags)
+    red = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=177),))
+    sent, [(_, why)], _ = send.send_all([red], ctx, "claude", items=resolved(red))
+    assert sent == [] and why == f"waits on {url}: merged, in no devkit release yet"
+    # Green since that fix, so this is another failure and not the fix's to clear.
+    since = failure(number=177, green_at="2026-12-24T12:00:00+00:00")
+    later = fix_plan.Decision(fix_plan.DISPATCH, "n", (since,))
+    # devkit's own sessions run its code, not a release of it.
+    own = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(project="devkit", number=5),))
+    for free in (later, own):
+        assert send.send_all([free], ctx, "claude", items=resolved(free))[1] == []
+    tags.append("v0.11.157")
+    red = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=177, sha="next"),))
+    assert send.send_all([red], ctx, "claude", items=resolved(red))[1] == []
+
+
+def test_a_wait_on_a_devkit_pr_ends_with_the_release_not_the_merge(world, tmp_path, monkeypatch):
+    """71c34c35: a fixer had no way to say "waits for the next devkit release"."""
+    send = fix_pass.fix_send
+    ctx = _ctx(tmp_path)
+    red = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=177),))
+    key = fix_ledger.decision_key(red)
+    earlier = NOW - fix_ledger.RESEND_AFTER
+    fix_ledger.record(ctx.ledger_path, key, "n", earlier, problem=fix_ledger.problem_key(red))
+    tags: list[str] = []
+    url = _devkit_fix_merged(monkeypatch, tags)
+    fix_ledger.mark_waiting(ctx.ledger_path, key, url)
+    sent, [(_, why)], _ = send.send_all([red], ctx, "claude")
+    assert sent == [] and why == f"waits on {url}: merged, in no devkit release yet"
+    tags.append("v0.11.157")
+    assert send.send_all([red], ctx, "claude")[0] == ["carameli #177 -- dispatch"]
+
+
 def test_wait_state_asks_gh_of_a_pr_and_the_site_itself_of_anything_else(monkeypatch):
     send = fix_pass.fix_send
 

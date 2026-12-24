@@ -75,6 +75,8 @@ import bg_sessions
 import devkit_project
 import elevated_request
 import fix_budget
+import fix_cycle
+import fix_delivery
 import fix_findings
 import fix_loop
 import fix_prompts
@@ -754,13 +756,18 @@ def _waits(task: Task, held: after_merge.Handed, result: dict, board: Board, cyc
     sessions in a row each wrote `Waits on:`, which only the fix pass read, so the queue sent
     the next at the same wall five minutes later and the task failed before the release was
     out. Only a wait seen open gives the attempt back, so a session naming a PR already
-    closed uses one up; and one past `UNCLAIMED_AFTER_DAYS` is an attempt spent.
+    closed uses one up; and one past `UNCLAIMED_AFTER_DAYS` is an attempt spent. A devkit PR
+    named by a project's task is waited on until a release has it (`fix_delivery`).
     """
     tree = str(result.get("tree", ""))
     url = fix_reports.waited_on(Path(tree)) if tree else ""
     if not url or cycle.seams.now() - held.at >= after_merge.UNCLAIMED_SECONDS:
         return False
-    state = fix_send.wait_state(cycle.seams.gh_for(board.path), url)
+    seams = cycle.seams
+    state = fix_send.wait_state(seams.gh_for(board.path), url)
+    if task.project != fix_cycle.DEVKIT:
+        devkit = fix_delivery.at(board.path.parent, seams.root, seams.gh_for, seams.git_for)
+        state = devkit.wait(url, state)
     if state not in fix_budget.SETTLED:
         _write_result(task, cycle.seams, waits=url)
         said = state.lower() or "its state is unreadable"

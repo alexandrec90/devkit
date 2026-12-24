@@ -414,6 +414,7 @@ class Journal:
 class Escalation:
     open: bool  # a finding about this problem is still on the ledger, unresolved
     resolved_at: str  # the newest resolution of one, ISO; "" when none was ever resolved
+    fixed_by: str = ""  # that resolution's `pr=`: the PR or branch holding the fix
 
 
 NOT_ESCALATED = Escalation(False, "")
@@ -431,7 +432,13 @@ def escalation(problem: str, items: list[triage.Item]) -> Escalation:
         for ref in mine
         if ref in verdicts and verdicts[ref][0] == triage.RESOLVED_EVENT
     ]
-    return Escalation(still_open, max(stamps, default=""))
+    newest = max(stamps, default="")
+    fixes = [
+        i.fields.get("pr", "")
+        for i in items
+        if i.event == triage.RESOLVED_EVENT and i.fields.get("ref") in mine and i.stamp == newest
+    ]
+    return Escalation(still_open, newest, fixes[-1] if fixes else "")
 
 
 def after(stamp: str, when: str) -> bool:

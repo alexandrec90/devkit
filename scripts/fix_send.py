@@ -11,6 +11,7 @@ Tested through the pass in `tests/test_fix_pass.py`.
 
 from __future__ import annotations
 
+import datetime as _dt
 import functools
 import io
 import json
@@ -30,6 +31,7 @@ import deploy_merged
 import fix_budget
 import fix_claims
 import fix_cycle
+import fix_delivery
 import fix_findings
 import fix_ledger
 import fix_loop
@@ -397,15 +399,16 @@ def send_all(
     worst = EXIT_OK
     room = host_memory.available_mb()
     turn = _turn(ctx, closed.harness_busy, room, left, items)
-    read_wait = functools.cache(lambda url: wait_state(sweep.gh_for(ctx.root), url))
+    read_url = functools.cache(lambda url: wait_state(sweep.gh_for(ctx.root), url))
+    devkit = fix_delivery.at(ctx.root, ctx.devkit_dir, sweep.gh_for, sweep.git_for)
     for decision in go:
         if why := _held(decision, ctx, closed, items or []):
             capped.append((decision, why))
             continue
         problem = fix_ledger.problem_key(decision)
         escalated = fix_loop.fix_findings.escalation(problem, items or [])
-        decision = fix_waits.recovered(decision, ledger, escalated, read_wait)
-        verdict = fix_budget.budget(decision, ledger, ctx.now, escalated, read_wait)
+        decision = fix_waits.recovered(decision, ledger, escalated, read_url)
+        verdict = _verdict(decision, ledger, ctx.now, escalated, devkit, read_url)
         if settled := _settled_unfiled(decision, verdict, ctx, left):
             line, code = settled
             if code == DEFERRED:
@@ -432,6 +435,34 @@ def send_all(
             turn.failed(decision)
         ledger = fix_ledger.read_ledger(ctx.ledger_path)
     return sent, capped, worst
+
+
+def _runs_devkit_itself(decision: fix_plan.Decision) -> bool:
+    """Whether this session works in devkit, whose code needs no release to be there."""
+    return decision.action == fix_plan.UPSTREAM or decision.failures[0].project == fix_cycle.DEVKIT
+
+
+def _verdict(
+    decision: fix_plan.Decision,
+    ledger: dict[str, dict],
+    now: _dt.datetime,
+    escalated: fix_findings.Escalation,
+    devkit: fix_delivery.Devkit,
+    read: Callable[[str], str],
+) -> fix_budget.Budget:
+    """`fix_budget.budget`, except that a project's session also waits for a devkit fix no
+    release has yet: the PR its fixer named (`Devkit.wait`), or the one that resolved this
+    problem's escalation (`Devkit.holds`). A branch that has passed its gate since that
+    resolution is red for another reason."""
+    if decision.action in fix_plan.NO_SESSION or _runs_devkit_itself(decision):
+        return fix_budget.budget(decision, ledger, now, escalated, read)
+    verdict = fix_budget.budget(
+        decision, ledger, now, escalated, lambda url: devkit.wait(url, read(url))
+    )
+    if not verdict.go or fix_budget.since_for(decision, escalated) != escalated.resolved_at:
+        return verdict
+    why = devkit.holds(escalated.fixed_by, escalated.resolved_at)
+    return fix_budget.Budget(False, why) if why else verdict
 
 
 def _file_escalation(
