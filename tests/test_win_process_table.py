@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import ast
 import ctypes
+import os
+import subprocess
+import sys
 
 import pytest
 from support import REPO_ROOT, load_script
@@ -235,6 +238,96 @@ def test_a_process_that_refuses_a_handle_has_no_command_line(monkeypatch):
     with_dlls(monkeypatch, kernel32, FakeNtdll(write_entries([]), -0x3FFFFFDE, "x"))
     assert win_process_table.process_command_line(4) == ""
     assert kernel32.closed == [77]
+
+
+class MemoryKernel32(FakeKernel32):
+    """`ReadProcessMemory` over this process's own memory, refused past `reads` calls."""
+
+    def __init__(self, handle: int, reads: int = 99) -> None:
+        super().__init__(handle)
+        self.reads = reads
+
+    def OpenProcess(self, access, inherit, pid):
+        assert access & win_process_table.PROCESS_VM_READ
+        return self.handle
+
+    def ReadProcessMemory(self, handle, address, buffer, size, got):
+        self.reads -= 1
+        if self.reads < 0:
+            return 0
+        ctypes.memmove(buffer, address, size)
+        got._obj.value = size
+        return 1
+
+
+def laid_out(environment: str):
+    """`(ntdll, buffers)`: a PEB, its parameters and the block, as a process holds them."""
+    text = environment.encode("utf-16-le")
+    block = ctypes.create_string_buffer(text, len(text))
+    parameters = ctypes.create_string_buffer(0x400)
+    peb = ctypes.create_string_buffer(0x100)
+
+    def put(buffer, at, value):
+        buffer[at : at + 8] = value.to_bytes(8, "little")
+
+    put(parameters, win_process_table.PARAMETERS_ENVIRONMENT, ctypes.addressof(block))
+    put(parameters, win_process_table.PARAMETERS_ENVIRONMENT_SIZE, len(text))
+    put(peb, win_process_table.PEB_PARAMETERS, ctypes.addressof(parameters))
+
+    class Ntdll:
+        def NtQueryInformationProcess(self, handle, cls, buffer, size, needed):
+            assert cls == win_process_table.PROCESS_BASIC_INFORMATION_CLASS
+            buffer._obj.PebBaseAddress = ctypes.addressof(peb)
+            return 0
+
+    return Ntdll(), (block, parameters, peb)
+
+
+def test_an_environment_block_ends_at_its_empty_string():
+    block = "=C:=C:\\p\0A=b=c\0bare\0\0junk=1\0".encode("utf-16-le")
+    assert win_process_table.parse_environment(block) == {"A": "b=c"}
+    assert win_process_table.parse_environment(b"") == {}
+
+
+def test_the_peb_pointer_is_where_the_kernel_writes_it():
+    basic = win_process_table.PROCESS_BASIC_INFORMATION
+    assert (ctypes.sizeof(basic), basic.PebBaseAddress.offset) == (48, 8)
+
+
+def test_an_environment_is_read_through_the_peb_and_its_handle_closed(monkeypatch):
+    ntdll, _alive = laid_out("=C:=C:\\p\0CLAUDE_PID=12\0A=b=c\0\0junk=1\0")
+    kernel32 = MemoryKernel32(77)
+    with_dlls(monkeypatch, kernel32, ntdll)
+    assert win_process_table.process_environment(7) == {"CLAUDE_PID": "12", "A": "b=c"}
+    assert kernel32.closed == [77]
+
+
+def test_an_environment_that_cannot_be_read_is_none_not_empty(monkeypatch):
+    """Empty would say no session started it, and the process would be reaped."""
+    ntdll, _alive = laid_out("A=b\0\0")
+    with_dlls(monkeypatch, MemoryKernel32(0), ntdll)
+    assert win_process_table.process_environment(7) is None
+    kernel32 = MemoryKernel32(77, reads=2)
+    with_dlls(monkeypatch, kernel32, ntdll)
+    assert win_process_table.process_environment(7) is None
+    assert kernel32.closed == [77]
+
+
+def test_the_real_environment_of_a_child_is_read_on_windows():
+    """The offsets are the kernel's, so only a real process proves them."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", "input()"],
+        stdin=subprocess.PIPE,
+        env={**os.environ, "CLAUDE_PID": "4242"},
+    )
+    try:
+        found = win_process_table.process_environment(child.pid)
+    finally:
+        child.communicate(b"\n")
+    if sys.platform != "win32":
+        assert found is None
+        return
+    assert found is not None and found["CLAUDE_PID"] == "4242"
 
 
 def test_off_windows_the_default_read_declines_rather_than_raising(monkeypatch):

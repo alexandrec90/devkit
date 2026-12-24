@@ -752,6 +752,16 @@ def read_head(checkout: Path, run: Run = run_quiet) -> Head | None:
     return Head(branch.stdout.strip(), sha.stdout.strip())
 
 
+def reflog_stamp(checkout: Path) -> tuple[int, int] | None:
+    """What changes on every move of the checkout's HEAD, for the cost of a `stat`; None
+    where there is no reflog to read, which leaves a move to the gateway's clock."""
+    try:
+        found = (checkout / ".git" / "logs" / "HEAD").stat()
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
 def default_branch(checkout: Path, run: Run = run_quiet) -> str:
     """origin's default branch, by name; `main` where the clone never recorded one."""
     found = run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=checkout)
@@ -915,6 +925,49 @@ class Machinery:
     node: Callable[[Path], node_toolchain.Provision | None] = node_toolchain.ensure
 
 
+@dataclass
+class RunningCode:
+    """The commit a host dashboard was started from, and whether its checkout left it.
+    Never started, as for a container or another PC's dashboard, it has none to leave."""
+
+    checkout: Path
+    run: Run
+    started: str = ""
+    seen: tuple[int, int] | None = None  # the reflog as last looked at
+
+    def start(self) -> None:
+        # The stamp first: a move between the two reads is then looked at again.
+        self.seen = reflog_stamp(self.checkout)
+        head = read_head(self.checkout, self.run)
+        self.started = head.sha if head else ""
+
+    def moved(self) -> bool:
+        """The checkout's HEAD moved since the last look, by any road; one `stat`."""
+        return bool(self.started) and reflog_stamp(self.checkout) != self.seen
+
+    def merged(self) -> bool:
+        """The dashboard runs code a merge replaced (`should_redeploy`)."""
+        self.seen = reflog_stamp(self.checkout)
+        return should_redeploy(
+            self.started,
+            read_head(self.checkout, self.run),
+            default_branch(self.checkout, self.run),
+        )
+
+
+def start_container(dashboard: Dashboard, checkout: Path, run: Run) -> int:
+    """Bring `dashboard`'s compose service up, and the host port it publishes."""
+    up = run(
+        ["docker", "compose", "up", "-d", "--wait", dashboard.service],
+        cwd=checkout,
+        timeout=dashboard.start_seconds,
+    )
+    if up.returncode:
+        tail = (up.stderr or up.stdout or "").strip().splitlines()[-1:]
+        raise WakeError(f"docker compose up failed: {' '.join(tail) or up.returncode}")
+    return dashboard.backend_port
+
+
 class Backend:
     """One dashboard: asleep, or awake behind `backend_port`.
 
@@ -958,7 +1011,7 @@ class Backend:
         self.process: subprocess.Popen | None = None
         self.awake = False
         self.backend_port = 0
-        self.started_at = ""
+        self.code = RunningCode(checkout, run)
         self.last_activity = self.clock()
         self.error = ""
         # The wake a page load started (`wake_in_background`), and when, for its page.
@@ -1070,17 +1123,17 @@ class Backend:
             elif is_idle(self.last_activity, self.clock(), dashboard.idle_minutes):
                 self.log(f"{dashboard.project}: idle {dashboard.idle_minutes} min, asleep")
                 self._halt()
-            elif (
-                not self.remote
-                and not dashboard.container
-                and should_redeploy(
-                    self.started_at,
-                    read_head(self.checkout, self.run),
-                    default_branch(self.checkout, self.run),
-                )
-            ):
+            elif not self.remote and not dashboard.container and self.code.merged():
                 self.log(f"{dashboard.project}: merged code; next request starts it")
                 self._halt()
+
+    def refresh(self) -> None:
+        """Before a request is answered: tick now if the checkout moved since the last
+        look, so that request gets the merged code rather than up to `TICK_SECONDS` of
+        the old (87fd19a3). An unmoved checkout costs one `stat`."""
+        if self.awake and self.code.moved():
+            self.touch()
+            self.tick()
 
     def shutdown(self) -> None:
         with self.lock:
@@ -1114,7 +1167,7 @@ class Backend:
             raise WakeError(f"no checkout at {self.checkout}")
         if dashboard.container:
             deadline = self.clock() + dashboard.start_seconds
-            port = self._start_container()
+            port = start_container(dashboard, self.checkout, self.run)
         else:
             # Before the deadline starts: a first fetch of a Node is not the dashboard
             # being slow to serve.
@@ -1125,23 +1178,10 @@ class Backend:
             port = self._start_host(node_toolchain.environ(node))
         self._await(port, deadline)
 
-    def _start_container(self) -> int:
-        dashboard = self.dashboard
-        up = self.run(
-            ["docker", "compose", "up", "-d", "--wait", dashboard.service],
-            cwd=self.checkout,
-            timeout=dashboard.start_seconds,
-        )
-        if up.returncode:
-            tail = (up.stderr or up.stdout or "").strip().splitlines()[-1:]
-            raise WakeError(f"docker compose up failed: {' '.join(tail) or up.returncode}")
-        return dashboard.backend_port
-
     def _start_host(self, env: Mapping[str, str] | None) -> int:
         """Run the command on a free port, under `env` when a Node had to be provided."""
         port = free_port()
-        head = read_head(self.checkout, self.run)
-        self.started_at = head.sha if head else ""
+        self.code.start()
         argv = expand(self.dashboard.command, port, self.python)
         extra = {} if env is None else {"env": env}
         try:
@@ -1268,7 +1308,10 @@ def serve_connection(
             first = client.recv(CHUNK)
         except OSError:
             return
-        if not first or answered_here(client, first, backend):
+        if not first:
+            return
+        backend.refresh()
+        if answered_here(client, first, backend):
             return
         upstream = dial_upstream(client, backend, dial)
         if upstream is None:

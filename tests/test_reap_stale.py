@@ -196,6 +196,12 @@ def test_orphaned_dev_servers_are_found_and_owned_ones_are_not(tmp_path, store):
     assert findings[0].label == "dev server pid 50 `npm.exe run dev`"
 
 
+def test_a_dev_server_a_living_session_started_is_not_found(tmp_path, store):
+    plan = plan_for(tmp_path, store)
+    plan.session_of = lambda _pid: 12
+    assert reap.assess_dev_servers(plan) == []
+
+
 def test_the_dev_server_label_shortens_paths_of_either_slant(tmp_path, store):
     plan = plan_for(tmp_path, store)
     plan.table = [
@@ -470,6 +476,7 @@ def test_the_plan_reads_the_registry_settings_and_the_state_file(tmp_path, store
     assert plan.known == frozenset({20})
     assert plan.settings.session_idle_minutes == 30
     assert plan.root == tmp_path
+    assert plan.session_of is reap.reap_machine.session_pid
     assert report.lines == []
 
 
@@ -502,6 +509,8 @@ def test_parse_args_defaults_to_the_read_only_mode():
 def test_status_reports_and_never_stops(tmp_path, store, monkeypatch, capsys):
     checkouts = write_settings(tmp_path)
     monkeypatch.setattr(reap_machine, "read_table", lambda: (table(), ""))
+    # The table's pids are made up; the machine's real ones must not answer for them.
+    monkeypatch.setattr(reap_machine, "session_pid", reap_machine.no_session)
     monkeypatch.setattr(rc_machine, "sessions_store", lambda: store)
     stopped = []
     monkeypatch.setattr(reap_machine, "stop_tree", lambda pid: stopped.append(pid) or "")
@@ -517,6 +526,7 @@ def test_status_reports_and_never_stops(tmp_path, store, monkeypatch, capsys):
 def test_maintain_stops_what_status_would_and_records_it(tmp_path, store, monkeypatch, capsys):
     write_settings(tmp_path)
     monkeypatch.setattr(reap_machine, "read_table", lambda: (table(), ""))
+    monkeypatch.setattr(reap_machine, "session_pid", reap_machine.no_session)
     monkeypatch.setattr(rc_machine, "sessions_store", lambda: store)
     stopped = []
     monkeypatch.setattr(reap_machine, "stop_tree", lambda pid: stopped.append(pid) or "")
