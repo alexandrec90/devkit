@@ -2316,6 +2316,30 @@ def test_what_only_names_provisioning_or_does_it_elsewhere_is_not(command):
     assert classes([call(command, "1"), result("ok", "1", error=False)]) == []
 
 
+@pytest.mark.parametrize(
+    ("command", "filed"),
+    [
+        # The call as filed, cut: the clone is provisioned, then the tree's tests run.
+        (
+            "cd $CLAUDE_JOB_DIR/tmp/sprite-bench; uv sync -q --all-extras --all-groups; "
+            ".venv/Scripts/python.exe scripts/lint-all.py > ../sb-lint.txt 2>&1 & P1=$!; "
+            "cd C:/ws/devkit/.claude/worktrees/audit; "
+            ".venv/Scripts/python.exe scripts/run-tests.py --only tests/test_x.py",
+            [],
+        ),
+        ("cd /tmp/clone\nuv sync\ncd /c/ws/devkit", []),
+        ("uv sync; cd /tmp/clone && git log -1", ["hand-provision"]),
+        ("cd /tmp/clone && uv sync; cd /c/ws/devkit && uv sync", ["hand-provision"]),
+    ],
+)
+def test_provisioning_is_judged_by_the_directory_it_runs_in(command, filed):
+    """0efc78bb: a devkit session fixing sprite-bench's red `main` ran `uv sync` in the
+    clone it had made under its job's `tmp/`, then stepped back to its own tree in the same
+    call. The call's last `cd` was read as where all of it ran, so the clone's `uv sync`
+    was filed as the tree's -- and a `cd` to scratch afterwards excused the tree's own."""
+    assert classes([call(command, "1"), result("ok", "1", error=False)]) == filed
+
+
 def test_hand_provisioning_is_friction_only_where_the_scope_rule_bans_it(tmp_path):
     """A fixer is told to provision (`.claude/fixer.md`), and a project on a rule from
     before tests came back was told nothing; neither is filed."""
