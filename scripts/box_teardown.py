@@ -340,7 +340,8 @@ def unopenable(path: Path, walk=os.walk) -> list[str]:
     token nothing. Python's `mkdtemp` makes a directory owner-only, and an owner that is
     an *elevated* process is Administrators -- which an unelevated token holds deny-only
     -- so pytest run elevated in a tree leaves a `.pytest_cache` only an elevated shell
-    can open or delete (carameli, 2026-09-29). Any other refusal is somebody else's.
+    can open or delete (carameli, 2026-09-29). One this user owns is `reopen`'s to cure.
+    Any other refusal is somebody else's.
     """
     found: list[str] = []
 
@@ -351,6 +352,40 @@ def unopenable(path: Path, walk=os.walk) -> list[str]:
     for _ in walk(_longpath(path), onerror=refused):
         pass
     return found
+
+
+def reopen(path: Path, run=sweep.run_windowless) -> bool:
+    """Give this user back every directory under `path` it owns and may not list. True
+    when nothing is left that it may not.
+
+    An owner may rewrite an ACL that grants them nothing, elevated or not: `icacls /reset`
+    puts back what the parent hands down. Ten session trees of September 2026 held a
+    `.pytest_cache` this user owned under an ACL naming Administrators and SYSTEM alone,
+    and the reap called each a job for an administrator until 2026-12-24. One an elevated
+    process still owns refuses the reset, and that one is an administrator's.
+
+    Asked again after each round, since a directory that opens can hold another that does
+    not; a round that opens nothing ends it. No `os.name` guard, as in `box_holders`: a
+    missing `icacls` is a reset that failed. No `/T` either, which would follow a junction
+    out of the tree.
+    """
+    locked = unopenable(path)
+    while locked:
+        for entry in locked:
+            try:
+                run(
+                    ["icacls", entry, "/reset", "/Q"],
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return False
+        left = unopenable(path)
+        if set(locked) <= set(left):
+            return False
+        locked = left
+    return True
 
 
 def remove_tree_longpath(path: Path, set_aside: bool = False) -> str:
@@ -409,7 +444,8 @@ def force_remove_box(
     not list -- is gone a few seconds later. Giving up at once left roguelike's merged
     box a `.venv` husk over one `_yaml.pyd` (fc85393e, 2026-10-01) that opened
     exclusively minutes later, and turned that reconcile red. What no wait can cure,
-    a directory this token may not open (`unopenable`), is returned at once.
+    a directory this token may not open (`unopenable`), is returned at once -- unless
+    this user owns it, when `reopen` takes it back and the delete goes through.
 
     **The retries set aside what is mapped through another link** (`_set_aside`), and
     only the retries: the first delete leaves such a file for the eviction, so a server
@@ -425,7 +461,11 @@ def force_remove_box(
         else []
     )
     if unopenable(path):
-        return error, notes
+        if not reopen(path, run):
+            return error, notes
+        error = remove_tree_longpath(path)
+        if not error:
+            return "", notes
     for pause in RELEASE_PAUSES:
         # Windows releases the image section after the process is reaped rather than
         # when taskkill returns, so an immediate retry can still be denied.
