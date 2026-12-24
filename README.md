@@ -1803,7 +1803,8 @@ python scripts/agent_clis.py --agent codex --doctor
 
 **The apps under both move from 05:00, in `devkit-machine-apps`.** `scripts/machine-apps.py`
 moves every app `winget upgrade` lists, new majors included, Node out of the major its
-package is named for (`elevated_worker.SUCCESSORS`), and uv's Pythons. The per-user
+package is named for (`elevated_worker.SUCCESSORS`), a Node that nvm for Windows installed
+(`scripts/nvm_node.py`), and uv's Pythons. The per-user
 installs are upgraded in the job itself; the per-machine ones and WSL by the
 [elevated worker](#the-elevated-worker-one-admin-action-per-pc). **Docker is stopped for
 its upgrade only when the PC has been idle half an hour**: the job stops Docker Desktop and
