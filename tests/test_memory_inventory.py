@@ -213,12 +213,15 @@ def test_parse_args_defaults():
 
 def test_main_writes_the_page_and_touches_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(reap_machine, "process_table", lambda: table())
+    asked = []
+    monkeypatch.setattr(reap_machine, "linked", lambda rows: (asked.append(rows) or rows, ""))
     monkeypatch.setattr(reclaim, "snapshot", lambda: reclaim.Snapshot(1, 6.0, 17.0, 27.0))
     monkeypatch.setattr(rc_machine, "sessions_store", lambda: tmp_path / "projects")
     monkeypatch.setattr(inventory, "reap_status", lambda root, checkouts: ["  nothing left behind"])
     code = inventory.main(["--devkit", str(tmp_path), "--top", "2"])
     assert code == 0
     out = capsys.readouterr().out
+    assert asked == [table()]
     assert "Top 2 holders" in out and "claude processes:" in out and "nothing left behind" in out
     assert (tmp_path / inventory.ARTIFACT).is_file()
 

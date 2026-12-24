@@ -40,7 +40,9 @@ different owner of record:
 
 **Unknown is busy**, as in `rc_machine`: a table that cannot be read is `None` and the
 pass reaps nothing; a transcript store that cannot be read makes every session active;
-an ancestry that reaches a living host is owned however old it is.
+an ancestry that reaches a living host is owned however old it is. A process Git Bash
+started is judged by Git Bash's own parent links (`linked`), and kept while those cannot
+be read.
 """
 
 from __future__ import annotations
@@ -54,11 +56,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_clis
+import msys_links
 import rc_machine
 import win_process_table
 
@@ -391,6 +394,30 @@ def ancestors(table: Sequence[Process], pid: int) -> list[Process]:
     return chain
 
 
+LinkReader = Callable[[], "tuple[msys_links.Links | None, str]"]
+
+
+def linked(
+    table: Sequence[Process], read: LinkReader = msys_links.read
+) -> tuple[list[Process], str]:
+    """`table` with each Git Bash process under its real parent, and why not if it is not.
+
+    A row Git Bash `exec`ed names a Windows parent that is already dead (`msys_links`),
+    so the ancestry here would read a live session's `timeout ... pytest` as ownerless.
+    The parent becomes the nearest MSYS ancestor the table holds; a row with none keeps
+    its own. A reason means the links are unknown, and so is every verdict of "no owner".
+    """
+    links, why = read()
+    if links is None:
+        return list(table), why or "its process list could not be read"
+    pids = {row.pid for row in table}
+    rows = []
+    for row in table:
+        parent = next((pid for pid in links.get(row.pid, ()) if pid in pids), row.ppid)
+        rows.append(replace(row, ppid=parent))
+    return rows, ""
+
+
 def is_hosted(table: Sequence[Process], pid: int, hosts: frozenset[str] = HOSTS) -> bool:
     """Whether something a person sits in front of is still above `pid`."""
     return any(row.name in hosts for row in ancestors(table, pid))
@@ -528,7 +555,8 @@ def held_by_session(table: Sequence[Process], row: Process, session_of: SessionO
     Ancestry misses it when a shell script is in between. MSYS runs a script's
     interpreter by replacing the process, and Windows has no `exec`, so the child's
     parent pid names a process that is gone; npm's own launcher is such a script
-    (27b8443c). A pytest is never held: one cut off with its shell is the leftover this
+    (27b8443c). `linked` mends that only while MSYS still lists the shells in between.
+    A pytest is never held: one cut off with its shell is the leftover this
     looks for while its session lives on. A session younger than `row` is a recycled pid.
     """
     if row.name in TEST_RUN_NAMES:

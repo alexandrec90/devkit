@@ -58,6 +58,12 @@ def touch(path, age_seconds):
     os.utime(path, (NOW - age_seconds, NOW - age_seconds))
 
 
+@pytest.fixture(autouse=True)
+def no_git_bash(monkeypatch):
+    """The tables here are made up, so this machine's real MSYS pids must not touch them."""
+    monkeypatch.setattr(reap_machine, "linked", lambda table: (table, ""))
+
+
 @pytest.fixture
 def store(tmp_path):
     """A transcript store: one session idle ten hours, one active three minutes ago, and
@@ -550,6 +556,45 @@ def test_an_unreadable_table_assesses_nothing_and_exits_red(tmp_path, monkeypatc
     assert f"could not be read ({why})" in out
     assert out.rstrip().splitlines()[-1] == f"error: {reap.NO_TABLE}"
     assert (tmp_path / reap.ARTIFACT).is_file()
+
+
+def maintained(tmp_path, monkeypatch, linked):
+    """The pids a `maintain` pass stops on `table()` once `linked` has read its owners."""
+    stopped = []
+    monkeypatch.setattr(reap_machine, "read_table", lambda: (table(), ""))
+    monkeypatch.setattr(reap_machine, "linked", linked)
+    monkeypatch.setattr(reap_machine, "session_pid", reap_machine.no_session)
+    monkeypatch.setattr(reap_machine, "stop_tree", lambda pid: stopped.append(pid) or "")
+    assert reap.main(["maintain", "--root", str(tmp_path), "--devkit", str(tmp_path)]) == 0
+    return stopped
+
+
+def test_a_server_git_bash_says_a_session_owns_is_not_stopped(tmp_path, monkeypatch):
+    """451d7a56: the pass ended a live session's test run, whose Windows parent was dead."""
+
+    def under_the_session(rows):
+        return [P(r.pid, 12, r.name, r.cmdline) if r.pid == 50 else r for r in rows], ""
+
+    assert 50 in maintained(tmp_path, monkeypatch, lambda rows: (rows, ""))
+    assert 50 not in maintained(tmp_path, monkeypatch, under_the_session)
+
+
+def test_ownerless_reaps_only_what_git_bash_was_asked_about(tmp_path, store):
+    plan = plan_for(tmp_path, store)
+    row = plan.table_row(50)
+    assert reap.ownerless(plan, row, "x", "why") == reap.Finding(row, "x", "why", True)
+    plan.unlinked = "hung"
+    assert not reap.ownerless(plan, row, "x", "why").reap
+
+
+def test_nothing_is_ended_as_ownerless_while_git_bash_cannot_be_asked(
+    tmp_path, store, monkeypatch, capsys
+):
+    assert 50 not in maintained(tmp_path, monkeypatch, lambda rows: (rows, "its `ps` hung"))
+    assert "could not be asked who owns it: its `ps` hung -- kept" in capsys.readouterr().out
+    plan = docker_plan(tmp_path, store)
+    plan.unlinked = "its `ps` hung"
+    assert verdicts(reap.assess_docker_clis(plan)) == {70: False}
 
 
 def test_a_quiet_machine_says_so(tmp_path, monkeypatch, capsys):

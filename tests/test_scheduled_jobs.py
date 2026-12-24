@@ -359,6 +359,7 @@ UNATTENDED: dict[str, str] = {
     "scripts/rc_machine.py": "the tasklist, taskkill and server launch that pass makes",
     "scripts/reap-stale.py": "devkit-reap-stale runs it every 15 minutes",
     "scripts/reap_machine.py": "the process listing, tasklist and taskkill that pass makes",
+    "scripts/msys_links.py": "the Git Bash `ps` that pass asks for the real parents",
     "scripts/session_trees.py": "the git, gh and compose down that pass makes per session tree",
     "scripts/devkit_dashboard.py": "the gateway wakes it on a request; it reads the scheduler",
     "scripts/schedule_health.py": "the schtasks the dashboard spawns every read, and the status pass",
