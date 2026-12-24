@@ -43,6 +43,33 @@ def test_a_reason_survives_format_then_fix(tmp_path, config):
     assert "noqa: S603 - argv list, not a shell" in target.read_text(encoding="utf-8")
 
 
+# Each is right for an array or an ORM column and wrong once "fixed": 85fcb0d9 was the
+# first line, a numpy sum turned into a six-element list by `lint-all.py --changed`.
+OVERLOADED = (
+    "def f(rest, col):\n"
+    "    total = rest + [0, 0.5, 0]\n"
+    "    return total, col == None, col == True\n"
+)
+
+
+@pytest.mark.parametrize("config", CONFIGS, ids=lambda p: p.name)
+def test_an_unsafe_fix_never_rewrites_an_overloaded_operator(tmp_path, config):
+    text = config.read_text(encoding="utf-8").replace("{{ python_version_nodot }}", "312")
+    (tmp_path / "ruff.toml").write_text(text, encoding="utf-8")
+    target = tmp_path / "a.py"
+    target.write_text(OVERLOADED, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--no-cache", "--fix", "--unsafe-fixes", "a.py"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert target.read_text(encoding="utf-8") == OVERLOADED
+    assert "E711" in done.stdout and "E712" in done.stdout, "still reported"
+    assert "RUF005" not in done.stdout
+
+
 # A `checks/<id>.py` measure script reads the real machine, which means shelling out to
 # `ssh`, `git` or a project's own CLI by bare name -- the S603/S607 pair `scripts/**`
 # is already exempt from. Without the same allowance devkit's main went red on
