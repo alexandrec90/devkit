@@ -71,6 +71,7 @@ from fix_trees import (
     squashed_base,
 )
 import gate_evidence
+import job_claims
 import session_friction
 import sweep
 import task_branch as tb
@@ -118,8 +119,16 @@ def tab_safe(text: str) -> str:
     return " ".join(str(text).split())
 
 
+# What Windows puts before every generated hostname, which tells no two PCs apart.
+GENERIC_HOST = "desktop-"
+
+
 def fix_branch(decision: fix_plan.Decision, now=None) -> str:
     """The fresh branch a fix with no branch of its own starts on.
+
+    It names this PC, because a name is pushed only when its fix ships: until then no ref
+    tells another PC it is taken. Two PCs held `agent/fix-harness-ledger-1224-24` at once,
+    and the first to merge settled the ledger group the other's fix was still held for.
 
     Under `tb.BRANCH_PREFIX` rather than the automation namespace: a person clicked,
     and the PR the pass opens from its intent is one they asked for. The date suffix is
@@ -133,7 +142,8 @@ def fix_branch(decision: fix_plan.Decision, now=None) -> str:
         topic = f"fix {tb.slugify(test, max_len=24)}"
     else:
         topic = f"fix {first.workflow or 'nightly'}"
-    return tb.branch_name(tb.slugify(topic), set(), today=now)
+    host = job_claims.harness_events.host_name().removeprefix(GENERIC_HOST)
+    return tb.branch_name(f"{tb.slugify(topic)}-{host}", set(), today=now)
 
 
 # --- opening the session ----------------------------------------------------------

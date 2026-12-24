@@ -612,7 +612,10 @@ def outran_intent(tree: Path, now: _dt.datetime, runner=ship_intent.run_quiet) -
     half-written files under the fixer's message at 16:00 (e89a0224). `still_working`
     sees only a background session, and an interactive one is busy by definition.
     Once the session goes quiet the tree ships whole, as before. An intent the pass has
-    already tried is left alone: its own fixers rewrote files after it.
+    already tried is left alone: its own fixers rewrote files after it. So is one whose
+    session has finished (`bg_sessions.finished`): a fixer's last edit two seconds after
+    its intent held a done fix behind its transcript's age, for up to
+    `fix_reports.QUIET_AFTER`, while the defect was filed again (0be89a3f).
     """
     intent = tree / ship_intent.INTENT_FILE
     try:
@@ -623,7 +626,8 @@ def outran_intent(tree: Path, now: _dt.datetime, runner=ship_intent.run_quiet) -
     tried = ship_intent.read_state(tree).get("intent")
     if tried == ship_intent.Intent("", tree, "", *words).digest:
         return ""
-    if fix_reports.active_transcript(tree, now) is None:
+    live = fix_reports.active_transcript(tree, now)
+    if live is None or bg_sessions.finished(session_listing(), tree, live):
         return ""
     status = runner(["git", "status", "--porcelain", "--untracked-files=all"], cwd=tree)
     if status.returncode != 0:
