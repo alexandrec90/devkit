@@ -1,0 +1,20 @@
+request = """
+(Robo QA, failing devkit #1240, "every runtime updated automatically on every PC".) The
+owner's words there: "Not only do the upgrade but this should also be automatically updated
+everywhere. [...] That goes for every library, framework, etc."
+"""
+symptom = """
+On desktop-b9fc8vp on 2026-12-24, with #1240 deployed and its elevated worker reinstalled,
+`node` was 24.21.0 while 26 was the newest settled long-term release: two majors behind.
+That PC's Node comes from nvm for Windows, which winget lists no upgrade for, so
+`machine-apps.py` planned nothing for it, and #1240's own check measures another PC.
+"""
+asked = "2026-12-24"
+# The PC whose Node nvm installs.
+on = "DESKTOP-B9FC8VP"
+run = ["{python} {checkout}/scripts/update_coverage.py --measure"]
+
+# Major versions between the Node on this PC's PATH and the newest long-term release that
+# has been out a month.
+[measure.node_majors_behind]
+max = 0

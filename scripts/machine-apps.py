@@ -44,6 +44,8 @@ resolve through, so a running interpreter keeps its files and a rollback is
 interpreter starting in that moment finds no standard library (social-scraper's 05:00 run,
 2026-12-15: `No module named 'typing'`), so only a minor version that is behind is named.
 
+**So does a Node nvm installed** (`nvm_node.py`), which winget lists nothing for.
+
 **Being offline is not a failure**, for `global-tools.py`'s reason. Neither is a held app,
 nor a worker that is not installed: `elevated_request` notes that request, and
 `fix_elevated.py` makes it the one person's step. A worker's failed upgrade reaches the
@@ -78,6 +80,7 @@ import docker_hold
 import elevated_request
 import elevated_worker as worker
 import harness_events
+import nvm_node
 import rc_machine
 import worktree_env
 from _loader import load_by_path
@@ -664,6 +667,7 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
         return report
     deadline = host.clock() + PASS_BUDGET
     upgrade_pythons(yes, report, host)
+    nvm_node.upgrade(yes, report, host)
     winget = host.which("winget")
     if not winget:
         report.say("  winget is not on PATH: install App Installer from the Microsoft Store", True)
