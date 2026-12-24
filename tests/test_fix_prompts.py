@@ -526,6 +526,7 @@ def test_the_hop_back_says_how_to_run_commands_in_the_shell_it_lands_in():
     for text in (fix_prompts.hop_back("desktop-x1"), fix_prompts.STOP):
         assert "Windows PowerShell 5" in text
         assert "powershell -NoProfile -ExecutionPolicy Bypass -File" in text
+        assert "never pwsh" in text  # which an SSH login may not start (ad6a9a89)
     deploy = fix_prompts.deploy_body(failure(workflow=fix_plan.DEPLOY), "agent/b")
     assert fix_prompts.HOP_SHELL in deploy
     assert not set("\"'`") & set(fix_prompts.HOP_SHELL)
