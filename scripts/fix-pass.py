@@ -47,7 +47,8 @@ The pass keeps inside the watchdog's stop (`send_deadline`): past its deadline t
 under way is ended and held, no further step starts and no session is launched, and the
 record says what was left. Each step prints a line as it starts.
 
-Every pass appends a line to `logs/fix-pass.history.jsonl`, which `fix_stall` reads.
+Every pass, an `off` one too, appends a line to `logs/fix-pass.history.jsonl`, which
+`fix_stall` reads.
 `"devkit.fixPass"` in this PC's machine file (`fix_cycle.mode_here`) is `off` (the
 default), `plan` (write it all, do nothing) or `dispatch`. **`off` means this PC sends no fixers, not that nothing runs:**
 the ship task still ships this machine's intents, gated ones included. `plan` is the dry
@@ -266,11 +267,15 @@ def write_artifact(text: str, root: Path | None = None) -> Path:
 
 
 def append_history(account: fix_cycle.Account, now: _dt.datetime, root: Path | None = None) -> Path:
-    """`fix_cycle.history_line` appended, kept to the last `HISTORY_KEEP`. The record
-    says what the newest pass did; this says how long anything has been waiting."""
+    """`fix_cycle.history_line` appended. The record says what the newest pass did; this
+    says how long anything has been waiting."""
+    return append_line(fix_cycle.history_line(account, now), root)
+
+
+def append_line(line: str, root: Path | None = None) -> Path:
+    """`line` added to the history, kept to the last `HISTORY_KEEP`."""
     path = (root or REPO_ROOT) / HISTORY
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = fix_cycle.history_line(account, now)
     try:
         kept = path.read_text(encoding="utf-8").splitlines()[-(HISTORY_KEEP - 1) :]
     except OSError:
@@ -597,9 +602,11 @@ def late_lines(journal: Journal) -> tuple[str, ...]:
     return (f"{LATE}: {', '.join(journal.late)}",) if journal.late else ()
 
 
-def _switched_off() -> int:
-    """A switched-off fire did nothing, so it says so only where nothing else has: every
-    half hour it would otherwise erase the record a manual pass just wrote."""
+def _switched_off(now: _dt.datetime) -> int:
+    """A switched-off fire did nothing, so it writes the record only where nothing else
+    has: every half hour it would otherwise erase the one a manual pass just wrote. The
+    history always gets its line, or an off pass and a dead one read the same."""
+    append_line(fix_cycle.off_line(now))
     if not (REPO_ROOT / ARTIFACT).is_file():
         write_artifact(f"fix-pass: mode=off -- set {fix_cycle.SETTING} to plan or dispatch")
     return EXIT_OK
@@ -628,7 +635,7 @@ def run(
     now = now or _dt.datetime.now(_dt.UTC)
     deadline = send_deadline(time.monotonic()) if deadline is None else deadline
     if mode == fix_cycle.OFF:
-        return _switched_off()
+        return _switched_off(now)
     ctx = context(root, mode, now)
     projects, devkit_dir = ctx.projects, ctx.devkit_dir
     journal = pass_journal(devkit_dir, deadline)

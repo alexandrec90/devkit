@@ -66,6 +66,15 @@ def test_the_next_reds_fixer_after_a_clean_deploy_is_the_case():
     assert found == {**span.NOTHING, "reached": 1, "cleared": 1, "fixers_after_clean": 1}
 
 
+def test_a_switched_off_pass_says_nothing_about_the_deploy():
+    """Its row names no red, which would otherwise read as the deploy having cleared."""
+    off = {"when": at(12.5), "mode": fix_cycle.OFF}
+    assert span.readings(said(RED_AGAIN, [*ONE_FIXER, off])) == span.readings(
+        said(RED_AGAIN, ONE_FIXER)
+    )
+    assert span.rows(json.dumps(off)) == []
+
+
 def test_a_clean_deploy_alone_has_not_tested_the_count():
     found = span.readings(said(clean(at(9.5)), [ran(at(10))]))
     assert found == {**span.NOTHING, "reached": 1, "cleared": 1}

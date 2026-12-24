@@ -472,6 +472,20 @@ def test_a_switched_off_fire_leaves_a_manual_passs_record_alone(world):
     assert artifact(world) == before
 
 
+def test_every_switched_off_fire_leaves_a_history_line(world):
+    """e7fd48ff: with none, twelve hours switched off read exactly like twelve dead."""
+    for _ in range(2):
+        fix_pass.run(world["root"], fix_cycle.OFF, "claude-bg", NOW)
+    path = world["root"] / "devkit" / fix_pass.HISTORY
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert rows == [{"when": NOW.isoformat(timespec="seconds"), "mode": "off"}] * 2
+
+
+def test_append_line_keeps_what_was_there(tmp_path):
+    fix_pass.append_line("a", tmp_path)
+    assert fix_pass.append_line("b", tmp_path).read_text(encoding="utf-8") == "a\nb\n"
+
+
 def test_the_root_is_trusted_before_any_git_call_and_written_only_by_a_dispatch(
     world, git_trusted, monkeypatch
 ):

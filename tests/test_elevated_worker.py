@@ -31,6 +31,7 @@ FLEET = "fleet-authorize"
 APPS = "upgrade-machine-apps"
 PYTEST = "clear-pytest-roots"
 DEFENDER = "defender-exclusions"
+SCHEDULER = "scheduler-log"
 RECOVERY = [worker.WSL_KILL, worker.WSL_UPDATE, worker.WSL_LIST]
 # Real NTFS and Win32: the local tier, which CI deselects and `scripts/e2e.py` runs nightly.
 windows_only = pytest.mark.local
@@ -111,8 +112,8 @@ def rig(tmp_path):
     return Rig(tmp_path)
 
 
-def test_there_are_five_verbs_and_they_are_the_request_modules():
-    assert list(worker.VERBS) == [RESTART, FLEET, APPS, PYTEST, DEFENDER]
+def test_there_are_six_verbs_and_they_are_the_request_modules():
+    assert list(worker.VERBS) == [RESTART, FLEET, APPS, PYTEST, DEFENDER, SCHEDULER]
     assert worker.VERBS.keys() == set(request.VERBS)
 
 
@@ -1036,7 +1037,8 @@ def test_no_limits_record_is_no_window_spent(tmp_path):
 def test_a_limits_record_that_will_not_read_is_every_verb_just_run(tmp_path):
     path = tmp_path / worker.LIMITS_NAME
     path.write_text("not json", encoding="utf-8")
-    every = {RESTART: NOW, FLEET: NOW, APPS: NOW, PYTEST: NOW, DEFENDER: NOW}
+    verbs = (RESTART, FLEET, APPS, PYTEST, DEFENDER, SCHEDULER)
+    every = dict.fromkeys(verbs, NOW)
     assert set(worker.VERBS) == set(every)
     assert worker.read_limits(str(path), NOW) == every
     assert json.loads(path.read_text(encoding="utf-8")) == every, "and rewritten"
@@ -2637,8 +2639,72 @@ def test_every_value_reaches_powershell_single_quoted():
 def test_every_program_the_verb_runs_is_a_literal_path():
     assert worker.POWERSHELL == worker.SYSTEM32 + r"\WindowsPowerShell\v1.0\powershell.exe"
     assert worker.DEFENDER_QUERY[: len(worker.DEFENDER_SHELL)] == worker.DEFENDER_SHELL
-    assert worker.VERBS[DEFENDER].standing
-    assert not any(spec.standing for verb, spec in worker.VERBS.items() if verb != DEFENDER)
+    assert {verb for verb, spec in worker.VERBS.items() if spec.standing} == {DEFENDER, SCHEDULER}
+
+
+# --- scheduler-log ------------------------------------------------------------------
+
+
+class SchedulerRig(Rig):
+    """A Task Scheduler log that is `said`, and turns on when asked unless `refuses`."""
+
+    def __init__(self, tmp_path: Path, said: str = "enabled: false", refuses: bool = False):
+        super().__init__(tmp_path)
+        self.said = said
+        self.refuses = refuses
+
+    def run(self, argv, timeout):
+        self.ran.append(tuple(argv))
+        if self.refuses:
+            return 5
+        self.said = "enabled: true"
+        return 0
+
+    @property
+    def machine(self):
+        # As wevtutil prints it: the setting on a line of its own among the others.
+        return worker.Machine(
+            self.run,
+            self.query,
+            lambda: self.clock,
+            scheduler_log=lambda: f"name: x\r\n{self.said}\r\ntype: Operational\r\n",
+        )
+
+
+def test_the_schedulers_log_is_enabled_with_no_request_and_again_after_a_reset(tmp_path):
+    rig = SchedulerRig(tmp_path)
+    assert rig.fire() == 0
+    assert rig.ran == [worker.SCHEDULER_LOG_ENABLE]
+    assert rig.results[SCHEDULER]["result"] == worker.RECOVERED
+    rig.said = "enabled: false"  # a Windows upgrade
+    rig.clock += worker.SCHEDULER_LOG_EVERY - 1
+    rig.fire()
+    assert len(rig.ran) == 1, "inside the window nothing is checked"
+    rig.clock += 1
+    rig.fire()
+    assert len(rig.ran) == 2
+
+
+@pytest.mark.parametrize("said", ["enabled: true", "", "Access is denied."])
+def test_a_schedulers_log_that_is_on_or_does_not_answer_is_left_alone(tmp_path, said):
+    rig = SchedulerRig(tmp_path, said)
+    assert rig.fire() == 0
+    assert rig.ran == []
+
+
+def test_a_schedulers_log_that_stays_off_fails_the_run(tmp_path):
+    rig = SchedulerRig(tmp_path, refuses=True)
+    assert rig.fire() == 1
+    assert rig.results[SCHEDULER]["result"] == worker.FAILED
+    assert worker.scheduler_log_recover(rig.machine) == (False, ["wevtutil exited 5"])
+    assert worker.scheduler_log_unhealthy(rig.machine)
+
+
+def test_the_schedulers_log_is_named_by_literal_argvs():
+    assert worker.WEVTUTIL == worker.SYSTEM32 + r"\wevtutil.exe"
+    log = "Microsoft-Windows-TaskScheduler/Operational"
+    assert worker.SCHEDULER_LOG_QUERY == (worker.WEVTUTIL, "gl", log)
+    assert worker.SCHEDULER_LOG_ENABLE == (worker.WEVTUTIL, "sl", log, "/e:true")
 
 
 def test_a_standing_verb_whose_window_cannot_be_saved_does_not_run(tmp_path, monkeypatch):

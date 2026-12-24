@@ -208,6 +208,18 @@ def test_history_reads_skip_junk_and_a_missing_file_is_empty(tmp_path):
     assert fix_stall.streaks([{"when": "x"}], "waiting") == {}, "an older line with no names"
 
 
+def test_a_switched_off_fire_neither_ends_a_wait_nor_retires_its_row(tmp_path):
+    """An off row names no wait because it looked at none."""
+    off = fix_cycle.off_line(NOW)
+    path = tmp_path / "h.jsonl"
+    rows = [json.dumps(line(30, HELD)), off, json.dumps(line(1, HELD)), off]
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    history = fix_stall.read_history(path)
+    assert history == [line(30, HELD), line(1, HELD)]
+    assert fix_cycle.judged([json.loads(off)]) == []
+    assert len(fix_stall.stalled(history, NOW)) == 1
+
+
 def blocked(hours_ago: float, adopting=(), harness: object = "clean") -> dict:
     """A pass whose every hold names an exempt blocker, as on 2026-12-01."""
     row = line(hours_ago, {"roguelike #5": f"{fix_cycle.HELD_FOR_ADOPTION} roguelike"})

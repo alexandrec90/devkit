@@ -122,6 +122,7 @@ TRACKED = (
 
 
 def read_history(path: Path) -> list[dict]:
+    """The passes that judged something, oldest first (`fix_cycle.judged`)."""
     rows = []
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -134,7 +135,7 @@ def read_history(path: Path) -> list[dict]:
             continue
         if isinstance(row, dict):
             rows.append(row)
-    return rows
+    return fix_cycle.judged(rows)
 
 
 def streaks(history: list[dict], field: str) -> dict[str, tuple[str, str]]:

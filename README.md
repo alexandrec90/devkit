@@ -1153,7 +1153,7 @@ Every job above runs unelevated, and one recovery cannot: the DACL on `WSLServic
 an unelevated token neither start nor stop, and a service stuck in `STOP_PENDING` hangs
 every `wsl` call until an administrator ends it. A dispatcher running tasks as admin would
 run merged, unreviewed code as admin, so there is no dispatcher. Each PC gets
-`devkit-elevated`, a worker with five verbs, none taking arguments:
+`devkit-elevated`, a worker with six verbs, none taking arguments:
 
 ```bash
 python scripts/elevated_request.py restart-wsl-service   # from any unelevated process
@@ -1161,7 +1161,13 @@ python scripts/elevated_request.py fleet-authorize       # peers' SSH keys, see 
 python scripts/elevated_request.py upgrade-machine-apps  # see machine-apps.py
 python scripts/elevated_request.py clear-pytest-roots    # see below
 python scripts/elevated_request.py defender-exclusions   # see below; also runs unasked
+python scripts/elevated_request.py scheduler-log         # see below; also runs unasked
 ```
+
+`scheduler-log` keeps Task Scheduler's own event log
+(`Microsoft-Windows-TaskScheduler/Operational`) enabled. Windows ships it off, and a
+Windows upgrade can turn it off again; without it, nothing on the PC says why a job never
+started. The worker checks it every six hours with no request.
 
 `defender-exclusions` keeps Microsoft Defender from scanning what devkit and its projects
 write all day: the projects root, `~/.devkit`, the agent CLIs' folders, uv's, pip's and

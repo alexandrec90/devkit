@@ -87,6 +87,7 @@ import collectors
 import collectors_config
 import dashboard_controls
 import dashboards
+import fix_cycle
 import fleet
 import harness_triage
 import host_resources
@@ -270,14 +271,16 @@ def passes_view(history: list[dict], now: _dt.datetime, days: int = DAYS) -> dic
         bucket["filed"] += count(row, "filed")
     level, said = fixers_verdict(history)
     last = pass_row(history[-1]) if history else None
+    # A switched-off fire looked at nothing, so what waits is the last real pass's to say.
+    judged = fix_cycle.judged(history)
     sends = [row for row in history if row.get("sent")]
     return {
         "state": level,
         "verdict": said,
         "last": last,
         "last_sent": str(sends[-1].get("when", "")) if sends else "",
-        "waiting": dict(history[-1].get("waiting") or {}) if history else {},
-        "person": person_steps(history),
+        "waiting": dict(judged[-1].get("waiting") or {}) if judged else {},
+        "person": person_steps(judged),
         "recent": [pass_row(row) for row in reversed(history[-PASSES_SHOWN:])],
         "days": [{"day": day, **per_day[day]} for day in axis],
         "record": FIX_RECORD.as_posix(),
