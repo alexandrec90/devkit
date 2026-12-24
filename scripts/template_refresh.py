@@ -48,8 +48,9 @@ absent key is written, as one line under the project's own `[delivery]`; any val
 project wrote, `gated` or a misspelling, is its choice and stays.
 
 **A lint allowance the `ruff.toml` template gained is added to the project's own**
-(`ruff_allowances.adopt`, which says why). So is the ignoring of every copy of `.env`, to
-its `.gitignore` (`env_ignores.adopt`).
+(`ruff_allowances.adopt`, which says why), and so is a rule code it switched off or made
+report-only (`adopt_codes` there). So is the ignoring of every copy of `.env`, to its
+`.gitignore` (`env_ignores.adopt`).
 
 `python scripts/template_refresh.py <project>` does the same by hand.
 """
@@ -390,6 +391,7 @@ def refresh(
         lines.append(ratchet_line(reconcile(project, rewritten)))
     adopted = (
         ruff_allowances.adopt(project, devkit),
+        ruff_allowances.adopt_codes(project, devkit),
         env_ignores.adopt(project),
         adopt_flow(project),
     )

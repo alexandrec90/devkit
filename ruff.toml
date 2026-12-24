@@ -49,12 +49,20 @@ select = ["E", "F", "B", "ASYNC", "S", "RUF"]
 #
 # Still on: E402, E711/E712/E713/E714 (comparison bugs), E721, E722 (bare except),
 # E902, E999. Those catch real defects.
-ignore = ["E101", "E401", "E501", "E701", "E702", "E703", "E731", "E741", "E742", "E743"]
-# RUF100 (unused noqa) reports, never deletes. `ruff format` moves a trailing
+#
+# RUF005 (`[*a, 1]` over `a + [1]`) rode in with `"RUF"` the same way: a spelling, and
+# wrong for an array. Its unsafe fix turned the numpy sum `rest + [0, 0.5, 0]` into a
+# six-element list (85fcb0d9). Ignored rather than unfixable, since reporting it would
+# ask for that same rewrite by hand.
+ignore = ["E101", "E401", "E501", "E701", "E702", "E703", "E731", "E741", "E742", "E743", "RUF005"]
+# Reported, never rewritten, though lint-all.py passes `--unsafe-fixes`:
+# E711/E712 (`== None`, `== True`): on an array, a DataFrame column or an ORM column the
+# operator is overloaded, and the rewrite to `is` changes what the code computes.
+# RUF100 (unused noqa): `ruff format` moves a trailing
 # `# noqa: S603 - <reason>` onto a wrapped call's closing paren, where it no longer
 # covers the finding, and RUF100's fix then deleted the comment and its reason, leaving
 # S603 live (13d68a2b). Reported, the stale noqa sits beside the finding it was for.
-unfixable = ["RUF100"]
+unfixable = ["E711", "E712", "RUF100"]
 
 [lint.per-file-ignores]
 # CLI / diagnostic tooling: these scripts orchestrate trusted
