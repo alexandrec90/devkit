@@ -611,6 +611,18 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
     )
 
 
+def test_the_coverage_prompt_promises_no_lone_majors_for_a_pre_commit_entry():
+    """a5e7ce0d: every fixer copied "minor and patch grouped, majors on their own" into its
+    PR and its check for hooks too. Dependabot cannot read a rev's leading `v` as a version,
+    so no setting delivers that, and QA failed each entry for it."""
+    manifest = f"{fix_plan.UNCOVERED_ENTRY}pre-commit in /"
+    text = fix_prompts.coverage_prompt(_dependabot(manifest), "agent/f")
+    hooks = text[text.index("A pre-commit entry") :]
+    assert "whose one pattern is *, never by update-types" in hooks
+    assert "so a hook's major arrives in the group too" in hooks
+    assert "promise no major on its own" in hooks
+
+
 def test_a_services_major_is_backed_up_rehearsed_and_checked_for_good():
     """2026-12-23: homelab's mariadb 13 was green while Nextcloud allowed 12.3 at most, and
     a migration left to the owner is one nobody does."""
