@@ -12,7 +12,6 @@ import e2e_results
 import fix_plan
 import fix_prompts
 import fix_reports
-import session_friction
 from support import REPO_ROOT, load_script
 
 
@@ -595,13 +594,12 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
     assert "Bump only what is named" not in text, "that is an alert's prompt"
     assert not set('`"') & set(text), "the prompt crosses a wt command line"
 
-    # d14ab424: told only to run the project's tests, then never to run a whole suite.
-    assert "python scripts/run-tests.py --all" in text, "every test reads the runtime"
-    assert session_friction.RUNTIME_MOVE_MARK in text, "so its whole run is not friction"
-
     only = fix_prompts.dependabot_prompt(_dependabot(manifest), "agent/f")
     assert "Move each runtime" not in only
-    assert "--all" not in only and session_friction.RUNTIME_MOVE_MARK not in only
+    # A runtime is what every test reads, so its fixer runs the whole suite, and is told so
+    # ahead of FINISH, which says a whole suite is not a fixer's (817904fc).
+    assert text.index(fix_prompts.RUNTIME_TESTS) < text.index(fix_prompts.RUNNER_SENTENCE.strip())
+    assert fix_prompts.RUNTIME_TESTS not in only
     assert "No Dependabot entry" not in fix_prompts.dependabot_prompt(
         _dependabot(runtime), "agent/f"
     )
