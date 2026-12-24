@@ -15,7 +15,6 @@ projects = [
     "sports_betting",
     "roguelike",
     "social-scraper",
-    "productivity-tracker",
     "skinamp",
     "photolab",
     "homelab",
