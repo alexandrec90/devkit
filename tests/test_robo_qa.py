@@ -610,6 +610,15 @@ def test_the_brief_keeps_the_suites_that_already_passed_off_the_session(tmp_path
     assert "run that test file alone" in flat
 
 
+def test_the_brief_leaves_no_promise_an_outside_tool_cannot_keep_to_the_owner(tmp_path):
+    """a5e7ce0d: a QA session found that no Dependabot setting keeps a promise a fixer had
+    written, recommended an answer, and stopped under "The owner's decision"."""
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), tmp_path)
+    flat = " ".join(prompt.split())
+    assert "no setting of an outside tool can keep is a choice, and yours" in flat
+    assert "The owner's own words you never reword" in flat
+
+
 def test_check_refusal_holds_a_defer_to_new_written_checks(tmp_path):
     tree = tmp_path / "tree"
     (tree / "checks").mkdir(parents=True)

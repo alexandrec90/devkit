@@ -293,6 +293,11 @@ machine, for real.
    have caught it, then logs/ship-intent.md, its body ending with a Follows: #N line
    for each PR that failed. Your fix goes through every test tier and
    then to a new QA session; your judgement of your own fix does not count.
+   A promise no setting of an outside tool can keep is a choice, and yours, not a blocker
+   and not the owner's: show that none keeps it, then ship what comes closest. Where the
+   promise is the PR author's wording, correct it wherever it stands, a check's request
+   and bound included, and say in the intent what is given up. The owner's own words you
+   never reword.
 5. If nothing failed but a promise can only show over time (a scheduled job's next
    run, logs that build up through the owner's use, a day of real data), defer it
    rather than guess. Write checks/<id>.toml that measures that promise on real data

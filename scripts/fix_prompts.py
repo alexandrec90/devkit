@@ -1149,7 +1149,10 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
         "python and node majors and minors, since those are the runtime moves above. A "
         "docker-compose entry ignores version-update:semver-major for every dependency, since "
         "a service's major is a session of its own that carries its data across. A "
-        "pre-commit entry ignores the dependency *devkit*, whose rev the adoption moves."
+        "pre-commit entry ignores the dependency *devkit*, whose rev the adoption moves, and "
+        "has one group whose one pattern is *, never by update-types: Dependabot cannot read "
+        "the v a rev starts with as a version, so a hook's major arrives in the group too, no "
+        "setting stops it, and the intent and any check promise no major on its own there."
         if manifests
         else ""
     )
