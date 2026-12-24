@@ -3966,8 +3966,10 @@ def test_a_handoff_nobody_took_over_fails_the_pass_once_overdue(tmp_path, monkey
     last = artifact(root).rstrip().splitlines()[-1]
     assert last == (
         f"error: ibkr_trader: handed off to {OTHER}, which has not taken it over within "
-        f"{collectors.HANDOFF_GRACE // 60} minutes -- nothing runs it until it does. Is "
-        f"{OTHER} on, with devkit-collectors running?"
+        f"{collectors.HANDOFF_GRACE // 60} minutes. Either {OTHER} is off or its "
+        "devkit-collectors is not running, and nothing runs ibkr_trader; or "
+        f"{OTHER} already ran it, and a machine that runs a collector imports nothing "
+        "(`collectors.py status` there says which)"
     ), "no count in the cause, so recurrences are one ledger group"
 
 
@@ -4203,6 +4205,76 @@ def test_pick_up_returns_the_assignment_to_act_on(tmp_path, monkeypatch):
     assert collectors.pick_up(declared_here(here), {"ibkr_trader": STOP}, here) == {
         "ibkr_trader": STOP
     }
+
+
+FAILOVER = config.Collector("ibkr_trader", "app", handoff=tuple(HANDOFF), failover=True)
+
+
+def claim_record(here, held, holder):
+    lease = collectors.lease
+    record = {"ibkr_trader": {lease.HELD: held, lease.HOLDER: holder, lease.AT: 1.0}}
+    lease.save(here.base / lease.RECORD, record)
+
+
+def test_a_standby_takes_over_a_handoff_and_the_holder_is_not_asked(tmp_path, monkeypatch):
+    """7379605d: a `failover` collector is `run` on several machines, so a move to one of
+    them was never imported and the sender's pass failed for ever."""
+    here = here_at(tmp_path, monkeypatch, handoffs=FakeHandoff(pending=Said(0, MARKER)))
+    claim_record(here, True, THIS)
+    assert collectors.pick_up([FAILOVER], {"ibkr_trader": RUN}, here) == {"ibkr_trader": RUN}
+    assert here.handoffs.log == [], "it is writing the data an import would restore over"
+    claim_record(here, False, OTHER)
+    assert collectors.pick_up([FAILOVER], {"ibkr_trader": RUN}, here) == {"ibkr_trader": RUN}
+    assert [c[1] for c in here.handoffs.log] == ["pending", "import"]
+
+
+def test_a_standby_whose_import_failed_does_not_claim_that_pass(tmp_path, monkeypatch):
+    """Holding the claim it would never be asked again, so the handoff would be lost."""
+    failing = FakeHandoff(pending=Said(0, MARKER), restore=Said(1))
+    here = here_at(tmp_path, monkeypatch, {"ibkr_trader": RUN}, handoffs=failing)
+    assert collectors.pick_up([FAILOVER], {"ibkr_trader": RUN}, here) == {"ibkr_trader": STOP}
+    assert config.load_assignment(here.assignment) == {"ibkr_trader": RUN}
+    assert here.report.failures == 1
+    here.docker = FakeDocker(None)
+    assert collectors.take_over(FAILOVER, here) is None, "not stopped, so not imported"
+    here.handoffs = FakeHandoff(pending=Said(2))
+    assert collectors.pick_up([FAILOVER], {"ibkr_trader": RUN}, here) == {"ibkr_trader": RUN}, (
+        "a store that is down must not keep a standby from replacing a dead holder"
+    )
+
+
+def test_status_says_a_handoff_waits_for_a_standby(tmp_path, monkeypatch):
+    here = here_at(tmp_path, monkeypatch, handoffs=FakeHandoff(pending=Said(0, MARKER)))
+    claim_record(here, False, OTHER)
+    collectors.handoff_status([FAILOVER], {"ibkr_trader": RUN}, here)
+    assert "the next pass takes it over" in here.report.lines[0]
+
+
+def test_a_pass_allows_for_a_restore_on_a_failover_machine_set_to_run():
+    plain = dataclasses.replace(FAILOVER, failover=False)
+    run = {"ibkr_trader": RUN}
+    extra = collectors.pass_bound([FAILOVER], run, True) - collectors.pass_bound([plain], run, True)
+    assert extra == (
+        collectors.PICKUP_BOUND + collectors.handoff.PENDING_TIMEOUT + collectors.lease.BOUND
+    )
+
+
+def test_a_move_from_a_standby_is_refused(tmp_path, monkeypatch):
+    here = here_at(tmp_path, monkeypatch, {"ibkr_trader": RUN})
+    asked = []
+
+    def runner(project, record, git, host, now):
+        asked.append((project, host))
+        return OTHER
+
+    monkeypatch.setattr(collectors.lease, "runner_elsewhere", runner)
+    said = collectors.refusal(FAILOVER, {"ibkr_trader": RUN}, here)
+    assert f"{OTHER} runs it and this machine stands by" in said
+    assert asked == [("ibkr_trader", THIS)]
+    plain = dataclasses.replace(FAILOVER, failover=False)
+    assert collectors.standing_by(plain, here) == "" and len(asked) == 1
+    monkeypatch.setattr(collectors.lease, "runner_elsewhere", lambda *_a: "")
+    assert collectors.refusal(FAILOVER, {"ibkr_trader": RUN}, here) == ""
 
 
 def test_take_over_with_nothing_waiting_does_nothing(tmp_path, monkeypatch):

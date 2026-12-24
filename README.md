@@ -1411,6 +1411,9 @@ it over, the one with most free memory first; a PC that comes back stands by. No
 moves, so it suits only a collector whose copies can be merged afterwards. A PC on a devkit
 older than this ignores the claim.
 
+`move` works from the PC holding the claim alone, and is refused on one standing by, whose
+data is older than the holder's. A PC standing by does take over a handoff sent to it.
+
 #### Shared secrets: each key kept once
 
 A project's `.env` holds two kinds of line: secrets that are the same on every PC (an API

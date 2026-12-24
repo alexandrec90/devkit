@@ -125,6 +125,32 @@ def test_the_tray_sees_stop_on_a_standby_and_run_on_the_holder():
     assert lease.effective([C], RUN, {}) == RUN
 
 
+def test_runs_here_only_with_the_claim_of_a_failover_collector():
+    held, lost = {"sports": {"held": True}}, {"sports": {"held": False}}
+    assert lease.runs_here(C, RUN, held)
+    assert not lease.runs_here(C, RUN, lost)
+    assert not lease.runs_here(C, RUN, {}), "set to run a moment ago, it has claimed nothing"
+    assert not lease.runs_here(C, {"sports": config.STOP}, held)
+    assert lease.runs_here(config.Collector("sports", "collector"), RUN, {})
+
+
+def test_runner_elsewhere_reads_origin_first_and_the_last_pass_without_it(pc, tmp_path):
+    assert pc("a", NOW) == config.RUN
+    assert pc("b", NOW + 5) == config.STOP
+
+    def runner(host, at, record=None):
+        git = sweep.git_for(tmp_path / host)
+        return lease.runner_elsewhere("sports", record or {}, git, host, at)
+
+    assert runner("b", NOW + 10) == "a"
+    assert runner("a", NOW + 10) == "", "its own claim is nobody else's"
+    assert runner("b", NOW + 86_400) == "", "a claim past its TTL is no runner"
+    run_git(tmp_path / "b", "remote", "set-url", "origin", (tmp_path / "gone").as_posix())
+    assert runner("b", NOW + 10, {"sports": {"held": False, "holder": "a"}}) == "a"
+    assert runner("b", NOW + 10, {"sports": {"held": True, "holder": "b"}}) == ""
+    assert runner("b", NOW + 10) == ""
+
+
 def test_each_collector_has_a_claim_of_its_own():
     assert lease.claim_id("sports") != lease.claim_id("news")
     # Machines on different devkits must agree on it, or two run the collector at once.
