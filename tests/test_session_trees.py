@@ -100,13 +100,21 @@ def pulls(*merged_at: str | None, code: int = 0):
 def test_a_commit_landed_only_when_a_pr_that_holds_it_merged(tmp_path):
     one = tree(tmp_path, head="f00d")
     gh, asked = pulls(None, "2026-12-24T07:18:43Z")
-    assert st.landed_in_a_merged_pr(one, gh), "closed as #1248, merged as #1249"
+    assert st.pr_holding(one, gh) == st.MERGED, "closed as #1248, merged as #1249"
     assert asked == [("api", "repos/{owner}/{repo}/commits/f00d/pulls")]
-    assert not st.landed_in_a_merged_pr(one, pulls(None)[0]), "open, or closed unmerged"
-    assert not st.landed_in_a_merged_pr(one, pulls()[0]), "no PR"
-    assert not st.landed_in_a_merged_pr(one, pulls("2026-12-24", code=1)[0]), "gh failed"
-    assert not st.landed_in_a_merged_pr(one, lambda *args: done(out="not json"))
-    assert not st.landed_in_a_merged_pr(one, lambda *args: done(out='{"message": "x"}'))
+    assert st.pr_holding(one, pulls(None)[0]) == st.NO_PR, "closed unmerged"
+    assert st.pr_holding(one, pulls()[0]) == st.NO_PR
+    is_open = json.dumps([{"merged_at": None, "state": "open"}])
+    assert st.pr_holding(one, lambda *args: done(out=is_open)) == st.OPEN
+
+
+def test_a_commit_github_never_had_is_an_answer_and_an_outage_is_not(tmp_path):
+    one = tree(tmp_path)
+    never = "gh: No commit found for SHA: abc (HTTP 422)"
+    assert st.pr_holding(one, lambda *args: done(1, err=never)) == st.NO_PR
+    assert st.pr_holding(one, pulls("2026-12-24", code=1)[0]) == st.UNASKED, "gh failed"
+    assert st.pr_holding(one, lambda *args: done(out="not json")) == st.UNASKED
+    assert st.pr_holding(one, lambda *args: done(out='{"message": "x"}')) == st.UNASKED
 
 
 def test_the_compose_name_is_the_trees_own(tmp_path):
@@ -853,6 +861,57 @@ def test_github_is_asked_of_no_tree_something_else_keeps(tmp_path):
         assert st.sweep_checkout(checkout, True, pytest_fail, git, lambda p: gh, idle_for) == 0
     assert not any(args[0] == "api" for args in asked)
     assert not any("remove" in argv for argv in calls)
+
+
+def _unlanded_sweep(tmp_path, gh, idle: float, own: str = "1"):
+    """What one pass says of a clean tree with `own` commits off origin's default, and
+    whether it removed the tree."""
+    checkout, listed, _gh, calls = _checkout(tmp_path)
+    git = on_main(own)
+
+    def run(argv):
+        found = listed(argv)
+        return found if argv[-1] == "--porcelain" and "list" in argv else git(argv)
+
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, lambda p: gh, lambda p: idle) == 0
+    return said, any("remove" in argv for argv in calls)
+
+
+def test_a_tree_whose_commits_no_pr_holds_is_named_and_kept(tmp_path):
+    """8da0f9a2: two trees pushed minutes after their PR merged stood 24 days, one with
+    work main never got, and no log named either."""
+    long_quiet = st.STRANDED_HOURS * 3600
+    said, removed = _unlanded_sweep(tmp_path, pulls()[0], long_quiet)
+    path = tree(tmp_path).path
+    assert said == [f"session tree carameli:fix-nightly-0919: {st.STRANDED_SAID}: {path}"]
+    assert not removed
+    assert _unlanded_sweep(tmp_path, pulls()[0], long_quiet - 1) == ([], False), "too soon"
+
+
+def test_a_tree_with_an_open_pr_or_no_commit_of_its_own_is_not_called_stranded(tmp_path):
+    long_quiet = st.STRANDED_HOURS * 3600
+    is_open = lambda *args: done(
+        out=json.dumps([{"merged_at": None, "state": "open"}]) if args[0] == "api" else "[]"
+    )
+    assert _unlanded_sweep(tmp_path, is_open, long_quiet) == ([], False)
+    said: list[str] = []
+    checkout = tmp_path / "carameli"
+    one = st._Sweep(checkout, True, said.append, on_main("0"), {}, lambda: [], pulls()[0], 0)
+    assert one.tree(tree(tmp_path), long_quiet, None) == 0
+    assert said == [], "it waits for its turn in the allowance"
+
+
+def test_an_unlanded_tree_nobody_could_judge_says_so(tmp_path, monkeypatch):
+    """The ledger row outlives a pass that could not tell, so the pass has to say it."""
+    long_quiet = st.STRANDED_HOURS * 3600
+    outage = lambda *args: done(1, err="HTTP 502") if args[0] == "api" else done(out="[]")
+    [line], removed = _unlanded_sweep(tmp_path, outage, long_quiet)
+    assert "GitHub did not say" in line and line.endswith("-- kept") and not removed
+    live = [_standing(tmp_path, kind="interactive", status="idle")]
+    monkeypatch.setattr(st, "agent_sessions", lambda: live)
+    [line], removed = _unlanded_sweep(tmp_path, pulls()[0], long_quiet)
+    assert "interactive session s1" in line and line.endswith("-- kept") and not removed
 
 
 def test_a_tree_its_merged_pr_lets_go_spends_no_empty_allowance(tmp_path):

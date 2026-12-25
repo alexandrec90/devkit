@@ -164,6 +164,52 @@ def test_locked_detail_leads_with_the_host_and_carries_the_command(monkeypatch):
     assert "devkit:groovy" in said and "`the-command`" in said
 
 
+STRANDED = f"session tree d2-trader:frolicking: {session_trees.STRANDED_SAID}: C:/a b/frolicking"
+
+
+def test_stranded_trees_reads_the_reaps_own_line():
+    kept = "session tree devkit:x: no PR holds its commits, but a session still in it -- kept"
+    text = f"# reap-stale\n{kept}\n{STRANDED}\n"
+    assert fix_stranded.stranded_trees(text) == [("d2-trader:frolicking", "C:/a b/frolicking")]
+    assert fix_stranded.stranded_trees("") == []
+
+
+def test_tree_detail_leads_with_the_host_and_says_what_to_do(monkeypatch):
+    monkeypatch.setenv(fix_findings.harness_events.HOST_ENV, "some-pc")
+    said = fix_stranded.tree_detail("d2-trader:frolicking", "C:/t")
+    assert said.startswith("on some-pc the session tree d2-trader:frolicking ")
+    assert "git worktree remove C:/t" in said
+    assert triage.PERSON_STEP not in said, "a fixer's step, not the owner's"
+
+
+@pytest.mark.parametrize(
+    ("line", "held"),
+    [
+        ("session tree d2-trader:frolicking: GitHub did not say which PR -- kept", True),
+        ("session trees in d2-trader: merged PRs could not be read -- all kept", True),
+        ("no process table (x) -- nothing assessed", True),
+        ("session tree d2-trader:frolicking-2: GitHub did not say which PR -- kept", False),
+        ("session trees in d2: merged PRs could not be read -- all kept", False),
+        ("session tree d2-trader:frolicking: a merged PR holds its commits -- reaped", False),
+        ("nothing left behind", False),
+    ],
+)
+def test_a_stranded_trees_row_is_retired_only_by_a_report_that_settled_it(tmp_path, line, held):
+    log = tmp_path / fix_stranded.REAP_LOG
+    log.parent.mkdir()
+    log.write_text(f"# reap-stale\n{STRANDED}\n", encoding="utf-8")
+    [found] = fix_stranded.findings(tmp_path)
+    assert (found.kind, found.project) == (fix_stranded.TREE_KIND, "d2-trader")
+    row = fix_findings.harness_events.event_line(
+        "2026-12-25T11:00:00+00:00", found.event, found.fields()
+    )
+    (tmp_path / "logs" / "harness-events.log").write_text(row + "\n", encoding="utf-8")
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "still stranded"
+    log.write_text(f"# reap-stale\n{line}\n", encoding="utf-8")
+    assert fix_stranded.unjudged(f"{line}\n", found.detail) is held
+    assert len(fix_stranded.retire_unstranded(tmp_path)) == (0 if held else 1)
+
+
 def test_the_reap_log_is_reap_stales_own():
     source = Path(fix_stranded.__file__).with_name("reap-stale.py").read_text(encoding="utf-8")
     assert f'ARTIFACT = Path("{fix_stranded.REAP_LOG.as_posix()}")' in source

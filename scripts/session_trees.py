@@ -20,7 +20,7 @@ The verdict is deliberately narrow, because a tree can hold the only copy of wor
   `QUIET_HOURS` -- a lock is not enough alone, since a session does not always take one;
 - `git status --porcelain` is empty -- nothing uncommitted, nothing untracked;
 - its branch has a **merged** PR whose head is the tree's `HEAD`, or GitHub lists that
-  `HEAD` among a merged PR's commits (`landed_in_a_merged_pr`), so every commit in the
+  `HEAD` among a merged PR's commits (`pr_holding`), so every commit in the
   tree is on the remote and in the default branch. The first alone kept 17 landed trees
   across five checkouts on 2026-12-25, the oldest twenty days: a branch that merged twice,
   and one that gained a commit on GitHub after its tree's last.
@@ -49,6 +49,13 @@ is on origin's default branch, so a session that ended with nothing to ship left
 no PR will ever name it -- nor that `HEAD`, when the session landed a PR and moved back
 onto origin's commit. The rest of the verdict holds, quiet hours included, and it
 shares the stillborn trees' `STILLBORN_PER_PASS`.
+
+**A tree nothing will ever let go is named, not kept in silence** (`_Sweep.unlanded`). A
+commit pushed minutes after its PR merged is in no PR: devkit's
+`fix-harness-ledger-1201-10` and a d2-trader tree stood 24 days so, one landed since under
+other commits and one not, and no log said either (8da0f9a2). Such a tree is never reaped
+here, since whether its work is wanted is a judgement; after `STRANDED_HOURS` the artifact
+names it and `fix_stranded.py` files it for a session to land or drop.
 
 Anything else keeps the tree, with the reason. The compose project goes first, scoped
 with `-p` to the tree's own name; a name equal to the checkout's would be the static
@@ -129,7 +136,7 @@ import wt_profile
 Run = Callable[..., subprocess.CompletedProcess[str]]
 Remove = Callable[[Path], tuple[str, list[str]]]
 
-# Two weeks of devkit's PRs, the busiest repository. An older one is `landed_in_a_merged_pr`'s.
+# Two weeks of devkit's PRs, the busiest repository. An older one is `pr_holding`'s.
 MERGED_LOOKBACK = 200
 
 # Untracked files the harness generates into a tree (`codex-session-start.py`, from
@@ -160,6 +167,15 @@ ABANDONED_SAID = "its PR closed unmerged"
 EMPTY_SAID = "it holds no commit of its own"
 LANDED_SAID = "a merged PR holds its commits"
 UNLISTED = "a process `claude agents` does not list"
+
+# `pr_holding`'s answers, and what `gh` says of a commit GitHub was never given.
+MERGED, OPEN, NO_PR, UNASKED = "merged", "open", "no PR", "unasked"
+UNKNOWN_COMMIT = "No commit found for SHA"
+# How long a clean tree whose commits no PR holds stands before the artifact names it:
+# past a weekend, so a person's unfinished work is not handed to a fixer over one.
+STRANDED_HOURS = 72
+# The line `fix_stranded.STRANDED_LINE` reads.
+STRANDED_SAID = f"no PR holds its commits, and it has been quiet over {STRANDED_HOURS}h -- kept"
 
 # `reap`'s answer when `compose down` could not reach Docker's engine. The tree is kept
 # whole rather than removed: its stack's containers and volumes would outlive it with
@@ -243,24 +259,28 @@ def merged_heads(payload: str) -> dict[str, str]:
     }
 
 
-def landed_in_a_merged_pr(tree: Tree, gh: Run) -> bool:
-    """Whether GitHub lists `tree`'s `HEAD` among the commits of a PR that merged.
+def pr_holding(tree: Tree, gh: Run) -> str:
+    """What GitHub says of the PRs that list `tree`'s `HEAD` among their commits: `MERGED`,
+    else `OPEN`, else `NO_PR`; `UNASKED` when it gave no answer.
 
     `merged_heads` compares one head per branch, out of the last `MERGED_LOOKBACK` PRs, so
     it cannot name a tree whose branch gained a commit on GitHub before the merge (an
     `update-branch`, a resolver in another tree), whose work a second PR carried under
-    another name, or whose PR is older than the window. A `HEAD` GitHub does not know, or
-    a call that failed, answers False, and that keeps the tree."""
+    another name, or whose PR is older than the window. A `HEAD` GitHub does not know was
+    never pushed, and that is an answer: no PR holds it."""
     asked = gh("api", f"repos/{{owner}}/{{repo}}/commits/{tree.head}/pulls")
     if asked.returncode != 0:
-        return False
+        return NO_PR if UNKNOWN_COMMIT in (asked.stderr or "") else UNASKED
     try:
         rows = json.loads(asked.stdout or "[]")
     except json.JSONDecodeError:
-        return False
-    return isinstance(rows, list) and any(
-        isinstance(row, dict) and bool(row.get("merged_at")) for row in rows
-    )
+        return UNASKED
+    if not isinstance(rows, list):
+        return UNASKED
+    found = [row for row in rows if isinstance(row, dict)]
+    if any(row.get("merged_at") for row in found):
+        return MERGED
+    return OPEN if any(row.get("state") == "open" for row in found) else NO_PR
 
 
 def compose_name(tree: Path) -> str:
@@ -756,9 +776,9 @@ class _Sweep:
         )
         seen = Seen(None if found is None else bool(work), idle, unborn, empty)
         kept = verdict(tree, self.checkout, seen, self.merged, given_up)
-        if kept and not self.landed(tree, seen):
-            return 0  # kept trees are the ordinary case; the artifact names only reaps
         label = f"session tree {self.checkout.name}:{wt.label(tree.path)}"
+        if kept and not self.landed(tree, label, seen):
+            return 0
         reason = LANDED_SAID if kept else EMPTY_SAID if empty else self.reason(tree, unborn)
         if stacks := running_stacks(tree, self.checkout, self.run):
             self.say(f"{label}: {reason}, but {', '.join(stacks)} runs from it -- kept")
@@ -775,10 +795,33 @@ class _Sweep:
         self.say(f"{label}: {line}")
         return int(failed)
 
-    def landed(self, tree: Tree, seen: Seen) -> bool:
+    def landed(self, tree: Tree, label: str, seen: Seen) -> bool:
         """Whether a tree the listings keep landed after all. GitHub is asked only of one
-        nothing else keeps: quiet, clean, unlocked and on a branch."""
-        return not _held(tree, self.checkout, seen) and landed_in_a_merged_pr(tree, self.gh)
+        nothing else keeps: quiet, clean, unlocked and on a branch. Any other is the
+        ordinary case, which the artifact does not name."""
+        if _held(tree, self.checkout, seen):
+            return False
+        holding = pr_holding(tree, self.gh)
+        if holding != MERGED:
+            self.unlanded(tree, label, seen.idle, holding)
+        return holding == MERGED
+
+    def unlanded(self, tree: Tree, label: str, idle: float | None, holding: str) -> None:
+        """Name a kept tree whose commits no PR holds, once it is `STRANDED_HOURS` quiet.
+
+        A question nobody answered is said too: `fix_stranded.py` retires a row the report
+        stopped naming, and a silent outage would retire it and file it again. A tree with
+        no commit of its own only waits for its turn in the allowance, so it is not named."""
+        if holding == OPEN or idle is None or idle < STRANDED_HOURS * 3600:
+            return
+        if stillborn(tree, self.run) or holds_nothing(tree, self.run):
+            return
+        if holding == UNASKED:
+            self.say(f"{label}: GitHub did not say which PR holds its commits -- kept")
+        elif standing := occupied(tree.path, self.sessions(), apply=False):
+            self.say(f"{label}: no PR holds its commits, but {standing} -- kept")
+        else:
+            self.say(f"{label}: {STRANDED_SAID}: {tree.path}")
 
     def reason(self, tree: Tree, unborn: bool) -> str:
         """What the artifact says let `tree` go."""
