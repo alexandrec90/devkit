@@ -14,6 +14,7 @@ Tested in `tests/test_database_login.py`.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -27,6 +28,10 @@ import sweep
 ACCEPTED, REFUSED, ABSENT, UNKNOWN = "accepted", "refused", "absent", "unknown"
 # What a compose file calls its database.
 SERVICES = frozenset({"db", "postgres", "database"})
+# What it calls the volume a database is in: `pgdata`, `db-data`. One matched in error only
+# leaves the `.env` for a later pass; one missed writes a login its database refuses.
+DATABASE_VOLUME = re.compile(r"pg|postgres|data|db", re.I)
+_VOLUME = '{{.Label "com.docker.compose.volume"}}'
 TIMEOUT = 30
 _LISTED = '{{.Names}}\t{{.Label "com.docker.compose.service"}}'
 # By the container's host name: the image trusts any password over 127.0.0.1.
@@ -53,6 +58,16 @@ def _docker(args: list[str], runner: Runner, **env: str) -> subprocess.Completed
         return None
 
 
+def _without_container(label: str, runner: Runner) -> str:
+    """ABSENT where the project keeps no database volume either, else UNKNOWN: `docker
+    compose down` removes the container and leaves the database, and its password, in the
+    volume, so nothing can be asked until the stack is up again."""
+    kept = _docker(["volume", "ls", "--filter", label, "--format", _VOLUME], runner)
+    if kept is None or kept.returncode != 0:
+        return UNKNOWN
+    return UNKNOWN if DATABASE_VOLUME.search(kept.stdout) else ABSENT
+
+
 def ask(project: str, user: str, password: str, runner: Runner = sweep.run_windowless) -> str:
     """Whether the database of the compose project `project` lets `user` in."""
     label = f"label=com.docker.compose.project={project.lower()}"
@@ -65,7 +80,7 @@ def ask(project: str, user: str, password: str, runner: Runner = sweep.run_windo
     rows = [line.split("\t") for line in listed.stdout.splitlines()]
     names = [row[0] for row in rows if len(row) == 2 and row[1].strip() in SERVICES]
     if not names:
-        return ABSENT
+        return _without_container(label, runner)
     argv = ["exec", "-e", "PGPASSWORD", names[0], "sh", "-c", _LOGIN, "sh", user]
     done = _docker(argv, runner, PGPASSWORD=password)
     if done is None:

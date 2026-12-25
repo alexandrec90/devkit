@@ -1,0 +1,24 @@
+request = """
+(Robo QA, failing devkit #1300's promise.) When secrets_sync.py pull creates a .env, or
+fills in one made of shared keys alone, it asks this PC's own Postgres which login works.
+"If the database exists and cannot be asked (stopped, or Docker is down), the file is left
+for the next pass to fill in, with no guess made."
+"""
+symptom = """
+On 2026-12-25 QA made a postgres:18 compose database with the password a .env held, then ran
+docker compose down, which removes the container and keeps the volume the database is in.
+The fill took that for no database at all: it replaced the .env's POSTGRES_PASSWORD, the one
+the database accepts, with the example's, and wrote DATABASE_URL with it.
+"""
+asked = "2026-12-25"
+# Where ibkr_trader was locked out, and where its checkout and Docker are.
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/env_keeps_database_login.py"']
+
+# The fill replaced the password the database was created with.
+[measure.passwords_lost]
+max = 0
+
+# Once the database was back up and the next pass had run, it refused the .env's login.
+[measure.locked_out]
+max = 0
