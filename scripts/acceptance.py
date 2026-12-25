@@ -174,6 +174,18 @@ REWRITE_THE_CHECK = (
     "a new checker judges the edited check, and an edit that loosens it fails again."
 )
 MISSED = "the measured numbers miss the pass condition"
+# Numbers that missed because a command of the check's own broke before it reached what it
+# measures, as the checker says with `--broken`. ibkr_trader's app-log-read-through-ssh-login
+# (2026-12-25) logged in to the PC by a name sshd did not answer on: it read as 3 of 3
+# misses, and its red told the fixer to fix the system and leave the check alone.
+BROKEN = "the checker judged that the check's own commands failed before measuring anything"
+REPAIR_THE_CHECK = (
+    "  The fault is the check, not the system: its own commands broke before they reached "
+    "what they measure, as the checker's reasons say, so these numbers say nothing about "
+    "the system. Repair the script or command that broke, so it reaches the same thing and "
+    "measures it. Keep or tighten every existing bound, never loosen or drop one: a new "
+    "checker measures the repaired check, and judges it too."
+)
 # A wait that outlived `CASE_DEADLINE`: nothing says the system is wrong, so its fixer is
 # sent at what decides whether the case was seen.
 CASE_NEVER_SEEN = f"the case the check waits for was not seen in {CASE_DEADLINE.days} days"
@@ -183,6 +195,12 @@ FIND_THE_CASE = (
     "the check see the case where the owner does meet it. Keep or tighten every existing "
     "bound: a new checker judges an edited check."
 )
+# What a fixer is told when the fault is the check's. Any other fail is the system's.
+CHECK_AT_FAULT = {
+    MISMEASURED: REWRITE_THE_CHECK,
+    CASE_NEVER_SEEN: FIND_THE_CASE,
+    BROKEN: REPAIR_THE_CHECK,
+}
 
 Runner = Callable[..., object]
 Git = sweep.Git
@@ -565,12 +583,34 @@ def record_measured(project: str, ident: str, result: Measurement, root: Path = 
     return path
 
 
-def record_verdict(
-    project: str, ident: str, measures: bool, why: str, at: str, root: Path = REPO_ROOT
-) -> Path:
+@dataclass(frozen=True)
+class Verdict:
+    """What a checker says of a check: whether it measures the request, and whether its
+    own commands broke before they measured anything."""
+
+    measures_request: bool
+    why: str
+    at: str
+    broken: bool = False
+
+
+def record_verdict(project: str, ident: str, said: Verdict, root: Path = REPO_ROOT) -> Path:
     path = check_dir(project, ident, root) / VERDICT_FILE
-    _write_json(path, {"measures_request": measures, "why": why.strip(), "at": at})
+    _write_json(path, asdict(said))
     return path
+
+
+def fault(measured: Mapping, verdict: Mapping) -> str:
+    """Why a checker's run is a fail, or "" when its numbers and its verdict close it."""
+    if not verdict:
+        return NO_VERDICT
+    if not measured:
+        return NO_MEASUREMENT
+    broken = verdict.get("broken")
+    if not measured.get("passed") and not measured.get("waiting"):
+        return BROKEN if broken else MISSED
+    # Numbers inside every bound from commands that broke: a check that cannot fail.
+    return MISMEASURED if broken or not verdict.get("measures_request") else ""
 
 
 def _since(record: dict, start: str) -> dict:
@@ -625,6 +665,10 @@ The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
    does. A count of something that could never happen is a no.
    After a yes the check is measured by itself until the case comes.
 3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<one or two sentences>"
+   Add --broken only when the measure FAILED because a command of the check's own broke
+   before it reached what it measures (a login its script gets wrong, a path that is not
+   there), so the numbers say nothing about the system. Name what broke in --why. The
+   fixer is then sent at the check, not the system. A symptom it did measure is not that.
 
 "Could not verify" and "should work" are fails, never passes: record what you measured
 and stop. Then end the session. Change nothing else.
@@ -750,12 +794,14 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
         detail.append(f"  stopped: {state.measured['error']}")
     if state.verdict.get("why"):
         detail.append(f"  checker: {state.verdict['why']}")
-    if why in (MISMEASURED, CASE_NEVER_SEEN):
-        detail.append(REWRITE_THE_CHECK if why == MISMEASURED else FIND_THE_CASE)
+    if why in CHECK_AT_FAULT:
+        detail.append(CHECK_AT_FAULT[why])
         return detail
     detail.append(
         "  Fix the system so this check passes; never loosen the check. A new checker "
-        "measures it once your fix is on origin's default branch and deployed. Only where "
+        "measures it once your fix is on origin's default branch and deployed. Where a "
+        "command of the check's own broke before it reached what it measures, repairing that "
+        "command is the fix, every bound kept, and loosens nothing. Only where "
         "the owner switched off what it measures, on purpose, give the check an "
         "owner_switch that reads that switch: a checker judges that edit too."
     )
@@ -820,17 +866,10 @@ def _conclude(
             return replace(held, status=PENDING), lines
         state = held
     state = replace(state, measured=measured, verdict=verdict, concluded=now_stamp(now))
-    if not verdict:
-        why = NO_VERDICT
-    elif not measured:
-        why = NO_MEASUREMENT
-    elif not measured.get("passed") and not measured.get("waiting"):
-        why = MISSED
-    elif not verdict.get("measures_request"):
-        why = MISMEASURED
-    else:
-        return _close(project, check, state, PASSED if measured.get("passed") else WAITING, seams)
-    return _fail(project, check, state, why, seams)
+    why = fault(measured, verdict)
+    if why:
+        return _fail(project, check, state, why, seams)
+    return _close(project, check, state, PASSED if measured.get("passed") else WAITING, seams)
 
 
 def _hold_unreached(
@@ -915,8 +954,10 @@ def now_passes(project: str, check: Check, checkout: Path, state: State, seams: 
     a pass goes back to a checker rather than closing here: only a checker closes a
     request. A silent checker is asked the same way: its fail named no number to fix, so
     where the numbers pass there is no commit to wait for (45dfce5f), and it stays counted.
-    A fail on the check itself, or on a case never seen, waits for its fixer's commit."""
-    if state.why not in (MISSED, NO_VERDICT, NO_MEASUREMENT):
+    So is a check whose commands broke, since what broke them may be put right on the
+    machine. A check that does not measure the request, or a case never seen, waits for
+    its fixer's commit."""
+    if state.why not in (MISSED, BROKEN, NO_VERDICT, NO_MEASUREMENT):
         return False
     work = check_dir(project, check.id, seams.root) / WORK_DIR
     since = installed_at(project, seams.root)
@@ -1102,7 +1143,8 @@ def cmd_verdict(args: argparse.Namespace) -> int:
         print("acceptance: --why is required", file=sys.stderr)
         return 2
     stamp = now_stamp(_dt.datetime.now())
-    record_verdict(args.project, args.id, args.measures == "yes", args.why, stamp)
+    said = Verdict(args.measures == "yes", args.why.strip(), stamp, args.broken)
+    record_verdict(args.project, args.id, said)
     print(f"verdict recorded for {args.project}/{args.id}")
     return 0
 
@@ -1146,6 +1188,11 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "verdict":
             verb.add_argument("--measures", choices=("yes", "no"), required=True)
             verb.add_argument("--why", required=True)
+            verb.add_argument(
+                "--broken",
+                action="store_true",
+                help="the check's own commands failed before they reached what they measure",
+            )
     sub.add_parser("list", help="every check on this machine and where it stands")
     return parser
 

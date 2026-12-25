@@ -346,6 +346,7 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         # never-edit rule pointed the fixer the wrong way until it read output.log.
         "the fault is the check, not the system",
         "make the check measure it",
+        "its own commands broke before they measured anything",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))
