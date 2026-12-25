@@ -15,7 +15,8 @@ dispatch ledger's send counts -- and trip without asking why the pass thinks it 
   another company's outage, and no session can end it;
 - **one problem sent `SPIRAL_SENDS` fixers within `SPIRAL_WINDOW`**: fixers spiralling
   (a deploy's count from its last clean deploy);
-- **a collector no PC has claimed for `COLLECTOR_IDLE_AFTER`** (`idle_collectors`).
+- **a collector no PC has claimed for `COLLECTOR_IDLE_AFTER`** (`idle_collectors`): the
+  owner's to move while the PC that ran it is off, a fixer's once it is on (`settled`).
 
 One outcome the pass moves itself before tripping on it: a green, labelled PR unmerged
 past `SWEEP_AFTER` gets its project's merge sweep dispatched (`sweep_stalled`). The
@@ -53,7 +54,9 @@ import fix_stall
 import fix_verify
 import gate_evidence
 import job_claims
+import red_seen
 import sweep
+import tailnet_peers
 
 KIND = "tripwire"
 PR_OPEN_AFTER = _dt.timedelta(hours=12)
@@ -84,6 +87,27 @@ COLLECTOR_ASK = (
     "it there again, or on another PC with `collectors.py run-here`; delete that ref from "
     "origin only if the owner turned the collector off"
 )
+# What it asks when the PC that ran it is off the tailnet: nobody but the owner can switch
+# it on, and `run-here` elsewhere would start a second copy of data left on that PC.
+# `tailnet_peers.named_down` reads the PC out of it, so `fix_loop.retire_rejoined` retires
+# the row once it is back.
+COLLECTOR_STEP = (
+    f"{fix_findings.triage.PERSON_STEP} power on {{host}} and let it rejoin the tailnet; it "
+    "holds that collector's data, and starts it again by itself"
+)
+# How long a PC that is on is given to claim its collector again: `devkit-collectors` runs
+# every 15 minutes, and a PC back from a day off is read before its first pass there.
+HOLDER_GRACE = _dt.timedelta(hours=1)
+HOLDER_CLOCK = "collector-holder"  # the `red_seen` clock that times it, by collector
+
+
+@dataclass(frozen=True)
+class IdleCollector(fix_findings.Finding):
+    """A collector on no PC, and what `settled` times it by."""
+
+    collector: str = ""
+    off: bool = False  # the PC that ran it is off the tailnet
+    claimed_at: float = 0.0
 
 
 @dataclass
@@ -422,25 +446,51 @@ def read_project(
 
 
 def idle_trips(
-    projects: Iterable[str], claims: Iterable[job_claims.Ref], now: _dt.datetime
-) -> list[fix_findings.Finding]:
+    projects: Iterable[str],
+    claims: Iterable[job_claims.Ref],
+    now: _dt.datetime,
+    status: Callable[[], str] = str,
+) -> list[IdleCollector]:
     """A finding per collector in `projects` whose claim nobody has renewed for
     `COLLECTOR_IDLE_AFTER`. One with no claim runs nowhere by choice (`stop-here`), or has
-    never run: neither is a stall."""
+    never run: neither is a stall.
+
+    One whose PC is off the tailnet awaits the owner (`COLLECTOR_STEP`): on 2026-12-25
+    desktop-b9fc8vp had been off for a day, and a fixer was sent at both of its collectors
+    (c6e3d14e, 29d60f64). `status` is asked only when a collector is idle."""
     held = job_claims.keys_under(claims, job_claims.claim_ref(job_claims.COLLECTOR_CLAIM))
     limit = COLLECTOR_IDLE_AFTER.total_seconds()
-    return [
-        fix_findings.Finding(
-            KIND,
-            "devkit",
-            f"collector {name} {ON_NO_PC} for {_hours(COLLECTOR_IDLE_AFTER)}h -- {COLLECTOR_ASK}",
+    idle = [n for n in sorted(projects) if n in held and now.timestamp() - held[n].at >= limit]
+    said = status() if idle else ""
+    found = []
+    for name in idle:
+        host = held[name].host
+        off = bool(host) and tailnet_peers.is_off(said, host)
+        ask = COLLECTOR_STEP.format(host=host) if off else COLLECTOR_ASK
+        detail = f"collector {name} {ON_NO_PC} for {_hours(COLLECTOR_IDLE_AFTER)}h -- {ask}"
+        found.append(
+            IdleCollector(KIND, "devkit", detail, collector=name, off=off, claimed_at=held[name].at)
         )
-        for name in sorted(projects)
-        if name in held and now.timestamp() - held[name].at >= limit
-    ]
+    return found
 
 
-def idle_collectors(devkit: Path, now: _dt.datetime) -> list[fix_findings.Finding] | None:
+def settled(
+    findings: Iterable[fix_findings.Finding], devkit: Path, now: _dt.datetime, write: bool = True
+) -> list[fix_findings.Finding]:
+    """`findings` less each idle collector whose PC the passes have read as on for less
+    than `HOLDER_GRACE`. Every read moves the clock, so a PC that was off starts it anew."""
+    kept = []
+    for finding in findings:
+        if isinstance(finding, IdleCollector):
+            key = f"{'off' if finding.off else 'on'} {finding.claimed_at:.0f}"
+            since = red_seen.first_seen(devkit, finding.collector, HOLDER_CLOCK, key, now, write)
+            if not finding.off and now - since < HOLDER_GRACE:
+                continue
+        kept.append(finding)
+    return kept
+
+
+def idle_collectors(devkit: Path, now: _dt.datetime) -> list[IdleCollector] | None:
     """`idle_trips` of the collectors the checkout at `devkit` declares, by their claims as
     origin has them; None when either cannot be read. Every PC asks, since the one that ran
     the collector is the one that may be off (`collector_lease.vouch`)."""
@@ -451,7 +501,8 @@ def idle_collectors(devkit: Path, now: _dt.datetime) -> list[fix_findings.Findin
     claims = f"{job_claims.claim_ref(job_claims.COLLECTOR_CLAIM)}*"
     if git("fetch", "--quiet", "--prune", "origin", f"+{claims}:{claims}").returncode != 0:
         return None
-    return idle_trips([c.project for c in declared], job_claims.read_refs(git, claims), now)
+    names = [c.project for c in declared]
+    return idle_trips(names, job_claims.read_refs(git, claims), now, tailnet_peers.status)
 
 
 def sweep_stalled(trips: Trips, gh_for: Callable = sweep.gh_for) -> list[str]:

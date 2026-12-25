@@ -1409,7 +1409,9 @@ PC that should run it and `stop-here` on the one standing down.
 
 A PC that is off or reinstalled can report nothing, so each PC running a collector also
 says so on devkit's origin (`collector_lease.vouch`). When no PC has said it for a day, the
-fix pass on any PC reports the collector as running nowhere. `stop-here` and `release` take
+fix pass on any PC reports the collector as running nowhere: to you, as a PC to power on,
+while Tailscale says that PC is off, and to a fixer once it has been back an hour without
+claiming it. `stop-here` and `release` take
 the claim back, so one you turned off is never reported.
 
 `rebalance` picks only a collector declaring `"rebalance": true`, and only when the

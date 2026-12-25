@@ -201,6 +201,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         default=None,
     )
     if trips is not None:
+        trips.findings = fix_tripwires.settled(trips.findings, ctx.devkit_dir, ctx.now, ctx.writes)
         journal.add(*trips.findings)
         if ctx.writes:
             closed.verified += journal.step("untripped", retire_untripped, ctx, trips, default=[])
