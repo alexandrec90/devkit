@@ -54,6 +54,7 @@ from datetime import UTC, datetime
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collector_handoff as handoff
@@ -71,6 +72,8 @@ STORE = Path(".devkit") / "secrets"
 HISTORY = STORE / "history.log"
 # What a peer's answer may be read for; a few kilobytes per project.
 TIMEOUT = 60
+# The committed template beside a `.env`, holding every setting that is not a secret.
+EXAMPLE = ".env.example"
 # The comment the keys a `.env` lacked are appended under.
 MARKER = "# Shared secrets: kept on the secrets host by devkit's secrets_sync.py; edit them there."
 
@@ -170,13 +173,87 @@ def record_history(
     return []
 
 
-def merge(text: str, shared: Mapping[str, str]) -> tuple[str, list[str]]:
+def bare(value: str) -> str:
+    """A value as `parse` gives it, less its quotes, or less a trailing comment."""
+    quoted = re.match(r"(['\"])(.*?)\1", value)
+    return quoted[2] if quoted else re.split(r"(?:^|\s+)#", value, maxsplit=1)[0]
+
+
+def wants_example(text: str) -> bool:
+    """Whether a `.env` is missing, or only what `apply` made of shared keys alone before
+    2026-12-25: `MARKER` first, then nothing but assignments. A file anyone wrote in is
+    theirs, and what it lacks may be left out on purpose."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    return not lines or (lines[0] == MARKER and all(LINE.match(line) for line in lines[1:]))
+
+
+def fill(example: str, own: Mapping[str, str]) -> str:
+    """`example` with every key of `own` at its value, a database credential included.
+
+    A URL that logs in with the example's own database user and password takes the ones
+    in `own`: ibkr_trader's password is not its example's, so the example's `DATABASE_URL`
+    beside it would be refused."""
+    placeholder = parse(example)
+    text, _ = merge(example, own, databases=True)
+    for key in placeholder:
+        user = key.removesuffix("PASSWORD") + "USER"
+        if not (key.endswith("PASSWORD") and is_database(key) and user in placeholder):
+            continue
+        old = f"://{bare(placeholder[user])}:{bare(placeholder[key])}@"
+        login = [quote(bare(own.get(k, placeholder[k])), safe="") for k in (user, key)]
+        text = text.replace(old, f"://{login[0]}:{login[1]}@")
+    return text
+
+
+def read_example(checkout: Path) -> str:
+    """The checkout's `.env.example`; "" where there is none to read."""
+    try:
+        return (checkout / EXAMPLE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def complete(checkout: Path, text: str, merged: str) -> tuple[str, list[str]]:
+    """`merged`, set in the checkout's example where the `.env` it was read from, `text`,
+    `wants_example`; and the keys that came from the example."""
+    example = read_example(checkout) if wants_example(text) else ""
+    held = parse(merged)
+    filled = [key for key in parse(example) if key not in held]
+    return (fill(example, held) if filled else merged), filled
+
+
+def report(project: str, verb: str, changed: Sequence[str], filled: Sequence[str]) -> list[str]:
+    """The log's lines for one project's `.env`: the shared keys set, the example's added."""
+    lines = [f"secrets: {project}: {verb} {', '.join(changed)}"] if changed else []
+    if filled:
+        said = "would fill in" if verb.startswith("would") else "filled in"
+        lines.append(f"secrets: {project}: {said} from {EXAMPLE}: {', '.join(filled)}")
+    return lines
+
+
+def changes(
+    project: str, text: str, keys: Mapping[str, str], changed: Sequence[str]
+) -> list[dict[str, str]]:
+    """The `HISTORY` entries for the shared keys changed in a `.env` that read `text`."""
+    before = parse(text)
+    return [
+        {
+            "project": project,
+            "key": key,
+            "before": fingerprint(before.get(key)),
+            "after": fingerprint(keys[key]),
+        }
+        for key in changed
+    ]
+
+
+def merge(text: str, shared: Mapping[str, str], databases: bool = False) -> tuple[str, list[str]]:
     """`text` with every key of `shared` at its value, and the keys that changed.
 
     A key's lines take the value in place, keeping their `export` and line ending; a key
-    the file lacks is appended under `MARKER`. Every other line is left as it was, and so
-    is a local database's credential the file already sets (`is_database`): that
-    database accepts only the password it was created with."""
+    the file lacks is appended under `MARKER`. Every other line is left as it was, and so,
+    unless `databases`, is a local database's credential the file already sets
+    (`is_database`): that database accepts only the password it was created with."""
     lines = text.splitlines(keepends=True)
     eol = "\r\n" if "\r\n" in text else "\n"
     seen: set[str] = set()
@@ -188,7 +265,9 @@ def merge(text: str, shared: Mapping[str, str]) -> tuple[str, list[str]]:
             continue
         key = match["key"]
         seen.add(key)
-        if match["value"].strip() != shared[key] and not is_database(key):
+        # True only for a database's credential while `databases` is off.
+        kept = is_database(key) > databases
+        if match["value"].strip() != shared[key] and not kept:
             lines[i] = f"{match['lead']}{key}={shared[key]}{line[len(body) :]}"
             if key not in changed:
                 changed.append(key)
@@ -290,10 +369,13 @@ def apply(
     write: bool = True,
     history: list[dict[str, str]] | None = None,
 ) -> list[str]:
-    """Merge each project's keys into its checkout's `.env`; one line per project, keys by
+    """Merge each project's keys into its checkout's `.env`; the lines saying so, keys by
     name. A project with no checkout on this PC is skipped, and a checkout with no `.env`
-    gets one holding the shared keys alone. Each key written is added to `history`, with
-    the fingerprints of its value before and after (`record_history`)."""
+    gets its `.env.example` with the shared keys set in it (`fill`): a file of the shared
+    keys alone has no `DATABASE_URL`, and every new tree is seeded from this one. A file
+    an earlier pull made that way is filled in the same (`wants_example`). Each shared key
+    written is added to `history`, with the fingerprints of its value before and after
+    (`record_history`)."""
     lines: list[str] = []
     for project, keys in sorted(shared.items()):
         checkout = workspace / project
@@ -306,7 +388,8 @@ def apply(
             lines.append(f"secrets: {project} not read: {exc}")
             continue
         merged, changed = merge(text, keys)
-        if not changed:
+        merged, filled = complete(checkout, text, merged)
+        if not changed and not filled:
             continue
         verb = "would set" if not write else ("set" if text else "created .env with")
         if write:
@@ -318,38 +401,34 @@ def apply(
                 lines.append(f"secrets: {project} not written: {exc}")
                 continue
             if history is not None:
-                before = parse(text)
-                history.extend(
-                    {
-                        "project": project,
-                        "key": key,
-                        "before": fingerprint(before.get(key)),
-                        "after": fingerprint(keys[key]),
-                    }
-                    for key in changed
-                )
-        lines.append(f"secrets: {project}: {verb} {', '.join(changed)}")
+                history.extend(changes(project, text, keys, changed))
+        lines.extend(report(project, verb, changed, filled))
     return lines
 
 
 def pull(root: Path, run: Runner = fleet.spawn, facts: Any = None, write: bool = True) -> list[str]:
-    """The store merged into this PC's checkouts (`apply`); the lines for the log."""
+    """The store merged into this PC's checkouts (`apply`); the lines for the log. With no
+    store to read, a `.env` of shared keys alone is still filled in from its example."""
     host = secrets_host(root)
     if not host:
         return []
     held = rotating(root)
+    workspace = config.home(root).parent
     got = fetch(host, root, run, facts)
     if isinstance(got, str):
-        return [f"secrets: store {got}, every .env left as it was"]
+        nothing: Shared = {env.parent.name: {} for env in workspace.glob("*/.env")}
+        said = f"secrets: store {got}, every shared key left as it was"
+        return [said, *apply(workspace, nothing, write)]
     history: list[dict[str, str]] = []
-    lines = apply(config.home(root).parent, without_rotating(got, held), write, history)
+    lines = apply(workspace, without_rotating(got, held), write, history)
     lines += record_history("pull", [{**entry, "store": host} for entry in history])
     return lines or [f"secrets: every .env here matches the store on {host}"]
 
 
 def envs(workspace: Path) -> dict[str, dict[str, Any]]:
     """`{project: {"mtime": float, "keys": {key: value}}}` of this PC's secret-named keys:
-    what `seed` reads from each PC."""
+    what `seed` reads from each PC. A value that is still the one in `.env.example` is a
+    placeholder, not a secret, unless it is a local database's credential."""
     found: dict[str, dict[str, Any]] = {}
     for env in sorted(workspace.glob("*/.env")):
         project = env.parent.name
@@ -360,7 +439,12 @@ def envs(workspace: Path) -> dict[str, dict[str, Any]]:
             mtime = env.stat().st_mtime
         except (OSError, UnicodeDecodeError):
             continue
-        secret = {k: v for k, v in keys.items() if is_secret(k)}
+        placeholder = parse(read_example(env.parent))
+        secret = {
+            k: v
+            for k, v in keys.items()
+            if is_secret(k) and (is_database(k) or v != placeholder.get(k))
+        }
         if secret:
             found[project] = {"mtime": mtime, "keys": secret}
     return found

@@ -258,6 +258,123 @@ def test_pull_gives_a_checkout_with_no_env_one(ws):
     assert lines == ["secrets: d2-trader: created .env with K"]
 
 
+EXAMPLE = (
+    "# the template\n"
+    "DB_HOST_PORT=5442\n"
+    "DATABASE_URL=postgresql://app:example_pw@127.0.0.1:5442/app\n"  # pragma: allowlist secret
+    "POSTGRES_USER=app\n"
+    "POSTGRES_PASSWORD=example_pw   # local only\n"  # pragma: allowlist secret
+    "API_KEY=change-me\n"
+)
+
+
+def example(ws) -> None:
+    (ws / "d2-trader" / ".env.example").write_text(EXAMPLE, encoding="utf-8")
+
+
+def test_a_created_env_holds_the_examples_settings_too(ws):
+    """d2-trader on desktop-900mt6f: a `.env` of secrets alone was copied into every new
+    tree in place of `.env.example`, so none had a DATABASE_URL (2026-12-25)."""
+    example(ws)
+    lines = sync.apply(ws, {"d2-trader": {"API_KEY": VALUE, "EXTRA_TOKEN": "t"}})
+    made = (ws / "d2-trader" / ".env").read_text(encoding="utf-8")
+    assert made == EXAMPLE.replace("change-me", VALUE) + f"{sync.MARKER}\nEXTRA_TOKEN=t\n"
+    assert lines == [
+        "secrets: d2-trader: created .env with API_KEY, EXTRA_TOKEN",
+        "secrets: d2-trader: filled in from .env.example: DB_HOST_PORT, DATABASE_URL, "
+        "POSTGRES_USER, POSTGRES_PASSWORD",
+    ]
+
+
+def test_an_env_an_earlier_pull_made_of_secrets_alone_is_filled_in_once(ws, tmp_path):
+    """The repair every PC's next pass makes: the file's own database password stays, and
+    the URL logs in with it; nothing shared changed, so there is no history."""
+    example(ws)
+    env = ws / "d2-trader" / ".env"
+    own = "POSTGRES_USER=app\nPOSTGRES_PASSWORD=p@ss\nAPI_KEY=k\n"  # pragma: allowlist secret
+    env.write_text(f"{sync.MARKER}\n{own}", encoding="utf-8")
+    shared = {"d2-trader": {"API_KEY": "k", "POSTGRES_PASSWORD": "other"}}
+    history: list = []
+    assert sync.apply(ws, shared, write=False)[0].startswith("secrets: d2-trader: would fill in")
+    lines = sync.apply(ws, shared, history=history)
+    assert lines == ["secrets: d2-trader: filled in from .env.example: DB_HOST_PORT, DATABASE_URL"]
+    got = sync.parse(env.read_text(encoding="utf-8"))
+    login = got["DATABASE_URL"].removeprefix("postgresql://").partition("@")
+    assert login == ("app:p%40ss", "@", "127.0.0.1:5442/app")
+    assert (got["POSTGRES_PASSWORD"], got["API_KEY"]) == ("p@ss", "k")
+    assert history == [] and sync.apply(ws, shared) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["PORT=1\n", f"PORT=1\n{sync.MARKER}\nAPI_KEY=k\n", f"{sync.MARKER}\nAPI_KEY=k\n# mine\n"],
+)
+def test_an_env_somebody_wrote_in_is_never_filled_in(ws, text):
+    example(ws)
+    env = ws / "d2-trader" / ".env"
+    env.write_text(text, encoding="utf-8")
+    sync.apply(ws, {"d2-trader": {"API_KEY": "k"}})
+    assert "DATABASE_URL" not in env.read_text(encoding="utf-8")
+
+
+def test_an_example_that_cannot_be_read_still_leaves_the_shared_keys(ws):
+    (ws / "d2-trader" / ".env.example").write_bytes(b"K=\xff\n")
+    assert sync.apply(ws, {"d2-trader": {"K": "v"}}) == ["secrets: d2-trader: created .env with K"]
+
+
+def test_envs_leaves_out_a_placeholder_of_the_example_but_not_a_database_credential(ws):
+    """`seed` takes the newest file's value, and a filled-in `.env` is the newest."""
+    example(ws)
+    (ws / "d2-trader" / ".env").write_text(EXAMPLE, encoding="utf-8")
+    assert set(sync.envs(ws)["d2-trader"]["keys"]) == {"POSTGRES_USER", "POSTGRES_PASSWORD"}
+
+
+@pytest.mark.parametrize(
+    ("value", "bare"),
+    [
+        ("a", "a"),
+        ("a   # note", "a"),
+        ("# note", ""),
+        ("'a # b'", "a # b"),
+        ('"a"', "a"),
+        ("a#b", "a#b"),
+    ],
+)
+def test_bare_reads_a_value_as_dotenv_does(value, bare):
+    assert sync.bare(value) == bare
+
+
+def test_only_a_missing_env_or_one_of_shared_keys_alone_wants_its_example():
+    assert sync.wants_example("") and sync.wants_example(f"{sync.MARKER}\r\nK=v\r\n\r\n")
+    assert not sync.wants_example("K=v\n")
+    assert not sync.wants_example(f"{sync.MARKER}\nK=v\n# mine\n")
+
+
+def test_fill_keeps_the_examples_login_where_nothing_replaces_it():
+    assert sync.fill(EXAMPLE, {"API_KEY": "k"}) == EXAMPLE.replace("change-me", "k")
+    assert sync.fill("", {"API_KEY": "k"}) == f"{sync.MARKER}\nAPI_KEY=k\n"
+
+
+def test_complete_leaves_an_env_that_lacks_nothing_of_its_example(ws):
+    checkout = ws / "d2-trader"
+    text = f"{sync.MARKER}\nA=1\n"
+    assert sync.read_example(checkout) == ""
+    assert sync.complete(checkout, text, text) == (text, [])
+    (checkout / ".env.example").write_text("A=0\n", encoding="utf-8")
+    assert sync.read_example(checkout) == "A=0\n"
+    assert sync.complete(checkout, text, text) == (text, [])
+
+
+def test_report_and_changes_name_keys_only():
+    assert sync.report("p", "set", [], []) == []
+    assert sync.report("p", "would set", ["K"], ["A"]) == [
+        "secrets: p: would set K",
+        "secrets: p: would fill in from .env.example: A",
+    ]
+    [entry] = sync.changes("p", "K=old\n", {"K": VALUE, "L": "x"}, ["K"])
+    assert entry["before"] == sync.fingerprint("old") and entry["after"] == sync.fingerprint(VALUE)
+
+
 def test_a_second_pull_says_everything_matches(ws):
     def answer(argv, timeout):
         return store_answer({"d2-trader": {"K": "v"}})
@@ -290,8 +407,18 @@ def test_a_store_that_cannot_be_read_leaves_every_env_alone(ws, said, why):
     env = ws / "d2-trader" / ".env"
     env.write_text("K=mine\n", encoding="utf-8")
     [line] = sync.pull(ws / "devkit", lambda a, t: said, KNOWN)
-    assert why in line and "every .env left as it was" in line
+    assert why in line and "every shared key left as it was" in line
     assert env.read_text(encoding="utf-8") == "K=mine\n"
+
+
+def test_an_env_of_secrets_alone_is_filled_in_with_the_secrets_host_offline(ws):
+    """The host timed out on the day this was found, and new trees could not wait for it."""
+    example(ws)
+    env = ws / "d2-trader" / ".env"
+    env.write_text(f"{sync.MARKER}\nAPI_KEY=k\n", encoding="utf-8")
+    _, line = sync.pull(ws / "devkit", lambda a, t: (255, ""), KNOWN)
+    assert line.startswith("secrets: d2-trader: filled in from .env.example: DB_HOST_PORT")
+    assert sync.parse(env.read_text(encoding="utf-8"))["API_KEY"] == "k"
 
 
 def test_the_secrets_host_reads_its_own_store_without_ssh(ws, monkeypatch, tmp_path):
