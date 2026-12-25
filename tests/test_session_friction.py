@@ -408,12 +408,7 @@ def test_the_sleep_guards_powershell_refusal_is_not_a_blocked_call():
     assert classes([_tool("PowerShell", "1", command=command), result(refusal, "1")]) == []
 
 
-# Both of these came back from Claude Code's isolation guard, unrun, in one subagent.
-PATCH_SCRIPT = (
-    "cat > /dev/null <<'EOF'\nEOF\n.venv/Scripts/python.exe - <<'PY'\n"
-    "p = Path('scripts/after-merge-pass.py')\n"
-    "p.write_text(p.read_text().replace('a\\\\nb', 'c'))\nPY"
-)
+# This came back from Claude Code's isolation guard, unrun, in a subagent.
 NO_VERIFY_PUSH = "git push --quiet --no-verify origin HEAD:refs/heads/x"
 GUARD_REFUSAL = (
     "This agent is isolated in the worktree C:\\ws\\.claude\\worktrees\\a, but this command "
@@ -423,15 +418,11 @@ GUARD_REFUSAL = (
 )
 
 
-@pytest.mark.parametrize(
-    ("command", "filed"),
-    [(PATCH_SCRIPT, "heredoc-write"), (NO_VERIFY_PUSH, "no-verify")],
-)
-def test_a_command_refused_before_it_ran_did_none_of_what_it_says(command, filed):
-    """2865249b and 004d53f9: the 7th heredoc-write and 4th no-verify recurrence were both
-    calls the guard refused, so no file was written and nothing was pushed. The two groups
-    were retired detector by detector, each fix reading the command's text, and neither
-    could see what the result said: the command never ran."""
+def test_a_command_refused_before_it_ran_did_none_of_what_it_says():
+    """004d53f9: the 4th no-verify recurrence was a call the guard refused, so nothing was
+    pushed. The group was retired detector by detector, each fix reading the command's
+    text, and none could see what the result said: the command never ran."""
+    command, filed = NO_VERIFY_PUSH, "no-verify"
     assert classes([call(command, "1"), result(GUARD_REFUSAL, "1")]) == []
     # A refusal retracts only its own call: the same command that ran first stands.
     ran = [call(command, "1"), result("", "1", error=False)]
@@ -753,6 +744,50 @@ def test_ready_wait_is_one_loop_that_gives_up_then_the_work():
         (f"while ! {up}; do sleep 2; done; run it", "no until loop"),
         (f"until {up} {bound}; do sleep 2; done; for i in 1 2; do x; sleep 5; done", "two waits"),
         ("echo hi", "no wait"),
+    ):
+        assert sf.ready_wait(command) is None, why
+
+
+# d47be7f1, a tvshell session's call: quit Kodi, swap an add-on, start Kodi, use it.
+RESTARTED = (
+    "python -m tvshell.kodi rpc Input.Back >/dev/null; sleep 1; "
+    "python -m tvshell.kodi rpc Application.Quit\n"
+    "for i in $(seq 25); do tasklist | grep -qi kodi.exe || break; sleep 1; done; "
+    "tasklist | grep -i kodi && exit 1\n"
+    'mv "$A/plugin.video.amazon-test" "$S/amazon-1.2.4"\n'
+    '"/c/Program Files/Kodi/kodi.exe" >/dev/null 2>&1 &\n'
+    "for i in $(seq 30); do python -m tvshell.kodi rpc JSONRPC.Ping >/dev/null 2>&1 && break; "
+    "sleep 1; done; sleep 3\n"
+    'python -m tvshell.kodi builtin "ActivateWindow(Videos)"; sleep 10\n'
+    "python -m tvshell.kodi rpc GUI.GetProperties"
+)
+
+
+def test_a_program_restarted_and_used_in_one_call_is_not_a_poll():
+    """d47be7f1: the session waited for the Kodi it had just quit to be gone, then for the
+    one it had just started to answer, each in a loop that counts its tries, 69 s at most.
+    Nothing would have notified it of either."""
+    assert classes([call(RESTARTED, "1")]) == []
+    assert classes([call(RESTARTED, "1"), call(RESTARTED, "2")]) == ["poll"], "asked again"
+    waited_only = RESTARTED.replace(" 2>&1 &\n", " 2>&1\n")
+    assert classes([call(waited_only, "1")]) == ["poll"], "it started nothing to wait for"
+
+
+def test_ready_wait_reads_a_loop_that_counts_its_tries():
+    up = "curl -sf localhost:9/health"
+    for words in ("$(seq 20)", "$(seq 1 20)", "{1..20}"):
+        assert sf.ready_wait(f"for i in {words}; do {up} && break; sleep 2; done; run it") == up
+    for command, why in (
+        (f"for i in $(seq 90); do {up} && break; sleep 2; done; run it", "too long"),
+        (f"for i in $(seq 20); do {up}; sleep 2; done; run it", "it never stops early"),
+        (f"for i in $(seq 20); do {up} && break; sleep 2; done", "a wait and no work"),
+        ("for i in $(seq 9); do grep -q ok x.log && break; sleep 2; done; run it", "a file"),
+        ("for i in $(seq 9); do gh run view 9 && break; sleep 2; done; run it", "GitHub"),
+        (
+            f"for i in $(seq 40); do {up} && break; sleep 2; done; "
+            f"for i in $(seq 40); do {up} && break; sleep 2; done; run it",
+            "one after the other, they add up",
+        ),
     ):
         assert sf.ready_wait(command) is None, why
 
@@ -1534,186 +1569,18 @@ def test_the_scope_rule_names_the_whole_run_sessions_type():
     assert sf.whole_runs(ran.replace("tests", "", 1)) == [""], "naming no test file at all"
 
 
-def test_a_file_written_through_a_shell_heredoc_is_friction():
-    """Claude Code's Bash tool collapses backslashes in a heredoc, so a file written or
-    patched through one comes out mangled. Three sessions lost turns to it on one day,
-    each retired by pointing at the rule that says to use Write/Edit -- and it recurred,
-    because only the sessions that noticed reported it. Every write that can be damaged
-    is filed now, whether anyone noticed or not."""
-    for command in (
-        "cat > tests/test_x.py <<'EOF'\nassert '\\\\b'\nEOF",
-        'cat >> t.py <<"EOF"\nx = "a\\\\b"\nEOF',
-        "tee scripts/a.py <<EOF\nprint('\\\\n')\nEOF",
-        "python - <<'EOF'\nfrom pathlib import Path\np = Path('a.py')\n"
-        "p.write_text(p.read_text().replace('\\\\d', 'b'))\nEOF",
-        "python3 - <<'PY'\nopen('x.txt', 'w').write('y\\\\\\n')\nPY",
-        "cat > x.py <<'EOF'\n'\\\\s'",  # unterminated: the body runs to the end
-    ):
-        assert classes([call(command, "1")]) == ["heredoc-write"], command
-    for harmless in (
-        "python - <<'EOF'\nimport json; print(json.load(open('a.json')))\nEOF",
-        "git commit -F - <<'EOF'\nsubject\\n\nEOF",
-        "grep -c '<<' scripts/x.py",
-    ):
-        assert classes([call(harmless, "1")]) == [], harmless
-
-
-def test_a_heredoc_with_no_backslash_in_its_body_is_not_friction():
-    """b935e421 recurred on a `cat >>` whose body had no backslash, so nothing could be
-    collapsed and the file was verified intact: a sweep could only retire it as "no
-    defect", and the next such write reopened it. A backslash after the terminator -- a
-    Windows path in the command that follows -- is not in the body."""
-    b935e421 = (
-        "cat >> scripts/hooks/tests/test_report_harness_defect.py <<'EOF'\n\n\n"
-        "class TestAbsoluteEvidence:\n"
-        "    def test_relative_path_joins_the_base(self, tmp_path):\n"
-        '        assert report.absolute_evidence("a/b.txt", tmp_path) == '
-        'str(tmp_path / "a" / "b.txt")\n'
-        "EOF\ntail -25 scripts/hooks/tests/test_report_harness_defect.py; "
-        ".venv\\Scripts\\python.exe -m pytest -q scripts/hooks/tests/test_report_harness_defect.py"
+def test_a_file_written_through_a_shell_heredoc_is_no_friction():
+    """2290fc2d, the group's third recurrence: a session patched a scratch probe through
+    `python - <<'E'` with a doubled backslash in the body, and it arrived as written.
+    Claude Code's Bash tool stopped halving those in 2.1.340, so the class that filed every
+    such write filed nothing but writes that worked."""
+    patch = (
+        'S="C:/j/scratchpad"\npython - "$S" <<\'E\'\nimport sys\ns = sys.argv[1]\n'
+        "t = open(s + '/probe2.mjs', encoding='utf-8').read()\n"
+        "open(s + '/film.mjs', 'w', encoding='utf-8').write(t + '''text: '\\\\r' ''')\nE"
     )
-    assert classes([call(b935e421, "1")]) == []
-    assert not sf.damageable_heredoc(b935e421)
-    assert sf.damageable_heredoc("cat <<-EOF > a.py\n\tx = '\\\\t'\n\tEOF")
-    assert not sf.damageable_heredoc("echo 'a\\\\b' > x.txt")  # no heredoc at all
-
-
-def test_a_heredoc_dumped_back_byte_for_byte_is_a_probe_not_a_write():
-    """ccde706b: the session that established the doubled-backslash rule wrote both
-    spellings to a scratch file and read them back with `od -c`, in one call. That is a
-    measurement of the tool, and filing it reopened the group its own finding retired."""
-    ccde706b = (
-        "cat > \"C:/Users/alexa/.claude/jobs/c9e3f0fa/tmp/bs.txt\" <<'EOF'\n"
-        "one:\\n\ntwo:\\\\n\nEOF\n"
-        'od -c "C:/Users/alexa/.claude/jobs/c9e3f0fa/tmp/bs.txt"'
-    )
-    assert classes([call(ccde706b, "1")]) == []
-    for dump in ("xxd x.txt", "hexdump -C x.txt", "Format-Hex x.txt"):
-        assert not sf.damageable_heredoc(ccde706b.rsplit("\n", 1)[0] + "\n" + dump), dump
-    # The same write with nothing reading it back is still the damage it always was,
-    # and a word that only starts like a dump is not one.
-    assert classes([call(ccde706b.rsplit("\n", 1)[0], "1")]) == ["heredoc-write"]
-    assert sf.damageable_heredoc(ccde706b.rsplit("\n", 1)[0] + "\nodd -c x")
-
-
-def test_a_scratch_heredoc_printed_back_with_cat_is_a_probe_not_a_write():
-    """fbeea67b: the fixer that found `"\\\\"` survives the Bash tool mapped which spellings
-    collapse by writing them to its job's `tmp/` and reading them back with `cat`, not
-    `od`, and the pass filed its own probe as the write it measured."""
-    fbeea67b = (
-        "cat > \"$CLAUDE_JOB_DIR/tmp/p6.txt\" <<'EOF'\n"
-        '1 a\\\\b\n2 "\\\\"\n3 \'\\\\\'\n4 \\\\"\n5 "a\\\\b"\n6 x\\\\\n7 \\\\n\n8 "\\\\n"\n'
-        "9 (\\\\)\n10 \\\\ b\nEOF\n"
-        'cat "$CLAUDE_JOB_DIR/tmp/p6.txt"'
-    )
-    assert classes([call(fbeea67b, "0")]) == []
-    assert classes([call(fbeea67b.rsplit("\n", 1)[0], "0")]) == ["heredoc-write"]
-    body = "<<'EOF'\na\\\\b\nEOF\n"
-    for probe in (
-        f'cd "$CLAUDE_JOB_DIR/tmp" && cat > hd.txt {body}cat hd.txt',
-        "cat <<'EOF' > /tmp/p.txt\na\\\\b\nEOF\nhead -3 /tmp/p.txt",
-        f"tee -a $TMP/p.txt {body}Get-Content $TMP/p.txt 2>&1",
-    ):
-        assert sf.printed_back(probe), probe
-        assert not sf.damageable_heredoc(probe), probe
-    # A file in the tree, a scratch file the command goes on to run or copy, and a
-    # program that writes its own file are each still a write the work depends on.
-    for write in (
-        f"cat > scripts/x.py {body}cat scripts/x.py",
-        f'cat > "$CLAUDE_JOB_DIR/tmp/x.py" {body}cat "$CLAUDE_JOB_DIR/tmp/x.py"; '
-        'python "$CLAUDE_JOB_DIR/tmp/x.py"',
-        f"cat > /tmp/x.py {body}cat /tmp/x.py > scripts/x.py",
-        f"python - {body}cat /tmp/x.txt",
-    ):
-        assert not sf.printed_back(write), write
-        assert sf.damageable_heredoc(write), write
-
-
-def test_a_cat_before_a_heredoc_program_does_not_make_it_a_write():
-    """c486a22c: `cat x 2>/dev/null | head; grep ...; python - <<'E'` over a program that
-    only read a transcript. The `cat` of one statement, its stderr redirect and the
-    heredoc of a third were read as one `cat > file <<E`."""
-    reads = "import json\nfor l in open(f, encoding='utf8'):\n  if '\\\\qa\\\\' in l: print(l)\nE"
-    c486a22c = (
-        "cat scripts/deploy.py 2>/dev/null | head -60; "
-        'grep -n -i "agent-terminal\\|deploy" .claude/ship-intent.md | head; '
-        f"python - <<'E'\n{reads}"
-    )
-    assert sf.damageable_heredoc(c486a22c), "the body is one the tool alters"
-    assert classes([call(c486a22c, "1")]) == []
-    for harmless in (
-        f"cat a > b; python - <<'E'\n{reads}",
-        f"cat a 2>>err.log <<'E'\n{reads}",
-        f"tee a < b && python - <<'E'\n{reads}",
-    ):
-        assert classes([call(harmless, "1")]) == [], harmless
-    for write in (
-        f"cat scripts/a.py 2>/dev/null; cat > b.py <<'E'\n{reads}",
-        f"cat > b.py 2>&1 <<'E'\n{reads}",
-        f"cd x && cat >> b.py <<'E'\n{reads}",
-        f"echo x | tee b.py <<'E'\n{reads}",
-    ):
-        assert classes([call(write, "1")]) == ["heredoc-write"], write
-
-
-def test_heredoc_target_names_the_file_a_heredoc_statement_writes():
-    heredoc = sf.WRITTEN_HEREDOC
-    assert sf.heredoc_target(f'cat > "$T/tmp/a b.txt" {heredoc}') == "$T/tmp/a b.txt"
-    assert sf.heredoc_target(f"cat >> logs/a.txt {heredoc}") == "logs/a.txt"
-    assert sf.heredoc_target(f"cat {heredoc} > logs/a.txt") == "logs/a.txt"
-    assert sf.heredoc_target(f"tee -a 'logs/a.txt' {heredoc}") == "logs/a.txt"
-    assert sf.heredoc_target(f"tee {heredoc}") == ""
-    assert sf.heredoc_target(f"python - {heredoc}") == ""
-
-
-def test_only_prints_is_a_printer_with_no_output_redirect():
-    for printing in ("cat a.txt", "od -c a.txt", "head -3 a.txt 2>&1", "tail a 2>/dev/null"):
-        assert sf.only_prints(printing), printing
-    for using in ("cat a.txt > b.txt", "cat a >> b", "python a.py", "cp a b", ""):
-        assert not sf.only_prints(using), using
-
-
-def test_a_heredoc_with_only_single_backslashes_is_not_friction():
-    """46a1578d recurred on a `cat >` whose body's only backslashes were the `\\n` in
-    f-strings. The Bash tool collapses a doubled backslash and nothing else: written
-    through it, `a\\nb`, `r'\\s'`, `\\'`, `\\$` and a trailing `\\` all came out byte for
-    byte, while `a\\\\b` came out `a\\b` and three in a row came out two."""
-    a46a1578d = (
-        "cd \"C:/Users/alexa/scratchpad\" && cat > dump.py <<'EOF'\n"
-        "import json,sys\n"
-        "for i,l in enumerate(lines,1):\n"
-        '    if isinstance(c,str): print(f"=== L{i} STR\\n{c[:6000]}"); continue\n'
-        "EOF\n"
-        'python dump.py "C:/x.jsonl" 6,30 > b.txt; wc -c b.txt'
-    )
-    assert classes([call(a46a1578d, "1")]) == []
-    assert not sf.damageable_heredoc(a46a1578d)
-    for single in ("r'\\s'", "'\\t'", "\\'x\\'", "\\$HOME", "end\\"):
-        assert not sf.damageable_heredoc(f"cat > a.py <<'EOF'\n{single}\nEOF"), single
-    for doubled in ("a\\\\b", "a\\\\\\b", "'\\\\\\\\'"):
-        assert sf.damageable_heredoc(f"cat > a.py <<'EOF'\n{doubled}\nEOF"), doubled
-
-
-def test_a_doubled_backslash_before_a_double_quote_is_not_friction():
-    """70e4798c: a roguelike session wrote `replaceAll("\\\\", "/")` through a heredoc,
-    and the file on disk held both backslashes. Written through the tool on 2026-10-04, a
-    run of backslashes that ends at a `"` came out byte for byte -- `"\\\\"`, `\\\\"`,
-    `\\\\\\\\"`, `\\\\\\"` -- while `\\\\'`, `'\\\\'`, `\\\\$` and `\\\\` before anything else
-    still came out halved."""
-    a70e4798c = (
-        "cat > logs/deps.mjs <<'EOF'\n"
-        "for (const m of src.matchAll(/(?:import|export)\\s[^'\"]*?from\\s+[\"']([^\"']+)[\"']/g)) {\n"
-        'const rel = (s) => [...s].map((f) => relative(root, f).replaceAll("\\\\", "/"));\n'
-        'console.log("\\nSHARED:\\n" + shared.join("\\n"));\n'
-        "EOF\n"
-        "node logs/deps.mjs > logs/deps.txt; head -3 logs/deps.txt"
-    )
-    assert classes([call(a70e4798c, "1")]) == []
-    assert not sf.damageable_heredoc(a70e4798c)
-    for kept in ('"\\\\"', '\\\\"', '\\\\\\\\"', '\\\\\\"', 'a\\\\"b'):
-        assert not sf.damageable_heredoc(f"cat > a.py <<'EOF'\n{kept}\nEOF"), kept
-    for halved in ("\\\\'", "'\\\\'", "\\\\$", "x\\\\", 'a\\\\"b\\\\c', '"a\\\\b"'):
-        assert sf.damageable_heredoc(f"cat > a.py <<'EOF'\n{halved}\nEOF"), halved
+    assert classes([call(patch, "1")]) == []
+    assert classes([call("cat > tests/test_x.py <<'EOF'\nassert '\\\\b'\nEOF", "1")]) == []
 
 
 def test_the_full_suite_is_friction_and_a_targeted_run_is_not():
@@ -2367,20 +2234,14 @@ def test_a_suite_only_git_can_vouch_for_is_never_called_new(tmp_path):
     assert sf.suite_is_this_change(str(tmp_path), runner=lambda *a, **k: empty)
 
 
-def test_a_heredoc_write_is_friction_only_where_the_rule_bans_it(tmp_path):
-    """45bd36c5: a sports_betting session on v0.11.32 (`devkit.onHold`) patched `cli.py`
-    through `python - <<'EOF'`, hours after v0.11.41 shipped the rule's leading ban. Its
-    copy said so only in passing, so the fix was the pull its project is held from, not a
-    devkit change. A dispatched session was handed the ban in its system prompt anyway."""
-    patch = (
-        "python - <<'EOF'\nfrom pathlib import Path\np = Path(\"sports_betting/cli.py\")\n"
-        's = p.read_text(encoding="utf-8")\n'
-        "s = s.replace('serve', 'print(\"\\\\n\")')\n"
-        'p.write_text(s, encoding="utf-8")\nEOF'
-    )
+def test_a_wait_is_friction_only_where_the_rule_says_how_to_wait(tmp_path):
+    """45bd36c5: a sports_betting session on v0.11.32 (`devkit.onHold`) was filed hours
+    after v0.11.41 shipped the instruction. Its copy lacked it, so the fix was the pull its
+    project is held from, not a devkit change. A dispatched session was told in its prompt."""
+    wait = "sleep 120 && gh pr checks 5"
 
     def kinds(cwd: Path, opening: str = "build the overlay") -> list[str]:
-        chunk = st.Chunk(((1, user(opening)), (2, call(patch, "1"))), 0)
+        chunk = st.Chunk(((1, user(opening)), (2, call(wait, "1"))), 0)
         return [
             f.kind for f in sf.session_findings(tmp_path / "s.jsonl", chunk, str(cwd), tmp_path)
         ]
@@ -2389,22 +2250,17 @@ def test_a_heredoc_write_is_friction_only_where_the_rule_bans_it(tmp_path):
     for checkout in (held, current):
         (checkout / ".claude" / "rules").mkdir(parents=True)
     (held / sf.ENGINEERING_RULE).write_text(
-        "A heredoc is not a trigger alone, but write files with Write or Edit anyway.\n",
+        "Waiting costs turns.\n",
         encoding="utf-8",
     )
-    (current / sf.ENGINEERING_RULE).write_text(
-        f"{sf.FILE_WRITES_BAN} -- no heredoc\n", encoding="utf-8"
-    )
+    (current / sf.ENGINEERING_RULE).write_text(f"{sf.WAITING_CLAUSE}\n", encoding="utf-8")
     assert kinds(held) == []
-    assert kinds(current) == ["heredoc-write"]
+    assert kinds(current) == ["poll"]
     gone = ".claude/worktrees/harmonic-humming-kay"
     assert kinds(held / gone) == [], "the held project's checkout decides"
-    assert kinds(current / gone) == ["heredoc-write"]
-    assert kinds(tmp_path / "elsewhere") == ["heredoc-write"], "nothing to read: it stands"
-    assert kinds(held, f"You are a fixer. ... {sf.DISPATCHED} ...") == ["heredoc-write"]
-    assert sf.bans_shell_writes(str(REPO_ROOT), tmp_path, "devkit"), (
-        "devkit's own rule carries the ban in the spelling the detector reads"
-    )
+    assert kinds(current / gone) == ["poll"]
+    assert kinds(tmp_path / "elsewhere") == ["poll"], "nothing to read: it stands"
+    assert kinds(held, f"You are a fixer. ... {sf.DISPATCHED} ...") == ["poll"]
 
 
 @pytest.mark.parametrize(

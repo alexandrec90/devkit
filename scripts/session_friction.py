@@ -165,6 +165,15 @@ JOB_ENDED = re.compile(r"<tool-use-id>([^<\s]+)</tool-use-id>")
 SECONDS_BOUND = re.compile(r"\$\{?SECONDS\}?\s+-g[te]\s+(?P<seconds>\d+)")
 SLEEP_FOR = re.compile(r"\bsleep\s+(\d+)")
 FILE_READ = re.compile(r"(?:!\s*)?(?:\[|test\b|grep\b|tail\b|head\b|cat\b)")
+# The same wait bounded by its count of tries: `for i in $(seq 30); do ping && break; sleep
+# 1; done`. One call quit a program, waited for it to be gone, started it again with `&` and
+# waited for it to answer, 69 s at most (d47be7f1). `STARTS_HERE` is that `&`, not a `&&`, a
+# `2>&1` or a `&>`.
+COUNTED_LOOP = re.compile(
+    r"for\s+\w+\s+in\s+(?:\$\(\s*seq\s+(?:1\s+)?(?P<seq>\d+)\s*\)|\{1\.\.(?P<range>\d+)\})[\s;]*\Z"
+)
+STOPS_EARLY = re.compile(r"(?P<asked>[^\n;]+?)\s*(?:&&|\|\|)\s*break\b")
+STARTS_HERE = re.compile(r"(?<![&>|])&(?![&>\d])")
 # Claude Code taking a foreground call out of the foreground, which it does at 180 s
 # whatever the call's `timeout` said. A top-level session is told when it ends and can
 # stop; a subagent that stops has returned, so the rule has it run the job in the
@@ -212,7 +221,7 @@ FOR_HEADER = re.compile(r"for\s+(?P<var>\w+)\s+in\s+(?P<words>.*?)[\s;]*$", re.S
 GENERATED_WORDS = re.compile(r"\$\(|`|\{[^}]*\.\.[^}]*\}|\$\w")
 # The rewrite a call that sets Git Bash's own conversion switches was measuring, beside the
 # setting that stops it: the probe that put `MSYS2_ARG_CONV_EXCL` in the agent env was
-# filed as the defect it measured (d71a2caf), as `BYTE_DUMP` is for a heredoc's probe.
+# filed as the defect it measured (d71a2caf).
 REWRITTEN_REV = re.compile(r"^ambiguous argument", re.I)
 # uv saying the call ran in no project: its `uv run` took uv's bare interpreter, so the
 # module that interpreter lacks is no environment any tree was owed. The session was in
@@ -360,38 +369,10 @@ COMMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # (2026-12-17). Read in command position (`_command_classes`); `npm install` only
     # with no package named, since one naming a package changes the dependencies.
     ("hand-provision", HAND_PROVISION),
-    # A file written or patched through a shell heredoc: Claude Code's Bash tool collapses
-    # backslashes in one. Retired three times as "use Write/Edit" and back each time,
-    # since only the sessions that noticed the damage reported it -- so every write that
-    # *can* be damaged is, noticed or not: `damageable_heredoc` holds it to a body with a
-    # doubled backslash, the one spelling the tool collapses. One without is delivered
-    # intact -- no backslash at all (b935e421) or only single ones, like the `\n` in an
-    # f-string (46a1578d), or a doubled one before a `"` (70e4798c) -- and filing it left a
-    # sweep nothing to retire it with but "no defect".
-    (
-        "heredoc-write",
-        re.compile(
-            # One statement's own `>` and `<<`: `cat a 2>/dev/null; python - <<E` writes
-            # no file (c486a22c).
-            r"(?:^|[;&|]\s*)(?:cat\s(?:[^\n<;&|]|>&)*(?<![\d&>])>|tee\s)(?:[^\n<;&|]|>&)*<<|"
-            r"<<-?\s*['\"]?\w+['\"]?\n(?=[\s\S]*?(?:\.write_text\(|\.write\(|open\([^)\n]*,\s*(?:mode\s*=\s*)?['\"][wa]))",
-            re.M,
-        ),
-    ),
+    # No class for a file written through a shell heredoc. One stood here while Claude
+    # Code's Bash tool halved a doubled backslash; 2.1.340 ended that, and the last three
+    # rows were writes that arrived byte for byte (2290fc2d).
 )
-# A heredoc's body: from the line after `<<TAG` to the line that is only `TAG`, or to the
-# end of an unterminated one.
-HEREDOC_BODY = re.compile(
-    r"<<-?\s*(['\"]?)(?P<tag>\w+)\1[^\n]*\n(?P<body>[\s\S]*?)(?:^[ \t]*(?P=tag)[ \t]*$|\Z)",
-    re.M,
-)
-# A byte dump in command position: a heredoc read back this way in the same command is a
-# measurement of what the Bash tool does to one, not a file the work depends on
-# (ccde706b, the probe that established the doubled-backslash rule above).
-BYTE_DUMP = re.compile(r"(?:^|[;&|]\s*)(?:od|xxd|hexdump|Format-Hex)\b", re.M)
-# A run of two or more backslashes the Bash tool halves: one that does not end at a `"`.
-# A run that does -- `"\\"`, `\\"`, `\\\"` -- is delivered as written (70e4798c).
-COLLAPSED_RUN = re.compile(r"\\{2,}(?![\\\"])")
 # A directory that is a scratch repository: a `tmp*` or `temp` segment, or the shell's
 # temp variable. A `--no-verify` there commits a fixture that nothing gates (7ce3ea59, a
 # release repro under the job's `tmp/`); `templates/` is not one.
@@ -432,25 +413,12 @@ NAMED_REF = re.compile(r"\brefs/[\w./-]+")
 # A word of a push statement that names no ref of its own: shell syntax, a redirect, or a
 # PowerShell cmdlet feeding a computed refspec.
 PUSH_SYNTAX = re.compile(r"[|{}()]*|\d?>&?\d?|[A-Z][A-Za-z]+-[A-Z]\w*|%")
-# A heredoc and the rest of its `<<TAG` line, which can name the file it writes
-# (`cat <<EOF > a.txt`); `printed_back` drops the body.
+# A heredoc, from its `<<TAG` to the line that is only `TAG`, or to the end of an
+# unterminated one; `command_position` blanks the body.
 HEREDOC_SPAN = re.compile(
     r"<<-?\s*(['\"]?)(?P<tag>\w+)\1(?P<rest>[^\n]*)\n[\s\S]*?(?:^[ \t]*(?P=tag)[ \t]*$|\Z)",
     re.M,
 )
-# What `printed_back` leaves where a heredoc was: a word opening `<`, so `heredoc_target`
-# skips it as it skips a redirect, and no heredoc's spelling, so `command_position` does
-# not read it as one and blank the rest of the command.
-WRITTEN_HEREDOC = "<<@heredoc"
-REDIRECT_TARGET = re.compile(r">>?\s*(\"[^\"]*\"|'[^']*'|\S+)")
-# An output redirect, not a descriptor merge like `2>&1` or a `2>/dev/null`.
-WRITES_OUTPUT = re.compile(r"(?<![\d&])>")
-# Commands that print a file and do nothing else with it.
-PRINTERS = frozenset(
-    {"cat", "type", "head", "tail", "more", "less", "Get-Content", "gc"}
-    | {"od", "xxd", "hexdump", "Format-Hex"}
-)
-STATEMENTS = re.compile(r"&&?|\|\|?|[;\n]")
 
 # A command reading back text the harness wrote, which quotes the very patterns above:
 # the triage log, the ledger, a transcript, a friction file. Its output is never friction.
@@ -900,67 +868,8 @@ COMMAND_DETAIL = {
     "full-suite": "a session ran a whole test suite where a targeted run was asked for",
     "poll": "a session waited in a sleep or until loop",
     "no-verify": "a session committed with --no-verify",
-    "heredoc-write": "a session wrote a file through a shell heredoc, which the Bash tool mangles",
     "hand-provision": "a session provisioned its tree by hand, which run-tests.py does for it",
 }
-
-
-def damageable_heredoc(command: str) -> bool:
-    """A heredoc body in `command` carries a doubled backslash the Bash tool alters. It
-    collapses each `\\\\` to `\\` and leaves a lone `\\n`, `\\t` or `\\s` as written, which a
-    write through the tool on 2026-09-26 confirmed byte for byte; on 2026-10-04 a second
-    one showed a run ending at a `"` is left as written too (`COLLAPSED_RUN`).
-
-    Not when the same command dumps the bytes back, or prints back the scratch file it
-    wrote: that is the probe that confirmed it (`printed_back`)."""
-    if BYTE_DUMP.search(command) or printed_back(command):
-        return False
-    return any(
-        COLLAPSED_RUN.search(found.group("body")) for found in HEREDOC_BODY.finditer(command)
-    )
-
-
-def heredoc_target(statement: str) -> str:
-    """The file a heredoc statement writes -- `cat > T`, `cat <<TAG > T`, `tee [-a] T` --
-    or `""` for none, like a `python -` program."""
-    words = [word.strip("'\"") for word in statement.split()]
-    found = REDIRECT_TARGET.search(statement)
-    if words[0] == "cat" and found:
-        return found[1].strip("'\"")
-    if words[0] == "tee":
-        named = [word for word in words[1:] if not word.startswith(("-", "<"))]
-        return named[0] if named else ""
-    return ""
-
-
-def printed_back(command: str) -> bool:
-    """Every heredoc in `command` writes a scratch file that the rest of the command only
-    prints. That is a measurement of what the Bash tool delivers, read back with `cat` as
-    readily as with `od` (fbeea67b: the probes that found `"\\\\"` survives were filed as
-    the writes they measured). A file in the tree, or one the command goes on to run, is
-    still a write the work depends on."""
-    text = HEREDOC_SPAN.sub(lambda found: f" {WRITTEN_HEREDOC} {found['rest']}", command)
-    where, written, printed = "", {}, set()
-    for statement in STATEMENTS.split(command_position(text)):
-        words = [word.strip("'\"") for word in statement.split()] or [""]
-        if words[0] in ("cd", "pushd"):
-            where = " ".join(words[1:2])
-            continue
-        if WRITTEN_HEREDOC in words:
-            target = heredoc_target(statement)
-            written[target] = bool(target) and bool(SCRATCH_DIR.search(f"{target} {where}"))
-            continue
-        named = {target for target in written if target and target in statement}
-        if named and not only_prints(statement):
-            return False
-        printed |= named
-    return bool(written) and all(written.values()) and printed == set(written)
-
-
-def only_prints(statement: str) -> bool:
-    """`statement` prints a file to the terminal and does nothing else with it."""
-    words = statement.split()
-    return bool(words) and words[0] in PRINTERS and not WRITES_OUTPUT.search(statement)
 
 
 def entered(where: str, target: str) -> str:
@@ -1097,8 +1006,6 @@ def _command_classes(
 
 def _fires(cls: str, pattern: re.Pattern[str], command: str) -> bool:
     """Whether the command class `cls` is what `command` did, less what each excuses."""
-    if cls == "heredoc-write" and not damageable_heredoc(command):
-        return False
     if cls == "no-verify" and (
         scratch_only(command) or taken_back(command) or claims_only(command)
     ):
@@ -1187,26 +1094,65 @@ def ready_wait(command: str) -> str | None:
     `until` loops whose conditions each ask a running thing (not a file) and give up by
     themselves, then the work they waited for. `$SECONDS` is the call's own clock, so
     several of them, or one inside a `for` over three windows, hold the turn no longer
-    than the longest bound (f9900fd1). Every sleep outside them counts towards the same
+    than the longest bound (f9900fd1). A loop that counts its tries has a clock of its own
+    (`COUNTED_LOOP`), so those add up. Every sleep outside them counts towards the same
     `READ_ONCE_MAX`, and one that another loop repeats is a second wait.
     """
     sleeps = list(SLEEP_FOR.finditer(command))
-    loops = [
-        loop for loop in _loops(command) if any(loop[1] <= s.start() < loop[2] for s in sleeps)
-    ]
-    waits = sorted(loop for loop in loops if loop[3] == "until")
+    loops = _sleeping_loops(command, sleeps)
+    counted = {loop: found for loop in loops if (found := _counted_wait(command, loop))}
+    waits = sorted({loop for loop in loops if loop[3] == "until"} | counted.keys())
     if not waits or (len(loops) > 1 and "SECONDS=" in command):  # a clock set back
         return None
-    conditions = [
-        command[start + len("until") : body - len("do")].strip(" \t\n;")
-        for start, body, _, _ in waits
-    ]
     after = command[max(end for _, _, end, _ in waits) :]
     if not re.sub(r"\bdone\b|[\s;]", "", after):
         return None  # a wait and no work
-    held = max(map(_gives_up_after, conditions))
-    held += sum(_slept_outside(sleep, loops) for sleep in sleeps)
-    return "; ".join(conditions) if held <= READ_ONCE_MAX else None
+    clocked = {loop: _until_condition(command, loop) for loop in waits if loop not in counted}
+    held = max(map(_gives_up_after, clocked.values()), default=0)
+    held += _slept_in_all(sleeps, loops, counted)
+    asked = [clocked.get(loop) or counted[loop][0] for loop in waits]
+    return "; ".join(asked) if held <= READ_ONCE_MAX else None
+
+
+def _slept_in_all(
+    sleeps: list[re.Match[str]],
+    loops: list[tuple[int, int, int, str]],
+    counted: dict[tuple[int, int, int, str], tuple[str, int]],
+) -> int:
+    """The seconds a call's `counted` loops can sleep, and its sleeps outside every wait."""
+    outside = [
+        sleep
+        for sleep in sleeps
+        if not any(body <= sleep.start() < end for _, body, end, _ in counted)
+    ]
+    return sum(seconds for _, seconds in counted.values()) + sum(
+        _slept_outside(sleep, loops) for sleep in outside
+    )
+
+
+def _sleeping_loops(command: str, sleeps: list[re.Match[str]]) -> list[tuple[int, int, int, str]]:
+    """The `_loops` of `command` that hold one of its `sleeps`."""
+    return [loop for loop in _loops(command) if any(loop[1] <= s.start() < loop[2] for s in sleeps)]
+
+
+def _until_condition(command: str, loop: tuple[int, int, int, str]) -> str:
+    """What an `until` loop asks."""
+    return command[loop[0] + len("until") : loop[1] - len("do")].strip(" \t\n;")
+
+
+def _counted_wait(command: str, loop: tuple[int, int, int, str]) -> tuple[str, int] | None:
+    """What a loop that counts its tries asks between them, and the most seconds it sleeps;
+    None for any other loop, or one asking a file or GitHub, whose writer sends a notice."""
+    start, body, end, _ = loop
+    header = COUNTED_LOOP.match(command[start : body - len("do")])
+    stops = STOPS_EARLY.match(command[body:end].lstrip())
+    if header is None or stops is None:
+        return None
+    asked = stops["asked"].strip()
+    if FILE_READ.match(asked) or re.match(r"(?:!\s*)?gh\b", asked):
+        return None
+    each = sum(int(sleep[1]) for sleep in SLEEP_FOR.finditer(command[body:end]))
+    return asked, int(header["seq"] or header["range"]) * each
 
 
 def _gives_up_after(condition: str) -> int:
@@ -1717,6 +1663,8 @@ class _Session:
         read = settle_read(command)
         if read is None and self.moved:
             read = ready_wait(command) or driven_pauses(command)
+        elif read is None and STARTS_HERE.search(_masked(command)):
+            read = ready_wait(command)
         if not self.settled and settles(command):
             self.settled = True
             self.read_once.add(read or "")
@@ -1866,7 +1814,7 @@ SCOPE_RULE = ".claude/rules/session-scope.md"
 # only "the whole test suite", which is what retired this class twice, so a tree on such a
 # copy was never told and the fix is the pull it owes: 8d219c5f read RECURRED off a
 # social-scraper tree on v0.11.46, which predates the spelling. Held to devkit's own rule
-# by `tests/test_session_friction.py`, whitespace aside, as `FILE_WRITES_BAN` is.
+# by `tests/test_session_friction.py`, whitespace aside.
 WHOLE_RUN_NAMED = "`pytest tests`, or any run naming no test file"
 
 
@@ -1912,13 +1860,9 @@ def suite_is_this_change(cwd: str, runner=sweep.run_windowless) -> bool:
     return sum(not path.startswith(VENDORED_TESTS) for path in tracked) <= GENERATED_TEST_FILES
 
 
-# The vendored rule's ban on writing a file through Bash, as it has led since #503. A tree
-# whose copy predates it was told only in passing, and the fix is the pull its project is
-# held from: 45bd36c5 was a sports_betting session on v0.11.32 (`devkit.onHold`), filed
-# as a devkit defect hours after v0.11.41 shipped the ban. `tests/test_session_friction.py`
-# holds devkit's own rule to this spelling, so a rewording cannot silence every project.
+# A tree whose copy of a rule predates an instruction was never told it, and the fix is the
+# pull its project is held from, not a devkit change (45bd36c5, a `devkit.onHold` project).
 ENGINEERING_RULE = ".claude/rules/engineering.md"
-FILE_WRITES_BAN = "**Write and edit files with the Write and Edit tools, never through Bash**"
 
 
 def _engineering_says(
@@ -1941,11 +1885,6 @@ def _text_of(path: Path) -> str:
         return ""
 
 
-def bans_shell_writes(cwd: str, workspace_root: Path, project: str) -> bool:
-    """The session's rules carried `FILE_WRITES_BAN`, per `_engineering_says`."""
-    return _engineering_says(FILE_WRITES_BAN, cwd, workspace_root, project)
-
-
 def bans_hand_provisioning(cwd: str, workspace_root: Path, project: str) -> bool:
     """The session's `SCOPE_RULE` carried `HAND_PROVISION_BAN`, per `_engineering_says`: a
     project still on a copy from before tests came back told its sessions nothing."""
@@ -1956,7 +1895,7 @@ def bans_hand_provisioning(cwd: str, workspace_root: Path, project: str) -> bool
 # no project's rules, so nobody told it how to wait and no project can fix that it was
 # not: 507a7a04, a person's session at `C:\Users\alexa\vs-code` pacing a merge, was filed
 # against a project named `vs-code`. A poll's cost is an instruction unheeded, and it is
-# judged as a heredoc write is: where the instruction was. Only the always-loaded rule
+# judged where the instruction was. Only the always-loaded rule
 # counts: `FIXER_RULE` carries the gate's case, and a person's session never loads it,
 # though every devkit tree holds it. 5b7313ea recurred 22 times on such a session
 # polling a reboot, told nothing by what it loaded. A dispatched session is judged
@@ -2199,9 +2138,8 @@ def judged(events: Iterable[Event], cwd: str, workspace_root: Path) -> list[tupl
     targeted bare, whether it was asked for targeted runs at all, and whether it had a
     suite to narrow (`suite_is_this_change`). The one judgement
     both the pass's filing and `fix-pass-supervise.py`'s audit make, so they agree.
-    A dispatched session was handed the ban in its system prompt (`agent_tabs.FILE_WRITES`)
-    and how to wait in its opening one (`fix_prompts.WAIT_SENTENCE`), so a stale rule
-    excuses none of its heredoc writes or polls."""
+    A dispatched session was told how to wait in its opening prompt
+    (`fix_prompts.WAIT_SENTENCE`), so a stale rule excuses none of its polls."""
     events = list(events)
     project = harness_events.project_name(Path(cwd))
     targeted = runner_defaults_targeted(cwd, workspace_root, project)
@@ -2229,7 +2167,6 @@ def cut_by_the_pass(cwd: str) -> bool:
 def _untold(cwd: str, workspace_root: Path, project: str) -> set[str]:
     """The classes whose instruction the session's rules did not carry."""
     told = {
-        "heredoc-write": bans_shell_writes(cwd, workspace_root, project),
         "poll": asks_for_backgrounded_waits(cwd, workspace_root, project),
         "hand-provision": bans_hand_provisioning(cwd, workspace_root, project),
     }

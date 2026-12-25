@@ -611,6 +611,25 @@ def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it(
     assert not any(line.startswith(("  stopped", "  checker")) for line in bare)
 
 
+def test_failed_lines_carry_what_the_check_printed_for_its_reader():
+    """8a6b7a02: `delayed_by = syncthing.exe` named the program and so the project to fix,
+    and the red said only `programs_in_the_way=1`."""
+    output = (
+        "$ python steam_shutdown.py --since 2026-12-22\n"
+        "step_gap_db = 28.5\ndelayed_by = steam.exe\ndelayed_by = syncthing.exe, tvshell.exe\n"
+        "a sentence = is not one\nstarts = 3\n"
+    )
+    assert ac.said_unbounded(speaker(), output) == [
+        "delayed_by = syncthing.exe, tvshell.exe",
+        "starts = 3",
+    ]
+    state = ac.State(ac.FAILED, fails=1, measured={"lines": [], "output": output})
+    lines = ac.failed_lines("tvshell", speaker(), state, "why")
+    assert "  also printed: delayed_by = syncthing.exe, tvshell.exe; starts = 3" in lines
+    silent = ac.failed_lines("tvshell", speaker(), ac.State(ac.FAILED, fails=1), "why")
+    assert not any(line.startswith("  also printed") for line in silent)
+
+
 def test_a_check_the_checker_says_mismeasures_sends_its_fixer_at_the_check():
     """tvshell's dell-wake, 2026-12-14: both numbers passed, the checker said the check
     could not see the symptom, and "fix the system, never the check" left no one to act."""

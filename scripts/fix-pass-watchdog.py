@@ -625,11 +625,11 @@ def home(root: Path) -> Path:
 
 # `agent_tabs.FILE_WRITES`, spelled here because this file imports nothing the pass does;
 # `test_fix_pass_watchdog` holds the two equal. A rescue launched without it is told by
-# bypass mode's own system text to edit through heredocs, which the Bash tool mangles.
+# bypass mode's own system text to edit through heredocs.
 FILE_WRITES = (
     "Create and change files only with the Write and Edit tools -- never a shell heredoc, "
-    "sed -i, or a script run through Bash that writes a file. The Bash tool collapses "
-    "backslashes in the text it is handed, and the damage costs a test run to find. This "
+    "sed -i, or a script run through Bash that writes a file. A shell patch whose search "
+    "text is not in the file changes nothing and says nothing, where Edit refuses. This "
     "overrides any other guidance to make file changes through the shell. The one "
     "exception is a .env of secrets, which a Read would put in the transcript: change its "
     "keys with python scripts/hooks/env-keys.py, which never prints a value."
