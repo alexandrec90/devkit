@@ -28,6 +28,18 @@ def registry(monkeypatch, host: str, rotating: object = None) -> None:
     )
 
 
+def database(monkeypatch, says: str) -> list[tuple]:
+    """This PC's database answers `says` to any login; the list of logins it was asked."""
+    asked: list[tuple] = []
+
+    def ask(*login: str) -> str:
+        asked.append(login)
+        return says
+
+    monkeypatch.setattr(sync.database_login, "ask", ask)
+    return asked
+
+
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     """A workspace holding devkit and a d2-trader checkout, on PC `pc-a`, whose home is
@@ -42,6 +54,7 @@ def ws(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     registry(monkeypatch, "PC-B")
+    database(monkeypatch, sync.database_login.ABSENT)
     # The real argv places the checkout relative to the home, which `tmp_path` need not be in.
     monkeypatch.setattr(
         sync.fleet,
@@ -286,10 +299,66 @@ def test_a_created_env_holds_the_examples_settings_too(ws):
     ]
 
 
-def test_an_env_an_earlier_pull_made_of_secrets_alone_is_filled_in_once(ws, tmp_path):
-    """The repair every PC's next pass makes: the file's own database password stays, and
-    the URL logs in with it; nothing shared changed, so there is no history."""
+SHARED_LOGIN = {"POSTGRES_USER": "app", "POSTGRES_PASSWORD": "p@ss"}  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize("before", ["", "by an earlier pull"])
+@pytest.mark.parametrize("says", [sync.database_login.ACCEPTED, sync.database_login.ABSENT])
+def test_a_filled_in_env_never_takes_another_pcs_database_password(ws, monkeypatch, before, says):
+    """5613adfb: ibkr_trader's database on desktop-900mt6f was created from the example, and
+    the store's password, another PC's, was written over it and into `DATABASE_URL`."""
     example(ws)
+    asked = database(monkeypatch, says)
+    env = ws / "d2-trader" / ".env"
+    shared = {"API_KEY": VALUE, **SHARED_LOGIN}
+    if before:
+        env.write_text(sync.merge("", shared)[0], encoding="utf-8")
+    history: list = []
+    lines = sync.apply(ws, {"d2-trader": shared}, history=history)
+    assert env.read_text(encoding="utf-8") == EXAMPLE.replace("change-me", VALUE)
+    assert asked == [("d2-trader", "app", "example_pw")]
+    assert "POSTGRES_PASSWORD" in lines[-1] and "filled in from .env.example" in lines[-1]
+    assert [entry["key"] for entry in history] == ([] if before else ["API_KEY"])
+    assert sync.apply(ws, {"d2-trader": shared}) == [] and len(asked) == 1
+
+
+def test_a_database_that_cannot_be_asked_leaves_the_filling_in_for_the_next_pass(ws, monkeypatch):
+    example(ws)
+    env = ws / "d2-trader" / ".env"
+    database(monkeypatch, sync.database_login.UNKNOWN)
+    sync.apply(ws, {"d2-trader": SHARED_LOGIN})
+    assert sync.wants_example(env.read_text(encoding="utf-8"))
+    database(monkeypatch, sync.database_login.ACCEPTED)
+    sync.apply(ws, {"d2-trader": SHARED_LOGIN})
+    assert env.read_text(encoding="utf-8") == EXAMPLE
+
+
+def test_own_login_asks_nothing_where_the_logins_agree(ws, monkeypatch):
+    asked = database(monkeypatch, sync.database_login.REFUSED)
+    held = {"POSTGRES_PASSWORD": "example_pw", "K": "v"}  # pragma: allowlist secret
+    assert sync.own_login("p", EXAMPLE, held) == held and asked == []
+    assert sync.own_login("p", EXAMPLE, SHARED_LOGIN) == SHARED_LOGIN and len(asked) == 1
+
+
+def test_a_written_env_that_lacks_a_database_password_is_not_lent_one(ws):
+    """Its database was created from the default the example names."""
+    checkout, shared = ws / "d2-trader", {"API_KEY": "k", **SHARED_LOGIN}
+    assert sync.lendable(checkout, "PORT=1\n", shared) == shared, "no example names a default"
+    example(ws)
+    assert sync.lendable(checkout, "PORT=1\n", shared) == {"API_KEY": "k"}
+    assert sync.lendable(checkout, "POSTGRES_USER=me\n", shared).keys() == {
+        "API_KEY",
+        "POSTGRES_USER",
+    }
+    assert sync.lendable(checkout, "", shared) == shared
+
+
+def test_an_env_an_earlier_pull_made_of_secrets_alone_is_filled_in_once(ws, monkeypatch):
+    """The repair every PC's next pass makes: the file's own database password stays where
+    the example's is refused, and the URL logs in with it; nothing shared changed, so there
+    is no history."""
+    example(ws)
+    database(monkeypatch, sync.database_login.REFUSED)
     env = ws / "d2-trader" / ".env"
     own = "POSTGRES_USER=app\nPOSTGRES_PASSWORD=p@ss\nAPI_KEY=k\n"  # pragma: allowlist secret
     env.write_text(f"{sync.MARKER}\n{own}", encoding="utf-8")

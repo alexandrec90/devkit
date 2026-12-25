@@ -59,6 +59,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collector_handoff as handoff
 import collectors_config as config
+import database_login
 import fleet
 import project_registry
 
@@ -191,8 +192,7 @@ def fill(example: str, own: Mapping[str, str]) -> str:
     """`example` with every key of `own` at its value, a database credential included.
 
     A URL that logs in with the example's own database user and password takes the ones
-    in `own`: ibkr_trader's password is not its example's, so the example's `DATABASE_URL`
-    beside it would be refused."""
+    in `own`, or the two would disagree. Whether `own` may hold one is `own_login`'s."""
     placeholder = parse(example)
     text, _ = merge(example, own, databases=True)
     for key in placeholder:
@@ -213,13 +213,51 @@ def read_example(checkout: Path) -> str:
         return ""
 
 
+def own_login(project: str, example: str, held: Mapping[str, str]) -> dict[str, str] | None:
+    """`held` less each database credential this PC's database would refuse; None when the
+    database cannot be asked now.
+
+    `held` is a file of shared keys alone, so its database password is the store's: some
+    PC's, not surely this one's. ibkr_trader's here was created from the example, and was
+    locked out by it (5613adfb). The example's login is tried, and kept where it works or
+    where no database exists yet to refuse it."""
+    placeholder = {key: bare(value) for key, value in parse(example).items() if is_database(key)}
+    if all(bare(held.get(key, value)) == value for key, value in placeholder.items()):
+        return dict(held)
+    user, password = (placeholder.get(f"POSTGRES_{part}", "") for part in ("USER", "PASSWORD"))
+    said = database_login.ask(project, user, password)
+    if said == database_login.UNKNOWN:
+        return None
+    if said == database_login.REFUSED:
+        return dict(held)
+    return {key: value for key, value in held.items() if key not in placeholder}
+
+
 def complete(checkout: Path, text: str, merged: str) -> tuple[str, list[str]]:
     """`merged`, set in the checkout's example where the `.env` it was read from, `text`,
-    `wants_example`; and the keys that came from the example."""
+    `wants_example`; and the keys that came from the example. Left as `merged`, for the
+    next pass to fill in, while this PC's database cannot say which login is its own."""
     example = read_example(checkout) if wants_example(text) else ""
     held = parse(merged)
-    filled = [key for key in parse(example) if key not in held]
-    return (fill(example, held) if filled else merged), filled
+    if all(key in held for key in parse(example)):
+        return merged, []
+    own = own_login(checkout.name, example, held)
+    if own is None:
+        return merged, []
+    return fill(example, own), [key for key in parse(example) if key not in own]
+
+
+def lendable(checkout: Path, text: str, shared: Mapping[str, str]) -> dict[str, str]:
+    """`shared` less each database credential the example sets and a `.env` somebody wrote
+    in lacks: that PC's database was created without it, from the same default."""
+    if wants_example(text):
+        return dict(shared)
+    held, placeholder = parse(text), parse(read_example(checkout))
+    return {
+        key: value
+        for key, value in shared.items()
+        if key in held or key not in placeholder or not is_database(key)
+    }
 
 
 def report(project: str, verb: str, changed: Sequence[str], filled: Sequence[str]) -> list[str]:
@@ -373,7 +411,8 @@ def apply(
     name. A project with no checkout on this PC is skipped, and a checkout with no `.env`
     gets its `.env.example` with the shared keys set in it (`fill`): a file of the shared
     keys alone has no `DATABASE_URL`, and every new tree is seeded from this one. A file
-    an earlier pull made that way is filled in the same (`wants_example`). Each shared key
+    an earlier pull made that way is filled in the same (`wants_example`), with the
+    database login this PC's own database accepts (`own_login`). Each shared key
     written is added to `history`, with the fingerprints of its value before and after
     (`record_history`)."""
     lines: list[str] = []
@@ -387,8 +426,10 @@ def apply(
         except (OSError, UnicodeDecodeError) as exc:
             lines.append(f"secrets: {project} not read: {exc}")
             continue
-        merged, changed = merge(text, keys)
+        merged, changed = merge(text, lendable(checkout, text, keys))
         merged, filled = complete(checkout, text, merged)
+        # A key the example's own login replaced was not set to the shared value.
+        changed = [key for key in changed if key not in filled]
         if not changed and not filled:
             continue
         verb = "would set" if not write else ("set" if text else "created .env with")
