@@ -77,6 +77,38 @@ def test_merged_heads_keeps_only_well_formed_rows():
     assert st.merged_heads("not json") == {}
 
 
+def test_a_branch_that_merged_twice_is_named_by_its_newer_pr():
+    """`gh` lists newest first. #1143 then #1144 merged from one branch, and the tree at
+    #1144's head stood for six days because #1143's was the one compared."""
+    newest_first = [{"headRefName": "a", "headRefOid": oid} for oid in ("1144", "1143")]
+    assert st.merged_heads(json.dumps(newest_first)) == {"a": "1144"}
+
+
+def pulls(*merged_at: str | None, code: int = 0):
+    """`gh` answering `commits/<sha>/pulls` with one PR for each `merged_at`."""
+    asked: list[tuple] = []
+
+    def gh(*args):
+        asked.append(args)
+        if args[0] != "api":
+            return done(out="[]")
+        return done(code, out=json.dumps([{"merged_at": at} for at in merged_at]))
+
+    return gh, asked
+
+
+def test_a_commit_landed_only_when_a_pr_that_holds_it_merged(tmp_path):
+    one = tree(tmp_path, head="f00d")
+    gh, asked = pulls(None, "2026-12-24T07:18:43Z")
+    assert st.landed_in_a_merged_pr(one, gh), "closed as #1248, merged as #1249"
+    assert asked == [("api", "repos/{owner}/{repo}/commits/f00d/pulls")]
+    assert not st.landed_in_a_merged_pr(one, pulls(None)[0]), "open, or closed unmerged"
+    assert not st.landed_in_a_merged_pr(one, pulls()[0]), "no PR"
+    assert not st.landed_in_a_merged_pr(one, pulls("2026-12-24", code=1)[0]), "gh failed"
+    assert not st.landed_in_a_merged_pr(one, lambda *args: done(out="not json"))
+    assert not st.landed_in_a_merged_pr(one, lambda *args: done(out='{"message": "x"}'))
+
+
 def test_the_compose_name_is_the_trees_own(tmp_path):
     assert st.compose_name(tmp_path) == ""
     (tmp_path / ".env").write_text('X=1\nCOMPOSE_PROJECT_NAME="carameli-fix-0919"\n', "utf-8")
@@ -796,6 +828,31 @@ def test_an_empty_tree_is_reaped_though_its_branch_once_merged_at_another_head(t
         "at this HEAD -- reaped"
     ]
     assert any(argv[-3:-1] == ["worktree", "remove"] for argv in calls)
+
+
+def test_a_tree_whose_commits_a_merged_pr_holds_is_reaped_whatever_its_head(tmp_path):
+    """2026-12-25: 17 landed trees in five checkouts, up to twenty days old. Their PR had
+    gained a commit on GitHub before it merged, so no listed head was the tree's."""
+    checkout, run, _gh, calls = _checkout(tmp_path)
+    gh, _asked = pulls("2026-12-19T10:42:41Z")
+    said: list[str] = []
+    assert st.sweep_checkout(checkout, True, said.append, run, lambda p: gh, lambda p: QUIET) == 0
+    assert said == [
+        "session tree carameli:fix-nightly-0919: a merged PR holds its commits "
+        "at this HEAD -- reaped"
+    ]
+    assert any(argv[-3:-1] == ["worktree", "remove"] for argv in calls)
+
+
+def test_github_is_asked_of_no_tree_something_else_keeps(tmp_path):
+    checkout, run, _gh, calls = _checkout(tmp_path)
+    gh, asked = pulls("2026-12-19T10:42:41Z")
+    dirty = lambda argv: done(out="?? notes.txt\n") if "status" in argv else run(argv)
+    for git, idle in ((run, 60), (dirty, QUIET)):
+        idle_for = lambda path, seconds=idle: seconds
+        assert st.sweep_checkout(checkout, True, pytest_fail, git, lambda p: gh, idle_for) == 0
+    assert not any(args[0] == "api" for args in asked)
+    assert not any("remove" in argv for argv in calls)
 
 
 def test_a_tree_its_merged_pr_lets_go_spends_no_empty_allowance(tmp_path):
