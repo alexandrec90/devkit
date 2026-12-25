@@ -3997,6 +3997,36 @@ def test_a_cd_before_git_printing_the_repository_prints_nothing_of_its_own():
     assert not sf.git_reads_only("cd /c/x && python -m pytest t.py")
 
 
+def test_this_scripts_own_report_printed_back_is_no_new_finding():
+    """baee4081: a QA session compared two versions of this script, whose report quoted
+    another session's missing PIL. A `git archive` in the same call had the output read for
+    the environment, so that row was filed a second time, against the session reading it."""
+    command = (
+        'git archive 3073aa0f~1 | tar -x -C "$T/old"\n'
+        '"C:/Python314/python.exe" $R/devkit/scripts/session_friction.py --days 14 > "$T/new.txt"\n'
+        'comm -13 "$T/o.s" "$T/n.s" | head -c 4000'
+    )
+
+    def row(project: str, detail: str) -> str:
+        kind, said = detail.split(": ", 1)
+        return sf.report_line(sf.fix_findings.Finding(kind, project, said, evidence="a.jsonl#L625"))
+
+    pil = row("devkit", "environment: ModuleNotFoundError: No module named 'PIL' #### Nb ...")
+    long_name = row("productivity-tracker", "environment: No module named 'psycopg'")
+    missing = row("devkit", "environment: pwsh: command not found")
+    for printed in (pil, long_name, missing, f"\t{pil}\r", f"> {pil}", f"12:{pil}", pil[:70]):
+        said = f"new 0\nADDED\n{printed}"
+        assert classes([call(command, "1"), result(said, "1", error=False)]) == [], printed
+        assert classes([call(command, "1"), result(said, "1")]) == [], printed
+    # A real failure beside the report, or one that only sounds like a row of it.
+    for real in (
+        f"{pil}\nModuleNotFoundError: No module named 'yaml'",
+        "virtual environment: No module named pip",
+        "could not build the environment: No module named pip",
+    ):
+        assert classes([call(command, "1"), result(real, "1")]) == ["environment"], real
+
+
 def test_git_status_before_a_diff_is_still_only_git_reading():
     """5453c7ae: a ship step's `git status --short; git diff`, whose diff added
     `except ModuleNotFoundError:`, was filed as the environment: `status` made the line

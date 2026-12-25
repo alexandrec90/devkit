@@ -303,6 +303,15 @@ ASSERTION = re.compile(r"\bassert\b|AssertionError")
 # line (4ae355df). A traceback printed ends its lines in real newlines. The exception's
 # name may sit between, and nothing else: a `\nifty-lark\` in a Windows path is no escape.
 ESCAPED_NEWLINE = re.compile(r"\\n[ \t]*(?:[\w.]+(?:Error|Exception): [^\\\n]*)?$")
+# And one in a row of this script's own report (`report_line`), a finding filed already:
+# a session comparing two versions of this file had another's missing PIL filed against
+# it (baee4081). Read off the row and not the command, since a report is redirected,
+# sorted and printed by anything. The padded project name, at least `REPORT_PAD` wide, is
+# what "virtual environment: No module named pip" has not.
+REPORT_PAD = 14
+REPORT_ROW = re.compile(
+    rf"^[\s<>+-]*\S+ *(?<=.{{{REPORT_PAD}}}) (?:{'|'.join(cls for cls, _ in RESULT_PATTERNS)}): "
+)
 
 # Commands that are friction whatever they return, once they ran (`NEVER_RAN`).
 NO_VERIFY = re.compile(r"\bgit\b[^\n]*--no-verify")
@@ -1300,6 +1309,7 @@ def _quoted(text: str, at: int) -> bool:
         any(line.count(mark) % 2 for mark in QUOTE_MARKS)
         or bool(ASSERTION.search(line))
         or bool(ESCAPED_NEWLINE.search(raw))
+        or bool(REPORT_ROW.match(raw))
     )
 
 
@@ -2593,8 +2603,13 @@ def main(argv: list[str] | None = None) -> int:
     LOOKBACK = _dt.timedelta(days=args.days)
     with tempfile.TemporaryDirectory() as scratch:
         for finding in harvest(root, Path(scratch) / CURSOR_NAME, now):
-            print(f"{finding.project:14} {finding.headline[:120]}  <- {finding.evidence}")
+            print(report_line(finding))
     return 0
+
+
+def report_line(finding: fix_findings.Finding) -> str:
+    """One row of the printed report, which `REPORT_ROW` knows again when it is read back."""
+    return f"{finding.project:{REPORT_PAD}} {finding.headline[:120]}  <- {finding.evidence}"
 
 
 def _workspace_root() -> Path:
