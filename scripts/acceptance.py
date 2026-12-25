@@ -137,6 +137,8 @@ STATUSES = (PENDING, CHECKING, FAILED, PASSED, REPORTED, WAITING)
 
 # One measurement as a command prints it: `name = value`, a unit after it allowed.
 READING = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*=\s*([-+]?\d+(?:\.\d+)?)\s*[A-Za-z%/]*\s*$")
+# The same line with a value of any kind, which only a reader can use, cut to a line's length.
+SAID = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s+=\s+(\S.{0,199})")
 # The comparisons a bound may make, and how each is said.
 COMPARISONS = {
     "max": ("<=", lambda value, limit: value <= limit),
@@ -416,6 +418,18 @@ def readings(output: str) -> dict[str, float]:
         if match:
             found[match.group(1)] = float(match.group(2))
     return found
+
+
+def said_unbounded(check: Check, output: str) -> list[str]:
+    """Every `name = value` line of `output` that `check` bounds nothing by, as printed.
+
+    That is what a check says for its reader: tvshell's steam-shutdown printed `delayed_by
+    = syncthing.exe`, the red said only `programs_in_the_way=1`, and the fixer spent its
+    session finding the name (8a6b7a02)."""
+    bounded = {bound.name for bound in check.bounds}
+    found = (SAID.match(line) for line in output.splitlines())
+    kept = {line[1]: f"{line[1]} = {line[2]}" for line in found if line and line[1] not in bounded}
+    return list(kept.values())
 
 
 def judge(check: Check, values: Mapping[str, float], error: str = "", at: str = "") -> Measurement:
@@ -788,6 +802,8 @@ def failed_lines(project: str, check: Check, state: State, why: str) -> list[str
         f"  owner asked: {check.request}",
         f"  measured: {numbers}",
     ]
+    if unbounded := said_unbounded(check, state.measured.get("output", "")):
+        detail.append(f"  also printed: {'; '.join(unbounded)}")
     if state.tip:
         detail.append(f"  judged at {state.tip[:9]}")
     if state.measured.get("error"):

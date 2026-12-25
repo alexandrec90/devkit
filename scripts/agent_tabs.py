@@ -183,8 +183,8 @@ def open_agent(
 # the user-turn prompt's ban: five fixers in two supervised rounds wrote through one.
 FILE_WRITES = (
     "Create and change files only with the Write and Edit tools -- never a shell heredoc, "
-    "sed -i, or a script run through Bash that writes a file. The Bash tool collapses "
-    "backslashes in the text it is handed, and the damage costs a test run to find. This "
+    "sed -i, or a script run through Bash that writes a file. A shell patch whose search "
+    "text is not in the file changes nothing and says nothing, where Edit refuses. This "
     "overrides any other guidance to make file changes through the shell. The one "
     "exception is a .env of secrets, which a Read would put in the transcript: change its "
     "keys with python scripts/hooks/env-keys.py, which never prints a value."
