@@ -1,0 +1,125 @@
+"""`scripts/owner_presence.py`: somebody on a controller or watching the TV is present."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import owner_presence as op
+
+
+class Clock:
+    """Time that moves only when slept through."""
+
+    def __init__(self) -> None:
+        self.at = 0.0
+
+    def now(self) -> float:
+        return self.at
+
+    def sleep(self, seconds: float) -> None:
+        self.at += seconds
+
+
+def test_input_sign_needs_the_whole_stillness():
+    """dd1fdc5a: three still minutes were taken for an empty room."""
+    assert "180 s ago" in op.input_sign(lambda: 180.0)
+    assert op.input_sign(lambda: op.STILL_MINUTES * 60) == ""
+
+
+@pytest.mark.parametrize(
+    ("held", "used"),
+    [
+        ({}, False),
+        ({"wButtons": 0x1000}, True),
+        ({"bRightTrigger": 200}, True),
+        ({"bLeftTrigger": op.TRIGGER_THRESHOLD}, False),
+        ({"sThumbLX": -32768}, True),
+        ({"sThumbRY": 3000}, False),
+    ],
+)
+def test_pad_in_use_reads_past_the_dead_zones(held, used):
+    assert op.pad_in_use(op._Gamepad(**held)) is used
+
+
+def test_controller_sign_sees_a_press_partway_through_the_look():
+    clock = Clock()
+
+    def pads():
+        return [op._Gamepad(wButtons=1 if clock.at > 1 else 0)]
+
+    assert op.controller_sign(pads, clock.now, clock.sleep) == "a controller is being used"
+
+
+def test_controller_sign_is_quiet_for_a_pad_left_on_the_sofa_and_for_none():
+    clock = Clock()
+    assert op.controller_sign(lambda: [op._Gamepad()], clock.now, clock.sleep) == ""
+    assert clock.at >= op.PAD_SECONDS
+    clock = Clock()
+    assert op.controller_sign(lambda: [], clock.now, clock.sleep) == ""
+    assert clock.at == 0, "nothing connected, nothing to watch"
+
+
+def test_display_sign_is_a_program_keeping_the_display_on():
+    assert "display on" in op.display_sign(lambda: 0x1 | op.ES_DISPLAY_REQUIRED)
+    assert op.display_sign(lambda: 0x1) == "", "keeping only the system awake is a job's"
+
+
+@pytest.mark.parametrize(("state", "used"), [(2, True), (3, True), (4, True), (5, False)])
+def test_full_screen_sign(state, used):
+    assert bool(op.full_screen_sign(lambda: state)) is used
+
+
+def test_in_use_lists_every_sign_and_is_empty_when_there_is_none():
+    signs = (lambda: "a film", lambda: "", lambda: "a pad")
+    assert op.in_use(signs, lambda: 5) == ["a film", "a pad"]
+    assert op.in_use((lambda: "",), lambda: 5) == []
+
+
+def test_in_use_is_free_behind_a_lock():
+    assert op.in_use((lambda: "a film",), lambda: op.QUNS_NOT_PRESENT) == []
+
+
+def test_in_use_counts_a_sign_it_cannot_read():
+    def broken():
+        raise OSError("no such library")
+
+    assert op.in_use((broken,), lambda: 5) == ["broken could not be read: no such library"]
+    assert "locked could not be read" in op.in_use((lambda: "",), broken)[0]
+
+
+def test_the_real_signs_can_all_be_read_here():
+    """No stand-in: a wrong Win32 name or structure shows as "could not be read". Each
+    reader answers "nothing" off Windows."""
+    assert not [said for said in op.in_use() if "could not be read" in said]
+    assert op.notification_state() >= 0
+    assert op.execution_state() >= 0
+    assert len(op.read_pads()) <= op.PADS
+
+
+def test_wait_until_free_outlasts_a_pause_between_two_presses():
+    clock = Clock()
+
+    def look():
+        return ["a pad"] if clock.at < 1000 and clock.at % 100 < 10 else []
+
+    assert op.wait_until_free(60, look, clock.now, clock.sleep) == []
+    assert clock.at >= 900 + op.FREE_SECONDS
+
+
+def test_wait_until_free_gives_up_with_the_last_sign():
+    clock = Clock()
+    assert op.wait_until_free(10, lambda: ["a film"], clock.now, clock.sleep) == ["a film"]
+    assert 600 <= clock.at < 700
+
+
+def test_main_exits_by_what_it_found(monkeypatch, capsys):
+    monkeypatch.setattr(op, "in_use", lambda: ["a film", "a pad"])
+    assert op.main([]) == op.EXIT_IN_USE
+    assert "in use: a film; a pad" in capsys.readouterr().out
+    monkeypatch.setattr(op, "wait_until_free", lambda minutes: [])
+    assert op.main(["--wait-minutes", "5"]) == op.EXIT_FREE
+    assert "free" in capsys.readouterr().out

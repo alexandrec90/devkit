@@ -610,6 +610,21 @@ def test_the_brief_keeps_the_suites_that_already_passed_off_the_session(tmp_path
     assert "run that test file alone" in flat
 
 
+def test_the_brief_asks_whether_the_owner_is_there_before_a_step_they_would_notice(tmp_path):
+    """dd1fdc5a: a QA session read three minutes without keyboard or mouse as nobody there,
+    and launched a game at an owner who was on a controller at the TV."""
+    prompt = robo_qa.brief("tv", SHA[4], [PRS[4]], qa_state.State(), robo_qa.REPO_ROOT)
+    flat = " ".join(prompt.split())
+    tool = robo_qa.REPO_ROOT / "scripts" / "owner_presence.py"
+    assert tool.is_file()
+    assert " ".join(robo_qa.owner_rule(robo_qa.sweep.console_python()).split()) in flat
+    assert f'"{tool}" --wait-minutes 120 with run_in_background' in flat
+    assert "on a controller or watching the TV" in flat
+    assert "defer what they left unproven as step 5 says" in flat
+    assert "disturbing an owner step 2's wait found at the PC, defer it" in flat
+    assert robo_qa.QA_DEADLINE.total_seconds() > 2 * 120 * 60, "the wait leaves time to QA"
+
+
 def test_the_brief_leaves_no_promise_an_outside_tool_cannot_keep_to_the_owner(tmp_path):
     """a5e7ce0d: a QA session found that no Dependabot setting keeps a promise a fixer had
     written, recommended an answer, and stopped under "The owner's decision"."""
