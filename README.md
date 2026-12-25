@@ -297,10 +297,10 @@ installs no package of its own, as devkit does (see `tests/test_self_hosting.py`
 generated project's trees cannot -- an editable install points the checkout's venv at the
 checkout's `src/`, so a borrowed one tests the wrong code -- so its template
 `run-tests.py` and `lint-all.py` build the tree its own `.venv` on their first run,
-and re-sync it on any run after its lock has moved on (a merge that added a package),
+re-sync it on any run after its lock has moved on (a merge that added a package), and
+rebuild it on any run after `[python] version` has (`scripts/hooks/venv_pin.py`),
 through `rerun_in_venv` in the vendored `scripts/hooks/toolchain.py`. The hook itself
-does two things a linked worktree otherwise
-lacks, each only when its conditions hold:
+does two things a linked worktree otherwise lacks, each only when its conditions hold:
 
 - writes the worktree its own `COMPOSE_PROJECT_NAME` into a gitignored `.env`, so a
   worktree named after its repo cannot adopt the checkout's containers and volumes;
@@ -2109,7 +2109,7 @@ ten minutes (an hour, for a tier that opens windows), and a red one reaches the 
 | `scripts/under-load.py -- <command>` | **A busy PC, without making this one busy.** Runs the command beside one burner per core, all at the lowest priority, so they contend with each other and give way to everything else. `--after SECONDS` starts the load partway in, `--workers N` burns fewer cores. The exit code is the command's. Every session the pass opens is told to use it instead of a burner of its own (`agent_tabs.load_rule`). |
 | `scripts/change_audit.py` | **The trail of every change**, brought up to date on every fire after robo QA, for every registered project checked out on the PC. It records each PR: its description, and what CI, E2E, Medium, Health, the deploy and robo QA each said of it. A verdict is never overwritten: a red that went green keeps the red and names the PR that turned it. Follow-ups are grouped under the change they followed. That covers a PR with a `Follows: #N` line, a revert, a reland, robo QA's fix, and a fixer whose merge turned that change's red green. The dashboard's **Changes** tab shows it. A flag marks a revert never relanded, a PR closed without merging and not superseded, a stage red for a day, or a batch robo QA failed twice. `list` prints it; `ack <project> <number> --why` marks a chain's flags as seen. Kept in `logs/changes/<project>.json` (`change_log.py`); links in `change_links.py`, verdicts in `change_verdicts.py`. |
 | a checkout off its default branch | Skipped with the reason for a day, then the job fails naming it, which files it on the events ledger for the devkit session (`SKIP_CEILING` in `scripts/e2e-pass.py`). |
-| a checkout whose `[python] version` has moved | Its `.venv` is rebuilt on the new Python before the run, and the old one is put back if that fails (`scripts/venv_pin.py`). While a program is running from the `.venv`, the run is skipped as above. |
+| a checkout whose `[python] version` has moved | Its `.venv` is rebuilt on the new Python before the run, and the old one is put back if that fails (`scripts/hooks/venv_pin.py`). While a program is running from the `.venv`, the run is skipped as above. |
 | `devkit.localE2e` in `projects.toml` | **Which PC tests which project.** `hosts` takes `devkit.remoteControl`'s shape: one machine name, or `{"*": "pc-a", "carameli": "pc-b"}`. Every PC registers the job and tests only what this assigns it, so moving the job is editing this value. |
 
 devkit's own `scripts/e2e.py` runs every test marked `local`; one that needs this
