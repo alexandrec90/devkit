@@ -127,9 +127,8 @@ class World:
         stamp = ac.now_stamp(self.clock())
         result = ac.judge(check, ac.readings(out), at=stamp)
         ac.record_measured("tvshell", check.id, result, self.root)
-        ac.record_verdict(
-            "tvshell", check.id, measures, why or "it measures the gap", stamp, self.root
-        )
+        said = ac.Verdict(measures, why or "it measures the gap", stamp)
+        ac.record_verdict("tvshell", check.id, said, self.root)
         self.clock.advance(minutes=30)
 
 
@@ -180,7 +179,8 @@ def test_a_checker_that_could_not_measure_an_overtaken_tip_is_sent_again(tmp_pat
     assert len(world.launched) == 2
     # A verdict given without a measurement says no more about the fix than silence does.
     stamp = ac.now_stamp(world.clock())
-    ac.record_verdict("tvshell", "speaker-levels", False, "could not measure", stamp, world.root)
+    said = ac.Verdict(False, "could not measure", stamp)
+    ac.record_verdict("tvshell", "speaker-levels", said, world.root)
     state, _ = world.tend(speaker(), tip="f" * 24)
     assert (state.status, state.fails, len(world.launched)) == (ac.CHECKING, 0, 3)
 
@@ -503,7 +503,7 @@ def test_files_from_an_earlier_checker_say_nothing_about_this_one(tmp_path):
     check = speaker()
     old = ac.now_stamp(NOON - _dt.timedelta(days=1))
     ac.record_measured("tvshell", check.id, ac.judge(check, ac.readings(GOOD), at=old), world.root)
-    ac.record_verdict("tvshell", check.id, True, "old", old, world.root)
+    ac.record_verdict("tvshell", check.id, ac.Verdict(True, "old", old), world.root)
     world.tend(check)
     assert not (ac.check_dir("tvshell", check.id, world.root) / ac.VERDICT_FILE).exists()
     world.clock.advance(hours=3)
@@ -605,6 +605,7 @@ def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it(
     assert "  measured: step_gap_db=28.5 (needs <= 16) FAIL" in lines
     assert "  stopped: step 3 exited 2" in lines and "  checker: it measures the gap" in lines
     assert "never loosen the check" in lines[-1]
+    assert "repairing that command is the fix" in lines[-1], "a re-measured red has no checker"
     bare = ac.failed_lines("tvshell", speaker(), ac.State(ac.FAILED, fails=1), "why")
     assert "  measured: nothing measured" in bare
     assert not any(line.startswith(("  stopped", "  checker")) for line in bare)
@@ -625,6 +626,59 @@ def test_a_check_the_checker_says_mismeasures_sends_its_fixer_at_the_check():
     assert lines[-1] == ac.REWRITE_THE_CHECK
     assert "Fix the system" not in "\n".join(lines)
     assert "never loosen or drop" in lines[-1]
+
+
+def _broken(world: World, out: str) -> tuple[ac.State, list[str]]:
+    """What the next run makes of a checker that said the check's own commands broke."""
+    world.tend(speaker())
+    world.checker_says(speaker(), out, measures=True)
+    stamp = ac.now_stamp(world.clock())
+    why = "ssh to this PC by name was refused before any command ran"
+    said = ac.Verdict(True, why, stamp, broken=True)
+    ac.record_verdict("tvshell", "speaker-levels", said, world.root)
+    return world.tend(speaker())
+
+
+def test_a_check_whose_own_commands_broke_sends_its_fixer_at_the_check(tmp_path):
+    """3308672c: ibkr_trader's app-log check could not log in, its checker said so, and
+    the red said "Fix the system" and "never loosen the check" all the same."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    state, lines = _broken(world, LOUDMAX)
+    assert (state.status, state.fails, state.why) == (ac.FAILED, 1, ac.BROKEN)
+    assert lines[0] == f"FAILED health::check::tvshell::speaker-levels - {ac.BROKEN}"
+    assert lines[-1] == ac.REPAIR_THE_CHECK and "never loosen or drop" in lines[-1]
+    assert "The fault is the check, not the system" in lines[-1]
+    assert "Fix the system" not in "\n".join(lines)
+    assert world.tend(speaker())[1] == lines, "red until it is repaired"
+    world.runner.out = GOOD  # what broke was put right on the machine, with no merge
+    state, lines = world.tend(speaker())
+    assert (state.status, lines, len(world.launched)) == (ac.CHECKING, [], 2)
+
+
+def test_numbers_that_pass_from_broken_commands_never_close_a_request(tmp_path):
+    state, lines = _broken(World(tmp_path), GOOD)
+    assert (state.status, state.why) == (ac.FAILED, ac.MISMEASURED)
+    assert lines[-1] == ac.REWRITE_THE_CHECK
+
+
+def test_a_fault_is_named_unless_the_numbers_and_the_verdict_both_hold():
+    yes, no = {"measures_request": True}, {"measures_request": False}
+    assert ac.fault({"passed": True}, yes) == ac.fault({"waiting": True}, yes) == ""
+    assert ac.fault({"passed": True}, no) == ac.MISMEASURED
+    assert ac.fault({"passed": False}, yes) == ac.MISSED
+    assert ac.fault({"passed": False}, yes | {"broken": True}) == ac.BROKEN
+    assert ac.fault({}, yes) == ac.NO_MEASUREMENT
+    assert ac.fault({"passed": True}, {}) == ac.NO_VERDICT
+
+
+def test_a_checker_can_say_the_checks_own_commands_broke(monkeypatch):
+    assert "--broken" in ac.brief("tvshell", speaker(), TIP)
+    said: list[bool] = []
+    monkeypatch.setattr(ac, "record_verdict", lambda _p, _i, v: said.append(v.broken))
+    base = ["verdict", "tvshell", "speaker-levels", "--measures", "yes", "--why", "no login"]
+    for command in (base, [*base, "--broken"]):
+        assert ac.cmd_verdict(ac.build_parser().parse_args(command)) == 0
+    assert said == [False, True]
 
 
 def test_a_measurement_summary_names_what_stopped_it():
@@ -758,7 +812,9 @@ def test_cmd_verdict_records_the_judgement_and_refuses_one_with_no_reason(monkey
     parse = ac.build_parser().parse_args
     yes = parse(["verdict", "tvshell", "speaker-levels", "--measures", "yes", "--why", "gap"])
     assert ac.cmd_verdict(yes) == 0
-    assert said[0][:4] == ("tvshell", "speaker-levels", True, "gap")
+    project, ident, verdict = said[0]
+    assert (project, ident) == ("tvshell", "speaker-levels")
+    assert (verdict.measures_request, verdict.why, verdict.broken) == (True, "gap", False)
     blank = parse(["verdict", "tvshell", "speaker-levels", "--measures", "no", "--why", " "])
     assert ac.cmd_verdict(blank) == 2 and len(said) == 1
 
@@ -1134,7 +1190,8 @@ def _checked_while_away(world: World) -> tuple[ac.State, list[str]]:
     result = ac.measure(_peer_check(), world.checkout, world.root / "w", world.runner, world.clock)
     ac.record_measured("tvshell", "desk-media", result, world.root)
     stamp = ac.now_stamp(world.clock())
-    ac.record_verdict("tvshell", "desk-media", True, "Could not verify.", stamp, world.root)
+    said = ac.Verdict(True, "Could not verify.", stamp)
+    ac.record_verdict("tvshell", "desk-media", said, world.root)
     return world.tend(_peer_check())
 
 
