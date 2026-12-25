@@ -482,6 +482,13 @@ BARE_INTERPRETER = re.compile(
 MACHINE_INTERPRETER = re.compile(r"(?:^|[;&|]\s*)(?:python3?|py)(?:\.exe)?\s", re.M)
 # A command whose output is read for an environment failure even when it exited 0.
 SEES_ENVIRONMENT = re.compile(r"(?:^|[;&|]\s*)(?:\S*python\S*\s+-m\s+pytest|pytest|git)\b", re.M)
+# A git subcommand that can run a hook, whose output is then the hook's as well as git's.
+HOOKED_GIT = re.compile(
+    r"\bgit(?:\s+(?:-[Cc]\s+\S+|-\S+))*\s+(?:commit|push|pull|merge|rebase|am|cherry-pick|"
+    r"revert|checkout|switch|clone|worktree|hook)\b"
+)
+# Claude Code's file for a background task's output: a run of the session's own, read late.
+TASK_OUTPUT = re.compile(r"[\\/]tasks[\\/]\w+\.output\b")
 # A quoted argument, whose `|`, `;` and newlines separate no statements: the `\|pytest` of
 # `grep -n "full-suite\|pytest"` read as a pytest in command position, and the file it
 # grepped quoted "No module named pytest" (0d422fe7).
@@ -969,14 +976,23 @@ def entered(where: str, target: str) -> str:
 def scratch_only(command: str) -> bool:
     """Every `--no-verify` git statement in `command` runs in a scratch repository: after
     a `cd` into one, or with `git -C` naming one, spelled through a variable the command
-    set or a step down from a scratch directory."""
+    set or a step down from a scratch directory. A step taken in a `( ... )` subshell
+    ends with it (0d2ce376, a QA session's push inside a throwaway clone)."""
     where, verdicts = "", []
     names: dict[str, str] = {}
+    outer: list[str] = []  # where each subshell still open was entered from
 
     def expanded(word: str) -> str:
         return EXPANSION.sub(lambda m: names.get(m["bare"] or m["braced"], m[0]), word)
 
-    for part in STATEMENT.split(command):
+    for spelled in STATEMENT.split(command):
+        bare = QUOTED_ARGUMENT.sub("", spelled)
+        part = spelled.lstrip(" \t(")
+        opened = spelled[: len(spelled) - len(part)].count("(")
+        closed = opened + bare.count(")") - bare.count("(")
+        outer += [where] * (opened + max(-closed, 0))
+        if closed > 0:
+            part = part.rstrip(" \t)")
         words = [word.strip("'\"") for word in part.split()]
         if bound := ASSIGNMENT.fullmatch(part):
             names[bound["name"]] = bound["value"].strip("'\"")
@@ -987,6 +1003,8 @@ def scratch_only(command: str) -> bool:
             target = GIT_C.search(part)
             at = entered(where, expanded(target[1].strip("'\""))) if target else where
             verdicts.append(bool(SCRATCH_DIR.search(at)))
+        for _ in range(min(closed, len(outer))):
+            where = outer.pop()
     return bool(verdicts) and all(verdicts)
 
 
@@ -1519,6 +1537,23 @@ def environment_text(command: str, text: str) -> str:
     return "\n".join(GIT_DIAGNOSTIC.findall(text)) if git_reads_only(command) else text
 
 
+def passed_text(command: str, text: str) -> str:
+    """The part of the output of a call that exited 0 that can still report the
+    environment: all of it beside a test run, a background task's output or a git that runs
+    a hook, git's diagnostics alone beside any other git.
+
+    The rest is some other program's, and it succeeded: a script comparing this detector's
+    own rows beside a `git archive` had each row it printed filed again (09c057c4, and
+    baee4081 before it, which exempted only `report_line`'s spelling of a row)."""
+    shown = command_position(command)
+    if not SEES_ENVIRONMENT.search(shown):
+        return ""
+    hooked = HOOKED_GIT.search(_masked(shown))
+    if hooked or runs_tests(command) or TASK_OUTPUT.search(command):
+        return environment_text(command, text)
+    return "\n".join(GIT_DIAGNOSTIC.findall(text))
+
+
 def _when(stamp: str) -> _dt.datetime | None:
     """A record's ISO `timestamp`, `Z` and all; None for none or one unreadable."""
     try:
@@ -1751,10 +1786,9 @@ class _Session:
         # Once: the same dirty lock in every later `git status` is no new change.
         if self.checked is None and reports_suite_change(command, event.text):
             self.checked = set()
-        runs = SEES_ENVIRONMENT.search(command_position(command))
-        if not runs or READS_HARNESS_TEXT.search(command):
+        if READS_HARNESS_TEXT.search(command):
             return
-        cls, what = _result_class(environment_text(command, event.text), command)
+        cls, what = _result_class(passed_text(command, event.text), command)
         if cls == "environment":
             self.note(cls, what, replace(event, command=command))
 
