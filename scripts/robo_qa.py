@@ -35,6 +35,9 @@ of `devkit-local-e2e` calls `tend`:
 A QA session that records nothing within `QA_DEADLINE` has failed its round. Sessions
 are sent only where `devkit.fixPass` is `dispatch`, the machine's consent to spend them.
 
+**The owner is not disturbed.** The brief has the session ask `owner_presence.py` before
+any step that shows or sounds: a controller or a film is somebody at the PC too.
+
 **Evidence that does not exist yet is deferred, not failed** (`defer`). Some promises
 show only over time: a collector's next scheduled run, logs that build up through the
 owner's use, a day of real data. A session that could only fail those would send a
@@ -238,6 +241,21 @@ def merged_prs(git: Git, gh: Git, since: str, target: str) -> list[dict]:
 # --- 3. the QA session ---------------------------------------------------------------------
 
 
+def owner_rule(python: str, root: Path = REPO_ROOT) -> str:
+    """The brief's paragraph on not disturbing the owner (dd1fdc5a)."""
+    presence = root / "scripts" / "owner_presence.py"
+    return f"""\
+   The owner may be at this PC, on a controller or watching the TV, and keyboard and
+   mouse idle time shows neither. So before anything they would see or hear (a window, a
+   notice, a sound, a game or program started, stopped or restarted, a display or audio
+   setting), do first all that shows nothing, then run
+   "{python}" "{presence}" --wait-minutes 120
+   with run_in_background and end your turn. Exit 0 is free: go on, and run it again
+   without --wait-minutes right before each later such step (input you sent yourself
+   reads as theirs). Exit 1 is in use: do none of those steps, whatever they would
+   prove, and defer what they left unproven as step 5 says."""
+
+
 def brief(project: str, target: str, prs: list[dict], state: State, root: Path = REPO_ROOT) -> str:
     """Everything a QA session is told: what merged and what each PR said it would do."""
     python = sweep.console_python()
@@ -274,6 +292,7 @@ machine, for real.
    The suites passed with these changes in, so do not run a whole suite or an end-to-end
    tier again, a runtime or dependency move included: it says nothing new and is filed as
    friction. Where a promise is itself a test, run that test file alone.
+{owner_rule(python, root)}
    What shows within minutes (a dashboard's next refresh, a job's next fire) you wait for in one Bash call
    with run_in_background, an until loop ending `|| [ $SECONDS -gt 900 ]`, then end
    your turn: its notice wakes you. A command already running in the background wakes
@@ -299,8 +318,9 @@ machine, for real.
    and bound included, and say in the intent what is given up. The owner's own words you
    never reword.
 5. If nothing failed but a promise can only show over time (a scheduled job's next
-   run, logs that build up through the owner's use, a day of real data), defer it
-   rather than guess. Write checks/<id>.toml that measures that promise on real data
+   run, logs that build up through the owner's use, a day of real data), or only by
+   disturbing an owner step 2's wait found at the PC, defer it rather than guess.
+   Write checks/<id>.toml that measures that promise on real data
    (.claude/rules/local-e2e.md: `case` for what only the owner's use brings about;
    leave `on` unset or name this PC), with a new <id>. Then logs/ship-intent.md, its
    body saying QA deferred to that check, then record:
@@ -309,7 +329,8 @@ machine, for real.
    them passing passes the batch, and one reported to the owner fails it.
 
 "Could not verify" and "should work" are fails. Defer only for evidence that does not
-exist yet: a change you could have exercised now and did not is a fail. Record a
+exist yet: a change you could have exercised now, with nobody at the PC to disturb, and
+did not is a fail. Record a
 verdict before anything else ends the session.
 """
 
