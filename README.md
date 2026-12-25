@@ -1437,9 +1437,9 @@ secrets live once, as `~/.devkit/secrets/<project>.env` on the PC `devkit.secret
 names in `projects.toml`, outside every repository. Every PC's after-merge pass reads that
 store over SSH and merges it into each checkout's `.env`: a key already there takes the
 store's value, a missing one is appended under a marker comment, a checkout with no `.env`
-gets one, and every other line is left alone. So a shared key is edited in the store,
-never in a PC's `.env`, where the next pass puts the store's value back; a key that should
-differ per PC stays out of the store.
+gets its `.env.example` with the shared keys set in it, and every other line is left alone.
+So a shared key is edited in the store, never in a PC's `.env`, where the next pass puts
+the store's value back; a key that should differ per PC stays out of the store.
 
 ```bash
 python scripts/secrets_sync.py         # what a pull would change here, by key name
