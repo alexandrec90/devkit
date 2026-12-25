@@ -19,8 +19,11 @@ The verdict is deliberately narrow, because a tree can hold the only copy of wor
 - git does not report it locked, and no session has written a transcript in it for
   `QUIET_HOURS` -- a lock is not enough alone, since a session does not always take one;
 - `git status --porcelain` is empty -- nothing uncommitted, nothing untracked;
-- its branch has a **merged** PR whose head is the tree's `HEAD`, so every commit in the
-  tree is on the remote and in the default branch.
+- its branch has a **merged** PR whose head is the tree's `HEAD`, or GitHub lists that
+  `HEAD` among a merged PR's commits (`landed_in_a_merged_pr`), so every commit in the
+  tree is on the remote and in the default branch. The first alone kept 17 landed trees
+  across five checkouts on 2026-12-25, the oldest twenty days: a branch that merged twice,
+  and one that gained a commit on GitHub after its tree's last.
 
 **A tree whose session never got a word in is the one other tree that may go.** The pass
 cuts a tree, then sends a session at it; when the launcher refuses or the login has
@@ -126,7 +129,7 @@ import wt_profile
 Run = Callable[..., subprocess.CompletedProcess[str]]
 Remove = Callable[[Path], tuple[str, list[str]]]
 
-# Enough to cover every PR a tree on this machine could still be holding.
+# Two weeks of devkit's PRs, the busiest repository. An older one is `landed_in_a_merged_pr`'s.
 MERGED_LOOKBACK = 200
 
 # Untracked files the harness generates into a tree (`codex-session-start.py`, from
@@ -155,6 +158,7 @@ MERGED_SAID = "its PR merged"
 STILLBORN_SAID = "its session never started"
 ABANDONED_SAID = "its PR closed unmerged"
 EMPTY_SAID = "it holds no commit of its own"
+LANDED_SAID = "a merged PR holds its commits"
 UNLISTED = "a process `claude agents` does not list"
 
 # `reap`'s answer when `compose down` could not reach Docker's engine. The tree is kept
@@ -234,9 +238,29 @@ def merged_heads(payload: str) -> dict[str, str]:
         return {}
     return {
         row["headRefName"]: row["headRefOid"]
-        for row in rows
+        for row in reversed(rows)  # newest first: of two PRs from one branch, the later wins
         if isinstance(row, dict) and row.get("headRefName") and row.get("headRefOid")
     }
+
+
+def landed_in_a_merged_pr(tree: Tree, gh: Run) -> bool:
+    """Whether GitHub lists `tree`'s `HEAD` among the commits of a PR that merged.
+
+    `merged_heads` compares one head per branch, out of the last `MERGED_LOOKBACK` PRs, so
+    it cannot name a tree whose branch gained a commit on GitHub before the merge (an
+    `update-branch`, a resolver in another tree), whose work a second PR carried under
+    another name, or whose PR is older than the window. A `HEAD` GitHub does not know, or
+    a call that failed, answers False, and that keeps the tree."""
+    asked = gh("api", f"repos/{{owner}}/{{repo}}/commits/{tree.head}/pulls")
+    if asked.returncode != 0:
+        return False
+    try:
+        rows = json.loads(asked.stdout or "[]")
+    except json.JSONDecodeError:
+        return False
+    return isinstance(rows, list) and any(
+        isinstance(row, dict) and bool(row.get("merged_at")) for row in rows
+    )
 
 
 def compose_name(tree: Path) -> str:
@@ -672,7 +696,8 @@ def sweep_checkout(
     """Assess (and with `apply`, reap) every session tree and husk of one checkout.
     The count of failures.
 
-    One `gh` call per checkout, not per tree: the pass runs every few minutes. Likewise
+    One `gh` listing per checkout, not per tree: the pass runs every few minutes. Only a
+    quiet, clean tree the listing does not name costs a call of its own. Likewise
     one `claude agents` (`Listing`), and only once a tree would go.
     """
     listed = run(["git", "-C", str(checkout), "worktree", "list", "--porcelain"])
@@ -693,7 +718,7 @@ def sweep_checkout(
     merged = merged_heads(prs.stdout)
     sent = {t.path for t in trees if t.branch and t.branch not in merged and dispatched(t)}
     closed = _closed(checkout, gh_for, say) if sent else {}
-    one = _Sweep(checkout, apply, say, run, merged, Listing())
+    one = _Sweep(checkout, apply, say, run, merged, Listing(), gh_for(checkout))
     for tree in trees:
         failures += one.tree(tree, idle(tree.path), closed if tree.path in sent else None)
     return failures
@@ -710,6 +735,7 @@ class _Sweep:
     run: Run
     merged: dict[str, str]
     sessions: Callable[[], list[dict] | None]
+    gh: Run
     allowance: int = STILLBORN_PER_PASS
 
     def tree(self, tree: Tree, idle: float | None, given_up: dict[str, str] | None) -> int:
@@ -729,10 +755,11 @@ class _Sweep:
             and holds_nothing(tree, self.run)
         )
         seen = Seen(None if found is None else bool(work), idle, unborn, empty)
-        if verdict(tree, self.checkout, seen, self.merged, given_up):
+        kept = verdict(tree, self.checkout, seen, self.merged, given_up)
+        if kept and not self.landed(tree, seen):
             return 0  # kept trees are the ordinary case; the artifact names only reaps
         label = f"session tree {self.checkout.name}:{wt.label(tree.path)}"
-        reason = EMPTY_SAID if empty else self.reason(tree, unborn)
+        reason = LANDED_SAID if kept else EMPTY_SAID if empty else self.reason(tree, unborn)
         if stacks := running_stacks(tree, self.checkout, self.run):
             self.say(f"{label}: {reason}, but {', '.join(stacks)} runs from it -- kept")
             return 0
@@ -747,6 +774,11 @@ class _Sweep:
         line, failed = reap_outcome(tree.path, error, reason)
         self.say(f"{label}: {line}")
         return int(failed)
+
+    def landed(self, tree: Tree, seen: Seen) -> bool:
+        """Whether a tree the listings keep landed after all. GitHub is asked only of one
+        nothing else keeps: quiet, clean, unlocked and on a branch."""
+        return not _held(tree, self.checkout, seen) and landed_in_a_merged_pr(tree, self.gh)
 
     def reason(self, tree: Tree, unborn: bool) -> str:
         """What the artifact says let `tree` go."""

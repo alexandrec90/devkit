@@ -970,15 +970,39 @@ def test_a_linked_worktree_is_someone_running_by_hand_and_left_alone(tmp_path):
     assert watchdog.self_update(tmp_path) == (True, "a linked worktree -- left as it is")
 
 
+CUTOFF = _dt.timedelta(seconds=2)
+
+
+def cut_off_once_started(monkeypatch, marker: Path) -> None:
+    """Start `CUTOFF`'s clock when the pass has written `marker`, not when it is spawned.
+    On a loaded PC the interpreter alone took longer than the cutoff, so the stop came
+    before the pass had said a word and the medium tier was red (1135f4e2, 2026-12-25)."""
+
+    class Popen(subprocess.Popen):
+        def wait(self, timeout=None):
+            if timeout == CUTOFF.total_seconds():
+                give_up = time.monotonic() + 120
+                while not marker.exists() and self.poll() is None and time.monotonic() < give_up:
+                    time.sleep(0.05)
+                timeout = 0.1
+            return super().wait(timeout)
+
+    monkeypatch.setattr(watchdog.subprocess, "Popen", Popen)
+
+
 def test_the_pass_is_run_and_a_hang_is_cut_off(tmp_path, monkeypatch):
     script = tmp_path / "pass.py"
     script.write_text("import sys\nprint('record')\nsys.exit(3)\n", encoding="utf-8")
     monkeypatch.setattr(watchdog, "PASS", script)
     assert watchdog.run_pass([]) == (3, "record\n")
+    marker = tmp_path / "started"
     script.write_text(
-        "import time\nprint('started', flush=True)\ntime.sleep(30)\n", encoding="utf-8"
+        "import pathlib, time\nprint('started', flush=True)\n"
+        f"pathlib.Path({str(marker)!r}).touch()\ntime.sleep(30)\n",
+        encoding="utf-8",
     )
-    code, output = watchdog.run_pass([], _dt.timedelta(seconds=2))
+    cut_off_once_started(monkeypatch, marker)
+    code, output = watchdog.run_pass([], CUTOFF)
     assert code is None
     assert output == "started\n", "what it said before the stop is kept"
 
@@ -988,21 +1012,22 @@ def test_a_pass_stopped_at_its_timeout_is_not_waited_on_through_an_orphan(tmp_pa
     with no bound, held open by a process the pass had started whose own parent had
     exited -- so no kill reached it -- and the watchdog ran on for hours, skipping fires.
     The orphan here holds the pass's output for 30 s; the stop comes back well before."""
-    script = tmp_path / "pass.py"
+    script, marker = tmp_path / "pass.py", tmp_path / "started"
     script.write_text(
-        "import subprocess, sys, time\n"
+        "import pathlib, subprocess, sys, time\n"
         'orphaner = \'import subprocess, sys; subprocess.Popen([sys.executable, "-c", '
         '"import time; time.sleep(30)"])\'\n'
         "subprocess.run([sys.executable, '-c', orphaner])\n"
         "print('started', flush=True)\n"
+        f"pathlib.Path({str(marker)!r}).touch()\n"
         "time.sleep(30)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(watchdog, "PASS", script)
-    started = time.monotonic()
-    code, output = watchdog.run_pass([], _dt.timedelta(seconds=3))
+    cut_off_once_started(monkeypatch, marker)
+    code, output = watchdog.run_pass([], CUTOFF)
     assert code is None and "started" in output
-    assert time.monotonic() - started < 20, "waited on the orphan's pipe"
+    assert time.time() - marker.stat().st_mtime < 20, "waited on the orphan's pipe"
 
 
 def test_ending_a_tree_that_is_already_gone_raises_nothing():
