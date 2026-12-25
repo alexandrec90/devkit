@@ -4027,6 +4027,29 @@ def test_this_scripts_own_report_printed_back_is_no_new_finding():
         assert classes([call(command, "1"), result(real, "1")]) == ["environment"], real
 
 
+def test_source_that_names_the_exception_is_not_a_missing_module():
+    """e7cfa60b: a fixer's `git mv ...; grep -A12 "^def load" harness_config.py` printed
+    that function's `except ModuleNotFoundError:`, and the `git` in the call had its output
+    read for the environment. Python prints the name with its message, source without."""
+    command = 'git mv a.py b.py; grep -n "^def load" -A12 scripts/hooks/harness_config.py'
+    for source in (
+        "709-        import tomllib\n710-    except ModuleNotFoundError:\n711-        return Config()",
+        "scripts/x.py:9:    except (ImportError, ModuleNotFoundError) as error:",
+        "    except ModuleNotFoundError:  # stdlib 3.11+",
+        "    with pytest.raises(ModuleNotFoundError):",
+        '    raise ModuleNotFoundError("psutil")',
+    ):
+        assert classes([call(command, "1"), result(source, "1", error=False)]) == [], source
+        assert classes([call(command, "1"), result(source, "1")]) == [], source
+    for real in (
+        "    except ModuleNotFoundError:\nModuleNotFoundError: No module named 'yaml'",
+        "ModuleNotFoundError: import of yaml halted; None in sys.modules",
+        "skipped: ModuleNotFoundError(\"No module named 'yaml'\")",
+        "python.exe: No module named pytest",
+    ):
+        assert classes([call(command, "1"), result(real, "1")]) == ["environment"], real
+
+
 def test_git_status_before_a_diff_is_still_only_git_reading():
     """5453c7ae: a ship step's `git status --short; git diff`, whose diff added
     `except ModuleNotFoundError:`, was filed as the environment: `status` made the line

@@ -72,7 +72,10 @@ RESULT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "environment",
         re.compile(
-            r"No module named|ModuleNotFoundError|is not recognized as an internal or external|"
+            # The exception with its message, as Python prints or reprs it. Source only names
+            # it: an `except ModuleNotFoundError:` a `grep` printed was filed (e7cfa60b).
+            r"No module named|(?<!raise )ModuleNotFoundError(?=: \w|\([\"'])|"
+            r"is not recognized as an internal or external|"
             r"command not found|Python was not found|exit code 9009|"
             r"No such file or directory[^\n]{0,80}\.venv|"
             # Git Bash converting a revision path: `ambiguous argument 'origin\master;x'`.
