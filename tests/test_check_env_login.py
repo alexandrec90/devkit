@@ -85,7 +85,8 @@ def test_docker_is_whether_the_call_succeeded(monkeypatch):
 
 
 def test_the_login_is_read_from_the_url_unquoted():
-    assert span.url_login("DATABASE_URL=postgresql://a:p%40s@h/d\n") == ("a", "p@s")
+    url = "DATABASE_URL=postgresql://a:p%40s@h/d\n"  # pragma: allowlist secret - made up
+    assert span.url_login(url) == ("a", "p@s")
     assert span.url_login("X=1\n") == ("", "")
     assert span.setting("A=1\nB= 2 \n", "B") == "2" and span.setting("", "B") == ""
 
