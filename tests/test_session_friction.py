@@ -506,6 +506,18 @@ def test_a_scratch_repository_named_by_a_variable_or_a_step_inside_it_is_still_s
     assert sf.scratch_only("sl /tmp/x; git commit --no-verify -m x")
     assert not sf.scratch_only("Set-Location /ws/devkit; git commit --no-verify -m x")
     assert not sf.scratch_only("Set-Location /tmp/x; Set-Location /ws; git commit --no-verify")
+    # 0d2ce376: a step taken in a subshell is the same step, and ends with the subshell.
+    probe = (
+        "T=C:/Users/a/.claude/jobs/9751047a/tmp; export PYTHONUTF8=1; "
+        "(cd $T/ws/ibkr_trader && git -c user.name=qa commit -qam 'Read (all) of it' && "
+        "git push -q --no-verify origin HEAD:main; git status -sb | head -2); rm -r $T/ws/x"
+    )
+    assert classes([call(probe, "1")]) == []
+    assert sf.scratch_only("(cd /tmp/x && y=$(git rev-parse HEAD) && git push --no-verify)")
+    assert sf.scratch_only("cd /tmp/x; (cd /ws/devkit); git push --no-verify")
+    assert not sf.scratch_only("(cd /tmp/x && git status); git push --no-verify")
+    assert not sf.scratch_only("(cd /tmp/x; (cd a)); git push --no-verify")
+    assert not sf.scratch_only("(cd /ws/devkit && git push --no-verify)")
     # Out of the scratch tree, by whatever spelling, is the tree the session was in.
     assert sf.entered(scratch, "/ws/devkit") == "/ws/devkit"
     assert sf.entered(scratch, "../../ws") == "../../ws"
@@ -4048,6 +4060,40 @@ def test_source_that_names_the_exception_is_not_a_missing_module():
         "python.exe: No module named pytest",
     ):
         assert classes([call(command, "1"), result(real, "1")]) == ["environment"], real
+
+
+def test_a_git_that_runs_no_hook_beside_a_script_lends_it_no_voice():
+    """09c057c4: a QA session's `git archive ... | tar` ran beside its own script, which
+    printed the rows of this detector it compared. The `git` had all of it read for the
+    environment, so quoted rows were filed. What git itself can say there is a diagnostic."""
+    command = (
+        "T=C:/x/tmp; mkdir -p $T/old && git archive 1135f4e2~1 scripts 2>/dev/null | "
+        "tar -x -C $T/old || git archive 1135f4e2~1 | tar -x -C $T/old\n"
+        "P=C:/Python314/python.exe; $P $T/q1293.py $T/old 21 $T/env-old.txt\n"
+        'echo "=== gone"; comm -23 $T/a $T/b | cut -c1-220'
+    )
+    printed = (
+        "=== gone\n8872785c.jsonl#L178\tModuleNotFoundError: N- return Config() N:def _longpath\n"
+        "=== kept\nbb038f05.jsonl#L625\tModuleNotFoundError: No module named 'PIL' #### Nb ...\n"
+    )
+    assert classes([call(command, "1"), result(printed, "1", error=False)]) == []
+    fatal = printed + "fatal: ambiguous argument 'origin\\main;x': unknown revision\n"
+    assert classes([call(command, "2"), result(fatal, "2", error=False)]) == ["environment"]
+    # A git that runs a hook speaks with the hook's voice, and a test run with its own.
+    missing = "ModuleNotFoundError: No module named 'yaml'"
+    for speaks in (
+        "git commit -qm x | tail -3",
+        "git -c user.name=t push origin x",
+        "(cd /c/x && git -C /c/y worktree add z)",
+        "git archive x | tar -x; python -m pytest t.py | tail -3",
+    ):
+        assert classes([call(speaks, "3"), result(missing, "3", error=False)]) == ["environment"], (
+            speaks
+        )
+    assert sf.passed_text(command, fatal) == fatal.splitlines()[-1]
+    assert sf.passed_text("git commit -m x", missing) == missing
+    assert sf.passed_text("python x.py", fatal) == "", "no git and no test run to speak"
+    assert sf.passed_text('git archive x; echo "then git commit it"', missing) == ""
 
 
 def test_git_status_before_a_diff_is_still_only_git_reading():
