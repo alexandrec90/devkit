@@ -1453,7 +1453,9 @@ those the store lacks, takes the newest file's value where PCs disagree and name
 It never changes a key the store holds. Nothing prints a value. A local database's
 credential (`POSTGRES_PASSWORD`, `DB_...`) is the exception both ways: a database accepts
 only the password it was created with, so `seed` leaves one the PCs disagree on per PC,
-and a pull fills one a `.env` lacks but never replaces one it has. A key the project
+and a pull never replaces one a `.env` has. Where it creates the `.env`, it asks this PC's
+own database (`scripts/database_login.py`) whether the login in `.env.example` works, and
+uses the shared one only if that is refused. A key the project
 rewrites itself, such as a single-use token each login replaces, is named per project
 under `devkit.rotatingSecrets` in `projects.toml`: `seed` never stores it and a pull never
 touches it, even where the store already holds it.
