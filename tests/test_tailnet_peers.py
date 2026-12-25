@@ -97,6 +97,22 @@ def test_the_default_runner_answers_a_missing_program_with_a_code(monkeypatch):
 
 
 BACK = STATUS.replace('"Online": false', '"Online": true')
+
+
+def test_a_host_is_off_only_as_read_from_a_connected_machine():
+    assert tailnet_peers.is_off(STATUS, "DESKTOP-B9FC8VP")
+    assert not tailnet_peers.is_off(STATUS, "desktop-900mt6f"), "online"
+    assert not tailnet_peers.is_off(STATUS, "desktop-ml5f3pj"), "this machine"
+    assert not tailnet_peers.is_off(STATUS, "pc-never-seen")
+    assert not tailnet_peers.is_off("", "desktop-b9fc8vp")
+    stopped = json.loads(STATUS)
+    stopped["Self"]["Online"] = False
+    assert not tailnet_peers.is_off(json.dumps(stopped), "desktop-b9fc8vp")
+    twice = json.loads(STATUS)
+    twice["Peer"]["k4"] = {"HostName": "desktop-b9fc8vp", "Online": True}
+    assert not tailnet_peers.is_off(json.dumps(twice), "desktop-b9fc8vp"), "reinstalled"
+
+
 STEP = tailnet_peers.offline_step(SAID, runner())
 BLOCKER = (
     "power on desktop-b9fc8vp and let it rejoin the tailnet (or decide to retire it, after "

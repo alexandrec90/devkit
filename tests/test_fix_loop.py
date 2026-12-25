@@ -1053,6 +1053,17 @@ def test_a_tripwire_found_by_the_pass_is_journalled_for_the_devkit_session(ctx, 
     assert given == [[{"when": "x", "waiting": {}}]], "a hold on a site is read off the history"
 
 
+def test_a_collector_whose_pc_just_came_back_is_not_journalled_yet(ctx, monkeypatch):
+    tw = fix_loop.fix_tripwires
+    off, on = (
+        tw.IdleCollector(tw.KIND, "devkit", f"{name} idle", collector=name, off=name == "a")
+        for name in ("a", "b")
+    )
+    monkeypatch.setattr(tw, "tripped", lambda *_a, history: tw.Trips(findings=[off, on]))
+    _, journal = close(ctx)
+    assert off in journal.findings and on not in journal.findings
+
+
 def test_a_plan_retires_no_login_refusal(ctx, monkeypatch):
     row = login_row(NOW - _dt.timedelta(hours=3))
     seed(ctx, row)

@@ -151,6 +151,15 @@ def presence(status_json: str, host: str) -> bool | None:
     return None
 
 
+def is_off(status_json: str, host: str) -> bool:
+    """Whether `host` is a peer `tailscale status --json` says is offline, read on a
+    machine that is itself connected: a stopped Tailscale lists every peer as offline.
+    A reinstalled PC can be two nodes by one name, and is off only when both are."""
+    if presence(status_json, host) is not False or host.lower() in online_hosts(status_json):
+        return False
+    return bool((json.loads(status_json).get("Self") or {}).get("Online"))
+
+
 def back_online(step: str, status_json: str) -> list[str]:
     """The PCs `step` waits for, when every one is online now (`online_hosts`); else [].
 

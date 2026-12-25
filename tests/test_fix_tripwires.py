@@ -532,6 +532,50 @@ def test_a_collector_whose_claim_went_stale_trips_and_one_with_none_does_not():
     assert found.detail.startswith("collector ibkr_trader has run on no PC for 24h -- ")
 
 
+def idle_on(online: bool, hours=25):
+    """The finding for a collector `pc-b` ran, as a connected PC reads `pc-b`."""
+    ref = claimed("ibkr_trader", hours)
+    claim = tw.job_claims.Ref(ref.name, ref.sha, ref.at, "devkit claim collector by pc-b at x")
+    peer = {"HostName": "PC-B", "Online": online}
+    status = json.dumps({"Self": {"HostName": "pc-a", "Online": True}, "Peer": {"k": peer}})
+    [found] = tw.idle_trips(["ibkr_trader"], [claim], NOW, lambda: status)
+    return found
+
+
+def test_a_collector_whose_pc_is_off_awaits_the_owner_until_it_is_back():
+    """c6e3d14e: a fixer was sent at two collectors whose PC had been off for a day."""
+    triage = tw.fix_findings.triage
+    row = triage.Item("t", tw.fix_findings.FINDING, {"detail": idle_on(online=False).headline})
+    step = triage.person_step(row)
+    assert triage.person_only(step)
+    assert tw.tailnet_peers.named_down(step) == ["pc-b"], "what retires it once pc-b is back"
+    assert triage.PERSON_STEP not in idle_on(online=True).detail
+
+
+def test_tailscale_is_asked_only_when_a_collector_is_idle():
+    def asked():
+        raise AssertionError("asked")
+
+    assert tw.idle_trips(["ibkr_trader"], [claimed("ibkr_trader", 1)], NOW, asked) == []
+
+
+def test_a_pc_that_is_on_gets_an_hour_to_claim_its_collector_again(tmp_path):
+    def kept(finding, minutes, write=True):
+        now = NOW + _dt.timedelta(minutes=minutes)
+        return tw.settled([finding], tmp_path, now, write)
+
+    off, on = idle_on(online=False), idle_on(online=True)
+    assert kept(on, 0, write=False) == [] and not list(tmp_path.iterdir())
+    assert kept(off, 0) == [off], "the owner is told at once"
+    assert kept(on, 30) == [], "just back"
+    assert kept(on, 91) == [on]
+    assert kept(off, 120) == [off]
+    assert kept(on, 150) == [], "off in between starts the hour again"
+    assert kept(idle_on(online=True, hours=30), 300) == [], "another claim, another hour"
+    other = tw.pr_trips("roguelike", [pr()], NOW)
+    assert tw.settled(other, tmp_path, NOW) == other
+
+
 def test_idle_collectors_reads_the_claims_off_origin(tmp_path, monkeypatch):
     devkit = tmp_path / "devkit"
 
@@ -549,7 +593,12 @@ def test_idle_collectors_reads_the_claims_off_origin(tmp_path, monkeypatch):
     old = (NOW - _dt.timedelta(hours=30)).timestamp()
     won = jc.claim(tw.sweep.git_for(devkit), "collector-ibkr_trader", jc.COLLECTOR, "pc-b", now=old)
     assert won.won
-    assert len(tw.idle_collectors(devkit, NOW)) == 1
+    off = json.dumps(
+        {"Self": {"Online": True}, "Peer": {"k": {"HostName": "pc-b", "Online": False}}}
+    )
+    monkeypatch.setattr(tw.tailnet_peers, "status", lambda: off)
+    [found] = tw.idle_collectors(devkit, NOW)
+    assert found.off and "power on pc-b and let it rejoin" in found.detail
     trips = tw.tripped(tmp_path, [], tmp_path / "d.json", NOW, gh_answering([], []))
     assert tw.COLLECTORS in trips.read and len(trips.findings) == 1
     (tmp_path / "origin.git").rename(tmp_path / "away.git")
