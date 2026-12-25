@@ -21,6 +21,11 @@ that either. `groovy-napping-rabbit`, an empty pytest cache of 2026-09-23, was n
 fifteen minutes until the fleet audit of 2026-12-24. Every PC's SSH login is an
 administrator's, so removing one is a fixer's step.
 
+**So is a session tree whose commits no PR holds** (`stranded_trees`), the box tier's
+stranded state in the other tier: `session_trees` names it, and whether its work is still
+wanted is a session's to judge. Its row stays open while the report leaves the tree
+unjudged (`unjudged`), or an hour of GitHub answering nothing would retire and refile it.
+
 Tested in `tests/test_fix_stranded.py`.
 """
 
@@ -28,6 +33,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,6 +56,18 @@ REAP_LOG = Path("logs") / "reap-stale.log"
 LOCKED_LINE = re.compile(
     r"^session tree (?P<tree>\S+): only an administrator can remove it .* run: (?P<command>.+)$"
 )
+
+TREE_KIND = "stranded-tree"
+# `session_trees.STRANDED_SAID`, then the tree's path.
+STRANDED_LINE = re.compile(
+    r"^session tree (?P<tree>\S+): no PR holds its commits, and it has been quiet .* -- kept: "
+    r"(?P<path>.+)$"
+)
+# What the reap says of a tree it could not settle, of a checkout whose PRs it could not
+# read, and of a pass that never reached the trees.
+UNJUDGED_TREE = re.compile(r"^session tree (?P<tree>\S+): .* -- kept$")
+UNJUDGED_CHECKOUT = re.compile(r"^session trees in (?P<project>\S+): ")
+NOT_ASSESSED = "-- nothing assessed"
 
 
 def stranded_boxes(text: str) -> list[str]:
@@ -98,6 +116,42 @@ def locked_detail(tree: str, command: str) -> str:
     )
 
 
+def stranded_trees(text: str) -> list[tuple[str, str]]:
+    """`(<project>:<tree>, its path)` for each session tree the reap report `text` says
+    holds commits no PR does."""
+    found = (STRANDED_LINE.match(line) for line in text.splitlines())
+    return [(named["tree"], named["path"].strip()) for named in found if named]
+
+
+def _tree_lead(tree: str) -> str:
+    """How a stranded tree's detail opens, which is what `unjudged` knows its row by."""
+    return f"on {fix_findings.harness_events.host_name()} the session tree {tree} "
+
+
+def tree_detail(tree: str, path: str) -> str:
+    """The finding's detail for a stranded tree: its host leads, since only there is it."""
+    return (
+        f"{_tree_lead(tree)}holds commits no PR does, and nobody is in it: compare them with "
+        f"origin's default branch, land from a fresh tree what is missing there and still "
+        f"wanted, then `git worktree remove {path}` from its checkout; push its branch first "
+        "if origin lacks it"
+    )
+
+
+def unjudged(text: str, said: str) -> bool:
+    """Whether the reap report `text` reached no verdict on the tree whose detail is
+    `said`, so its silence does not mean the tree was settled."""
+    if NOT_ASSESSED in text:
+        return True
+    leads = []
+    for line in text.splitlines():
+        if named := UNJUDGED_TREE.match(line):
+            leads.append(_tree_lead(named["tree"]))
+        elif named := UNJUDGED_CHECKOUT.match(line):
+            leads.append(_tree_lead(f"{named['project']}:").rstrip())
+    return said.startswith(tuple(leads))
+
+
 def read_report(devkit_dir: Path, log: Path = RECONCILE_LOG) -> str | None:
     """The last report `log` under `devkit_dir`; None when it cannot be read."""
     try:
@@ -108,22 +162,32 @@ def read_report(devkit_dir: Path, log: Path = RECONCILE_LOG) -> str | None:
 
 def findings(devkit_dir: Path) -> list[fix_findings.Finding]:
     """A finding per box the last reconcile report calls stranded, and per session tree
-    the last reap report calls locked."""
+    the last reap report calls locked or stranded."""
     boxes = stranded_boxes(read_report(devkit_dir) or "")
-    trees = locked_trees(read_report(devkit_dir, REAP_LOG) or "")
+    reaped = read_report(devkit_dir, REAP_LOG) or ""
+    trees = [
+        (LOCKED_KIND, tree, locked_detail(tree, command)) for tree, command in locked_trees(reaped)
+    ] + [(TREE_KIND, tree, tree_detail(tree, path)) for tree, path in stranded_trees(reaped)]
     return [fix_findings.Finding(KIND, project_of(box), detail(box)) for box in boxes] + [
-        fix_findings.Finding(LOCKED_KIND, tree.partition(":")[0], locked_detail(tree, command))
-        for tree, command in trees
+        fix_findings.Finding(kind, tree.partition(":")[0], said) for kind, tree, said in trees
     ]
 
 
-def _retire(devkit_dir: Path, kind: str, now: set[str], note: str) -> list[str]:
-    """Resolve each open `kind` row whose detail is not in `now`; lines for the record."""
+def _retire(
+    devkit_dir: Path,
+    kind: str,
+    now: set[str],
+    note: str,
+    held: Callable[[str], bool] = lambda _said: False,
+) -> list[str]:
+    """Resolve each open `kind` row whose detail is not in `now` and not `held`; lines for
+    the record."""
     gone = [
         item
         for item in triage.open_items(triage.load(devkit_dir), (fix_findings.FINDING,))
-        if (said := item.fields.get("detail", "")).startswith(f"{kind}: ")
-        and said.removeprefix(f"{kind}: ") not in now
+        if (row := item.fields.get("detail", "")).startswith(f"{kind}: ")
+        and (said := row.removeprefix(f"{kind}: ")) not in now
+        and not held(said)
     ]
     if gone:
         triage.resolve([item.id for item in gone], note, root=devkit_dir)
@@ -141,4 +205,7 @@ def retire_unstranded(devkit_dir: Path) -> list[str]:
         note = "the last reap no longer finds the tree locked: it is gone"
         now = {locked_detail(tree, command) for tree, command in locked_trees(text)}
         lines += _retire(devkit_dir, LOCKED_KIND, now, note)
+        note = "the last reap no longer calls the tree stranded: landed, reaped or in use"
+        now = {tree_detail(tree, path) for tree, path in stranded_trees(text)}
+        lines += _retire(devkit_dir, TREE_KIND, now, note, lambda said: unjudged(text, said))
     return lines

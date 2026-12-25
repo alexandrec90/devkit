@@ -1695,7 +1695,10 @@ twelve hours, taking down the compose project it named in its `.env` with it
 stack otherwise outlived its PR by days. A tree the fix pass or the queue sent a session at
 goes the same way once its PR was closed unmerged at its `HEAD`, `.venv` and
 `node_modules` with it, so abandoned fixers do not fill a small disk. Any other stack running from the tree keeps it,
-and `logs/reap-stale.log` names that tree until the stack moves to the checkout. A tree holding something only an administrator
+and `logs/reap-stale.log` names that tree until the stack moves to the checkout. A clean
+tree whose commits no PR holds is never reaped: after three quiet days the log names it,
+and the fix pass sends a session to land its work or drop it (`scripts/fix_stranded.py`).
+A tree holding something only an administrator
 may open -- pytest run elevated leaves such a `.pytest_cache` -- is not counted as a
 failure: its line in `logs/reap-stale.log` gives the command to run from an elevated
 shell. One whose owner is the user running the pass needs none: the pass resets its
