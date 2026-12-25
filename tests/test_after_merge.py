@@ -610,6 +610,19 @@ def test_the_prompt_says_what_the_task_is_and_finishes_with_an_intent():
     assert "ship intent" in prompt and "no memory" in prompt and PATH in prompt
 
 
+def test_a_task_waits_for_the_owner_to_leave_and_never_asks_them():
+    """4e72c968: a tvshell session put off two approved fixes "until you tell me you're done
+    with" the TV. Queued instead, the task's session has to know how to wait."""
+    prompt = am.task_prompt(task(run="", agent="Fix Home on the TV."))
+    tool = am.Path(am.owner_presence.__file__).resolve()
+    assert f'"{tool}" --wait-minutes 120 with run_in_background' in prompt
+    assert "in use: do none of those steps, ship what is finished without them" in prompt
+    assert f"new agent task in {am.QUEUE_DIR}/ under a new name" in prompt
+    doc = am.Path(__file__).resolve().parents[1] / ".claude" / "ship-intent.md"
+    said = " ".join(doc.read_text(encoding="utf-8").split())
+    assert 'Never hold it "until you tell me you\'re done"' in said
+
+
 def test_a_task_that_names_its_own_way_to_ship_is_told_which_one_wins():
     """offline-ai's said "two PRs, each landed with land.py" while the fixer prompt around
     it said to leave an intent and stop; its session had to guess (6ddfc47e)."""

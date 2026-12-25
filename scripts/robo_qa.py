@@ -78,6 +78,7 @@ import e2e_results
 import fix_loop
 import gate_evidence
 import notices
+import owner_presence
 import project_registry
 import qa_state
 import sweep
@@ -243,17 +244,8 @@ def merged_prs(git: Git, gh: Git, since: str, target: str) -> list[dict]:
 
 def owner_rule(python: str, root: Path = REPO_ROOT) -> str:
     """The brief's paragraph on not disturbing the owner (dd1fdc5a)."""
-    presence = root / "scripts" / "owner_presence.py"
-    return f"""\
-   The owner may be at this PC, on a controller or watching the TV, and keyboard and
-   mouse idle time shows neither. So before anything they would see or hear (a window, a
-   notice, a sound, a game or program started, stopped or restarted, a display or audio
-   setting), do first all that shows nothing, then run
-   "{python}" "{presence}" --wait-minutes 120
-   with run_in_background and end your turn. Exit 0 is free: go on, and run it again
-   without --wait-minutes right before each later such step (input you sent yourself
-   reads as theirs). Exit 1 is in use: do none of those steps, whatever they would
-   prove, and defer what they left unproven as step 5 says."""
+    left = "whatever they would prove, and defer what they left unproven as step 5 says."
+    return f"   {owner_presence.rule(python, left, root)}"
 
 
 def brief(project: str, target: str, prs: list[dict], state: State, root: Path = REPO_ROOT) -> str:

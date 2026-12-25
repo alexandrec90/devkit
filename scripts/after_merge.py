@@ -92,7 +92,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import elevated_request
 import harness_events
+import owner_presence
 import queue_window
+import sweep
 
 QUEUE_DIR = ".devkit-queue"
 # Hex digits of the hash that names a task.
@@ -711,6 +713,16 @@ SHIPPING = (
 )
 
 
+# What a task's session does with the steps an owner still at the PC left undone. 4e72c968:
+# a session put off two approved fixes "until you tell me you're done with" the TV, which
+# nobody ever told it. A task waits for the owner to leave by itself, and asks again later.
+OWNER_THERE = (
+    "ship what is finished without them, and queue the rest in that same change as a new "
+    f"agent task in {QUEUE_DIR}/ under a new name, with when = "
+    '"after:<a time some hours on, ISO 8601 with its UTC offset>". '
+)
+
+
 def task_prompt(task: Task) -> str:
     """What a session sent at `task` is told. It has no memory of the session that queued
     this, and nothing else to go on."""
@@ -718,6 +730,7 @@ def task_prompt(task: Task) -> str:
         f"This is an after-merge task from {task.project}, queued in {task.path} by a session "
         "you have no memory of, for a session to carry out once its condition held. "
         f"The task: {what_it_asks(task)} "
+        f"{owner_presence.rule(sweep.console_python(), OWNER_THERE)}"
         f"{SHIPPING}"
         "If it turns out to need nothing changed, write the intent saying what you found: "
         "the task counts as finished only once you have. "

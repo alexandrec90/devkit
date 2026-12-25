@@ -116,6 +116,12 @@ def test_wait_until_free_gives_up_with_the_last_sign():
     assert 600 <= clock.at < 700
 
 
+def test_rule_names_this_script_and_ends_on_what_to_do_with_an_owner_there():
+    said = op.rule("py.exe", "and queue them.")
+    assert f'"py.exe" "{Path(op.__file__).resolve()}" --wait-minutes 120' in said
+    assert said.endswith("do none of those steps, and queue them.")
+
+
 def test_main_exits_by_what_it_found(monkeypatch, capsys):
     monkeypatch.setattr(op, "in_use", lambda: ["a film", "a pad"])
     assert op.main([]) == op.EXIT_IN_USE

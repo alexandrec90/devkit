@@ -21,7 +21,8 @@ evening. A locked session is free, whatever is left running behind the lock.
 
 Exit 0 when the PC is free, 1 when it is in use (each sign printed). One look can fall
 between two presses of a controller, so ask with `--wait-minutes` first. Input a session
-sends itself reads as the owner's. `robo_qa.brief` tells every QA session to run this.
+sends itself reads as the owner's. `rule` is what a session is told about it: every robo QA
+session (`robo_qa.brief`) and every after-merge task's (`after_merge.task_prompt`).
 
 Stdlib only; off Windows there is nobody to disturb. Tested in `tests/test_owner_presence.py`.
 """
@@ -63,6 +64,25 @@ QUNS_NOT_PRESENT = 1  # locked, a screen saver, or another user's session in fro
 QUNS_FULL_SCREEN = frozenset({2, 3, 4})  # busy, Direct3D full screen, presentation
 
 Sign = Callable[[], str]
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def rule(python: str, left: str, root: Path = REPO_ROOT) -> str:
+    """What a session nobody is watching is told about not disturbing the owner. `left`
+    finishes the sentence on what it does with the steps an owner in the way left undone."""
+    tool = root / "scripts" / "owner_presence.py"
+    return (
+        "The owner may be at this PC, on a controller or watching the TV, and keyboard and "
+        "mouse idle time shows neither. So before anything they would see or hear (a window, "
+        "a notice, a sound, a game or program started, stopped or restarted, a display or "
+        "audio setting), do first all that shows nothing, then run "
+        f'"{python}" "{tool}" --wait-minutes 120 '
+        "with run_in_background and end your turn. Exit 0 is free: go on, and run it again "
+        "without --wait-minutes right before each later such step (input you sent yourself "
+        f"reads as theirs). Exit 1 is in use: do none of those steps, {left}"
+    )
 
 
 class _Gamepad(ctypes.Structure):
