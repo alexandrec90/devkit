@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import os
 from pathlib import Path
 
 import pytest
@@ -208,6 +210,51 @@ def test_a_stranded_trees_row_is_retired_only_by_a_report_that_settled_it(tmp_pa
     log.write_text(f"# reap-stale\n{line}\n", encoding="utf-8")
     assert fix_stranded.unjudged(f"{line}\n", found.detail) is held
     assert len(fix_stranded.retire_unstranded(tmp_path)) == (0 if held else 1)
+
+
+@pytest.mark.parametrize(
+    ("resolved_after", "filed"),
+    [
+        (5, False),  # minutes after the report: it never saw the fix
+        (-1, False),  # while the job was still gathering what it wrote
+        (-30, True),  # the job looked again since, and it is still so
+    ],
+)
+@pytest.mark.parametrize("kind", [fix_stranded.TREE_KIND, fix_stranded.KIND])
+def test_a_report_older_than_the_resolution_does_not_file_the_row_again(
+    tmp_path, kind, resolved_after, filed
+):
+    """48899271 and 6d810748 (2026-12-25): the reap wrote its log at 20:15, a fixer removed
+    both trees and resolved their rows at 20:20, and the pass of 20:25 read that log and
+    filed both again as `RECURRED`."""
+    if kind == fix_stranded.TREE_KIND:
+        log = tmp_path / fix_stranded.REAP_LOG
+        log.parent.mkdir()
+        log.write_text(f"# reap-stale\n{STRANDED}\n", encoding="utf-8")
+    else:
+        log = tmp_path / fix_stranded.RECONCILE_LOG
+        _write(tmp_path, _report(_row(BOX, True)))
+    written = dt.datetime(2026, 12, 25, 20, 15, 35, tzinfo=dt.UTC)
+    os.utime(log, (written.timestamp(), written.timestamp()))
+    [found] = fix_stranded.findings(tmp_path)
+
+    events = fix_findings.harness_events
+    agent = ("agent", events.agent_name())
+    row = events.event_line("2026-12-25T19:33:17+00:00", found.event, (*found.fields(), agent))
+    resolved = (written + dt.timedelta(minutes=resolved_after)).isoformat(timespec="seconds")
+    verdict = events.event_line(
+        resolved,
+        triage.RESOLVED_EVENT,
+        (("ref", triage.item_id(row)), ("pr", "-"), ("note", "tree removed")),
+    )
+    (tmp_path / "logs" / "harness-events.log").write_text(f"{row}\n{verdict}\n", encoding="utf-8")
+    assert fix_stranded.findings(tmp_path) == ([found] if filed else [])
+
+
+def test_unanswered_keeps_every_finding_of_a_report_that_is_gone(tmp_path):
+    found = fix_findings.Finding(fix_stranded.KIND, "devkit", fix_stranded.detail(BOX))
+    assert fix_stranded.unanswered(tmp_path, fix_stranded.RECONCILE_LOG, [found]) == [found]
+    assert fix_stranded.unanswered(tmp_path, fix_stranded.RECONCILE_LOG, []) == []
 
 
 def test_the_reap_log_is_reap_stales_own():

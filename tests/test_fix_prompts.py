@@ -347,6 +347,10 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         "the fault is the check, not the system",
         "make the check measure it",
         "its own commands broke before they measured anything",
+        # 58b86fae: a check counting from a fixed date stayed red over an event its fix had
+        # ended, and the never-edit rule kept the fixer from moving that date.
+        "an event from before the fix was installed",
+        "Make it count from DEVKIT_ACCEPTANCE_SINCE",
     ):
         assert expected in body, expected
     assert not set("`'\"") & set(body.removesuffix(fix_prompts.FINISH))

@@ -26,11 +26,16 @@ stranded state in the other tier: `session_trees` names it, and whether its work
 wanted is a session's to judge. Its row stays open while the report leaves the tree
 unjudged (`unjudged`), or an hour of GitHub answering nothing would retire and refile it.
 
+**A report older than a resolution files nothing against it** (`unanswered`). The reports
+are up to fifteen minutes old: on 2026-12-25 a fixer removed two stranded trees and
+resolved their rows, and five minutes later the pass filed both again off the old log.
+
 Tested in `tests/test_fix_stranded.py`.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
 import re
 import sys
 from collections.abc import Callable
@@ -68,6 +73,9 @@ STRANDED_LINE = re.compile(
 UNJUDGED_TREE = re.compile(r"^session tree (?P<tree>\S+): .* -- kept$")
 UNJUDGED_CHECKOUT = re.compile(r"^session trees in (?P<project>\S+): ")
 NOT_ASSESSED = "-- nothing assessed"
+# How long before it writes its report a job may have looked at a tree. Both jobs take
+# about a minute, and run every fifteen.
+GATHERING = _dt.timedelta(minutes=10)
 
 
 def stranded_boxes(text: str) -> list[str]:
@@ -160,17 +168,46 @@ def read_report(devkit_dir: Path, log: Path = RECONCILE_LOG) -> str | None:
         return None
 
 
+def unanswered(
+    devkit_dir: Path, log: Path, found: list[fix_findings.Finding]
+) -> list[fix_findings.Finding]:
+    """`found`, read off `log`, without what was resolved after the job looked: that
+    report says nothing against the fix, and the job's next one will."""
+    if not found:
+        return []
+    try:
+        written = _dt.datetime.fromtimestamp((devkit_dir / log).stat().st_mtime, _dt.UTC)
+    except OSError:
+        return found
+    looked = (written - GATHERING).isoformat(timespec="seconds")
+    fixes = triage.past_fixes(triage.load(devkit_dir))
+    return [
+        finding
+        for finding in found
+        if not any(
+            fix_findings.after(looked, triage.resolved_at(fix))
+            for fix in fixes.get(fix_findings.signature(finding), [])
+        )
+    ]
+
+
 def findings(devkit_dir: Path) -> list[fix_findings.Finding]:
     """A finding per box the last reconcile report calls stranded, and per session tree
-    the last reap report calls locked or stranded."""
+    the last reap report calls locked or stranded, bar one resolved since (`unanswered`)."""
     boxes = stranded_boxes(read_report(devkit_dir) or "")
     reaped = read_report(devkit_dir, REAP_LOG) or ""
     trees = [
         (LOCKED_KIND, tree, locked_detail(tree, command)) for tree, command in locked_trees(reaped)
     ] + [(TREE_KIND, tree, tree_detail(tree, path)) for tree, path in stranded_trees(reaped)]
-    return [fix_findings.Finding(KIND, project_of(box), detail(box)) for box in boxes] + [
-        fix_findings.Finding(kind, tree.partition(":")[0], said) for kind, tree, said in trees
-    ]
+    return unanswered(
+        devkit_dir,
+        RECONCILE_LOG,
+        [fix_findings.Finding(KIND, project_of(box), detail(box)) for box in boxes],
+    ) + unanswered(
+        devkit_dir,
+        REAP_LOG,
+        [fix_findings.Finding(kind, tree.partition(":")[0], said) for kind, tree, said in trees],
+    )
 
 
 def _retire(
