@@ -119,8 +119,10 @@ import robo_qa
 import runtime_health
 import sweep
 import task_branch as tb
-import venv_pin
 import worktree_env
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import venv_pin
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

@@ -1132,19 +1132,19 @@ def test_a_python_checkout_with_no_venv_is_provisioned_before_its_tier_runs(tmp_
     assert argv[-3:] == ["provision", str(tmp_path), "--yes"]
 
 
-def _behind_its_pin(project: Path, monkeypatch) -> None:
+def _behind_its_pin(project: Path) -> None:
     """`project` with a `.venv` on 3.12, pinned to 3.14."""
     (project / ".venv" / "Scripts").mkdir(parents=True)
     (project / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
     (project / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
     (project / ".venv" / "pyvenv.cfg").write_text("version_info = 3.12\n", encoding="utf-8")
-    monkeypatch.setattr(e2e_pass.worktree_env, "manifest_python", lambda _here: ("", "3.14"))
+    (project / ".devkit.toml").write_text('[python]\nversion = "3.14"\n', encoding="utf-8")
 
 
-def test_a_venv_its_python_pin_moved_past_is_provisioned_again(tmp_path, monkeypatch):
+def test_a_venv_its_python_pin_moved_past_is_provisioned_again(tmp_path):
     """cecc8ec0: any `.venv` at all counted as provisioned, so d2r-tools' tier was red on
     `.venv runs Python 3.12; .devkit.toml pins 3.14` and host-scripts' stayed on 3.12."""
-    _behind_its_pin(tmp_path, monkeypatch)
+    _behind_its_pin(tmp_path)
     calls = []
 
     def runner(argv, timeout, **kwargs):
@@ -1162,7 +1162,7 @@ def test_a_venv_a_program_holds_on_the_old_python_is_a_skip_that_ages(tmp_path, 
     the refusal keeps its first date over the fires, or the job would never say so."""
     monkeypatch.setattr(e2e_pass.tb, "detect_default_branch", lambda _g, fallback: "main")
     monkeypatch.setattr(e2e_pass.venv_pin, "in_use", lambda _venv: True)
-    _behind_its_pin(tmp_path / "carameli", monkeypatch)
+    _behind_its_pin(tmp_path / "carameli")
     runner, calls = _calls()
     root = tmp_path / "devkit"
     for now in (NIGHT, NIGHT + _dt.timedelta(days=1)):
