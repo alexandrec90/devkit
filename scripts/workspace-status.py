@@ -940,8 +940,8 @@ def events_line(source: Path = SOURCE_ROOT) -> str:
     state, which no fixer can change.
 
     A group awaiting a person (`harness_triage.awaiting_person`) is named here with its
-    step rather than counted: the fix pass sends it no fixer, so this line -- and the
-    toast it rides in -- is what reaches the one person who can take it.
+    step rather than counted: the fix pass sends it no fixer, so this line and
+    the dashboard's "your step" are what reach the one person who can take it.
     """
     try:
         items = _triage.open_items(_triage.load(source, peers=True))

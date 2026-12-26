@@ -45,7 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # A gate GitHub refused to start over the account's billing (`fix_plan.is_billing_refused`):
 # one group for the account, whichever checkouts it hit, naming the step only its owner
-# can take, so it awaits that person (`triage.awaiting_person`) and the morning toast says
+# can take, so it awaits that person (`triage.awaiting_person`) and the dashboard says
 # so, rather than the plan's skip line being the only place it is written.
 BILLING_KIND = "actions-billing-refused"
 BILLING_DETAIL = (

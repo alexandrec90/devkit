@@ -336,6 +336,12 @@ class Machine:
         self.head = head
         self.up_code = up_code
         self.lines: list[str] = []
+        self.peer_says: bool | None = None  # what Tailscale says of another PC
+        self.peers_asked: list[str] = []
+
+    def peer(self, host):
+        self.peers_asked.append(host)
+        return self.peer_says
 
     def run(self, argv, **_kwargs):
         self.commands.append(list(argv))
@@ -379,6 +385,8 @@ class Machine:
                 probe=self.probe,
                 clock=self.clock,
                 pause=self.pause,
+                node=lambda _checkout: None,
+                peer=self.peer,
             ),
         )
 
@@ -1686,8 +1694,144 @@ def test_a_remote_dashboard_sleeps_by_closing_its_tunnel_and_is_never_adopted(tm
     assert not any(c[:1] == ["docker"] for c in machine.commands)
 
 
+def test_a_dashboard_whose_host_is_off_says_so_without_waiting_on_ssh(tmp_path):
+    machine = RemoteMachine()
+    machine.peer_says = False
+    backend = machine.backend(REMOTE_CONTAINER, tmp_path)
+    with pytest.raises(dashboards.WakeError, match="pc-b, the PC that runs it, is off: power it"):
+        backend.wake()
+    assert machine.started == [], "neither ssh nor the dashboard itself"
+    assert not any(c[:1] == ["docker"] for c in machine.commands)
+
+
+STAND_IN = Dashboard(
+    project="p", port=9100, command=("serve", "{port}"), host="pc-b", stand_in=True
+)
+
+
+def test_a_stand_in_runs_here_while_its_host_is_off_and_goes_back_after(tmp_path):
+    """Robo QA of #1303: the page telling the owner to power on desktop-b9fc8vp was
+    served by desktop-b9fc8vp, so every PC that was on answered 503."""
+    machine = RemoteMachine()
+    machine.peer_says = False
+    backend = machine.backend(STAND_IN, tmp_path)
+    port = backend.wake()
+    assert machine.started == [["serve", str(port)]], "the dashboard itself, and no tunnel"
+    assert backend.state()["standingIn"] and backend.state()["error"] == ""
+
+    asked = len(machine.peers_asked)
+    backend.tick()
+    assert backend.awake and len(machine.peers_asked) == asked, "not asked on every tick"
+    machine.clock.advance(dashboards.STAND_IN_CHECK_SECONDS)
+    backend.touch()
+    backend.tick()
+    assert backend.awake and len(machine.peers_asked) == asked + 1, "still off: still here"
+
+    machine.peer_says = True
+    machine.clock.advance(dashboards.STAND_IN_CHECK_SECONDS)
+    backend.touch()
+    backend.tick()
+    assert not backend.awake and any("pc-b is back" in line for line in machine.lines)
+    port = backend.wake()
+    assert machine.started[-1] == dashboards.tunnel_argv("pc-b", port, 9100)
+    assert not backend.state()["standingIn"]
+
+
+def test_a_stand_in_runs_here_when_the_tunnel_fails_whatever_tailscale_says(tmp_path):
+    machine = RemoteMachine()
+    machine.peer_says = None
+
+    def start(argv, cwd, output):
+        process = machine.start(argv, cwd, output)
+        if argv[0] == "ssh":
+            process.returncode = 255
+        return process
+
+    backend = machine.backend(STAND_IN, tmp_path)
+    backend.start = start
+    backend.wake()
+    assert [argv[0] for argv in machine.started] == ["ssh", "serve"]
+    assert backend.state()["standingIn"]
+
+
+def test_a_stand_in_that_cannot_run_here_names_both_reasons(tmp_path):
+    machine = RemoteMachine()
+    machine.peer_says = False
+    backend = machine.backend(STAND_IN, tmp_path / "absent")
+    with pytest.raises(dashboards.WakeError, match=r"pc-b.* is off.*could not run here: no check"):
+        backend.wake()
+    assert not backend.state()["standingIn"]
+
+
+def test_a_stand_in_restarts_on_merged_code(tmp_path):
+    machine = RemoteMachine()
+    machine.peer_says = False
+    backend = machine.backend(STAND_IN, tmp_path)
+    backend.wake()
+    assert dashboards.stop_reason(backend) == ""
+    machine.head = dashboards.Head("main", "c2")
+    assert dashboards.stop_reason(backend) == "merged code; next request starts it"
+    backend.tick()
+    assert not backend.awake and any("merged code" in line for line in machine.lines)
+
+
+@pytest.mark.parametrize(
+    ("entry", "stand_in", "note"),
+    [
+        ({"command": ["s", "{port}"], "standIn": True}, True, ""),
+        ({"command": ["s", "{port}"]}, False, ""),
+        ({"command": ["s", "{port}"], "standIn": "yes"}, None, "`standIn` must be true"),
+        ({"service": "app", "backendPort": 1, "standIn": True}, None, "on a `command` entry"),
+    ],
+)
+def test_stand_in_is_read_off_a_command_entry_only(entry, stand_in, note):
+    found, why = dashboards.parse_entry("p", {"port": 9100, **entry}, lambda _p: None, "pc-b")
+    assert note in why and (found.stand_in if found else None) == stand_in
+
+
+def test_devkits_own_dashboard_stands_in():
+    """The live registry: the page that says a PC is off may not depend on that PC."""
+    found, _notes = dashboards.declared(REPO_ROOT)
+    assert next(d for d in found if d.project == "devkit").stand_in
+
+
+@pytest.mark.parametrize(
+    ("self_on", "peer_on", "said"),
+    [(True, True, True), (True, False, False), (False, False, None)],
+)
+def test_peer_up_says_off_only_when_tailscale_is_sure(monkeypatch, self_on, peer_on, said):
+    status = {
+        "Self": {"HostName": "pc-a", "Online": self_on},
+        "Peer": {"k": {"HostName": "PC-B", "Online": peer_on}},
+    }
+    monkeypatch.setattr(dashboards.tailnet_peers, "status", lambda: json.dumps(status))
+    assert dashboards.peer_up("pc-b") is said
+    assert dashboards.peer_up("pc-unknown") is None
+
+
+def test_status_says_a_dashboard_is_standing_in():
+    rows = {"listening": True, "host": "pc-b", "awake": True, "standingIn": True}
+    (line,) = dashboards.status_lines([STAND_IN], {"dashboards": {"p": rows}})
+    assert line.endswith("runs on pc-b, which is out of reach: awake here, idle 0 min")
+
+
+def test_a_stand_in_serves_its_scripts_page_from_here(upstream):
+    """The page links to it, and here no other gateway is there to answer."""
+    backend = RemoteBackend(port=upstream, ready=True)
+    backend.scripts = None
+    backend.host = dashboards.HostWatch(lambda _host: False, lambda: 0.0, standing_in=True)
+    server = gateway_for(backend)
+    try:
+        status, body = navigate(server.getsockname()[1], dashboards.script_runs.SCRIPTS_PATH)
+    finally:
+        server.close()
+    assert (status, body) == (404, "no scripts page on this port\n"), "the gateway's own answer"
+    assert backend.wakes == 0
+
+
 class RemoteBackend(AsleepBackend):
     remote = "pc-b"
+    host = dashboards.HostWatch(lambda _host: None, lambda: 0.0)
 
 
 @pytest.mark.parametrize(
@@ -1744,6 +1888,32 @@ def test_status_says_where_a_remote_dashboard_runs():
     rows.update(awake=True, idleSeconds=60)
     opened = dashboards.status_lines([dashboard], {"dashboards": {"a": rows}})
     assert opened[0].endswith("runs on pc-b, tunnel open, idle 1 min")
+
+
+@pytest.mark.parametrize("checkout_here", [False, True])
+def test_serve_stands_in_only_with_a_checkout_here(tmp_path, monkeypatch, checkout_here):
+    devkit = registry_with(tmp_path, {"p": {"command": ["s", "{port}"], "port": 9100}})
+    checkout = tmp_path / "p"
+    if checkout_here:
+        checkout.mkdir(exist_ok=True)
+    made: list[dashboards.Backend] = []
+
+    def gateway(backends, **_kwargs):
+        made.extend(backends)
+        return types.SimpleNamespace(run=lambda: False, close=lambda: None)
+
+    monkeypatch.setattr(dashboards.resident, "die_with_me", lambda: "")
+    monkeypatch.setattr(dashboards, "names_here", lambda: ("pc-a",))
+    monkeypatch.setattr(dashboards, "checkout_of", lambda project, root: checkout)
+    monkeypatch.setattr(dashboards, "Gateway", gateway)
+    own = types.SimpleNamespace(stale=lambda: False)
+    monkeypatch.setattr(dashboards.OwnCode, "now", classmethod(lambda cls, *a, **k: own))
+    assert dashboards.serve(devkit, [STAND_IN], []) == 0
+    (backend,) = made
+    assert backend.remote == "pc-b"
+    assert backend.dashboard.stand_in is checkout_here
+    assert backend.checkout == (checkout if checkout_here else devkit)
+    assert (backend.scripts is not None) is checkout_here
 
 
 def test_serve_forwards_a_remote_dashboard_with_no_checkout_here(tmp_path, monkeypatch):

@@ -1,8 +1,8 @@
 """Which person's steps the fix pass retires by itself once taken.
 
 A group awaiting a person (`harness_triage.awaiting_person`) is shown with the command
-that retires it -- `harness_triage.py --resolve-like <id>` -- on the dashboard and in the
-morning toast. For most of them that command is noise: the pass checks the condition the
+that retires it -- `harness_triage.py --resolve-like <id>` -- on the dashboard and in
+`workspace-status.py`. For most of them that command is noise: the pass checks the condition the
 step asked for and writes the resolution itself (`fix_loop.retire_login`,
 `retire_disk_freed`, `retire_cleared_paths`, ...), because the person who took the step
 rarely comes back to write it. Telling them to anyway read as a chore an agent could
