@@ -20,7 +20,8 @@ bundle with the reason, which is itself something the auditor looks at.
 **One PC a day.** The job runs on every PC, and the first to create
 `refs/devkit/claim/audit-<date>` (`job_claims.AUDIT`) audits; the others exit. Only a PC
 whose fix pass dispatches (`devkit.fixPass`) may claim it: the auditor's friction and the
-branch it ships are read back by that PC's pass and ship job.
+branch it ships are read back by that PC's pass and ship job. The date is the scheduled
+fire's (`audit_day`), so a fire a PC slept through and caught up late is that day's still.
 
 **What the session does with it is the point.** It is told to fix every defect it finds
 in devkit, in its own tree, with a regression test, and ship it -- and to unstick what is
@@ -76,6 +77,9 @@ HISTORY_HOURS = 24
 TAIL_BYTES = 6000  # of each text log carried in a snapshot
 FAILED_HOURS = 48
 SNAPSHOT_TIMEOUT = 120
+# When an audit's day begins, local time: a little before the daily fire
+# (`install-fleet-audit.DEFAULT_AT`; a test holds the order).
+DAY_STARTS = _dt.timedelta(hours=6)
 # The bundle row standing for every other PC when the tailnet could not be read.
 TAILNET_UNREAD = "tailnet"
 NO_WINDOW = sweep.NO_WINDOW
@@ -332,13 +336,16 @@ def earlier_prs(root: Path, today: str) -> list[dict[str, Any]] | str:
         "--json",
         "number,title,state,headRefName,createdAt,mergedAt",
     )
+    # By branch, not `createdAt`: an audit caught up in the evening opens its PR on the
+    # next UTC date, and the next morning's would have dropped it as its own.
+    mine = branch_of(today)
     try:
         rows = json.loads(listed.stdout) if listed.returncode == 0 else None
     except ValueError:
         rows = None
     if not isinstance(rows, list):
         return f"unreadable: {(listed.stderr or '').strip()[:200]}"
-    return [row for row in rows if not str(row.get("createdAt", "")).startswith(today)][:3]
+    return [row for row in rows if row.get("headRefName") != mine][:3]
 
 
 def previous_audit(root: Path, today: str) -> dict[str, Any]:
@@ -415,11 +422,15 @@ def prompt(today: str, branch: str) -> str:
     )
 
 
+def branch_of(today: str) -> str:
+    """The branch the audit of `today` (an ISO date) ships from."""
+    return f"{BRANCH_PREFIX}-{today.replace('-', '')[4:]}"
+
+
 def cut_tree(root: Path, today: str) -> tuple[Path, str] | str:
     """A fresh devkit tree off origin's default branch for today's audit; its path and
     branch, or why it could not be cut."""
-    stamp = today.replace("-", "")[4:]
-    branch = f"{BRANCH_PREFIX}-{stamp}"
+    branch = branch_of(today)
     tree = root / ".claude" / "worktrees" / f"{TREE_PREFIX}{today}"
     base = (
         git_line(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").partition("/")[2]
@@ -486,9 +497,19 @@ def launch(tree: Path, text: str, run: Callable[..., Any] = sweep.run_windowless
     )
 
 
+def audit_day(now: _dt.datetime) -> str:
+    """The date of the daily fire `now` (local time) belongs to, which names the claim.
+
+    The scheduler runs a missed fire once the PC is back (`StartWhenAvailable`). Named by
+    the UTC date, 2026-12-25's fire caught up at 21:45 local took 2026-12-26's claim and
+    branch, though another PC had audited the 25th, and the 26th's own fire failed."""
+    return (now - DAY_STARTS).date().isoformat()
+
+
 def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
-    """The scheduled job: the day's claim, the bundle, the session; one line for the log."""
-    today = now.date().isoformat()
+    """The scheduled job: the day's claim, the bundle, the session; one line for the log.
+    `now` is this PC's local time, with its offset."""
+    today = audit_day(now)
     workspace = projects_root.projects_root(root)
     if fix_cycle.mode_here(workspace) != fix_cycle.DISPATCH:
         return "fleet audit: this PC's fix pass does not dispatch, so another PC audits"
@@ -504,13 +525,18 @@ def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
         # Not a failed run: the login's own row already awaits the person.
         return "fleet audit: this PC's Claude Code login is refused, so another PC audits"
     if not plan:
+        # `claim` gives a host its own claim back even finished, for a tier's retest. An
+        # audit has none, and its second run would only fail on the first one's branch.
+        held = job_claims.holder(git, job_claims.claim_ref(claim_id))
+        if held is not None and job_claims.finished(held):
+            return f"fleet audit: {today} already audited by {held.host}"
         attempt = job_claims.claim(
             git, claim_id, job_claims.AUDIT, handoff.this_host(), now.timestamp()
         )
         if not attempt.won:
             return f"fleet audit: {today} not claimed here ({attempt.outcome})"
     machines = gather(root)
-    github = github_state(root, devkit_project.known_projects(), now)
+    github = github_state(root, devkit_project.known_projects(), now.astimezone(_dt.UTC))
     previous = previous_audit(root, today)
     if plan:
         where = write_bundle(root, machines, github, previous)
@@ -543,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "snapshot":
         print(json.dumps(snapshot()))
         return 0
-    line = audit(REPO_ROOT, _dt.datetime.now(_dt.UTC), args.plan)
+    line = audit(REPO_ROOT, _dt.datetime.now(_dt.UTC).astimezone(), args.plan)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     LOG.write_text(line + "\n", encoding="utf-8")
     print(line)

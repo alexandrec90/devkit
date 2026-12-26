@@ -364,8 +364,8 @@ def test_a_merged_audit_whose_tree_was_reaped_is_still_read(monkeypatch, tmp_pat
     """2026-12-23: the day before's audit had merged as #1206 and its tree was gone, so
     previous.json said only that no earlier audit was here."""
     rows = [
-        {"number": 1230, "createdAt": "2026-12-23T12:00:00Z"},
-        {"number": 1206, "createdAt": "2026-12-22T12:04:19Z", "state": "MERGED"},
+        {"number": 1230, "headRefName": "agent/fleet-audit-1223"},
+        {"number": 1206, "headRefName": "agent/fleet-audit-1222", "state": "MERGED"},
     ]
     _listing(monkeypatch, 0, json.dumps(rows))
     found = audit.previous_audit(tmp_path, "2026-12-23")
@@ -375,7 +375,7 @@ def test_a_merged_audit_whose_tree_was_reaped_is_still_read(monkeypatch, tmp_pat
 
 def test_earlier_prs_are_the_three_newest_bar_todays(monkeypatch, tmp_path):
     days = ("2026-12-23", "2026-12-22", "2026-12-21", "2026-12-20")
-    rows = [{"number": n, "createdAt": f"{day}T12:00:00Z"} for n, day in enumerate(days)]
+    rows = [{"number": n, "headRefName": audit.branch_of(day)} for n, day in enumerate(days)]
     _listing(monkeypatch, 0, json.dumps(rows))
     assert audit.earlier_prs(tmp_path, "2026-12-23") == rows[1:]
     assert audit.earlier_prs(tmp_path, "2026-12-24") == rows[:3], "none is today's: still three"
@@ -390,12 +390,23 @@ def test_earlier_audits_github_would_not_list_are_said_unreadable(monkeypatch, t
 
 
 def test_earlier_prs_are_the_newest_three_before_today(monkeypatch, tmp_path):
-    rows = [{"number": n, "createdAt": f"2026-12-{n}T12:00:00Z"} for n in (23, 22, 21, 20)]
+    rows = [{"number": n, "headRefName": f"agent/fleet-audit-12{n}"} for n in (23, 22, 21, 20)]
     _listing(monkeypatch, 0, json.dumps(rows))
     assert [r["number"] for r in audit.earlier_prs(tmp_path, "2026-12-23")] == [22, 21, 20]
     assert [r["number"] for r in audit.earlier_prs(tmp_path, "2026-12-24")] == [23, 22, 21]
     _listing(monkeypatch, 0, "{}")
     assert audit.earlier_prs(tmp_path, "2026-12-23") == "unreadable: "
+
+
+def test_an_audit_caught_up_late_is_still_an_earlier_one_the_next_morning(monkeypatch, tmp_path):
+    """Its PR opens in the evening, which is already the next date in UTC."""
+    late = {
+        "number": 7,
+        "headRefName": "agent/fleet-audit-1225",
+        "createdAt": "2026-12-26T03:02:34Z",
+    }
+    _listing(monkeypatch, 0, json.dumps([late]))
+    assert audit.earlier_prs(tmp_path, "2026-12-26") == [late]
 
 
 def test_the_prompt_names_the_checks_to_run_before_shipping():
@@ -536,6 +547,51 @@ def test_the_winning_pc_claims_gathers_sends_and_marks_the_day_finished(job, tmp
     assert job["claimed"] == [("audit-2026-12-02", audit.job_claims.AUDIT)]
     assert job["launched"] == [tmp_path / "tree"] and job["finished"] == ["audit-2026-12-02"]
     assert line == f"fleet audit: audit sent in {tmp_path / 'tree'} (1 PC(s))"
+
+
+EASTERN = _dt.timezone(_dt.timedelta(hours=-5))
+
+
+def test_a_fire_caught_up_late_claims_the_day_it_was_due(job, tmp_path):
+    """5c3978fc: desktop-b9fc8vp, off at 06:30 on 2026-12-25, ran that fire at 21:45 local,
+    already the 26th in UTC. It took the 26th's claim and branch, and the 26th's own fire
+    then failed: "a branch named 'agent/fleet-audit-1226' already exists"."""
+    audit.audit(tmp_path, _dt.datetime(2026, 12, 25, 21, 45, tzinfo=EASTERN))
+    audit.audit(tmp_path, _dt.datetime(2026, 12, 26, 6, 30, tzinfo=EASTERN))
+    assert [cid for cid, _ in job["claimed"]] == ["audit-2026-12-25", "audit-2026-12-26"]
+
+
+def test_a_fire_caught_up_after_midnight_leaves_the_mornings_its_own_day():
+    late = _dt.datetime(2026, 12, 26, 2, 0, tzinfo=EASTERN)
+    assert audit.audit_day(late) == "2026-12-25"
+
+
+def test_the_audits_day_begins_before_its_daily_fire():
+    at = load_script("scripts/install-fleet-audit.py").DEFAULT_AT
+    hours, minutes = map(int, at.split(":"))
+    assert _dt.timedelta(hours=hours, minutes=minutes) > audit.DAY_STARTS
+
+
+def test_main_hands_the_audit_this_pcs_local_time(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(audit, "audit", lambda root, now, plan: seen.append(now) or "ok")
+    assert audit.main(["run"]) == 0
+    assert seen[0].utcoffset() == seen[0].astimezone().utcoffset()
+    assert seen[0].tzinfo is not _dt.UTC, "the UTC date is not the day the fire was due"
+
+
+@pytest.mark.parametrize(("subject", "sent"), [("finished audit", False), ("claim audit", True)])
+def test_a_day_this_pc_already_audited_is_not_audited_again(
+    job, tmp_path, monkeypatch, subject, sent
+):
+    """`job_claims.claim` hands a host its own claim back even finished, for a retest. An
+    unfinished one is a run that died before its launch, and is still retried."""
+    held = audit.job_claims.Ref("r", "1", 0.0, f"{subject} by desktop-a at x")
+    monkeypatch.setattr(audit.job_claims, "holder", lambda git, ref: held)
+    line = audit.audit(tmp_path, NOW)
+    assert bool(job["claimed"]) is sent and bool(job["launched"]) is sent
+    assert sent or line == "fleet audit: 2026-12-02 already audited by desktop-a"
 
 
 def test_a_pc_that_lost_the_claim_does_nothing(job, tmp_path):
