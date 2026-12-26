@@ -73,6 +73,10 @@ def test_a_service_entry_needs_its_backend_port():
         ({"command": ["s", "{port}"], "idleMinutes": 0}, "idleMinutes"),
         ({"command": ["s", "{port}"], "startSeconds": -1}, "startSeconds"),
         ({"command": ["s", "{port}"], "port": 70000}, "port"),
+        ({"command": ["s", "{port}", "{tree}"], "app": "yes"}, "`app` must be"),
+        ({"command": ["s", "{port}"], "app": True}, "{tree}"),
+        ({"service": "app", "backendPort": 1, "app": True}, "{tree}"),
+        ({"command": ["s", "{port}", "{tree}"], "app": True, "standIn": True}, "standIn"),
         ({"command": ["s", "{port}"], "path": "health"}, "path"),
         ({"service": "app", "backendPort": 8010, "port": 8010}, "differ"),
         ("not an object", "object"),
@@ -157,8 +161,14 @@ def test_the_setting_itself(value, notes):
 
 
 def test_the_committed_registry_declares_the_eight_dashboards_cleanly():
-    found, notes = dashboards.declared(REPO_ROOT)
+    declared, notes = dashboards.declared(REPO_ROOT)
     assert notes == []
+    (game,) = [d for d in declared if d.app]
+    # Its own Vite port, on the PC its sessions run on, and stopped soon after its tab.
+    assert game.project == "sprite-arena" and game.url == "http://127.0.0.1:5194/"
+    assert game.host == "desktop-ml5f3pj" and game.idle_minutes == 5
+    assert "{tree}" in game.command
+    found = [d for d in declared if not d.app]
     by_project = {d.project: d for d in found}
     assert set(by_project) == {
         "d2-trader",
@@ -601,6 +611,8 @@ def test_a_connection_refreshes_the_dashboard_before_it_is_answered(monkeypatch)
     order: list[str] = []
 
     class Backend:
+        views = None
+
         def refresh(self):
             order.append("refresh")
 
@@ -820,6 +832,7 @@ def upstream():
 
 class FakeBackend:
     remote = ""
+    views = None
 
     def __init__(self, port=0, error=None):
         self.port = port
@@ -990,6 +1003,24 @@ def test_the_wake_path_is_answered_by_the_gateway_and_wakes_nothing(upstream):
 def test_probe_http_counts_any_answer_and_nothing_else(upstream):
     assert dashboards.probe_http(upstream, "/missing")
     assert not dashboards.probe_http(dashboards.free_port(), "/", timeout=0.5)
+
+
+def test_a_probe_of_a_closed_port_does_not_wait_for_windows_to_refuse_it():
+    """Two seconds an address, so a server up in under one was seen after four."""
+    started = time.monotonic()
+    assert not dashboards.probe_http(dashboards.free_port(), "/")
+    assert time.monotonic() - started < 1.5
+
+
+def test_a_slow_first_answer_still_counts_once_connected(upstream, monkeypatch):
+    slow = Hello.do_GET
+
+    def late(self):
+        time.sleep(dashboards.CONNECT_TIMEOUT * 2)
+        slow(self)
+
+    monkeypatch.setattr(Hello, "do_GET", late)
+    assert dashboards.probe_http(upstream, "/")
 
 
 def test_a_dashboard_listening_only_on_ipv6_loopback_is_served():

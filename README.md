@@ -1521,6 +1521,24 @@ The gateway's own log is `logs/dashboards.log`, and each dashboard's output from
 wake is in `logs/dashboards/<project>.log`. A wake that dies before serving names the line
 of that output saying why, in the log, the state file and the 503.
 
+**A web app or game you are changing is served the same way, from its working files.** Its
+entry says `app = true`, and its command runs the project's dev server on `{tree}`. The
+main checkout is at `http://127.0.0.1:<port>`, and each worktree under
+`.claude/worktrees/` is at `http://<worktree>.localhost:<port>`, so parallel sessions are
+side by side in tabs and nothing has to be merged, or committed, to be seen. Loading the
+page starts its server, `idleMinutes` after the tab closes stops it, and at most
+`app_views.MAX_AWAKE` run at once: one more stops the one loaded longest ago, whose tab
+shows it again when reloaded. The vendored `/show` skill
+(`.claude/skills/show/SKILL.md`, in projects with `[frontend] enabled`) has a session
+wake its own worktree's address and hand it over:
+
+```bash
+python scripts/dashboards.py show ../sprite-arena/.claude/worktrees/jump-physics
+```
+
+An `app` owes no `dashboard_e2e` or `dashboard_perf` test: it hands over no worker's
+results.
+
 **To give a project a dashboard, tell a session there to create one, or type
 `/create-dashboard`.** The vendored skill (`.claude/skills/create-dashboard/SKILL.md`)
 has it write only the page, its server and their tests, and queue a task that registers
