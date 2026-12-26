@@ -1,0 +1,35 @@
+request = """
+(Robo QA, failing devkit #1319, "Serve an app's worktrees live, each at its own address".)
+Its promise: at most three of the game's servers run at once. A fourth stops the one whose page
+was loaded longest ago, and reloading that tab brings it back. Only a page load wakes an app,
+so four open tabs do not stop each other forever.
+"""
+symptom = """
+On 2026-12-26 four tabs of sprite-arena were opened in Chrome and left alone. All four servers
+ran: the one stopped for the fourth was back two seconds later, though nobody had reloaded its
+tab. For the two minutes watched they went on stopping and starting each other, a stop about
+every 30 seconds.
+"""
+asked = "2026-12-26"
+# The PC the owner makes the game on, and the one its entry names as `host`.
+on = "DESKTOP-ML5F3PJ"
+# Serves copies of the game's own files from {work} with its real dev server, on a port of
+# their own, and keeps four tabs open on them the way the dev server's page does.
+run = ['{python} "{checkout}/checks/app_tabs_stay_asleep.py" "{checkout}" "{work}" sprite-arena']
+
+# Tabs that got the game: fewer than four means the limit was not reached.
+[measure.tabs_opened]
+min = 4
+
+# Server processes alive at one moment, one still starting included, also while all four
+# tabs are reloaded together.
+[measure.most_servers_at_once]
+max = 3
+
+# Servers that started while nobody loaded a page.
+[measure.started_with_nobody_loading]
+max = 0
+
+# The stopped tab, reloaded, when it did not get the game back.
+[measure.reloads_not_served]
+max = 0

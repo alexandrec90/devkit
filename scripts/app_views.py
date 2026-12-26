@@ -20,10 +20,13 @@ the worktree does and ends with it.
 **Memory follows the open tabs, not the sessions.** A dev server here holds some 260 MB.
 - An open tab's live-reload connection keeps its server awake; once the tab closes, the
   entry's `idleMinutes` stops it.
-- `MAX_AWAKE` servers of one app run at once. One more stops the one whose page was
-  loaded longest ago (`make_room`).
+- `MAX_AWAKE` servers of one app run at once, those still starting included. One more stops
+  the one whose page was loaded longest ago before it starts (`Views.start`).
 - **Only loading its page wakes an app.** A tab whose server was stopped asks for it back
   every second, so if any request woke it, four open tabs would stop each other forever.
+  They did (robo QA of #1319): a tab's request that came while its server was being stopped
+  found it awake, waited for the stop, and started it again. So nothing forwarding a request
+  starts an app (`dashboards.port_if_awake`).
 
 The dev server is the main checkout's own, run there with the worktree as its argument
 (`{tree}`), so a worktree needs no install, and the folder of one that borrows the main
@@ -147,6 +150,10 @@ class Views:
         self.limit = limit
         self.lock = threading.Lock()
         self.opened: dict[str, tuple[Path, Any]] = {}
+        # Held while a place is made and given; each server given one and not up yet, with
+        # what is set once it is, or has failed.
+        self.room = threading.Lock()
+        self.starting: dict[Any, threading.Event] = {}
 
     def route(self, host: str) -> Any | None:
         """The server a request for `host` is for; None for a worktree that is not there."""
@@ -171,14 +178,32 @@ class Views:
 
     def make_room(self, wanted: Any = None) -> None:
         """Stop the longest unused servers until `wanted` fits within `limit`; with none
-        wanted, until what is awake does."""
+        wanted, until what is awake does. One still starting holds a place too: it is
+        stopped last, and only once it is up."""
         everyone: list[Any] = [self.main, *self.worktrees().values()]
-        awake = [one for one in everyone if one.awake and one is not wanted]
-        awake.sort(key=lambda one: one.last_used)
-        spare = len(awake) - self.limit + (wanted is not None)
-        for one in awake[: max(0, spare)]:
-            self.log(f"{one.dashboard.project}: {self.limit} are awake at most, asleep")
+        starting = dict(self.starting) if wanted is not None else {}
+        held = [one for one in everyone if one is not wanted and (one.awake or one in starting)]
+        held.sort(key=lambda one: (one in starting, one.last_used))
+        spare = len(held) - self.limit + (wanted is not None)
+        for one in held[: max(0, spare)]:
+            if one in starting:
+                starting[one].wait()
+            if one.awake:
+                self.log(f"{one.dashboard.project}: {self.limit} are awake at most, asleep")
             one.shutdown()
+
+    def start(self, wanted: Any, wake: Callable[[], Any]) -> None:
+        """Run `wake`, which starts `wanted`, once there is a place for it. Two pages loaded
+        at once are given theirs one after the other, or each would see room for itself."""
+        up = threading.Event()
+        with self.room:
+            self.make_room(wanted)
+            self.starting[wanted] = up
+        try:
+            wake()
+        finally:
+            self.starting.pop(wanted, None)
+            up.set()
 
     def tick(self) -> None:
         """Drop each worktree that is gone, then run the others' clocks."""

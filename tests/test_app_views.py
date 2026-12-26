@@ -10,7 +10,9 @@ import http.client
 import json
 import re
 import shutil
+import socket
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -157,6 +159,55 @@ def test_two_woken_at_once_are_brought_back_under_the_limit():
     assert [one.awake for one in stubs] == [False, True, True]
 
 
+def test_one_still_starting_holds_a_place_and_is_stopped_only_once_up():
+    """Robo QA of #1319: two pages loaded at once each saw room, and one too many ran."""
+    main, a, b = Stub("main", 1, awake=False), Stub("a", 2, awake=False), Stub("b", 3, awake=False)
+    views = views_over([main, a, b], limit=1)
+    starting, up, ready = threading.Event(), threading.Event(), []
+
+    def wake_a():
+        starting.set()
+        up.wait(10)
+        a.awake = True
+
+    def wake_b():
+        ready.append((a.awake, up.is_set()))
+        b.awake = True
+
+    first = threading.Thread(target=views.start, args=(a, wake_a))
+    second = threading.Thread(target=views.start, args=(b, wake_b))
+    first.start()
+    assert starting.wait(10)
+    second.start()
+    second.join(0.2)
+    assert second.is_alive() and ready == [], "b has no place until a can be stopped"
+    up.set()
+    first.join(10)
+    second.join(10)
+    assert ready == [(False, True)] and b.awake and views.starting == {}
+
+
+def test_an_awake_one_is_stopped_before_one_still_starting():
+    main, a, b = Stub("main", 9), Stub("a", 1, awake=False), Stub("b", 2, awake=False)
+    views = views_over([main, a, b])
+    views.starting[a] = threading.Event()
+    views.make_room(b)
+    assert not main.awake
+
+
+def test_a_start_that_fails_gives_its_place_back():
+    main, a = Stub("main", 1, awake=False), Stub("a", 2, awake=False)
+    views = views_over([main, a], limit=1)
+
+    def fail():
+        raise dashboards.WakeError("no")
+
+    with pytest.raises(dashboards.WakeError):
+        views.start(a, fail)
+    views.start(main, lambda: setattr(main, "awake", True))
+    assert main.awake and views.starting == {}
+
+
 # --- through the real gateway -----------------------------------------------------------
 
 
@@ -299,6 +350,95 @@ def test_one_past_the_limit_stops_the_one_loaded_longest_ago(served, checkout):
     assert not served.show(trees[2]).problem
     awake = {name for name, one in served.main.views.worktrees().items() if one.awake}
     assert awake == {"one", "three"}
+
+
+@pytest.mark.parametrize("page", [False, True])
+def test_a_request_during_the_stop_starts_an_app_only_for_a_page(served, checkout, page):
+    """Robo QA of #1319: the stopped tab's own request, sent every second, found its server
+    awake, waited for the stop and started it again, so four tabs took turns for good."""
+    served.show(make_tree(checkout, "one"))
+    backend = served.main.views.worktrees()["one"]
+    stop, stopping, go = backend.stop, threading.Event(), threading.Event()
+
+    def slow_stop(process):
+        stopping.set()
+        go.wait(10)
+        stop(process)
+
+    backend.stop = slow_stop
+    answers: list[tuple[int, str]] = []
+    stopper = threading.Thread(target=backend.shutdown)
+    asker = threading.Thread(target=lambda: answers.append(served.get("one", page=page)))
+    stopper.start()
+    assert stopping.wait(10)
+    asker.start()
+    asker.join(0.3)
+    assert asker.is_alive(), "it found the server awake, and waits for the stop"
+    go.set()
+    stopper.join(10)
+    asker.join(10)
+    ((status, body),) = answers
+    assert status == 503
+    if page:
+        assert "Starting game/one" in body
+        backend.kicked.join(20)
+        assert served.get("one") == (200, "one v1")
+    else:
+        assert "only loading its page wakes it" in body
+        assert backend.kicked is None or not backend.kicked.is_alive()
+        assert not backend.awake and backend.process is None
+
+
+def test_asking_an_app_for_its_port_never_starts_it(served, checkout):
+    served.show(checkout)
+    assert dashboards.port_if_awake(served.main) == served.main.backend_port
+    served.main.shutdown()
+    with pytest.raises(dashboards.Asleep):
+        dashboards.port_if_awake(served.main)
+    assert not served.main.awake
+    assert b"Starting game" in dashboards.started_for_page(served.main)
+    served.main.kicked.join(30)
+    assert served.main.ready()
+
+
+def test_an_app_that_takes_no_connection_is_not_restarted_by_a_tab(served, checkout):
+    served.show(make_tree(checkout, "one"))
+    backend = served.main.views.worktrees()["one"]
+    here, there = socket.socketpair()
+
+    def refuse(_port):
+        backend.process.kill()
+        backend.process.wait()
+        raise OSError("refused")
+
+    first = b"GET / HTTP/1.1\r\nHost: one.localhost\r\nUpgrade: websocket\r\n\r\n"
+    with here, there:
+        assert dashboards.dial_upstream(here, backend, refuse, first) is None
+        assert b"only loading its page wakes it" in there.recv(65536)
+    assert not backend.awake
+
+
+def test_pages_loaded_all_at_once_never_run_more_than_the_limit(served, checkout):
+    views, most, done = served.main.views, [0], threading.Event()
+    views.limit = 2
+    trees = [make_tree(checkout, name) for name in ("one", "two", "three", "four")]
+
+    def watch():
+        while not done.wait(0.01):
+            alive = [one.process for one in served.gateway.servers()]
+            most[0] = max(most[0], sum(p is not None and p.poll() is None for p in alive))
+
+    watcher = threading.Thread(target=watch)
+    loads = [threading.Thread(target=served.get, args=(tree.name,)) for tree in trees]
+    for thread in (watcher, *loads):
+        thread.start()
+    for thread in loads:
+        thread.join(20)
+    for backend in views.worktrees().values():
+        backend.kicked.join(30)
+    done.set()
+    watcher.join(10)
+    assert most[0] == 2 and sum(one.awake for one in views.worktrees().values()) == 2
 
 
 def test_the_gateways_state_and_status_name_the_worktrees(served, checkout):
