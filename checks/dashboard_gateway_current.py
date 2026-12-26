@@ -101,7 +101,11 @@ def gateway_files(checkout: Path) -> list[str]:
     return [str(path) for path in dashboards.own_sources()] + [str(checkout / "projects.toml")]
 
 
-def main(argv: list[str]) -> int:
+def local_now() -> dt.datetime:
+    return dt.datetime.now().astimezone()
+
+
+def main(argv: list[str], clock: Callable[[], dt.datetime] = local_now) -> int:
     checkout = Path(argv[1]).resolve()
     started = started_at(checkout)
     hours = 0.0
@@ -118,7 +122,7 @@ def main(argv: list[str]) -> int:
         print(f"started {started.isoformat()}, its code replaced {replaced or 'never'}")
         if replaced is not None:
             since = when(os.environ.get("DEVKIT_ACCEPTANCE_SINCE", "")) or replaced
-            waited = dt.datetime.now().astimezone() - max(replaced, since)
+            waited = clock() - max(replaced, since)
             hours = max(0.0, waited.total_seconds() / 3600)
     print(f"gateways_running = {int(started is not None)}")
     print(f"hours_on_replaced_code = {hours:.2f}")
