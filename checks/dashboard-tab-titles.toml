@@ -1,0 +1,28 @@
+request = """
+Looks like all the dashboards are offline. Can you also give them meaningful tab titles in
+chrome? Possibly enforce that with tests.
+"""
+symptom = """
+On 2026-12-25 desktop-b9fc8vp, the PC that runs seven of the eight dashboards, had been off
+since the evening before. Six of their ports answered a page load with plain text and no
+title, so Chrome named each tab after its address ("127.0.0.1:8010") and an open tab did
+not say which dashboard it was, or that it was offline.
+"""
+asked = "2026-12-25"
+# The PC the owner found the tabs on.
+on = "DESKTOP-ML5F3PJ"
+# Wakes nothing and keeps nothing awake: the script's docstring says which pages it reads.
+run = ['{python} "{checkout}/checks/dashboard_tab_titles.py" "{checkout}"']
+
+# Pages whose title was read. This PC's own dashboards always serve one, so none means the
+# gateway is down.
+[measure.tabs_checked]
+min = 1
+
+# Pages with no title, or one that does not name the project.
+[measure.tabs_not_naming_their_project]
+max = 0
+
+# Dashboards whose PC is off, whose tab does not say so.
+[measure.offline_tabs_not_saying_so]
+max = 0
