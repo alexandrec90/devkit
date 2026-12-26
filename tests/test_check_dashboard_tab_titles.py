@@ -104,9 +104,7 @@ def test_the_numbers_it_prints_are_the_ones_the_check_bounds(
 ):
     status = json.dumps({"Peer": {"1": {"HostName": "pc-b", "Online": False}}})
     line = f"p {URL} {verdict(error=OFF_ERROR)}\n"
-    monkeypatch.setattr(
-        measure, "said_by", lambda argv: status if argv[0] == "tailscale" else line
-    )
+    monkeypatch.setattr(measure, "said_by", lambda argv: status if argv[0] == "tailscale" else line)
     monkeypatch.setattr(measure, "title_at", lambda _url: title)
     assert measure.main(["x", "checkout"]) == 0
     printed = ac.readings(capsys.readouterr().out)
