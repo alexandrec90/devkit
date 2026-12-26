@@ -48,6 +48,7 @@ import gate_evidence
 import node_toolchain
 import project_dependabot
 import service_majors
+import utf8_console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE = REPO_ROOT / "logs" / "update-coverage.json"
@@ -506,4 +507,5 @@ def main(
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     raise SystemExit(main())

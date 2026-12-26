@@ -92,6 +92,7 @@ import precommit_store
 import release
 import sweep
 import task_branch
+import utf8_console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -1470,4 +1471,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

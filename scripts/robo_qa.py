@@ -83,6 +83,7 @@ import project_registry
 import qa_state
 import sweep
 import task_branch as tb
+import utf8_console
 from qa_state import FIXING, IDLE, QA, State
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -689,4 +690,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())
