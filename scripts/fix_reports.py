@@ -704,15 +704,22 @@ _TASK_LAUNCHED = re.compile(
     r'[^"\\]{0,60}?moved to the background \(ID: )|"backgroundTaskId":\s?")([A-Za-z0-9_-]+)'
 )
 _TASK_NOTIFIED = re.compile(r"<task-id>([A-Za-z0-9_-]+)</task-id>")
+# A task the session ended itself with `TaskStop` sends no notification: the record of
+# that call is all that says it is over (1c591e27). Unescaped quotes, so not a quotation.
+_TASK_STOPPED = re.compile(
+    r'"toolUseResult":\s?\{"message":\s?"Successfully stopped task: ([A-Za-z0-9_-]+)'
+)
 
 
 def pending_tasks(path: Path) -> frozenset[str]:
-    """The background tasks a transcript's session launched that have not reported back."""
+    """The background tasks a transcript's session launched that have neither reported
+    back nor been stopped by it."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return frozenset()
-    return frozenset(set(_TASK_LAUNCHED.findall(text)) - set(_TASK_NOTIFIED.findall(text)))
+    over = {*_TASK_NOTIFIED.findall(text), *_TASK_STOPPED.findall(text)}
+    return frozenset(set(_TASK_LAUNCHED.findall(text)) - over)
 
 
 def _waiting(transcript: Path | None, now: _dt.datetime) -> bool:

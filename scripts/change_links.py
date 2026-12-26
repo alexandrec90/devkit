@@ -31,7 +31,7 @@ import robo_qa
 import task_branch as tb
 
 BODY_KEPT = 4000
-FOLLOWS = re.compile(r"^\s*Follows:\s*#(\d+)", re.MULTILINE | re.IGNORECASE)
+FOLLOWS = robo_qa.FOLLOWS
 REVERT = re.compile(r'^Revert "(.*)"')
 RELAND = re.compile(r"^Reland(?:ed)?\b[:\s-]*", re.IGNORECASE)
 PR_NUMBER = re.compile(r"\(#(\d+)\)\s*$")

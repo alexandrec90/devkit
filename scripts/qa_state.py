@@ -49,6 +49,8 @@ class State:
     round: int = 0
     dispatched: str = ""
     tree: str = ""
+    # While `FIXING`: the branch the failing session ships its fix from, "" when unknown.
+    fix_branch: str = ""
     prs: list[dict] = field(default_factory=list)
     why: str = ""
     history: list[dict] = field(default_factory=list)
