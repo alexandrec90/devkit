@@ -1,0 +1,32 @@
+request = """
+I notice there's a pending update for docker. All updates should be handled automatically
+by tasks. Not just docker. All moving parts. And on all PCs.
+
+(Robo QA of devkit #1340 and #1341 under that request. #1341 promises: "The WSL update on
+desktop-ml5f3pj comes with the first pass that finds the PC idle for half an hour after that
+reinstall, not necessarily the first nightly pass. A window the old worker already opened can
+still refuse one retry.")
+"""
+symptom = """
+On 2026-12-26 the reinstalled worker on desktop-ml5f3pj, run as SYSTEM, held WSL 2.6.3
+because Docker was running and noted that it owes one more run. The half that uses that run
+stops Docker and three containers, and someone was at the PC for the two hours QA waited, so
+WSL is still at 2.6.3. The pass that finds the PC idle has yet to come.
+"""
+asked = "2026-12-14"
+# The PC whose QA deferred to this check, and so the one that has to read its verdict. What
+# it measures is on desktop-ml5f3pj, whose SSH shell is PowerShell.
+on = "DESKTOP-900MT6F"
+# The Python there is uv's, in a folder named after its version: ask the scheduled job.
+run = ["ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-ml5f3pj \"$p = (Get-ScheduledTask devkit-machine-apps).Actions[0].Execute -replace 'pythonw', 'python'; & $p $HOME/vs-code/devkit/checks/idle_retry_lands.py $HOME/vs-code/devkit; exit $LASTEXITCODE\""]
+# Docker is stopped only once the owner has left the PC idle for half an hour: wait for it.
+case = "wsl_moved"
+
+# The case: whether the WSL installed there is newer than the 2.6.3 it was stuck at.
+[measure.wsl_moved]
+min = 1
+
+# Passes that stopped Docker and its containers and had their request dropped, past the
+# window the old worker had open when it was replaced.
+[measure.stops_refused]
+max = 0
