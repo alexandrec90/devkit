@@ -614,6 +614,10 @@ def test_the_coverage_prompt_moves_each_runtime_everywhere_and_adds_each_entry()
     # ahead of FINISH, which says a whole suite is not a fixer's (817904fc).
     assert text.index(fix_prompts.RUNTIME_TESTS) < text.index(fix_prompts.RUNNER_SENTENCE.strip())
     assert fix_prompts.RUNTIME_TESTS not in only
+    # 4b4b6476: a run killed for memory was finished as five shards cut by hand. The prompt
+    # points at what `run-tests.py --help` says, so that has to say it.
+    assert "low on memory, give the same command again" in fix_prompts.RUNTIME_TESTS
+    assert "in parts" in load_script("scripts/run-tests.py").ALL_HELP
     assert "No Dependabot entry" not in fix_prompts.dependabot_prompt(
         _dependabot(runtime), "agent/f"
     )

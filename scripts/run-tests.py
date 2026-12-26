@@ -22,6 +22,10 @@ so are named by none of them. Named test files run with the contract tests too, 
 The whole suite is CI's, the push gate's (`PRE_COMMIT` is in the environment under
 pre-commit) and `--all`'s. Where git cannot say what changed, the suite runs.
 
+`--all` runs in parts. A run stopped midway, as Claude Code stops one when the PC is low
+on memory, goes on from the part it reached when the same command is given again
+(`suite_parts.py`), as long as no file changed in between.
+
 Usage:
     python scripts/run-tests.py             # the tests for what changed
     python scripts/run-tests.py --all       # the whole suite
@@ -39,11 +43,13 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT = REPO_ROOT / "logs" / "test-failures.log"
 USAGE = "%(prog)s [-h] [--all | --changed] [--only] [test file or pytest argument ...]"
+ALL_HELP = "run the whole suite, in parts; given again after a stop, it goes on where it was"
 # `--changed` is not `lint-all.py --changed`: a fixer took it for the changed files and
 # read "passed" as theirs tested (e6929429), so the run says what it is.
 LAST_FAILED_NOTE = (
@@ -54,6 +60,11 @@ LAST_FAILED_NOTE = (
 # Where the whole suite is the point: CI, and the push gate that mirrors it (pre-commit
 # exports `PRE_COMMIT` into every hook's environment).
 FULL_SUITE_ENV = ("CI", "PRE_COMMIT")
+# Where a stopped run is never given again in the same tree: those, and the medium tier
+# (`tier-pass.RUN_ENV`), which throws its tree away.
+ONE_RUN_ENV = (*FULL_SUITE_ENV, "DEVKIT_MEDIUM_TIER")
+# What a run of several parts has finished, under `logs/`, until it ends (`suite_parts`).
+PROGRESS = "test-progress.json"
 # Where a changed module's test is looked for: the project's suite, then the vendored
 # tier's beside the scripts it tests. With `tests/` alone, a change to
 # `scripts/log-wrap.py` ran no test of it at all.
@@ -547,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     # arguments, which argparse's own usage line leaves out, and a fixer told to pass
     # test files read that line as "accepts no test paths" (b8b42ded).
     parser = argparse.ArgumentParser(description=__doc__, usage=USAGE)
-    parser.add_argument("--all", action="store_true", help="run the whole suite")
+    parser.add_argument("--all", action="store_true", help=ALL_HELP)
     parser.add_argument("--changed", action="store_true", help="run pytest's last-failed subset")
     parser.add_argument(
         "--only", action="store_true", help="run just the named tests, not the contract tests"
@@ -555,10 +566,8 @@ def main(argv: list[str] | None = None) -> int:
     args, extra = parser.parse_known_args(argv)
     targets = [a for a in extra if a]
 
-    cmd = [sys.executable, "-m", "pytest", DURATIONS_FLAG, "--tb=short", "-q"]
-    cmd += _parallel_args()
+    last_failed = ["--last-failed", "--last-failed-no-failures", "all"] if args.changed else []
     if args.changed:
-        cmd += ["--last-failed", "--last-failed-no-failures", "all"]
         print(LAST_FAILED_NOTE)
     whole = args.all or args.changed or targets or any(os.environ.get(k) for k in FULL_SUITE_ENV)
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
@@ -571,7 +580,39 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if planned is not None:
             groups = by_test_root(planned)
-    return _finish([run_pytest(cmd + group) for group in groups])
+
+    def one(group: list[str]) -> str:
+        # The workers are sized per run: the memory free now is not what was free then.
+        cmd = [sys.executable, "-m", "pytest", DURATIONS_FLAG, "--tb=short", "-q"]
+        return run_pytest([*cmd, *_parallel_args(), *last_failed, *group])
+
+    return _finish(_run_groups(groups, one, split=args.all and not args.changed))
+
+
+def _run_groups(groups: list[list[str]], one: Callable[[list[str]], str], split: bool) -> list[str]:
+    """`one` over each group, resumably; `split` cuts a run of the whole suite into parts.
+
+    `suite_parts` is imported here and optional, as `_parallel_args` says. Nobody gives
+    the command again in a tree of `ONE_RUN_ENV`, so there the suite stays one pytest.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import suite_parts
+    except ImportError:
+        return [one(group) for group in groups]
+    once = any(os.environ.get(k) for k in ONE_RUN_ENV)
+    if split and not once and groups == [[]]:
+        groups = suite_parts.parts(REPO_ROOT)
+    if once or len(groups) < 2:
+        return [one(group) for group in groups]
+    return suite_parts.run(groups, one, ARTIFACT.parent / PROGRESS, _tree_key())
+
+
+def _tree_key() -> str | None:
+    """`suite_parts.tree_key` for this tree; a seam the tests that stub git-less runs use."""
+    import suite_parts
+
+    return suite_parts.tree_key(REPO_ROOT)
 
 
 def _plan_changed(root: Path) -> list[str] | None:

@@ -2014,6 +2014,15 @@ def test_a_runtime_move_is_excused_its_baseline_run_and_one_on_the_result():
     assert classes([sent, baseline, result_run]) == ["full-suite"], "nothing moved between"
     assert classes([sent, baseline, pin, result_run, again]) == ["full-suite"]
 
+    # 4b4b6476: Claude Code killed the backgrounded run for memory, and the same command
+    # given again is how `run-tests.py --all` goes on from the part it reached.
+    started = result("Command running in background with ID: btrmpredk", "2", error=False)
+    killed = STARVED_NOTICE.replace("<status>", "<tool-use-id>2</tool-use-id>\n<status>")
+    ended = killed.replace("low on memory", "smoothly")
+    before = [sent, baseline, pin, result_run, started]
+    assert classes([*before, user(killed), again]) == []
+    assert classes([*before, user(ended), again]) == ["full-suite"]
+
     # 28da8ca2, 52e07aba: devkit and homelab pin their Python in files that are no
     # `SUITE_WIDE_FILE`, so the run on the result was filed.
     config = _tool("Edit", "c", file_path=".devkit.toml")
