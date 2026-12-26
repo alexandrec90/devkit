@@ -1,0 +1,29 @@
+# desktop-b9fc8vp's dashboard gateway has run the code it started with at 21:39 on
+# 2026-12-25 through every merge since: it took merged code only while no dashboard was
+# awake, and one always was. The merged rule bounds that wait, but the gateway that has to
+# apply it is the one still running the old rule, so this once it is restarted by hand.
+# checks/dashboard-gateway-current.toml measures the result.
+when = "merged"
+on = "desktop-b9fc8vp"
+agent = """
+Get this PC's dashboard gateway onto the merged code, without cutting off anybody.
+
+1. From devkit's checkout, on its default branch and up to date with origin, run
+   `python checks/dashboard_gateway_current.py <that checkout>`. When it prints
+   `gateways_running = 1` and `hours_on_replaced_code = 0.00`, the gateway has already
+   moved over: finish.
+2. Read `logs/dashboards.state.json`. A dashboard with `awake` true and `idleSeconds`
+   under 300 is in use. Wait with one backgrounded check, at most two hours, for a moment
+   when none is, and no script of a scripts page is running. After two hours restart it
+   anyway unless a script is running: a dashboard's next request wakes it again.
+3. Restart it: `schtasks /End /TN devkit-dashboards`, then
+   `schtasks /Run /TN devkit-dashboards`. Those are this PC's own dashboards and nothing
+   else.
+4. Check it: the command of step 1 prints `gateways_running = 1` and
+   `hours_on_replaced_code = 0.00` within a minute, and `logs/dashboards.log` has a
+   `listening on` line for each dashboard.
+5. Finish as an unattended session finishes, with no code change.
+
+If the gateway does not come back, that is a defect to fix, not to leave: say what the
+log shows in `logs/friction.md` and get the task running again before you finish.
+"""

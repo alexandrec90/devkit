@@ -63,10 +63,14 @@ it or to `projects.toml` would otherwise wait for the next sign-in: the Node pro
 above merged at noon on 2026-11-27 and a gateway started at 09:00 went on building
 ibkr_trader under Node 18 all evening. Once devkit's HEAD has moved on its default branch
 and a file the gateway loaded from `scripts/`, or the registry, reads differently, it
-stops as soon as no dashboard is awake, so nobody's page is cut off, and exits
-`resident.RESTART_EXIT`. What the task runs, `serve`, only supervises
-(`resident.supervise`): it starts the merged gateway the moment that one exits, so the
-ports are closed for an interpreter's start, not until the task's next 15-minute fire.
+stops as soon as no dashboard is awake, so nobody's page is cut off, and at the latest
+`HANDOVER_WAIT` after it saw the merge: a dashboard still awake then is stopped, and its
+next request wakes it under the merged code. Two things it waits out however long they
+take, because nothing would start them again: a running script, and an awake app, whose
+open tab does not wake its server. It exits `resident.RESTART_EXIT`. What the task runs,
+`serve`, only supervises (`resident.supervise`): it starts the merged gateway the moment
+that one exits, so the ports are closed for an interpreter's start, not until the task's
+next 15-minute fire.
 `dashboards.py gaps` reads each handover's gap back off the log.
 
 **A dashboard can run on another PC** (`HOST_SETTING`, or an entry's own `host`): a
@@ -94,7 +98,8 @@ next request goes to the host.
 **An entry with `app = true` is a program being changed, not a dashboard** (`app_views.py`):
 served from its working files, `{tree}` in its command, with each of its worktrees at
 `http://<worktree>.localhost:<port>` beside the main checkout. A merge restarts none of
-them, since a dev server follows its files, and only a page load wakes one.
+them, since a dev server follows its files, and only a page load wakes one. One whose
+files hold no page is refused with the reason (`NoPage`), rather than served as a 404.
 
 On Windows the gateway puts itself in a job object that kills its children when it ends
 (`resident.die_with_me`), so a dashboard never outlives its gateway holding memory on a
@@ -182,6 +187,9 @@ TICK_SECONDS = 30
 # Logged as a gateway hands over to merged code, and read back by `resident.restart_gaps`
 # up to the first line saying a port is served again.
 HANDOVER_LINE = "gateway code merged; handing over to the merged code"
+# How long merged code waits for every dashboard to sleep before the gateway hands over
+# anyway. With seven dashboards on one PC, a moment with none awake may not come all day.
+HANDOVER_WAIT = 60 * 60
 LISTENING = ": listening on "
 # How long a tunnel has to reach the host's gateway: the host's own wake is its business.
 TUNNEL_SECONDS = 20
@@ -748,14 +756,15 @@ button { font: inherit; padding: 5px 12px; margin-top: 8px; cursor: pointer; }
 const $ = (id) => document.getElementById(id);
 $("retry").onclick = () => location.reload();
 async function poll() {
-  let s;
+  let res, s;
   try {
-    const res = await fetch("$WAKE_PATH", {cache: "no-store"});
-    s = await res.json();
+    res = await fetch("$WAKE_PATH", {cache: "no-store"});
   } catch (e) {
     $("status").textContent = "Waiting for the dashboard gateway…";
     return setTimeout(poll, 2000);
   }
+  // Not the gateway's JSON: this connection already leads to the dashboard, so it serves.
+  try { s = await res.json(); } catch (e) { return location.reload(); }
   $("output").textContent = (s.output || []).join("\\n");
   if (s.awake) { $("status").textContent = "Ready, loading…"; return location.reload(); }
   if (s.error) {
@@ -797,18 +806,29 @@ h1 { font-size: 20px; margin: 0 0 6px; }
 <body>
 <h1>$PROJECT is offline</h1>
 <p>$WHY</p>
-<p><a href="">Try again</a></p>
+$LINKS<p><a href="">Try again</a></p>
 </body>
 </html>
 """
 
 
-def offline_page(project: str, why: str) -> bytes:
+def offline_page(
+    project: str,
+    why: str,
+    links: Sequence[tuple[str, str]] = (),
+    status: str = "503 Service Unavailable",
+) -> bytes:
     """`unavailable` for a page load: a browser names a tab with no title after its
-    address, so a plain-text answer left six tabs reading `127.0.0.1:<port>`."""
-    # The reason goes in last: it is arbitrary text, and may hold the other token.
-    page = OFFLINE_PAGE.replace("$PROJECT", html.escape(project)).replace("$WHY", html.escape(why))
-    return respond("503 Service Unavailable", "text/html; charset=utf-8", page.encode())
+    address, so a plain-text answer left six tabs reading `127.0.0.1:<port>`. `links` are
+    the `(name, address)` pairs to go to instead."""
+    rows = "".join(
+        f'<li><a href="{html.escape(url)}">{html.escape(name)}</a></li>\n' for name, url in links
+    )
+    page = OFFLINE_PAGE.replace("$PROJECT", html.escape(project))
+    page = page.replace("$LINKS", f"<ul>\n{rows}</ul>\n" if rows else "")
+    # The reason goes in last: it is arbitrary text, and may hold another token.
+    page = page.replace("$WHY", html.escape(why))
+    return respond(status, "text/html; charset=utf-8", page.encode())
 
 
 def refusal(backend: Backend, first: bytes, why: str) -> bytes:
@@ -902,6 +922,19 @@ def _answers(host: str, port: int, path: str, timeout: float) -> bool:
     return True
 
 
+def page_status(port: int, path: str, timeout: float = 10.0) -> int:
+    """The HTTP status a browser loading `path` gets on `port`; 0 for no answer."""
+    host = ANSWERED_ON.get(port, HOST)
+    connection = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        connection.request("GET", path, headers={"Accept": "text/html,*/*"})
+        return connection.getresponse().status
+    except (OSError, http.client.HTTPException):
+        return 0
+    finally:
+        connection.close()
+
+
 def spawn(
     argv: Sequence[str], cwd: Path, output: Path, env: Mapping[str, str] | None = None
 ) -> subprocess.Popen:
@@ -973,6 +1006,11 @@ class Log:
 
 class WakeError(RuntimeError):
     """A dashboard that could not be started; the message says why."""
+
+
+class NoPage(WakeError):
+    """An app's tree whose server runs and has no page to show. The tree's, not a failure:
+    its log line is not the "could not wake" that counts as one."""
 
 
 # How much of a failed wake's output `build_cause` reads, from the end.
@@ -1191,7 +1229,8 @@ class Backend:
                 self._start()
             except WakeError as exc:
                 self.error = str(exc)
-                self.log(f"{self.dashboard.project}: could not wake: {exc}")
+                failed = "nothing to show" if isinstance(exc, NoPage) else "could not wake"
+                self.log(f"{self.dashboard.project}: {failed}: {exc}")
                 raise
             self.awake = True
             self.error = ""
@@ -1353,6 +1392,13 @@ class Backend:
             argv = expand(dashboard.command, port, self.python, str(self.tree))
             self._launch(argv, node_toolchain.environ(node))
         self._await(port, deadline)
+        # A dev server serves any folder, so one with no page in it still answers.
+        if dashboard.app and page_status(port, dashboard.path) == 404:
+            self._halt()
+            raise NoPage(
+                f"{self.tree.name} has no page to show: its server answers {dashboard.path}"
+                " with HTTP 404, so its files may be from before the web version"
+            )
 
     def _launch(self, argv: list[str], env: Mapping[str, str] | None = None) -> None:
         """Run `argv` as this dashboard's process, under `env` when it needs its own."""
@@ -1480,11 +1526,19 @@ def routed(client: socket.socket, first: bytes, backend: Backend) -> Backend | N
     if backend.views is None or request is None:
         return backend
     host = request.headers.get("host", "")
-    found = backend.views.route(host)
+    views, dashboard = backend.views, backend.dashboard
+    found = views.route(host)
     if found is None:
-        said = backend.views.missing(host, backend.dashboard.port).encode()
+        status = "404 Not Found"
+        if is_page_load(request):
+            name = f"{dashboard.project}/{app_views.host_label(host)}"
+            links = views.links(dashboard.port)
+            answer = offline_page(name, app_views.gone(host), links, status)
+        else:
+            said = views.missing(host, dashboard.port).encode()
+            answer = respond(status, "text/plain; charset=utf-8", said)
         with contextlib.suppress(OSError):
-            client.sendall(respond("404 Not Found", "text/plain; charset=utf-8", said))
+            client.sendall(answer)
     return found
 
 
@@ -1588,6 +1642,9 @@ class Gateway:
         self.bind = bind
         self.dial = dial
         self.stale = stale
+        self.clock: Callable[[], float] = time.monotonic
+        # When this gateway's code was first seen replaced, by `clock`.
+        self.replaced_since: float | None = None
         self.listeners: dict[str, socket.socket] = {}
         self.bind_errors: dict[str, str] = {}
         self.closing = threading.Event()
@@ -1659,18 +1716,36 @@ class Gateway:
                 found.extend(backend.views.worktrees().values())
         return found
 
-    def retiring(self) -> bool:
-        """Whether to stop for merged gateway code: never while a dashboard is awake or a
-        script runs, since stopping would cut off whoever is using it (module docstring)."""
-        if self.stale is None or any(backend.awake for backend in self.servers()):
+    def _free_to_stop(self, waited: bool) -> bool:
+        """Whether a stop ends nothing for good; `waited`, one that wakes again may be cut."""
+        awake = [backend for backend in self.servers() if backend.awake]
+        if any(backend.dashboard.app for backend in awake) or (awake and not waited):
             return False
-        if any(backend.scripts is not None and backend.scripts.busy() for backend in self.backends):
+        return not any(one.scripts is not None and one.scripts.busy() for one in self.backends)
+
+    def retiring(self) -> bool:
+        """Whether to stop for merged gateway code: once no dashboard is awake, or
+        `HANDOVER_WAIT` after the merge was seen; never while a script runs or an app is
+        awake, which a stop would end for good (module docstring)."""
+        if self.stale is None:
+            return False
+        since = self.replaced_since
+        free = self._free_to_stop(since is not None and self.clock() - since >= HANDOVER_WAIT)
+        # Known to be replaced: git is asked again only right before acting on it.
+        if since is not None and not free:
             return False
         try:
-            return self.stale()
+            replaced = self.stale()
         except (OSError, subprocess.SubprocessError) as exc:
             self.log(f"could not read the gateway's own code: {exc!r}")
             return False
+        if not replaced:
+            self.replaced_since = None
+        elif since is None:
+            self.replaced_since = self.clock()
+            if not free:
+                self.log("gateway code merged; it takes over once what is in use allows")
+        return replaced and free
 
     def run(self, tick_seconds: float = TICK_SECONDS) -> bool:
         """Serve until closed, False, or until merged code replaces this gateway's, True."""
