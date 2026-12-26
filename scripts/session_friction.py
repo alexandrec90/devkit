@@ -163,7 +163,11 @@ JOB_ENDED = re.compile(r"<tool-use-id>([^<\s]+)</tool-use-id>")
 # runs until it is stopped, so its completion notice never says it is up, and the call
 # goes on to use it. A QA session started three windows, waited for all three to answer
 # with a loop that gives up at 60 s, and opened its tabs, all in one 46 s call (92c3977b).
-# A condition that reads a file is not this: a job that writes one ends, and is noticed.
+# A condition that reads a file is this only while a backgrounded job is still running: a
+# server's log is the one thing that says it is up (87fb94fa), while a job that writes a
+# file and ends is noticed. When that job ends tells the two apart, not the command, so
+# `_Jobs.awaits_line` excuses the wait and `_Jobs.ended` hands it back if the job was over
+# by the time the call came back or soon after.
 SECONDS_BOUND = re.compile(r"\$\{?SECONDS\}?\s+-g[te]\s+(?P<seconds>\d+)")
 SLEEP_FOR = re.compile(r"\bsleep\s+(\d+)")
 FILE_READ = re.compile(r"(?:!\s*)?(?:\[|test\b|grep\b|tail\b|head\b|cat\b)")
@@ -1117,20 +1121,27 @@ def peeks_at(command: str, files: Iterable[str]) -> bool:
     read = found["read"].strip()
     if not FILE_LOOK.match(read) or re.search(r"\b(?:sleep|Start-Sleep|until|while)\b", read):
         return False
-    looked_at = STATEMENT.split(read)[0]
+    return _names_one(STATEMENT.split(read)[0], files)
+
+
+def _names_one(text: str, files: Iterable[str]) -> bool:
+    """`text` names one of `files` (base names)."""
     return any(
-        re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", looked_at) for name in files if name
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text) for name in files if name
     )
 
 
-def waited_out(look: Event, ended: str) -> bool:
+def waited_out(look: Event, ended: str, returned: str = "") -> bool:
     """The job `look` read had ended, at the stamp `ended`, within `READ_ONCE_MAX` of its
-    sleep, so the sleep was a wait for the job's notice. A stamp missing says it was."""
-    began, over = _when(look.at), _when(ended)
+    sleep, so the sleep was a wait for the job's notice. A loop's sleep has no length of
+    its own, so it is read from when its call came back, `returned`. A stamp missing says
+    it was."""
     slept = ONE_WAIT.match(look.command)
-    if began is None or over is None or slept is None:
+    since, over = _when(look.at if slept else returned), _when(ended)
+    if since is None or over is None:
         return True
-    return over - began <= _dt.timedelta(seconds=int(slept["seconds"]) + READ_ONCE_MAX)
+    seconds = int(slept["seconds"]) if slept else 0
+    return over - since <= _dt.timedelta(seconds=seconds + READ_ONCE_MAX)
 
 
 def in_one_shell(command: str) -> str:
@@ -1139,21 +1150,21 @@ def in_one_shell(command: str) -> str:
     return INNER_SHELL.sub(lambda m: f"{m[1]};{m[2] or m[3] or ''} ", command)
 
 
-def ready_wait(command: str) -> str | None:
+def ready_wait(command: str, files: bool = False) -> str | None:
     """What the one bounded wait `command` makes for services to answer asks them, or
     None when it is not that shape -- see `SECONDS_BOUND`.
 
-    `until` loops whose conditions each ask a running thing (not a file) and give up by
-    themselves, then the work they waited for. `$SECONDS` is the call's own clock, so
-    several of them, or one inside a `for` over three windows, hold the turn no longer
-    than the longest bound (f9900fd1). A loop that counts its tries has a clock of its own
+    `until` loops whose conditions each ask a running thing (not a file, unless `files`)
+    and give up by themselves, then the work they waited for. `$SECONDS` is the call's own
+    clock, so several of them, or one inside a `for` over three windows, hold the turn no
+    longer than the longest bound (f9900fd1). A loop that counts its tries has a clock of its own
     (`COUNTED_LOOP`), so those add up. Every sleep outside them counts towards the same
     `READ_ONCE_MAX`, and one that another loop repeats is a second wait.
     """
     command = in_one_shell(command)
     sleeps = list(SLEEP_FOR.finditer(command))
     loops = _sleeping_loops(command, sleeps)
-    counted = {loop: found for loop in loops if (found := _counted_wait(command, loop))}
+    counted = {loop: found for loop in loops if (found := _counted_wait(command, loop, files))}
     waits = sorted({loop for loop in loops if loop[3] == "until"} | counted.keys())
     if not waits or (len(loops) > 1 and "SECONDS=" in command):  # a clock set back
         return None
@@ -1161,8 +1172,7 @@ def ready_wait(command: str) -> str | None:
     if not re.sub(r"\bdone\b|[\s;]", "", after):
         return None  # a wait and no work
     clocked = {loop: _until_condition(command, loop) for loop in waits if loop not in counted}
-    held = max(map(_gives_up_after, clocked.values()), default=0)
-    held += _slept_in_all(sleeps, loops, counted)
+    held = _longest_bound(clocked.values(), files) + _slept_in_all(sleeps, loops, counted)
     asked = [clocked.get(loop) or counted[loop][0] for loop in waits]
     return "; ".join(asked) if held <= READ_ONCE_MAX else None
 
@@ -1193,9 +1203,19 @@ def _until_condition(command: str, loop: tuple[int, int, int, str]) -> str:
     return command[loop[0] + len("until") : loop[1] - len("do")].strip(" \t\n;")
 
 
-def _counted_wait(command: str, loop: tuple[int, int, int, str]) -> tuple[str, int] | None:
+def _reads_noticed(asked: str, files: bool) -> bool:
+    """`asked` reads what a notice will speak for: a file, unless `files` are allowed, or
+    GitHub inside a test of its output, which no job here writes."""
+    if FILE_READ.match(asked) is None:
+        return False
+    return not files or re.search(r"\bgh\s", asked) is not None
+
+
+def _counted_wait(
+    command: str, loop: tuple[int, int, int, str], files: bool = False
+) -> tuple[str, int] | None:
     """What a loop that counts its tries asks between them, and the most seconds it sleeps;
-    None for any other loop, or one asking a file or GitHub, whose writer sends a notice."""
+    None for any other loop, or one asking what `_reads_noticed` names or GitHub."""
     start, body, end, kind = loop
     if kind == "until":
         asked, tries = _until_tries(_until_condition(command, loop), command[body:end])
@@ -1205,7 +1225,7 @@ def _counted_wait(command: str, loop: tuple[int, int, int, str]) -> tuple[str, i
         if header is None or stops is None:
             return None
         asked, tries = stops["asked"].strip(), int(header["seq"] or header["range"])
-    if not asked or FILE_READ.match(asked) or re.match(r"(?:!\s*)?gh\b", asked):
+    if not asked or _reads_noticed(asked, files) or re.match(r"(?:!\s*)?gh\b", asked):
         return None
     each = sum(int(sleep[1]) for sleep in SLEEP_FOR.finditer(command[body:end]))
     return asked, tries * each
@@ -1226,13 +1246,18 @@ def _until_tries(condition: str, body: str) -> tuple[str, int]:
     return "", 0
 
 
-def _gives_up_after(condition: str) -> int:
+def _gives_up_after(condition: str, files: bool = False) -> int:
     """The seconds an `until` loop on `condition` can hold a call: past any limit where
-    nothing ends it, or where it reads a file, whose writer's own notice says it is done."""
+    nothing ends it, or where it `_reads_noticed`."""
     bound = SECONDS_BOUND.search(condition)
-    if bound is None or FILE_READ.match(condition):
+    if bound is None or _reads_noticed(condition, files):
         return READ_ONCE_MAX + 1
     return int(bound["seconds"])
+
+
+def _longest_bound(conditions: Iterable[str], files: bool) -> int:
+    """The seconds `until` loops on the call's one clock can hold it: the longest's."""
+    return max((_gives_up_after(condition, files) for condition in conditions), default=0)
 
 
 def _slept_outside(sleep: re.Match[str], loops: list[tuple[int, int, int, str]]) -> int:
@@ -1599,6 +1624,52 @@ def _when(stamp: str) -> _dt.datetime | None:
 
 
 @dataclass
+class _Jobs:
+    """The jobs a session backgrounded, and each wait on one it was excused until that
+    job's notice says whether it was only the job's end that was waited for."""
+
+    # call id of each job it has no notice of -> the files that job writes
+    running: dict[str, set[str]] = field(default_factory=dict)
+    looks: dict[str, Event] = field(default_factory=dict)  # the one look at each (`peeks_at`)
+    awaited: list[tuple[str, Event]] = field(default_factory=list)  # (job, `awaits_line` call)
+    returned: dict[str, str] = field(default_factory=dict)  # call id -> when it came back
+
+    def peeked(self, event: Event) -> bool:
+        """`event` is the first look at a running job's own output, held to be judged."""
+        for job, files in self.running.items():
+            if job not in self.looks and peeks_at(event.command, files):
+                self.looks[job] = event
+                return True
+        return False
+
+    def awaits_line(self, event: Event, asked: set[str]) -> bool:
+        """`event` is a `ready_wait` on a file while a job is running, on a question not in
+        `asked`, which it joins. The job is the one whose output the wait reads, else the
+        newest, since a server may keep a log of its own (87fb94fa)."""
+        read = ready_wait(event.command, files=True) if self.running else None
+        if read is None or read in asked:
+            return False
+        named = [job for job, files in self.running.items() if _names_one(read, files)]
+        asked.add(read)
+        self.awaited.append(((named or list(self.running))[-1], event))
+        return True
+
+    def forget(self, call_id: str) -> None:
+        """Judge the wait `call_id` by no notice: it was refused, or too short to matter."""
+        self.looks = {job: look for job, look in self.looks.items() if look.call_id != call_id}
+        self.awaited = [(job, look) for job, look in self.awaited if look.call_id != call_id]
+
+    def ended(self, job: str, at: str) -> list[Event]:
+        """Each wait on `job`, whose notice came at `at`, that only waited for its end."""
+        self.running.pop(job, None)
+        held = [look for of, look in self.awaited if of == job]
+        self.awaited = [(of, look) for of, look in self.awaited if of != job]
+        if job in self.looks:
+            held.append(self.looks.pop(job))
+        return [look for look in held if waited_out(look, at, self.returned.get(look.call_id, ""))]
+
+
+@dataclass
 class _Session:
     """What `detect` accumulates over one session's events."""
 
@@ -1642,10 +1713,7 @@ class _Session:
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
     moved: set[str] = field(default_factory=set)
-    # call id of each job it backgrounded and has no notice of -> the files that job writes,
-    # and the one look at each it was excused (`peeks_at`), until the notice judges it.
-    jobs: dict[str, set[str]] = field(default_factory=dict)
-    looks: dict[str, Event] = field(default_factory=dict)
+    jobs: _Jobs = field(default_factory=_Jobs)  # what it backgrounded, and its waits on it
 
     def note(self, cls: str, what: str, event: Event) -> None:
         """Keep the first event of each `(cls, what)`; an empty `what` is no finding."""
@@ -1663,12 +1731,10 @@ class _Session:
     def _jobs_ended(self, event: Event) -> None:
         """Settle each backgrounded job a task notice says is over."""
         for job in JOB_ENDED.findall(event.text):
-            self.jobs.pop(job, None)
             if self.checked is not None and STARVED.search(event.text):
                 # Killed for memory, it tested nothing whole: its rerun is the one owed.
                 self.checked -= self.claimed.get(job, set())
-            look = self.looks.pop(job, None)
-            if look and waited_out(look, event.at):
+            for look in self.jobs.ended(job, event.at):
                 self.note("poll", COMMAND_DETAIL["poll"], look)
 
     def user(self, event: Event) -> None:
@@ -1696,7 +1762,7 @@ class _Session:
         self.calls[event.call_id] = event.command
         self.started[event.call_id] = event.at
         if event.background:
-            self.jobs[event.call_id] = written_files(event.command)
+            self.jobs.running[event.call_id] = written_files(event.command)
         if event.tool != "AskUserQuestion":
             self.last_said = None  # it went on working: that text was not how it ended
         if QUEUE_DIR in f"{event.path} {event.command}":
@@ -1758,11 +1824,9 @@ class _Session:
             return True
         if event.sidechain and any(task in event.command for task in self.moved):
             return True
-        for job, files in self.jobs.items():
-            if job not in self.looks and peeks_at(event.command, files):
-                self.looks[job] = event
-                return True
-        return self._first_ask(event.command)
+        if self.jobs.peeked(event) or self._first_ask(event.command):
+            return True
+        return self.jobs.awaits_line(event, self.read_once)
 
     def _first_ask(self, command: str) -> bool:
         """The one wait a session is excused per thing it asks after: a `SETTLE`, a
@@ -1787,9 +1851,11 @@ class _Session:
 
     def _brief_wait(self, result: Event) -> None:
         """Retract the `poll` of a call whose result came back inside `POLL_FLOOR`."""
+        self.jobs.returned[result.call_id] = result.at
         began, ended = _when(self.started.get(result.call_id, "")), _when(result.at)
         if began and ended and ended - began < POLL_FLOOR:
             self.retract("poll", COMMAND_DETAIL["poll"], result.call_id)
+            self.jobs.forget(result.call_id)
 
     def settle(self) -> None:
         """Retract each `environment` row whose missing module a later call declared."""
@@ -1837,8 +1903,9 @@ class _Session:
         command = self.calls.get(event.call_id, "")
         self.moved.update(MOVED_TO_BACKGROUND.findall(event.text))
         self.moved.update(BACKGROUNDED.findall(event.text))
-        if event.call_id in self.jobs:  # Claude Code's own file for the job's output
-            self.jobs[event.call_id].update(f"{t}.output" for t in BACKGROUNDED.findall(event.text))
+        writes = self.jobs.running.get(event.call_id)
+        if writes is not None:  # Claude Code's own file for the job's output
+            writes.update(f"{t}.output" for t in BACKGROUNDED.findall(event.text))
         self._brief_wait(event)
         self._unclaim(event)
         # Once: the same dirty lock in every later `git status` is no new change.
@@ -1865,7 +1932,7 @@ class _Session:
         self._brief_wait(event)
         self._unclaim(event)
         if NEVER_RAN.match(event.text):
-            self.looks = {j: e for j, e in self.looks.items() if e.call_id != event.call_id}
+            self.jobs.forget(event.call_id)
             for cls, what in COMMAND_DETAIL.items():
                 self.retract(cls, what, event.call_id)
         if SLEEP_GUARD.search(event.text):
