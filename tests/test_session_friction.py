@@ -827,6 +827,83 @@ def test_ready_wait_reads_a_loop_that_counts_its_tries():
         assert sf.ready_wait(command) is None, why
 
 
+# a2f25b84, a homelab session's call: start a container, wait inside it, read its log.
+CONTAINER_STARTED = (
+    "V=abs3-rehearsal; docker volume create $V-config >/dev/null\n"
+    "docker run -d --name $V-v2 --user 1000:1000 -v $V-config:/config "
+    "ghcr.io/advplyr/audiobookshelf:2.39.0\n"
+)
+CONTAINER_WAIT = (
+    "MSYS_NO_PATHCONV=1 docker exec $V-v2 sh -c 'i=0; until wget -qO- http://127.0.0.1/status "
+    "|| wget -qO- http://127.0.0.1/audiobookshelf/status || [ $i -gt 25 ]; do i=$((i+1)); "
+    "sleep 1; done'; docker logs $V-v2 | tail -30"
+)
+
+
+def test_one_bounded_wait_for_a_container_the_session_started_is_not_a_poll():
+    """a2f25b84: `docker run -d` returns before the server answers and nothing says when it
+    does; the wait gave up after 26 tries, inside the container's own `sh -c`."""
+    both = CONTAINER_STARTED + CONTAINER_WAIT
+    assert classes([call(both, "1")]) == []
+    assert classes([call(CONTAINER_STARTED, "1"), call(CONTAINER_WAIT, "2")]) == [], "two calls"
+    assert classes([call(both, "1"), call(CONTAINER_WAIT, "2")]) == ["poll"], "asked again"
+    assert classes([call(CONTAINER_WAIT, "1")]) == ["poll"], "it started nothing to wait for"
+    endless = both.replace(" || [ $i -gt 25 ]", "")
+    assert classes([call(endless, "1")]) == ["poll"], "nothing ends it"
+
+
+def test_ready_wait_reads_an_until_loop_that_counts_its_tries():
+    up = "curl -sf localhost:9/health"
+    step = "i=$((i+1)); sleep 2"
+    for command in (
+        f"until {up} || [ $i -gt 20 ]; do {step}; done; run it",
+        f'until [ "$i" -ge 20 ] || {up}; do {step}; done; run it',
+        f"until {up} || [ $i -ge 20 ]; do sleep 2; ((i++)); done; run it",
+        f'ssh h bash -c "until {up} || [ $i -ge 20 ]; do {step}; done"; run it',
+    ):
+        assert sf.ready_wait(command) == up, command
+    for command, why in (
+        (f"until {up} || [ $i -ge 90 ]; do {step}; done; run it", "too long"),
+        (f"until {up} || [ $i -ge 20 ]; do sleep 2; done; run it", "it never counts"),
+        (f"until {up} && [ $i -ge 20 ]; do {step}; done; run it", "the count is no way out"),
+        (f"until {up} || [ $i -ge 20 ]; do {step}; done", "a wait and no work"),
+        (f"sh -c 'until {up} || [ $i -ge 20 ]; do {step}; done'", "no work, in a shell"),
+        (f"until [ -s x.log ] || [ $i -ge 20 ]; do {step}; done; run it", "a file"),
+        (f"until gh run view 9 || [ $i -ge 20 ]; do {step}; done; run it", "GitHub"),
+    ):
+        assert sf.ready_wait(command) is None, why
+
+
+def test_in_one_shell_opens_what_sh_is_handed_and_moves_nothing():
+    for command, opened in (
+        ("docker exec x sh -c 'a; b'; c", "docker exec x sh -c ;a; b ; c"),
+        ('bash -lc "a \\"b\\"" && c', 'bash -lc ;a \\"b\\"  && c'),
+        ("sh -c ''", "sh -c ; "),
+        ("echo 'a; b'", "echo 'a; b'"),
+    ):
+        assert sf.in_one_shell(command) == opened
+        assert len(opened) == len(command)
+
+
+@pytest.mark.parametrize(
+    ("command", "starts"),
+    [
+        ("docker run -d --name x img", True),
+        ("docker run --name x -itd img", True),
+        ("docker compose -f a.yaml up -d web", True),
+        ("docker compose up --wait --detach", True),
+        ("docker restart web", True),
+        ("docker compose start web", True),
+        ("docker run --rm img ls -d /x | cat", True),  # no telling whose `-d` it is
+        ("docker run --rm img ls", False),
+        ("docker compose up; ls -d x", False),
+        ("docker logs web", False),
+    ],
+)
+def test_starts_service_finds_what_docker_leaves_running(command, starts):
+    assert bool(sf.STARTS_SERVICE.search(command)) is starts
+
+
 READY_WAIT_EACH = (
     'Q="sh C:/j/tmp/q.sh"; for r in A B C; do until $Q $r tabs >/dev/null 2>&1 '
     "|| [ $SECONDS -gt 70 ]; do sleep 1; done; done; V='C:\\w'\n"

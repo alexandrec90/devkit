@@ -176,6 +176,18 @@ COUNTED_LOOP = re.compile(
 )
 STOPS_EARLY = re.compile(r"(?P<asked>[^\n;]+?)\s*(?:&&|\|\|)\s*break\b")
 STARTS_HERE = re.compile(r"(?<![&>|])&(?![&>\d])")
+# A container left running is a server started too, by a call that returns before it
+# answers: `docker run -d`, then `docker exec x sh -c 'i=0; until wget ... || [ $i -gt 25 ];
+# do i=$((i+1)); sleep 1; done'` and its log (a2f25b84). `INNER_SHELL` is that quoted loop,
+# `TRIES_BOUND` the way out it counts to.
+STARTS_SERVICE = re.compile(
+    r"\bdocker\s+(?:compose\s(?:[^;|&\n]*?\s)?)?(?:"
+    r"(?:run|up)\s(?:(?:[^;|&\n]|\\\n)*\s)?(?:-[a-z]*d[a-z]*|--detach)(?!\S)|(?:re)?start\s)"
+)
+INNER_SHELL = re.compile(r"(\b(?:ba)?sh\s+-l?c\s+)(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\")")
+TRIES_BOUND = re.compile(
+    r"\s*\[\s+\"?\$\{?(?P<count>\w+)\}?\"?\s+-g(?P<test>[te])\s+(?P<tries>\d+)\s+\]\s*"
+)
 # Claude Code taking a foreground call out of the foreground, which it does at 180 s
 # whatever the call's `timeout` said. A top-level session is told when it ends and can
 # stop; a subagent that stops has returned, so the rule has it run the job in the
@@ -1121,6 +1133,12 @@ def waited_out(look: Event, ended: str) -> bool:
     return over - began <= _dt.timedelta(seconds=int(slept["seconds"]) + READ_ONCE_MAX)
 
 
+def in_one_shell(command: str) -> str:
+    """`command` with what it hands `sh -c` read as its own statements: the quotes around
+    it become a `;` and a space, so every offset holds."""
+    return INNER_SHELL.sub(lambda m: f"{m[1]};{m[2] or m[3] or ''} ", command)
+
+
 def ready_wait(command: str) -> str | None:
     """What the one bounded wait `command` makes for services to answer asks them, or
     None when it is not that shape -- see `SECONDS_BOUND`.
@@ -1132,6 +1150,7 @@ def ready_wait(command: str) -> str | None:
     (`COUNTED_LOOP`), so those add up. Every sleep outside them counts towards the same
     `READ_ONCE_MAX`, and one that another loop repeats is a second wait.
     """
+    command = in_one_shell(command)
     sleeps = list(SLEEP_FOR.finditer(command))
     loops = _sleeping_loops(command, sleeps)
     counted = {loop: found for loop in loops if (found := _counted_wait(command, loop))}
@@ -1177,16 +1196,34 @@ def _until_condition(command: str, loop: tuple[int, int, int, str]) -> str:
 def _counted_wait(command: str, loop: tuple[int, int, int, str]) -> tuple[str, int] | None:
     """What a loop that counts its tries asks between them, and the most seconds it sleeps;
     None for any other loop, or one asking a file or GitHub, whose writer sends a notice."""
-    start, body, end, _ = loop
-    header = COUNTED_LOOP.match(command[start : body - len("do")])
-    stops = STOPS_EARLY.match(command[body:end].lstrip())
-    if header is None or stops is None:
-        return None
-    asked = stops["asked"].strip()
-    if FILE_READ.match(asked) or re.match(r"(?:!\s*)?gh\b", asked):
+    start, body, end, kind = loop
+    if kind == "until":
+        asked, tries = _until_tries(_until_condition(command, loop), command[body:end])
+    else:
+        header = COUNTED_LOOP.match(command[start : body - len("do")])
+        stops = STOPS_EARLY.match(command[body:end].lstrip())
+        if header is None or stops is None:
+            return None
+        asked, tries = stops["asked"].strip(), int(header["seq"] or header["range"])
+    if not asked or FILE_READ.match(asked) or re.match(r"(?:!\s*)?gh\b", asked):
         return None
     each = sum(int(sleep[1]) for sleep in SLEEP_FOR.finditer(command[body:end]))
-    return asked, int(header["seq"] or header["range"]) * each
+    return asked, tries * each
+
+
+def _until_tries(condition: str, body: str) -> tuple[str, int]:
+    """What an `until` loop asks beside `|| [ $i -gt 25 ]`, and the most times it asks when
+    `body` adds one to that `i`; `("", 0)` for a loop that counts no tries."""
+    asked = condition.split("||")
+    for part in asked:
+        bound = TRIES_BOUND.fullmatch(part)
+        if bound is None:
+            continue
+        i = bound["count"]
+        if re.search(rf"\b{i}=\$\(\(\s*\$?{i}\s*\+\s*1\s*\)\)|\(\(\s*(?:\+\+{i}|{i}\+\+)", body):
+            rest = "||".join(other for other in asked if other is not part)
+            return rest.strip(), int(bound["tries"]) + (bound["test"] == "t")
+    return "", 0
 
 
 def _gives_up_after(condition: str) -> int:
@@ -1600,6 +1637,7 @@ class _Session:
     started: dict[str, str] = field(default_factory=dict)  # call id -> when it was made
     settled: bool = False  # it spent the one `SETTLE` a session is excused
     read_once: set[str] = field(default_factory=set)  # each `settle_read` it was excused
+    serving: bool = False  # it left a container running (`STARTS_SERVICE`)
     starved: bool = False  # Claude Code killed a background task of it for memory
     queued: bool = False  # it wrote a task into `QUEUE_DIR`, which is what a to-do owes
     # task ids `MOVED_TO_BACKGROUND` or `BACKGROUNDED` named: its own calls' output files
@@ -1666,6 +1704,7 @@ class _Session:
         self._note_suite_change(event)
         if said := declared_text(event):
             self.declared.append((event.line, said))
+        self.serving = self.serving or bool(STARTS_SERVICE.search(event.command))
         self._note_command(event)
         if self.checked is not None:
             # The next whole run is the habit, once this one has run (`_unclaim`).
@@ -1732,7 +1771,7 @@ class _Session:
         read = settle_read(command)
         if read is None and self.moved:
             read = ready_wait(command) or driven_pauses(command)
-        elif read is None and STARTS_HERE.search(_masked(command)):
+        elif read is None and (self.serving or STARTS_HERE.search(_masked(command))):
             read = ready_wait(command)
         if not self.settled and settles(command):
             self.settled = True
