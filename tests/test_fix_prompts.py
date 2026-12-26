@@ -653,6 +653,19 @@ def test_a_services_major_is_backed_up_rehearsed_and_checked_for_good():
     assert not set('`"') & set(text), "the prompt crosses a wt command line"
 
 
+def test_a_services_major_says_what_to_ship_when_no_pc_runs_the_service():
+    """bf95882f: no PC runs homelab's stacks, and step 6 asked for a check "on the PC that
+    runs the service", so the fixer had to work out for itself that none was owed."""
+    red = _dependabot(f"{fix_plan.SERVICE_ENTRY}audiobookshelf 2 -> 3")
+    text = fix_prompts.dependabot_prompt(red, "agent/fix-d")
+    case = text[text.index("If no PC you reached runs the service or holds its data") :]
+    assert text.index("(6) Ship checks/") < text.index(case) < text.index("In the intent's body")
+    assert "rehearse step 4 on data you seed in the old version" in case
+    assert "ship neither that check nor the clean-up task" in case
+    assert "the task of a PC you could not reach ships both if it finds data there" in case
+    assert not set('`"') & set(text), "the prompt crosses a wt command line"
+
+
 def test_a_failing_update_job_sends_its_fixer_at_the_cause_not_only_the_bump():
     """dd07a7ab: data-lake's job failed on sqlalchemy five weeks running; one fixer bumped
     the lock by hand, the next found nothing to bump, and the manifest spelled it
