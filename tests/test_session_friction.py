@@ -998,9 +998,12 @@ LOOK = 'sleep 45; cat "$CLAUDE_JOB_DIR/tmp/awake.out"; date'
 LOOK_JOB = 'cd "$CLAUDE_JOB_DIR/tmp" && python awake_probe.py > awake.out 2>&1; tail -40 awake.out'
 
 
-def looked(*looks: str, job: str = LOOK_JOB, notice: str = "", answer: str = "") -> list[str]:
+def looked(
+    *looks: str, job: str = LOOK_JOB, notice: str = "", answer: str = "", returned: str = ""
+) -> list[str]:
     """`classes` of a session that backgrounded `job` at 09:40:26, made each of `looks` in
-    the same second, and was told the job had ended at `notice`, if it was."""
+    the same second, had `answer` to each at `returned` (an error where that is unset), and
+    was told the job had ended at `notice`, if it was."""
     began = "2026-12-24T09:40:26Z"
     given = {"command": job, "run_in_background": True}
     block = {"type": "tool_use", "id": "job", "name": "Bash", "input": given}
@@ -1009,7 +1012,8 @@ def looked(*looks: str, job: str = LOOK_JOB, notice: str = "", answer: str = "")
     for n, look in enumerate(looks):
         rows.append({**call(look, f"look{n}"), "timestamp": began})
         if answer:
-            rows.append(result(answer, f"look{n}"))
+            stamp = {"timestamp": returned} if returned else {}
+            rows.append({**result(answer, f"look{n}", error=not returned), **stamp})
     if notice:
         said = "<task-notification>\n<tool-use-id>job</tool-use-id>\n</task-notification>"
         rows.append(user(said, timestamp=notice))
@@ -1043,6 +1047,72 @@ def test_a_sleep_that_is_no_look_at_a_running_job_is_still_a_poll():
     assert classes([call(LOOK, "1")]) == ["poll"], "it started nothing"
 
 
+# 87fb94fa, a QA session's call, trimmed: the gateway it backgrounded writes a log of its
+# own, which says when it listens.
+GATEWAY = "cd C:/j/tmp/qa && C:/Python314/python.exe gateway.py > gateway.out 2>&1"
+LISTENING = (
+    'cd C:/j/tmp/qa && until grep -q "sprite-arena: listening" devkit/logs/dashboards.log '
+    "2>/dev/null || [ $SECONDS -gt 20 ]; do sleep 0.5; done; cat gateway.out; "
+    "curl -s -m 20 -i http://127.0.0.1:19010/api/x; timeout 115 node drive.mjs"
+)
+
+
+def test_one_bounded_wait_for_a_running_servers_ready_line_is_not_a_poll():
+    """87fb94fa: a server's notice comes when it stops, so nothing but its log says it is
+    up, and Claude Code's own words allow reading "a server's ready line"."""
+    returned = "2026-12-24T09:41:53Z"
+
+    def waited(*waits: str, notice: str = "", job: str = GATEWAY) -> list[str]:
+        return looked(*waits, job=job, answer="HTTP/1.1 503", returned=returned, notice=notice)
+
+    late = "2026-12-24T10:00:48Z"
+    assert waited(LISTENING) == [], "still running when the transcript was read"
+    assert waited(LISTENING, notice=late) == []
+    other = LISTENING.replace("sprite-arena: listening", "qa-b: listening")
+    assert waited(LISTENING, other, notice=late) == [], "another line is another question"
+    assert waited(LISTENING, LISTENING, notice=late) == ["poll"], "the same wait again"
+    counted = "for i in $(seq 20); do grep -q ready gateway.out && break; sleep 1; done; run it"
+    assert waited(counted, notice=late) == [], "bounded by its tries"
+
+
+def test_a_wait_on_a_file_that_a_finished_job_wrote_is_still_a_poll():
+    returned = "2026-12-24T09:41:53Z"
+
+    def waited(wait: str, notice: str = "", job: str = GATEWAY) -> list[str]:
+        return looked(wait, job=job, answer="ok", returned=returned, notice=notice)
+
+    assert waited(LISTENING, "2026-12-24T09:41:54Z") == ["poll"], "the job's notice was the wait"
+    assert waited(LISTENING, "2026-12-24T09:41:00Z") == ["poll"], "it ended while the call ran"
+    assert looked(LISTENING, job=GATEWAY, notice="2026-12-24T09:41:00Z") == ["poll"], "no result"
+    assert classes([call(LISTENING, "1")]) == ["poll"], "it started nothing"
+    for wait, why in (
+        (LISTENING.replace(" || [ $SECONDS -gt 20 ]", ""), "nothing ends it"),
+        (LISTENING.replace("-gt 20", "-gt 900"), "too long"),
+        (LISTENING.split("; cat gateway.out")[0], "a wait and no work"),
+        (
+            'until [ -n "$(gh run list -L 1)" ] || [ $SECONDS -gt 60 ]; do sleep 5; done; run it',
+            "GitHub, which no job here writes",
+        ),
+    ):
+        assert waited(wait) == ["poll"], why
+
+
+def test_a_wait_is_judged_by_the_job_whose_file_it_reads():
+    """Beside a server still up, a build's own output: the build's notice was the wait."""
+
+    def backgrounded(command: str, call_id: str) -> list[dict]:
+        row = call(command, call_id)
+        row["message"]["content"][0]["input"]["run_in_background"] = True
+        return [row, result(BACKGROUNDED, call_id, error=False)]
+
+    build = backgrounded("python build.py > build.out", "build")
+    server = backgrounded(GATEWAY, "server")
+    wait = "until grep -q built build.out || [ $SECONDS -gt 60 ]; do sleep 2; done; tail build.out"
+    ended = user("<task-notification>\n<tool-use-id>build</tool-use-id>\n</task-notification>")
+    assert classes([*build, *server, call(wait, "1"), ended]) == ["poll"]
+    assert classes([*build, *server, call(LISTENING, "1"), ended]) == [], "the build's end"
+
+
 def test_the_parts_of_a_look_read_a_command_as_the_shell_would():
     assert sf.written_files('a > "C:/x y/one.out" 2>&1; b >> logs/two.log') == {
         "one.out",
@@ -1055,6 +1125,11 @@ def test_the_parts_of_a_look_read_a_command_as_the_shell_would():
     look = st.Event("call", 1, command="sleep 45; cat a", at="2026-12-24T09:00:00Z")
     assert sf.waited_out(look, "2026-12-24T09:02:45Z")
     assert not sf.waited_out(look, "2026-12-24T09:02:46Z")
+    loop = replace(look, command="until grep a b; do sleep 1; done; c")
+    back = "2026-12-24T09:01:00Z"
+    assert sf.waited_out(loop, "2026-12-24T09:03:00Z", back), "from when the call came back"
+    assert not sf.waited_out(loop, "2026-12-24T09:03:01Z", back)
+    assert sf.waited_out(loop, "2026-12-24T09:30:00Z"), "a call that never came back"
 
 
 def test_a_look_claude_code_refused_is_not_filed_when_its_job_ends():
