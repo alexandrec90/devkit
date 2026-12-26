@@ -507,6 +507,25 @@ def test_a_session_gone_quiet_without_an_outcome_is_dead(ctx, monkeypatch):
     assert "ended without an outcome" in found.detail and found.evidence.endswith("s.jsonl")
 
 
+def test_a_quiet_session_still_listed_with_a_task_out_is_not_filed_as_dead(ctx, monkeypatch):
+    """807cd4ac: the pass had the listing that showed the session's process and never
+    asked it."""
+    path = tree(
+        ctx, monkeypatch, sent=NOW - _dt.timedelta(hours=3), transcript_age=_dt.timedelta(hours=2)
+    )
+    with (fix_reports.transcript_dir(path) / "s.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write('{"content":"Command running in background with ID: b8wvvlsck. Output"}\n')
+    row = {"kind": "background", "state": "idle", "pid": 7, "sessionId": "s", "cwd": str(path)}
+    monkeypatch.setattr(fix_loop, "session_listing", lambda: [row])
+    closed, journal = close(ctx)
+    assert journal.findings == [] and closed.finished == []
+    assert closed.at_work == ["carameli agent/x-0919"], "its friction file is still its own"
+    assert "dead" not in fix_reports.read_stamp(path)
+    monkeypatch.setattr(fix_loop, "session_listing", list)
+    _, journal = close(ctx)
+    assert [f.kind for f in journal.findings] == ["fixer-no-outcome"], "no process: it ended"
+
+
 def test_a_session_the_machine_restarted_under_is_sent_again_not_filed(ctx, monkeypatch):
     """4dc413a1, 9201a08f, e2feebab: the operator powered off at 02:26 on 2026-09-30 with
     three fixers mid-call, and each was filed as a dead fixer for a devkit session to
@@ -2490,6 +2509,25 @@ def test_a_finished_or_dead_sessions_idle_process_is_stopped_and_a_working_one_i
     )
     closed, _ = close(ctx)
     assert closed.finished == [] and closed.stopped == []
+
+
+def test_a_live_session_idle_on_a_background_task_is_a_fixer_working(monkeypatch, tmp_path):
+    """807cd4ac: past `QUIET_AFTER` the intent of a session still waiting would ship."""
+    monkeypatch.setattr(fix_reports, "CLAUDE_PROJECTS", tmp_path / "projects")
+    now = _dt.datetime.now(_dt.UTC)
+    log = fix_reports.transcript_dir(tmp_path) / "s.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(
+        f'{{"timestamp": "{(now - _dt.timedelta(hours=2)).isoformat()}"}}\n'
+        '{"content":"Command running in background with ID: b8wvvlsck. Output"}\n',
+        encoding="utf-8",
+    )
+    row = {"kind": "background", "state": "blocked", "sessionId": "s", "cwd": str(tmp_path)}
+    rows = [{**row, "pid": 7}]
+    monkeypatch.setattr(fix_loop, "session_listing", lambda: rows)
+    assert fix_loop.bg_sessions.busy_in(fix_loop.fixers_working(), tmp_path)
+    rows[:] = [row, {"kind": "background", "state": "idle", "pid": 8}]
+    assert fix_loop.fixers_working() == frozenset(), "no process, or no transcript to read"
 
 
 def test_still_working_is_a_busy_listing_or_a_background_task_still_out(monkeypatch, tmp_path):

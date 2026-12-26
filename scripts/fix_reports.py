@@ -89,6 +89,10 @@ MARKERS = re.compile(r"^(?:(?:[-*+]|\d+[.)])\s+)+")
 # well past a permission prompt a person might still answer in a tab.
 START_GRACE = _dt.timedelta(minutes=30)
 QUIET_AFTER = _dt.timedelta(minutes=90)
+# How long a session whose process is still up may be quiet on a background task it
+# started. Longer than the wait `owner_presence.rule` tells one to make for a free PC,
+# which `QUIET_AFTER` was not (807cd4ac); bounded, so a hung task cannot hold a tree.
+TASK_HOLD = _dt.timedelta(hours=3)
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 
 GitFor = Callable[[Path], Callable[..., object]]
@@ -722,17 +726,20 @@ def pending_tasks(path: Path) -> frozenset[str]:
     return frozenset(set(_TASK_LAUNCHED.findall(text)) - over)
 
 
-def _waiting(transcript: Path | None, now: _dt.datetime) -> bool:
-    """`transcript` spoke within `QUIET_AFTER` and still has a background task out.
+def waiting(transcript: Path | None, now: _dt.datetime, live: frozenset[str] = frozenset()) -> bool:
+    """`transcript` spoke recently and still has a background task out.
 
     A session that ends its turn on "the tests will notify me" is idle to `claude
     agents` and has its intent written, and the pass shipped 0929-7 mid-test that way
-    (8d2f56f5). The bound is what lets a session stopped mid-task count as gone again.
+    (8d2f56f5). The bound is what lets a session stopped mid-task count as gone again:
+    `TASK_HOLD` for one of `live`, the sessions whose process is known to be up
+    (`bg_sessions.live_ids`), and `QUIET_AFTER` for any other.
     """
     touched = last_spoke(transcript) if transcript else None
-    return bool(
-        transcript and touched and now - touched <= QUIET_AFTER and pending_tasks(transcript)
-    )
+    if transcript is None or touched is None:
+        return False
+    bound = TASK_HOLD if transcript.stem in live else QUIET_AFTER
+    return now - touched <= bound and bool(pending_tasks(transcript))
 
 
 def awaiting_task(tree: Path, now: _dt.datetime, projects_root: Path | None = None) -> bool:
@@ -744,7 +751,7 @@ def awaiting_task(tree: Path, now: _dt.datetime, projects_root: Path | None = No
         sent = _dt.datetime.fromisoformat(str(payload.get("when", "")))
     except ValueError:
         return False
-    return _waiting(session_transcript(tree, sent, projects_root), now)
+    return waiting(session_transcript(tree, sent, projects_root), now)
 
 
 WORKING = "working"
@@ -807,11 +814,11 @@ def _unheard(tree: Path, sent: _dt.datetime, now: _dt.datetime, booted: _dt.date
     return NEVER_STARTED if now - sent > START_GRACE else WORKING
 
 
-def _with_outcome(transcript: Path | None, now: _dt.datetime) -> str:
+def _with_outcome(transcript: Path | None, now: _dt.datetime, live: frozenset[str]) -> str:
     """`DONE`, unless the outcome was written before the session's last background task
     came back: then it is not the session's last word, and stopping it as finished
     (`bg_sessions`) would cut the task off."""
-    return WORKING if _waiting(transcript, now) else DONE
+    return WORKING if waiting(transcript, now, live) else DONE
 
 
 def session_state(
@@ -819,11 +826,13 @@ def session_state(
     now: _dt.datetime,
     projects_root: Path | None = None,
     booted: _dt.datetime | None = None,
+    live: frozenset[str] = frozenset(),
 ) -> tuple[str, str]:
     """`(state, transcript)` of the session the tree's stamp sent.
 
     `DONE` once it left an intent or a report and has no background task still out,
-    `WORKING` while its transcript moves (or it is still inside `START_GRACE`), one of
+    `WORKING` while its transcript moves (or it is still inside `START_GRACE`, or it is
+    one of `live` and `waiting` on a background task), one of
     `DEAD` otherwise: `LOGGED_OUT` when its last reply was the login's refusal,
     `OFFLINE` when it was the API being unreachable, `HOOK_BLOCKED` when a hook refused
     its prompt before any reply,
@@ -846,11 +855,14 @@ def session_state(
         return "", ""
     transcript = session_transcript(tree, sent, projects_root)
     if any((_mtime(tree / name) or sent) > sent for name in OUTCOME_FILES):
-        return _with_outcome(transcript, now), str(transcript or "")
+        return _with_outcome(transcript, now, live), str(transcript or "")
     touched = last_spoke(transcript) if transcript else None
     if transcript is None or touched is None or touched < sent:
         return _unheard(tree, sent, now, booted), ""
-    return _heard(transcript, touched, now, booted), str(transcript)
+    state = _heard(transcript, touched, now, booted)
+    if state == NO_OUTCOME and waiting(transcript, now, live):
+        state = WORKING
+    return state, str(transcript)
 
 
 def _heard(

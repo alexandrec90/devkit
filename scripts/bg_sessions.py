@@ -71,6 +71,15 @@ def alive(row: dict) -> bool:
     return row.get("kind") != "background" or "pid" in row
 
 
+def live_ids(rows: Iterable[dict] | None) -> frozenset[str]:
+    """The ids of the sessions a process stands behind: each one's transcript's stem."""
+    return frozenset(
+        str(row["sessionId"])
+        for row in rows or ()
+        if isinstance(row, dict) and row.get("sessionId") and alive(row)
+    )
+
+
 def stoppable(row: dict) -> bool:
     """Whether the pass may stop this session: a live background one with nothing in
     flight. One with no process is never asked (d95eb347): there is nothing to stop."""

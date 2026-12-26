@@ -891,9 +891,29 @@ def test_stopping_a_trees_idle_session_is_the_fix_passs_own_stop(monkeypatch, tm
     assert asked == [([str(tmp_path)], after_merge_pass.ship_intent.run_quiet)]
 
 
-def test_a_tree_with_no_stamp_has_no_session_left_to_wait_for(tmp_path):
+def test_a_tree_with_no_stamp_has_no_session_left_to_wait_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        after_merge_pass.fix_loop, "session_listing", lambda: pytest.fail("nothing to ask about")
+    )
     state = after_merge_pass.session_state(tmp_path, time.time())
     assert state == after_merge_pass.fix_reports.NO_OUTCOME
+
+
+def test_a_queue_session_that_looks_over_is_checked_against_the_live_ones(tmp_path, monkeypatch):
+    """807cd4ac: a quiet session waiting on its own background task reads as ended until
+    the listing shows its process, and the queue would offer its task a second time."""
+    reports = after_merge_pass.fix_reports
+    seen = []
+
+    def judged(tree, now, booted=None, live=frozenset()):
+        seen.append(live)
+        return (reports.WORKING if "s" in live else reports.NO_OUTCOME), "s.jsonl"
+
+    monkeypatch.setattr(reports, "session_state", judged)
+    row = {"kind": "background", "pid": 7, "sessionId": "s"}
+    monkeypatch.setattr(after_merge_pass.fix_loop, "session_listing", lambda: [row])
+    assert after_merge_pass.session_state(tmp_path, time.time()) == reports.WORKING
+    assert seen == [frozenset(), frozenset({"s"})]
 
 
 def test_a_cycle_waits_its_turn_once_and_counts_each_session_against_memory(world):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_reports
+import owner_presence
 
 NOW = _dt.datetime(2026, 9, 19, 9, 0, tzinfo=_dt.UTC)
 
@@ -687,6 +689,58 @@ def test_a_session_waiting_on_its_own_background_task_is_not_done_with_an_intent
     assert fix_reports.pending_tasks(log) == frozenset()
     assert not fix_reports.awaiting_task(tree, now, projects)
     assert fix_reports.session_state(tree, now, projects) == (fix_reports.DONE, str(log))
+
+
+def test_a_live_session_waiting_past_the_quiet_bound_is_working_not_dead(tmp_path):
+    """807cd4ac: a QA session backgrounded the two-hour wait for a free PC its brief asks
+    for, and was filed as dead at 90 minutes, eight before its notice woke it."""
+    now = _dt.datetime.now(_dt.UTC)
+    projects = tmp_path / "projects"
+    tree = _stamped(tmp_path / "t", now - _dt.timedelta(hours=8))
+    live = frozenset({"s"})
+
+    def waiting(age: _dt.timedelta) -> None:
+        log = _transcript(projects, tree, age, now)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(LAUNCH)
+
+    def state(ids: frozenset[str] = live, booted: _dt.datetime | None = None) -> str:
+        return fix_reports.session_state(tree, now, projects, booted, live=ids)[0]
+
+    waiting(_dt.timedelta(minutes=110))
+    assert state() == fix_reports.WORKING
+    assert state(frozenset()) == fix_reports.NO_OUTCOME, "its process is gone: stopped mid-task"
+    assert state(frozenset({"another"})) == fix_reports.NO_OUTCOME
+    assert state(booted=now - _dt.timedelta(minutes=5)) == fix_reports.INTERRUPTED
+    intent = tree / "logs" / "ship-intent.md"
+    intent.write_text("S\n", encoding="utf-8")
+    assert state() == fix_reports.WORKING, "an intent left before its last task came back"
+    intent.unlink()
+
+    # A task that never ends does not hold its tree for ever.
+    waiting(fix_reports.TASK_HOLD + _dt.timedelta(minutes=1))
+    assert state() == fix_reports.NO_OUTCOME
+    # Alive with nothing out is a session that stopped without an outcome.
+    _transcript(projects, tree, _dt.timedelta(minutes=110), now)
+    assert state() == fix_reports.NO_OUTCOME
+
+
+def test_waiting_needs_a_task_out_and_allows_a_live_session_longer(tmp_path):
+    now = _dt.datetime.now(_dt.UTC)
+    log = _transcript(tmp_path / "p", tmp_path / "t", _dt.timedelta(minutes=110), now)
+    assert not fix_reports.waiting(log, now, frozenset({"s"})), "no task out"
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(LAUNCH)
+    assert fix_reports.waiting(log, now, frozenset({"s"}))
+    assert not fix_reports.waiting(log, now)
+    assert not fix_reports.waiting(None, now, frozenset({"s"}))
+    assert not fix_reports.waiting(tmp_path / "missing" / "s.jsonl", now, frozenset({"s"}))
+
+
+def test_the_wait_a_brief_asks_for_fits_inside_the_hold():
+    """The two bounds disagreed: a brief said wait 120 minutes, the judge allowed 90."""
+    asked = re.search(r"--wait-minutes (\d+)", owner_presence.rule("python", "x"))
+    assert asked and _dt.timedelta(minutes=int(asked[1])) < fix_reports.TASK_HOLD
 
 
 def test_a_call_moved_to_the_background_is_a_task_out_until_it_reports(tmp_path):
