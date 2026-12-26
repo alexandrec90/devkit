@@ -43,6 +43,21 @@ def test_a_runner_and_what_it_starts_are_below_normal():
     assert done.stdout.strip() == str(wanted), done.stderr
 
 
+def test_normal_undoes_the_schedulers_priority_for_what_is_started_next():
+    """2026-12-25: Docker Desktop, started by below-normal jobs, ran below normal on two
+    PCs for good."""
+    if sys.platform != "win32":
+        assert low_priority.normal() is False, "nothing lowered it, and nice is one-way"
+        return
+    source = WINDOWS_CHECK.replace(
+        "assert low_priority.lower()", "assert low_priority.lower() and low_priority.normal()"
+    ).format(scripts=str(REPO_ROOT / "scripts"))
+    done = subprocess.run(
+        [sys.executable, "-c", source], capture_output=True, text=True, check=False
+    )
+    assert done.stdout.strip() == str(low_priority.NORMAL_PRIORITY_CLASS), done.stderr
+
+
 def test_a_machine_that_refuses_is_an_answer(monkeypatch):
     def refuse(_by):
         raise OSError("no")

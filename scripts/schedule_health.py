@@ -876,8 +876,10 @@ def report(prefix: str = PREFIX, now: _dt.datetime | None = None) -> list[str]:
     """The lines a caller should print. Empty means every scheduled job is healthy.
 
     "Healthy" includes a job deliberately stood down: `problems` is pure and takes the
-    intent as an argument, and this is the one place that reads it off the machine.
+    intent as an argument, and this reads it off the machine, with when it last came up:
+    without that, a snapshot minutes after a boot called the catch-up runs overlapping.
     """
     jobs = query(prefix)
     late = stood_down_overdue(_dt.datetime.now(_dt.UTC))
-    return problems(jobs, now, stood_down()) + overdue_stand_downs(jobs, late)
+    found = problems(jobs, now, stood_down(), awake=awake_local())
+    return found + overdue_stand_downs(jobs, late)

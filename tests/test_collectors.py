@@ -53,6 +53,8 @@ class FakeDocker:
         self.built_at = built
         self.started_at = started
         self.desktop = False
+        # Whether the task list says no Desktop process exists; kept out of `calls`.
+        self.absent = False
         # Docker Desktop's own reason its engine is down: none, as for a Desktop quit.
         self.stopped = ""
         self.update = False
@@ -94,6 +96,9 @@ class FakeDocker:
     def desktop_running(self):
         self.calls.append(("desktop",))
         return self.desktop
+
+    def desktop_absent(self):
+        return self.absent
 
     def updating(self):
         return self.update
@@ -2347,6 +2352,65 @@ def test_an_engine_that_answers_at_once_is_never_waited_on():
     docker = FakeDocker([])
     assert collectors.wait_for_engine(docker, 5.0, clock, clock.sleep) == []
     assert clock.slept == []
+
+
+def test_a_desktop_nothing_started_after_a_boot_is_started_not_waited_out(tmp_path, instant):
+    """2026-12-25: desktop-b9fc8vp came back with Docker Desktop's autostart off, and the
+    logon pass spent its whole startup window on an engine nothing was starting, past the
+    six minutes social-scraper's own fire waits for one."""
+    docker, report = Wedged(tmp_path / "r.json"), collectors.Report()
+    docker.desktop, docker.absent = False, True
+    collectors.maintain([target(tmp_path)], docker, report, {}, awake=30.0)
+    assert ("restart",) in docker.calls and report.failures == 0
+    assert sum(instant.slept) == collectors.DESKTOP_APPEARS
+    waits = collectors.collector_tasks.ENGINE_WAIT
+    assert collectors.DESKTOP_APPEARS < waits, "a fire outlasts it"
+
+
+def test_only_the_scheduled_pass_goes_back_to_normal_priority(tmp_path, monkeypatch):
+    """The scheduler starts it below normal, and Docker Desktop would inherit that."""
+    devkit_home(tmp_path, monkeypatch, {"ibkr_trader": RUN})
+    order: list[str] = []
+    monkeypatch.setattr(collectors.low_priority, "normal", lambda: order.append("normal"))
+    monkeypatch.setattr(collectors, "maintain", lambda *a, **k: order.append("maintain"))
+    collectors.main(["maintain"], docker=FakeDocker([]))
+    assert order == ["normal", "maintain"]
+    order.clear()
+    collectors.main(["status"], docker=FakeDocker([]))
+    assert order == []
+
+
+def test_a_desktop_that_is_up_or_updating_is_given_the_whole_window():
+    for absent, updating in ((False, False), (True, True)):
+        clock, docker = Clock(), Starting(answers_at=10_000)
+        docker.absent, docker.update = absent, updating
+        assert (
+            collectors.wait_for_engine(docker, 0.0, clock, clock.sleep, give_up_absent=True) is None
+        )
+        assert sum(clock.slept) == collectors.ENGINE_STARTUP
+
+
+def test_a_pass_that_may_not_start_docker_waits_for_a_person_to(tmp_path, instant):
+    """No restart record: only the scheduled pass starts Desktop, so another caller giving
+    up early would gain nothing."""
+    docker, report = Starting(answers_at=20), collectors.Report()
+    docker.absent = True
+    collectors.maintain([target(tmp_path)], docker, report, {}, awake=0.0)
+    assert report.failures == 0
+
+
+@pytest.mark.parametrize(
+    ("answer", "absent"),
+    [((0, NO_DESKTOP), True), ((0, DESKTOP_UP), False), ((1, ""), False), ((124, "late"), False)],
+)
+def test_desktop_is_absent_only_when_the_task_list_says_so(monkeypatch, answer, absent):
+    monkeypatch.setattr(collectors.os, "name", "nt")
+    docker = collectors.Docker()
+    docker.run = lambda argv, timeout, cwd=None: answer
+    assert docker.desktop_absent() is absent
+    monkeypatch.setattr(collectors.os, "name", "posix")
+    assert collectors.desktop_listed(docker.run) is None, "off Windows nothing says"
+    assert docker.desktop_absent() is False
 
 
 def test_targets_are_only_the_assigned_collectors(tmp_path):
