@@ -85,10 +85,9 @@ jobs:
         with:
           # Explicit, the same way every generated gate passes it: the action is
           # copied verbatim rather than rendered, so its own default cannot know a
-          # project's version. devkit's happens to match it, which is why relying on
-          # the default here would leave the convention untested in the one repo
-          # that ships it.
-          python-version: "3.12"
+          # project's version, devkit's included. It is `[python] version` in
+          # `.devkit.toml`, which `test_self_hosting.py` holds every job here to.
+          python-version: "3.14"
       - name: Format
         # FIRST, and before anything that can rewrite a file: `lint-all.py` auto-fixes
         # by design, so running it earlier would repair drift and then report clean,
@@ -178,7 +177,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/setup-python-env
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: devkit tests (the rest of the suite)
         run: printf '%s\n' tests/test_*.py | awk '$0 != "tests/test_new_project.py" && NR % 3 == ${{ matrix.shard }}' | xargs uv run python scripts/run-tests.py --only --junit-xml=logs/junit-tests.xml
       - name: Upload test artifact
@@ -206,7 +205,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/setup-python-env
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Hook-script tests
         # A junit file, because this step never reaches `run-tests.py`, which writes
         # `logs/test-failures.log`: without it a red vendored suite uploads nothing the
@@ -232,7 +231,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/setup-python-env
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Run every hook over the whole repo
         # `--all-files`, not the staged diff: on a push there is no staged diff, and the
         # devkit-authored hooks (manifest validity, stdlib-only imports) are cheap enough
@@ -280,7 +279,7 @@ jobs:
       # itself under test rather than silently skipped.
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - run: pip install ruff pytest uv mypy
       - name: Configure git identity
         # The generator makes an initial commit; a bare runner has no identity, and
@@ -341,7 +340,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || '' }}
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - run: pip install ruff pytest uv mypy
       - name: Configure git identity
         run: |
