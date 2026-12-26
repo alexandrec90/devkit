@@ -143,7 +143,9 @@ VENDORED_TESTS = "scripts/hooks/tests/"
 # on the vendored lint-runner contract because its own `scripts/lint-all.py` failed it,
 # and the devkit session it was folded into could change nothing that would turn it
 # green (`project_owned_subject`).
+INSTRUCTIONS = "CLAUDE.md"
 PROJECT_OWNED = (
+    INSTRUCTIONS,
     "scripts/lint-all.py",
     "scripts/run-tests.py",
     ".devkit.toml",
@@ -557,17 +559,36 @@ def project_owned_subject(entry: str, root: Path = REPO_ROOT) -> str:
 
 
 def _spelled_by(source: str, name: str) -> set[str]:
-    """Every string the function `name` in `source` spells outside its docstring."""
+    """Every string the function `name` in `source` spells outside its docstring, and
+    `INSTRUCTIONS` when a function of the same file it calls spells that one.
+
+    One call deep, and for that file alone: the instruction contracts name it only inside
+    `_instruction_files()`, and tvshell's own 500-line `CLAUDE.md` went to a devkit session
+    for it. A helper's other strings are fixtures as often as they are the subject.
+    """
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return set()
-    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-    found = [node for node in ast.walk(tree) if isinstance(node, functions) and node.name == name]
-    if not found:
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            functions.setdefault(node.name, node)
+    if name not in functions:
         return set()
-    body = found[0].body[1:] if ast.get_docstring(found[0]) is not None else found[0].body
-    nodes = (node for statement in body for node in ast.walk(statement))
+    nodes = _body_nodes(functions[name])
+    called = {n.func.id for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    helpers = (_strings(_body_nodes(functions[c])) for c in called & functions.keys())
+    return _strings(nodes) | ({INSTRUCTIONS} & set().union(*helpers))
+
+
+def _body_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """Every node of `function`'s body but its docstring."""
+    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    return [node for statement in body for node in ast.walk(statement)]
+
+
+def _strings(nodes: Iterable[ast.AST]) -> set[str]:
     return {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
 
 

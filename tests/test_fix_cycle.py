@@ -225,6 +225,12 @@ def test_a_vendored_test_of_a_projects_own_file_is_fixed_on_its_own_branch():
     assert [(d.action, d.failures) for d in go] == [(fix_plan.DISPATCH, (red,))]
 
 
+def test_a_projects_own_oversized_instructions_are_its_own_red():
+    size = "scripts/hooks/tests/test_repo_contract.py::test_instruction_files_stay_under_500_lines"
+    red = failure(project="tvshell", signature=(size,))
+    assert fix_cycle.classify(red, set(), PREFIXES) == fix_cycle.PROJECT
+
+
 def test_a_vendored_test_of_own_files_shared_or_beside_another_is_still_the_harness():
     both = [failure(signature=OWN_FILE), failure(project="roguelike", number=9, signature=OWN_FILE)]
     shared = fix_cycle.shared_signatures(both)
