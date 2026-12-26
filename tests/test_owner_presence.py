@@ -122,6 +122,17 @@ def test_rule_names_this_script_and_ends_on_what_to_do_with_an_owner_there():
     assert said.endswith("do none of those steps, and queue them.")
 
 
+def test_rule_has_a_wait_stopped_for_memory_started_again_for_what_is_left():
+    """92eecdc0: Claude Code stopped a session's wait after 28 minutes, "because the system
+    is running low on memory". The rule named exits 0 and 1 alone, so the session took it
+    for an owner still there and queued its work again."""
+    said = op.rule("py.exe", "and queue them.")
+    assert "stopped because the system is running low on memory" in said
+    assert "it is no answer" in said
+    assert "with the minutes left of the 120" in said
+    assert said.index("low on memory") < said.index("Exit 1 is in use")
+
+
 def test_main_exits_by_what_it_found(monkeypatch, capsys):
     monkeypatch.setattr(op, "in_use", lambda: ["a film", "a pad"])
     assert op.main([]) == op.EXIT_IN_USE
