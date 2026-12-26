@@ -112,6 +112,12 @@ TEST_RUNS_SENTENCE = (
     "since the output of every run also stays in every later turn. "
 )
 
+# devkit's own ratchet, vendored nowhere. `for_ratchets` drops the clause for a session in
+# any other tree: "where the tree has it" alone did not hold, and a tvshell fixer ran the
+# script its project has never had (954a0ee5).
+HOT_BUDGET = "scripts/hot-budget.py"
+HOT_BUDGET_CLAUSE = f" and, where the tree has it, python {HOT_BUDGET} for the instruction files"
+
 # The checks a session runs before it ships. Apart from `FINISH` because the daily audit
 # (`fleet-audit.py`) ships on its own prompt, which named no check: #1230 merged with two
 # functions no test named, and every PR against main was red until a fixer came.
@@ -125,9 +131,8 @@ CHECKS = (
     "only where it has no --changed. It lints only the kinds it has a linter for, and "
     "names the changed files it has none for (workflow YAML, Markdown): those are the "
     "commit hooks' and the gate's, not a gap to fill by hand -- and the ratchets the gate "
-    "runs -- python scripts/hooks/structure_check.py, python scripts/hooks/untested_symbols.py "
-    "and, where the tree has it, python scripts/hot-budget.py for the instruction files "
-    "-- in every tree you changed. "
+    "runs -- python scripts/hooks/structure_check.py, python scripts/hooks/untested_symbols.py"
+    f"{HOT_BUDGET_CLAUSE} -- in every tree you changed. "
     f"{RUNNER_SENTENCE}"
     f"{WAIT_SENTENCE}"
 )
@@ -291,6 +296,13 @@ def for_runner(prompt: str, suite_bare: bool) -> str:
     if not suite_bare:
         return prompt
     return prompt.replace(RUNNER_SENTENCE.strip(), SUITE_RUNNER_SENTENCE.strip())
+
+
+def for_ratchets(prompt: str, tree: Path) -> str:
+    """`prompt` without the ratchet `tree` does not hold (`HOT_BUDGET_CLAUSE`)."""
+    if (tree / HOT_BUDGET).is_file():
+        return prompt
+    return prompt.replace(HOT_BUDGET_CLAUSE, "")
 
 
 def _ids(sig: tuple[str, ...]) -> str:

@@ -27,6 +27,10 @@ So `e2e-pass.py run --due` calls `deploy_all` **before** its idle check, on ever
   A deploy that needs an administrator is installed by that fixer over SSH, whose login
   is one: this job never runs merged code elevated. The pass deploys an old red again
   right before it sends that fixer (`recheck`), and sends none when it now passes.
+- **A contract may say "not now"** by exiting with the code in `DEVKIT_DEPLOY_LATER`:
+  nothing is recorded, so the next fire asks again. tvshell's merged helper replaced a
+  branch's in the middle of a live try on the TV (9d3cd93d). How long a try holds a merge
+  off is the project's to bound.
 - **Optional.** A project with no `scripts/deploy.py` on origin is not asked for one.
 
 The contract runs under the machine's console Python with `DEVKIT_DEPLOY=1`, cwd the
@@ -63,7 +67,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 CONTRACT = e2e_results.DEPLOY_CONTRACT
 ENV_FLAG = "DEVKIT_DEPLOY"
-RUN_ENV = {ENV_FLAG: "1", "PYTHONUTF8": "1"}
+# The exit code by which a contract says "not now", handed to it rather than agreed on, so
+# one run by hand or by an older devkit has no way to defer and installs as it always did.
+LATER_ENV = "DEVKIT_DEPLOY_LATER"
+LATER = 75
+RUN_ENV = {ENV_FLAG: "1", LATER_ENV: str(LATER), "PYTHONUTF8": "1"}
 # Every devkit task is registered at Task Scheduler priority 7, below normal, and a
 # Windows child inherits a below-normal class unless its creator names one. A deploy
 # that starts a long-running program -- tvshell's tray helper -- left it below normal
@@ -234,7 +242,8 @@ def deploy_project(
     runner: Runner = sweep.run_bounded,
     now: Callable[[], _dt.datetime] = _dt.datetime.now,
 ) -> Deployed | None:
-    """Deploy origin's tip of `name` when it is owed one; None when nothing ran."""
+    """Deploy origin's tip of `name` when it is owed one; None when nothing ran, or the
+    contract put it off (`LATER`), which leaves it owed."""
     tip = deployable_tip(git_for(checkout))
     if not tip or not is_due(read(name, root), tip, now()):
         return None
@@ -243,6 +252,9 @@ def deploy_project(
         if not free or not is_due(last, tip, now()):
             return None
         code, output = run_contract(checkout, tip, runner)
+        if code == LATER:
+            print(f"{name}: deploy of {tip[:12]} put off: {output.strip()}", flush=True)
+            return None
         result = judged(name, tip, code, last, now())
         write(result, output, root)
     return result
@@ -299,7 +311,8 @@ def recheck(
 ) -> Deployed | None:
     """What `name`'s deploy says now, asked right before a fixer is sent at a red one:
     an old red is deployed again, without waiting for `RETRY`. None when there is no
-    record; status `DEPLOYING` while another process deploys it.
+    record; status `DEPLOYING` while another process deploys it or its contract puts it
+    off (`LATER`).
 
     pathswitch's red of 23:00 was installed at 23:05 by a health fixer over SSH, and the
     pass sent a deploy fixer at 23:21, whose first run answered "already installed;
@@ -320,6 +333,8 @@ def recheck(
         code, output = run_contract(checkout, tip, runner, RECHECK_TIMEOUT)
         if code == sweep.TIMED_OUT:
             return last
+        if code == LATER:
+            return replace(last, status=DEPLOYING)
         result = judged(name, tip, code, last, now())
         write(result, output, root)
     return result

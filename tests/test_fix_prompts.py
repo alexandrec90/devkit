@@ -1185,6 +1185,19 @@ def test_a_tree_whose_runner_runs_the_suite_bare_is_told_so_as_a_fact():
     assert fix_prompts.RUNNER_SENTENCE in fix_prompts.FINISH
 
 
+def test_a_tree_without_the_hot_budget_script_is_not_told_to_run_it(tmp_path):
+    """954a0ee5: a tvshell fixer ran it, "where the tree has it" notwithstanding."""
+    for text in every_prompt():
+        told = fix_prompts.for_ratchets(text, tmp_path)
+        assert "hot-budget" not in told
+        assert "scripts/hooks/untested_symbols.py -- in every tree you changed" in told
+    held = tmp_path / fix_prompts.HOT_BUDGET
+    held.parent.mkdir()
+    held.write_text("x", encoding="utf-8")
+    for text in every_prompt():
+        assert fix_prompts.for_ratchets(text, tmp_path) == text
+
+
 def test_every_prompt_names_the_old_ship_reference_where_only_that_exists(tmp_path):
     """b9dc71cd: a project behind the release that replaced the skill has only the skill."""
     old = tmp_path / fix_prompts.OLD_SHIP_DOC

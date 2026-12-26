@@ -910,12 +910,17 @@ def test_open_session_tells_a_tree_whose_runner_runs_the_suite_bare_so(monkeypat
     prompt = fix_prs.tab_safe(fix_prs.fix_prompts.pr_prompt(failure()))
     runner = tmp_path / "scripts" / "run-tests.py"
     runner.parent.mkdir()
+    (tmp_path / fix_prs.fix_prompts.HOT_BUDGET).write_text("x", encoding="utf-8")
     runner.write_text("subprocess.run(['pytest'])\n", encoding="utf-8")
     fix_prs.open_session(agent_models.Launch("claude-bg"), tmp_path, "agent/x", prompt, "t")
     runner.write_text('parser.add_argument("--all")\n', encoding="utf-8")
     fix_prs.open_session(agent_models.Launch("claude-bg"), tmp_path, "agent/x", prompt, "t")
     assert "runs the whole suite, so never run it bare" in sent[0]
     assert sent[1] == prompt
+    # 954a0ee5: devkit's own ratchet, in a project that has never had it.
+    (tmp_path / fix_prs.fix_prompts.HOT_BUDGET).unlink()
+    fix_prs.open_session(agent_models.Launch("claude-bg"), tmp_path, "agent/x", prompt, "t")
+    assert "hot-budget" in prompt and "hot-budget" not in sent[2]
 
 
 def test_open_session_names_the_ship_reference_the_tree_holds(monkeypatch, tmp_path):
