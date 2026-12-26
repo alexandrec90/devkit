@@ -1,0 +1,25 @@
+request = """
+(Robo QA, failing devkit #1303, "A collector whose holder is off asks the owner to power it
+on, not a fixer".) When a collector stopped because the PC holding it is off, the owner is
+told to power that PC on. The dashboard shows it, on any PC that is on.
+"""
+symptom = """
+On 2026-12-25, with #1303 deployed and desktop-b9fc8vp off since the day before, the step
+"power on desktop-b9fc8vp" was on the ledger twice and shown nowhere: the dashboard is
+served by desktop-b9fc8vp, so http://127.0.0.1:8790/ answered 503 after 9.1 seconds on
+desktop-900mt6f and desktop-ml5f3pj alike, naming an ssh timeout.
+"""
+asked = "2026-12-25"
+# The PC the page was found down on, whose ledger holds the two steps.
+on = "DESKTOP-900MT6F"
+# Also prints `dashboard_host_off`, unbounded: 1 while the PC the page is served from is
+# off, which is when the symptom showed. A reading taken with it at 0 has not seen the case.
+run = ['{python} "{checkout}/checks/owed_step_shown.py" "{checkout}"']
+
+# The dashboard answered with its data, whichever PCs are off.
+[measure.page_answers]
+min = 1
+
+# Steps the ledger on this PC says await a person that the page does not show.
+[measure.owed_steps_not_shown]
+max = 0

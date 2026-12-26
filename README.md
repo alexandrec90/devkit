@@ -1506,7 +1506,9 @@ Dashboards run on one PC, `devkit.dashboardHost`, unless an entry names its own 
 Every other PC's gateway still holds the same ports and forwards each request over an
 SSH tunnel to that PC's gateway, so the same URL works from any PC and the PC you are
 sitting at starts nothing. When the host is unreachable, the page returns a 503 that
-says why. A dashboard reads its data on the host.
+says why. The exception is an entry with `standIn = true`, as devkit's own has: the PC you
+are sitting at runs that one itself until the host is back. A dashboard reads its data on
+the host.
 
 ```bash
 python scripts/dashboards.py                 # each URL, awake or asleep

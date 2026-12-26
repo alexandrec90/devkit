@@ -1113,7 +1113,7 @@ def test_a_step_the_fix_pass_retires_itself_names_no_resolve_command(tmp_path):
 
 def test_a_group_awaiting_a_person_is_named_with_its_step_not_counted(tmp_path):
     """aa6a9022, 28a97046: the fix pass sends no fixer at a step only the owner can take,
-    so this line, and the morning toast it rides in, is what reaches them."""
+    so this line and the dashboard are what reach them."""
     step = harness_triage.PERSON_STEP
     written = _ledger(
         tmp_path,

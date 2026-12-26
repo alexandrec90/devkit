@@ -373,7 +373,7 @@ def _skipped(signature: tuple[str, ...], project: str = "productivity-tracker"):
 
 def test_a_gate_refused_over_billing_files_one_finding_awaiting_a_person(tmp_path):
     """productivity-tracker #3, social-scraper #108: the plan's skip line alone is a
-    record line a person has to notice; the finding puts the step in the morning toast."""
+    record line a person has to notice; the finding puts the step on the dashboard."""
     ctx = _billing_ctx(tmp_path)
     journal = fix_findings.Journal(ctx.devkit_dir)
     skipped = [_skipped(BILLED), _skipped(BILLED, "social-scraper"), _skipped(("x::y",))]

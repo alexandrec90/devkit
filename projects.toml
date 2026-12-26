@@ -171,6 +171,9 @@ command = ["uv", "run", "social-scraper", "dashboard", "--port", "{port}"]
 [settings."devkit.dashboards".devkit]
 command = ["{python}", "scripts/devkit_dashboard.py", "--port", "{port}"]
 port = 8790
+# The page that says a PC is off must not go with it: while `devkit.dashboardHost` cannot
+# be reached, the PC you are at runs this one itself.
+standIn = true
 
 # data-lake's read-only preview of every consumer's Postgres (each sibling checkout's
 # DATABASE_URL) and of the archive catalogs. Stackless, so no slot: the port is pinned.

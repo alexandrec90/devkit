@@ -415,7 +415,7 @@ ends at a person. The one exception is a step only the owner can take, and
 `harness_triage.PERSON_ONLY` is the closed list of them: a browser sign-in, a PC that is
 off, a payment, publishing a private repository. A row names its step after
 `harness_triage.PERSON_STEP`; only a step on that list makes its group await the owner
-(`awaiting_person`, the dashboard's "your step" and the morning toast). Any other step a
+(`awaiting_person`, the dashboard's "your step"). Any other step a
 row names -- an elevated command, an install, a reboot -- is a fixer's: every PC's SSH
 login is an administrator's (2026-12-19, when all six "your step" rows were that kind). Two consequences for a change here: a finding is filed only when no
 open one shares its signature, so the detail must be stable across recurrences (lead with
