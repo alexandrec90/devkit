@@ -80,6 +80,7 @@ import docker_hold
 import elevated_request
 import elevated_worker as worker
 import harness_events
+import low_priority
 import nvm_node
 import rc_machine
 import worktree_env
@@ -392,6 +393,8 @@ def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
         if asked(said) and not answer:
             report.say("  Docker Desktop left stopped: the worker may still be upgrading it", True)
             return
+        # Desktop outlives this job and would keep its below-normal priority for good.
+        low_priority.normal()
         done = host.run([docker, "desktop", "start"], DOCKER_TIMEOUT)
         report.say(
             "  started Docker Desktop again"

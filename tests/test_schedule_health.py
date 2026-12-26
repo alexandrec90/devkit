@@ -475,6 +475,21 @@ def test_a_failing_query_reports_nothing(monkeypatch):
     assert health.report() == []
 
 
+def test_the_report_excuses_a_catch_up_as_the_pass_does(monkeypatch):
+    """2026-12-26: the fleet audit, minutes after a boot, read the fix pass's catch-up run
+    as overlapping; `fix_loop` handed `problems` the boot time and `report` did not."""
+    skipped = job(last_run=NOW, last_result=next(iter(health.OVERLAPPING)))
+    monkeypatch.setattr(health, "query", lambda prefix: [skipped])
+    monkeypatch.setattr(health, "stood_down", frozenset)
+    monkeypatch.setattr(health, "started_on_demand", lambda job, root: False)
+    monkeypatch.setattr(health, "stood_down_overdue", lambda now: {})
+    monkeypatch.setattr(health, "overdue_stand_downs", lambda jobs, late: [])
+    monkeypatch.setattr(health, "awake_local", lambda: NOW - dt.timedelta(minutes=4))
+    assert health.report(now=NOW) == []
+    monkeypatch.setattr(health, "awake_local", lambda: NOW - dt.timedelta(days=2))
+    assert "overlapping" in health.report(now=NOW)[0], "a long-up PC's overlap still counts"
+
+
 def test_scheduler_csv_is_the_querys_stdout_or_none(monkeypatch):
     """The raw half `project_tasks` reads the `Author` column from."""
     done = __import__("subprocess").CompletedProcess

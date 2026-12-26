@@ -313,6 +313,17 @@ def test_an_idle_docker_is_stopped_for_the_worker_and_started_again():
     )
 
 
+def test_docker_is_started_at_normal_priority_and_nothing_before_it_is(monkeypatch):
+    """2026-12-25: two PCs' Docker ran below normal from this job's start of it on. The
+    upgrades before it stay behind whoever is at the PC."""
+    machine = Machine()
+    raised: list[int] = []
+    monkeypatch.setattr(apps.low_priority, "normal", lambda: raised.append(len(machine.calls)))
+    run(machine)
+    start = next(i for i, c in enumerate(machine.calls) if c[1:3] == ["desktop", "start"])
+    assert raised == [start], "raised once, right before the start"
+
+
 def test_docker_is_held_from_before_its_stop_until_it_is_started_again():
     """0b86b5c0, desktop-b9fc8vp: stopped at 05:15, revived by the collectors pass at
     05:17, and held by the worker at 05:20 as running."""

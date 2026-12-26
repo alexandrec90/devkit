@@ -9,6 +9,11 @@ runs them at full speed.
 
 A load made on purpose (`under-load.py`) goes lower still (`lowest`).
 
+The other way round, Task Scheduler starts every devkit job below normal, and what a job
+starts to outlive it inherits that. So one that starts Docker Desktop goes back to
+`normal` first: on 2026-12-25 three PCs' engines ran, or were being started, behind any
+agent's test suite.
+
 Stdlib only. Tested in `tests/test_low_priority.py`.
 """
 
@@ -23,6 +28,14 @@ NICE = 5
 # Below every scheduled job too, which `lower` only ties with: for a load made on purpose.
 IDLE_PRIORITY_CLASS = 0x00000040
 LOWEST_NICE = 19
+NORMAL_PRIORITY_CLASS = 0x00000020
+
+
+def normal() -> bool:
+    """Whether this process, and so what it starts from here on, now runs at normal
+    priority. Windows only: elsewhere a process may not undo its own `nice`, and no
+    scheduler lowered it."""
+    return sys.platform == "win32" and _set(NORMAL_PRIORITY_CLASS, 0)
 
 
 def lower() -> bool:

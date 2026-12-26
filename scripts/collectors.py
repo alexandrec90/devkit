@@ -90,6 +90,7 @@ import collector_tasks
 import collectors_config as config
 import docker_hold
 import docker_memory
+import low_priority
 import machine_clock
 import project_registry
 import tailnet_peers
@@ -247,6 +248,10 @@ HOLDER, PROJECTS = "holder", "projects"
 # Measured start on this workstation: about three minutes from boot to running containers.
 ENGINE_STARTUP = 600
 ENGINE_POLL = 15
+# How long into that wait a Docker Desktop with no process is one nothing is starting, so
+# the pass starts it itself (`wait_for_engine`). 2026-12-25: desktop-b9fc8vp came back from
+# a power cut with Desktop's autostart off, and the pass waited out the whole window.
+DESKTOP_APPEARS = 120
 # An engine still silent past that window behind a Docker Desktop that says `running` is
 # wedged, and nothing else on the machine brings it back (`revive_engine`). 2026-10-08:
 # the engine answered every request with a 500 for six hours while Desktop reported
@@ -488,14 +493,19 @@ def desktop_status(text: str) -> str | None:
     return status if isinstance(status, str) else None
 
 
-def desktop_process(run: Callable[[Sequence[str], int], tuple[int, str]]) -> bool:
-    """Whether `DESKTOP_IMAGE` is running on this machine, asked through `run`
-    (`Docker.run`); never off Windows."""
+def desktop_listed(run: Callable[[Sequence[str], int], tuple[int, str]]) -> bool | None:
+    """Whether the task list, asked through `run` (`Docker.run`), names `DESKTOP_IMAGE`;
+    None when it cannot say, and off Windows."""
     if os.name != "nt":
-        return False
+        return None
     argv = ["tasklist", "/FI", f"IMAGENAME eq {DESKTOP_IMAGE}", "/FO", "CSV", "/NH"]
     code, out = run(argv, DESKTOP_TIMEOUT)
-    return code == 0 and f'"{DESKTOP_IMAGE.lower()}"' in out.lower()
+    return f'"{DESKTOP_IMAGE.lower()}"' in out.lower() if code == 0 else None
+
+
+def desktop_process(run: Callable[[Sequence[str], int], tuple[int, str]]) -> bool:
+    """Whether `DESKTOP_IMAGE` is known to be running (`desktop_listed`)."""
+    return desktop_listed(run) is True
 
 
 class WslProbes:
@@ -610,6 +620,11 @@ class Docker(WslProbes):
         if said is not None:
             return said == "running"
         return desktop_process(self.run)
+
+    def desktop_absent(self) -> bool:
+        """Whether no Docker Desktop process exists: one still starting has one, so its
+        status, "starting", is not asked. A task list that failed is not absence."""
+        return desktop_listed(self.run) is False
 
     def stop_reason(self) -> str:
         """Docker Desktop's own reason its engine is down (`collector_tasks.stop_reason`),
@@ -1227,6 +1242,7 @@ def wait_for_engine(
     awake: float | None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
+    give_up_absent: bool = False,
 ) -> list[Container] | None:
     """`docker.ps()`, asked again every `ENGINE_POLL` seconds while the machine has been
     up (`awake` seconds, from `machine_clock`) for less than `ENGINE_STARTUP`.
@@ -1236,13 +1252,20 @@ def wait_for_engine(
     (aea4ccfa), and the containers were up a minute later on their own restart policy.
     Past the window -- or where the machine cannot say when it came up -- one answer is
     the answer.
+
+    `give_up_absent`, from a caller that can start Desktop, ends the wait `DESKTOP_APPEARS`
+    in when no Desktop process exists and none is installing an update.
     """
     containers = docker.ps()
     if containers is not None or awake is None or awake >= ENGINE_STARTUP:
         return containers
     clock, sleep = clock or _time.monotonic, sleep or _time.sleep
-    deadline = clock() + ENGINE_STARTUP - awake
+    began = clock()
+    deadline = began + ENGINE_STARTUP - awake
     while containers is None and (left := deadline - clock()) > 0:
+        appeared = not give_up_absent or clock() - began < DESKTOP_APPEARS
+        if not appeared and docker.desktop_absent() and not docker.updating():
+            break
         sleep(min(ENGINE_POLL, left))
         containers = docker.ps()
     return containers
@@ -1513,7 +1536,8 @@ def reach_engine(
     engine silent past that is `revive_engine`'s where `needed` and `docker.restarts` is
     set. None when it does not answer, failed where `needed` and said where not. One
     another job is keeping stopped (`docker_hold`) is left to that job, and fails nothing."""
-    containers = wait_for_engine(docker, awake)
+    starts = needed and docker.restarts is not None
+    containers = wait_for_engine(docker, awake, give_up_absent=starts)
     why = "docker is not answering -- is Docker Desktop running?"
     if containers is None and needed and docker.restarts is not None:
         if keeper := docker_hold.held(docker.restarts.parent, _clock()):
@@ -2559,6 +2583,11 @@ def main(
     collector_tasks.keep_docker_on_path()
     if args.mode in SINGLE:
         return single(args, base, now, run, spawner, streamer)
+    if args.mode == "maintain":
+        # The pass that brings Docker back may not wait for the CPU behind agents' test
+        # runs, nor hand the Desktop it starts its own low priority. 2026-12-25: under two
+        # of them a 0.4 s Docker CLI call ran past three minutes.
+        low_priority.normal()
     report = Report()
 
     def finish() -> int:
