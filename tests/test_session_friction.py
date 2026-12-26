@@ -706,6 +706,41 @@ def test_settle_read_judges_what_is_asked_and_not_which_program_asks():
         assert sf.settle_read(command) is None, why
 
 
+EACH_DASHBOARD = (
+    "sleep 40; for p in 8010 8001 8765 8002 8790 8791 5180; do curl -s -m 10 "
+    "http://127.0.0.1:$p/.devkit-gateway/wake | cut -c1-330 & done; wait"
+)
+
+
+def test_one_wait_then_one_read_of_each_of_several_things_is_asking_once():
+    """bf233b75: a session loaded seven dashboards, gave them 40 s to wake, and asked each
+    once. A `for` over named items that does not sleep is that many questions, not a wait."""
+    assert classes([call(EACH_DASHBOARD, "1")]) == []
+    assert classes([call(EACH_DASHBOARD, "1"), call(EACH_DASHBOARD, "2")]) == ["poll"]
+    others = EACH_DASHBOARD.replace("8010 8001 8765", "9010 9001")
+    assert classes([call(EACH_DASHBOARD, "1"), call(others, "2")]) == [], "other things"
+    for command, why in (
+        ("sleep 20; for f in a b; do tail -5 $f; done", "files, whose writers are noticed"),
+        ("sleep 60; for n in 1291 1275; do gh run view $n; done", "a gh read keeps SETTLE_MAX"),
+        ("sleep 20; for i in 1 2 3; do curl -s x/$i; done", "a counter repeats one check"),
+        ("sleep 20; for p in a b; do curl -s x; done", "the body never uses the item"),
+        ("for p in a b; do curl $p; sleep 20; curl $p/x; done", "the loop repeats the sleep"),
+        ("for p in a b; do curl $p; done; sleep 20; for p in a b; do curl $p; done", "twice"),
+    ):
+        assert sf.settle_read(command) is None, why
+
+
+def test_a_pause_per_port_paces_distinct_runs_though_ports_are_numbers():
+    """The same session's next call, which the row's fix would have left to file."""
+    each = (
+        'for p in 8010 8001 8765; do (curl -s http://127.0.0.1:$p/; sleep 35; echo "$p '
+        '$(curl -s http://127.0.0.1:$p/.devkit-gateway/wake)") & done; wait'
+    )
+    assert classes([call(each, "1")]) == []
+    for counted in ("1 2 3", "0 1", "10 20 30", "3 2 1"):
+        assert not sf.paced(f"for i in {counted}; do curl x/$i; sleep 30; done"), counted
+
+
 def test_statements_splits_as_the_shell_does_and_keeps_quoted_text():
     assert sf.statements("a 'x; y' && b | c; \nd") == ["a 'x; y'", "b | c", "d"]
     assert sf.statements(" ;; ") == []
