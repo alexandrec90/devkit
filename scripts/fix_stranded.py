@@ -19,7 +19,11 @@ retired. A report that cannot be read says nothing either way.
 `session_trees.admin_only` names it in the reap's log with the command, and nobody read
 that either. `groovy-napping-rabbit`, an empty pytest cache of 2026-09-23, was named every
 fifteen minutes until the fleet audit of 2026-12-24. Every PC's SSH login is an
-administrator's, so removing one is a fixer's step.
+administrator's, so removing one is a fixer's step. Its row closes when the directory is
+gone from disk (`still_there`), never on the report's silence: a removal that fails
+partway leaves a husk with a fresh mtime, which the reap passes over unsaid for
+`session_trees.QUIET_HOURS`. On 2026-12-25 that silence retired three rows four minutes
+after they were filed, and the reap named the same trees again twelve hours later.
 
 **So is a session tree whose commits no PR holds** (`stranded_trees`), the box tier's
 stranded state in the other tier: `session_trees` names it, and whether its work is still
@@ -61,6 +65,9 @@ REAP_LOG = Path("logs") / "reap-stale.log"
 LOCKED_LINE = re.compile(
     r"^session tree (?P<tree>\S+): only an administrator can remove it .* run: (?P<command>.+)$"
 )
+# The tree in that command, in either of `admin_only`'s spellings. Greedy: a path may hold
+# an apostrophe.
+LOCKED_PATH = re.compile(r"(?:-LiteralPath|sudo rm -rf) '(?P<path>.+)'")
 
 TREE_KIND = "stranded-tree"
 # `session_trees.STRANDED_SAID`, then the tree's path.
@@ -122,6 +129,13 @@ def locked_detail(tree: str, command: str) -> str:
         f"what it holds as an administrator (every PC's SSH login is one), and if that is "
         f"only a cache run `{command}`"
     )
+
+
+def still_there(said: str) -> bool:
+    """Whether the locked tree whose detail is `said` is on disk yet, whatever the reap's
+    last report leaves out. Only this machine's rows are asked (`triage.load`)."""
+    named = LOCKED_PATH.search(said)
+    return named is not None and Path(named["path"]).exists()
 
 
 def stranded_trees(text: str) -> list[tuple[str, str]]:
@@ -241,7 +255,7 @@ def retire_unstranded(devkit_dir: Path) -> list[str]:
     if (text := read_report(devkit_dir, REAP_LOG)) is not None:
         note = "the last reap no longer finds the tree locked: it is gone"
         now = {locked_detail(tree, command) for tree, command in locked_trees(text)}
-        lines += _retire(devkit_dir, LOCKED_KIND, now, note)
+        lines += _retire(devkit_dir, LOCKED_KIND, now, note, still_there)
         note = "the last reap no longer calls the tree stranded: landed, reaped or in use"
         now = {tree_detail(tree, path) for tree, path in stranded_trees(text)}
         lines += _retire(devkit_dir, TREE_KIND, now, note, lambda said: unjudged(text, said))

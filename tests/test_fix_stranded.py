@@ -144,8 +144,25 @@ def test_a_tree_only_an_administrator_can_delete_is_filed_until_it_is_gone(tmp_p
     (tmp_path / "logs" / "harness-events.log").write_text(row + "\n", encoding="utf-8")
     assert fix_stranded.retire_unstranded(tmp_path) == [], "still locked"
     log.write_text("# reap-stale\nnothing left behind\n", encoding="utf-8")
+    # e98da498, d081495a, 3b545daf: the failed removal touched the husk, so the reap passed
+    # over it unsaid for `QUIET_HOURS`, and that silence retired the row and refiled it.
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "unnamed, and still on disk"
+    tree.rmdir()
     [retired] = fix_stranded.retire_unstranded(tmp_path)
     assert retired.endswith("the last reap no longer finds the tree locked: it is gone")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_still_there_reads_the_tree_off_the_commands_own_words(tmp_path, monkeypatch, platform):
+    tree = tmp_path / "it's here" / "groovy"
+    tree.mkdir(parents=True)
+    monkeypatch.setattr(session_trees.sys, "platform", platform)
+    [(name, command)] = fix_stranded.locked_trees(_locked_report(monkeypatch, tree))
+    said = fix_stranded.locked_detail(name, command)
+    assert fix_stranded.still_there(said)
+    tree.rmdir()
+    assert not fix_stranded.still_there(said)
+    assert not fix_stranded.still_there("a detail naming no command")
 
 
 def test_locked_trees_reads_the_tree_and_its_whole_command(tmp_path, monkeypatch):
