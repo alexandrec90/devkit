@@ -160,9 +160,10 @@ def open_session(
 ) -> int:
     """The one place a mode becomes a tab or a background session, and so the one place
     a prompt learns what `tree` itself holds: whether its own runner runs the whole suite
-    bare, and which ship reference it has."""
+    bare, which ship reference it has, and whether it has devkit's own ratchet."""
     prompt = fix_prompts.for_runner(prompt, session_friction.runs_suite_bare(tree))
     prompt = fix_prompts.for_ship_doc(prompt, tree)
+    prompt = fix_prompts.for_ratchets(prompt, tree)
     if AGENT_MODES[launch.agent][1] == BACKGROUND:
         off = agent_tabs.harness_switch.hooks_are_off()
         return agent_tabs.launch_background(launch, tree, prompt, off, runner)

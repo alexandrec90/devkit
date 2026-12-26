@@ -120,6 +120,22 @@ def test_a_deployed_tip_is_not_deployed_again(tmp_path):
     assert again.calls == []
 
 
+def test_a_deploy_the_contract_puts_off_is_not_recorded_and_stays_owed(tmp_path, capsys):
+    """9d3cd93d: the merged helper replaced a branch's in the middle of a try on the TV."""
+    later = Runner(code=dm.LATER)
+    assert _deploy(tmp_path, later) is None
+    assert later.contract_runs()[0][1]["env"][dm.LATER_ENV] == str(dm.LATER)
+    assert dm.read("tvshell", tmp_path / "devkit") is None
+    assert "put off: installed" in capsys.readouterr().out
+    assert _deploy(tmp_path, Runner()).status == dm.PASSED, "asked again at the next fire"
+
+
+def test_a_recheck_the_contract_puts_off_sends_no_fixer_and_keeps_the_red(tmp_path):
+    red = _red(tmp_path)
+    assert _recheck(tmp_path, Runner(code=dm.LATER)).status == dm.DEPLOYING
+    assert dm.read("tvshell", tmp_path / "devkit") == red
+
+
 def test_the_contract_runs_at_normal_priority_not_the_tasks_below_normal(tmp_path):
     """22615544: every devkit task runs at scheduler priority 7, below normal, and a
     child inherits that unless its creator names a class. tvshell's tray helper, started
