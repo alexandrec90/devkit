@@ -18,7 +18,12 @@ next run replaces.
 **What the owner must hear about is a flag** (`flags`): a change reverted and never
 relanded, a PR closed without merging and not superseded, a stage red for longer than
 `STUCK`, a QA batch reported. `change_audit.py ack <project> <number> --why` puts a
-person's reason beside the flags it saw; a new flag shows again.
+person's reason beside the flags raised by then; one raised later shows again.
+
+**The owner reads this, so its words are the owner's.** Each result has a `label` that
+says what happened (`label_of`), and a flag's `text` and `next` are plain sentences. A
+commit id, a script's name or an exit code goes in the flag's `detail`, which the page
+folds away. Each PC's log holds only what that PC saw; `change_fleet.py` joins them.
 
 Tested in `tests/test_change_log.py`.
 """
@@ -36,10 +41,19 @@ STAGES = ("ci", "e2e", "medium", "health", "deploy", "qa")
 STAGE_NAMES = {
     "ci": "CI",
     "e2e": "E2E",
-    "medium": "Medium",
+    "medium": "Full tests",
     "health": "Health",
     "deploy": "Deployed",
     "qa": "QA",
+}
+# What each column means, shown on the page.
+STAGE_ABOUT = {
+    "ci": "Automated tests on GitHub, run on every merged change.",
+    "e2e": "The app used from end to end on one of your PCs, while it is idle.",
+    "medium": "The project's whole test suite, run on one of your Windows PCs.",
+    "health": "Whether the installed programs are running without crashes, and fixes you asked for still hold.",
+    "deploy": "Installed on the PC that uses it. Most projects have nothing to install.",
+    "qa": "An AI tester used the change and compared it with its description.",
 }
 PASSED, FAILED, PENDING, NA = "passed", "failed", "pending", "n/a"
 REPORTED = "reported"  # robo QA failed the batch twice
@@ -130,34 +144,73 @@ def chains(records: dict) -> dict[str, list[dict]]:
     return found
 
 
+def label_of(stage: str, status: str) -> str:
+    """A recorded verdict in a word or two."""
+    if status == PASSED:
+        return "deployed" if stage == "deploy" else "passed"
+    # A verdict recorded as n/a is a red from before the trail could say whose it was.
+    return {FAILED: "failed", REPORTED: "failed twice"}.get(status, "not tracked")
+
+
+def _qa_note_status(note: str) -> dict:
+    """Where a change with no QA verdict stands, off `change_verdicts.qa_note`."""
+    if note.startswith("before"):
+        return {"status": NA, "label": "not tracked", "detail": note}
+    if note.startswith("a QA session"):
+        return {"status": PENDING, "label": "running", "detail": note}
+    label = "being fixed" if note.startswith("QA failed") else "pending"
+    return {"status": PENDING, "label": label, "detail": note}
+
+
+# Why a stage no PC has ever had a result for has none.
+UNUSED = {
+    "deploy": ("nothing to install", "This project has no install step, or none has run yet."),
+    "qa": ("not started", "The AI tester has not started on this project yet."),
+}
+
+
 def stage_status(log: dict, record: dict, stage: str) -> dict:
-    """What `stage` says of `record` now: its recorded verdict, else pending or n/a."""
+    """What `stage` says of `record` now: its recorded verdict, else pending or n/a, each
+    with the `label` the page shows."""
     seen = (record.get("stages") or {}).get(stage)
     if seen:
-        return seen
+        return {**seen, "label": label_of(stage, str(seen.get("status", "")))}
     if record.get("kind") in (BOOKKEEPING,) and stage == "qa":
-        return {"status": NA, "detail": "bookkeeping: not QA'd"}
+        return {"status": NA, "label": "not needed", "detail": "A routine update: not QA'd."}
     if record.get("state") != MERGED:
-        return {"status": NA, "detail": f"not merged ({record.get('state')})"}
+        why = f"Runs only on merged changes; this one is {record.get('state')}."
+        return {"status": NA, "label": "not merged", "detail": why}
     if stage == "qa" and record.get("qa_note"):
-        note = str(record["qa_note"])
-        status = NA if note.startswith("before") else PENDING
-        return {"status": status, "detail": note}
+        return _qa_note_status(str(record["qa_note"]))
     if not (log.get("tiers") or {}).get(stage):
-        return {"status": NA, "detail": "no result for this tier on this PC"}
-    return {"status": PENDING, "detail": "no verdict yet"}
+        label, why = UNUSED.get(stage, ("not set up", "No PC has run this for the project."))
+        return {"status": NA, "label": label, "detail": why}
+    return {"status": PENDING, "label": "pending", "detail": "No result yet."}
 
 
-def _closed_flag(member: dict) -> list[str]:
+# One thing the owner must hear: `label` for the table, `text` and `next` in plain words,
+# `detail` the raw output, and `raised` when it became true.
+Flag = dict[str, str]
+
+
+def _closed_flag(member: dict) -> list[Flag]:
     """A PR closed unmerged that no other PR superseded; bookkeeping ones aside."""
     if member.get("state") != CLOSED or member.get("kind") == BOOKKEEPING:
         return []
     if member.get("superseded_by"):
         return []
-    return [f"{member.get('key', '')} was closed without merging: {member.get('title', '')}"]
+    return [
+        {
+            "label": "never merged",
+            "text": f"{member.get('key', '')} was closed without being merged, so its change is not in the project.",
+            "next": "If you still want it, ask for it again. If not, there is nothing to do.",
+            "detail": str(member.get("title", "")),
+            "raised": str(member.get("closed") or member.get("created") or ""),
+        }
+    ]
 
 
-def _revert_flag(member: dict, members: list[dict]) -> list[str]:
+def _revert_flag(member: dict, members: list[dict]) -> list[Flag]:
     """A merged revert of a chain member with no reland merged after it."""
     if member.get("kind") != REVERT or member.get("state") != MERGED:
         return []
@@ -168,27 +221,72 @@ def _revert_flag(member: dict, members: list[dict]) -> list[str]:
         relanded = other.get("kind") == RELAND and other.get("state") == MERGED
         if relanded and str(other.get("merged", "")) > after:
             return []
-    return [f"{member['follows']} was reverted by {member.get('key', '')} and not relanded"]
+    return [
+        {
+            "label": "undone",
+            "text": f"{member['follows']} was merged, then undone by {member.get('key', '')}, and never put back.",
+            "next": "If you still want it, ask for it again. If not, there is nothing to do.",
+            "detail": str(member.get("title", "")),
+            "raised": after,
+        }
+    ]
 
 
-def _stage_flag(number: str, stage: str, seen: dict, now: _dt.datetime) -> list[str]:
+# What each stage's lasting red means, in the owner's words.
+STAGE_FAILING = {
+    "ci": "the automated tests on GitHub have failed",
+    "e2e": "the end-to-end test on your PC has failed",
+    "medium": "the full test suite has failed",
+    "health": "the health check of the installed programs has failed",
+    "deploy": "installing it on your PC has failed",
+    "qa": "the AI tester has found it not working",
+}
+
+
+def _stage_flag(number: str, stage: str, seen: dict, now: _dt.datetime) -> list[Flag]:
     """A QA batch reported, or a stage red for at least `STUCK`."""
+    detail = str(seen.get("detail", ""))
     if seen.get("status") == REPORTED:
-        return [f"{number}: robo QA failed twice: {seen.get('detail', '')}"]
+        return [
+            {
+                "label": "QA failed twice",
+                "text": f"The AI tester could not confirm that {number} works, after two tries.",
+                "next": "devkit has stopped trying. Try the change yourself, or ask for it to be looked at.",
+                "detail": detail,
+                "raised": str(seen.get("at", "")),
+            }
+        ]
     if seen.get("status") != FAILED:
         return []
     since = parse_time(seen.get("at"))
     if since is None or now - since < STUCK:
         return []
     return [
-        f"{number}: {STAGE_NAMES[stage]} red since {since:%Y-%m-%d %H:%M} "
-        f"at {str(seen.get('sha', ''))[:9]}: {seen.get('detail', '')}"
+        {
+            "label": f"{STAGE_NAMES[stage]} failing",
+            "text": f"Since {since:%b} {since.day}, {STAGE_FAILING[stage]} with {number} included.",
+            "next": "One run covers every change merged since the run before, so this one may not "
+            "be the cause. devkit sends fixers at failures by itself.",
+            "detail": f"at commit {str(seen.get('sha', ''))[:9]}: {detail}",
+            "raised": (since + STUCK).isoformat(),
+        }
     ]
 
 
-def flags(log: dict, members: list[dict], now: _dt.datetime) -> list[str]:
-    """What the owner must hear about this chain, as sentences."""
-    said: list[str] = []
+def unseen(raised: list[Flag], acked: dict) -> list[Flag]:
+    """The flags raised after the owner marked the chain as seen (`acked`). By time, not
+    wording: the PC that recorded the ack may not have held the result behind a flag."""
+    if not acked:
+        return raised
+    at = parse_time(acked.get("at"))
+    if at is None:
+        return []
+    return [f for f in raised if (when := parse_time(f["raised"])) is not None and when > at]
+
+
+def flags(log: dict, members: list[dict], now: _dt.datetime) -> list[Flag]:
+    """What the owner must hear about this chain."""
+    said: list[Flag] = []
     for member in members:
         said += _closed_flag(member) + _revert_flag(member, members)
         stages = member.get("stages") or {}
@@ -215,7 +313,7 @@ def _member_view(log: dict, record: dict) -> dict:
     }
 
 
-def _chain_state(latest: dict, open_flags: list[str]) -> str:
+def _chain_state(latest: dict, open_flags: list[Flag]) -> str:
     """fail while flagged or red, warn while pending or open, else ok."""
     statuses = [s["status"] for s in latest["stages"].values()]
     if open_flags or FAILED in statuses or REPORTED in statuses:
@@ -228,9 +326,8 @@ def _chain_state(latest: dict, open_flags: list[str]) -> str:
 def chain_view(log: dict, root_key: str, members: list[dict], now: _dt.datetime) -> dict:
     """One change as the page draws it: its root, its state now, its members."""
     root = log["records"][root_key]
-    raised = flags(log, members, now)
     acked = root.get("acked") or {}
-    open_flags = [flag for flag in raised if flag not in (acked.get("flags") or [])]
+    open_flags = unseen(flags(log, members, now), acked)
     shown = [_member_view(log, member) for member in members]
     merged = [m for m in shown if m["state"] == MERGED]
     latest = merged[-1] if merged else shown[-1]
@@ -251,15 +348,19 @@ def chain_view(log: dict, root_key: str, members: list[dict], now: _dt.datetime)
 
 
 def view(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
-    """Every recent change, newest first, and every one still flagged at any age.
+    """`view_of` this PC's own files, which is what `change_audit.py list` prints."""
+    return view_of([load(name, root) for name in projects(root)], now or _dt.datetime.now(_dt.UTC))
 
-    Read off the files alone: the dashboard's worker thread calls this, never a request.
+
+def view_of(logs: list[dict], now: _dt.datetime) -> dict:
+    """Every recent change in `logs`, newest first, and every one still flagged at any age.
+
+    The dashboard's worker thread calls this, never a request.
     """
-    now = now or _dt.datetime.now(_dt.UTC)
     horizon = now - _dt.timedelta(days=VIEW_DAYS)
     shown, names = [], []
-    for name in projects(root):
-        log = load(name, root)
+    for log in logs:
+        name = log["project"]
         names.append({"project": name, "fetched": log.get("fetched", ""), "since": log["since"]})
         for root_key, members in chains(log["records"]).items():
             chain = chain_view(log, root_key, members, now)
@@ -268,4 +369,5 @@ def view(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict:
                 shown.append(chain)
     shown.sort(key=lambda chain: chain["last"], reverse=True)
     attention = sum(1 for chain in shown if chain["flags"])
-    return {"projects": names, "changes": shown, "attention": attention}
+    stages = [{"key": s, "name": STAGE_NAMES[s], "about": STAGE_ABOUT[s]} for s in STAGES]
+    return {"projects": names, "stages": stages, "changes": shown, "attention": attention}

@@ -290,7 +290,8 @@ overwritten by the next run. Keep its two promises: **a verdict is followed, nev
 replaced** (`change_verdicts.record_verdict`), and **a red is blamed only on the PRs
 merged since the stage's last verdict** (`change_verdicts.apply`). Breaking the first
 loses the trail of a red that was fixed; breaking the second paints every PR of the
-backfill red on a trail's first fire.
+backfill red on a trail's first fire. **A PC's trail holds only what that PC ran**, so
+anything shown to the owner reads the joined one (`change_fleet.view`).
 
 The medium tier is `e2e_results.MEDIUM`: the same result file in its own folder, and the
 same `fix_plan.LOCAL` red, so a change to either tier's result reaches both. What differs

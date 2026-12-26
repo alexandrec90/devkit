@@ -220,7 +220,7 @@ def test_ack_marks_a_chains_flags_as_seen_and_refuses_what_is_not_there(tmp_path
     assert change_audit.cmd_ack(args, tmp_path) == 0
     acked = change_log.load("tv", tmp_path)["records"]["#1"]["acked"]
     assert acked["why"] == "dropped on purpose" and acked["flags"] == [
-        "#1 was closed without merging: Lost"
+        "#1 was closed without being merged, so its change is not in the project."
     ]
     assert change_audit.cmd_ack(argparse.Namespace(project="tv", number=9, why="x"), tmp_path) == 2
 
@@ -230,9 +230,10 @@ def test_cmd_list_prints_flagged_changes_first_and_only_the_named_project(monkey
     revert = {"key": "#3", "kind": "revert", "title": "Revert", "link_why": "reverts #1"}
     fine = {"project": "tv", "key": "#2", "state": "ok", "title": "Fine", "flags": [], "last": "2"}
     reverted = {"project": "tv", "key": "#1", "state": "fail", "title": "Reverted", "last": "1"}
+    flag = {"text": "#1 was reverted", "detail": "Revert"}
     chains = [
         {**fine, "stages": stages, "members": [{}]},
-        {**reverted, "stages": stages, "members": [{}, revert], "flags": ["#1 was reverted"]},
+        {**reverted, "stages": stages, "members": [{}, revert], "flags": [flag]},
     ]
     monkeypatch.setattr(change_audit.change_log, "view", lambda: {"changes": chains})
     assert change_audit.main(["list"]) == 0
