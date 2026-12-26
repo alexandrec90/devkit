@@ -32,6 +32,8 @@ if (tree / "broken").exists():
     sys.exit("SyntaxError: the change does not parse")
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if not (tree / "page").exists():
+            return self.send_error(404)
         body = f"{tree.name} {(tree / 'page').read_text()}".encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -234,9 +236,38 @@ def test_only_a_page_load_wakes_an_app(served, checkout):
 
 def test_a_worktree_that_is_not_there_is_a_404_listing_those_that_are(served, checkout):
     make_tree(checkout, "one")
-    status, body = served.get("gone")
+    status, body = served.get("gone", page=False)
     assert status == 404 and "'gone'" in body
     assert f"http://one.localhost:{served.port}/" in body
+
+
+def test_a_browser_at_a_worktree_that_is_not_there_gets_a_titled_page(served, checkout):
+    """Robo QA of #1319: the tab was named by its address, as plain text has no title."""
+    make_tree(checkout, "one")
+    status, body = served.get("gone")
+    assert status == 404 and "<title>game/gone (offline)</title>" in body
+    assert "landed or deleted" in body
+    assert f'<a href="http://one.localhost:{served.port}/">one</a>' in body
+    assert f'<a href="http://127.0.0.1:{served.port}/">main checkout</a>' in body
+    status, text = served.get("gone", page=False)
+    assert status == 404 and "<" not in text and "landed or deleted" in text
+
+
+def test_a_worktree_with_no_page_says_why_and_holds_no_server(served, checkout):
+    """Robo QA of #1319: a branch from before the game had a web version opened as Chrome's
+    own "HTTP ERROR 404", counted awake and holding one of the three places."""
+    tree = make_tree(checkout, "old")
+    (tree / "page").unlink()
+    shown = served.show(tree)
+    assert "no page to show" in shown.problem and "HTTP 404" in shown.problem
+    backend = served.main.views.worktrees()["old"]
+    assert not backend.awake and backend.process is None
+    assert "no page to show" in backend.progress()["error"], "what the starting page says"
+    assert not any("could not wake" in line for line in served.lines), "nothing broke"
+    with pytest.raises(dashboards.NoPage):
+        backend.wake()
+    (tree / "page").write_text("v2", encoding="utf-8")
+    assert not served.show(tree).problem and served.get("old") == (200, "old v2")
 
 
 def test_a_deleted_worktrees_server_is_stopped_and_its_address_ends(served, checkout):
@@ -288,6 +319,9 @@ def test_the_gateways_state_and_status_name_the_worktrees(served, checkout):
 def test_merged_gateway_code_waits_for_a_worktree_on_screen(served, checkout):
     served.gateway.stale = lambda: True
     served.show(make_tree(checkout, "one"))
+    assert not served.gateway.retiring()
+    # However long: an open app tab does not wake its server, so it would stay stopped.
+    served.gateway.clock = lambda: time.monotonic() + 10 * dashboards.HANDOVER_WAIT
     assert not served.gateway.retiring()
     served.main.views.worktrees()["one"].shutdown()
     assert served.gateway.retiring()

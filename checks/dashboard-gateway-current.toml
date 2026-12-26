@@ -1,0 +1,25 @@
+request = """
+(Robo QA, failing devkit #1314, "Name the project in every dashboard's browser tab", which
+answers the owner's "Looks like all the dashboards are offline. Can you also give them
+meaningful tab titles in chrome?") Its promise: the page shown while a dashboard wakes is
+titled "photolab (starting)".
+"""
+symptom = """
+At 01:58 on 2026-12-26, over four hours after #1314 merged, desktop-b9fc8vp's gateway still
+ran the code it started with at 21:39, and photolab, d2-trader, sports_betting and
+ibkr_trader still opened as "Starting photolab" and so on. The gateway took merged code only
+at a moment when no dashboard was awake, and on that PC, which runs seven of the eight,
+there had been none.
+"""
+asked = "2026-12-26"
+# The PC that runs the owner's dashboards.
+on = "DESKTOP-B9FC8VP"
+run = ['{python} "{checkout}/checks/dashboard_gateway_current.py" "{checkout}"']
+
+# None means no gateway, and so no dashboard, runs there at all.
+[measure.gateways_running]
+min = 1
+
+# How long the running gateway has served with code a merge replaced in its checkout.
+[measure.hours_on_replaced_code]
+max = 2

@@ -1,0 +1,34 @@
+request = """
+(Robo QA, failing devkit #1319, "Serve an app's worktrees live, each at its own address".)
+Its promise: a checkout or worktree without the game's Vite code cannot be served, and the
+page says why. And #1314's, from the owner's "Looks like all the dashboards are offline. Can
+you also give them meaningful tab titles in chrome?": every such page's tab names the project.
+"""
+symptom = """
+On 2026-12-26 a worktree of sprite-arena cut before the game was rebuilt for the browser
+opened as Chrome's bare "HTTP ERROR 404": no title, no reason, and the gateway counted it
+awake, holding one of the three server places. The address of a worktree that had been
+deleted answered untitled plain text, so its tab was named by its address.
+"""
+asked = "2026-12-26"
+# The PC the owner makes the game on, and the one its entry names as `host`.
+on = "DESKTOP-ML5F3PJ"
+# Serves the game's own older files from {work}, on a port of its own, and asks the running
+# gateway for a worktree that does not exist, which starts nothing.
+run = ['{python} "{checkout}/checks/app_worktree_refused.py" "{checkout}" "{work}" sprite-arena']
+
+# Trees without the web version that were asked for: none means nothing was measured.
+[measure.trees_tried]
+min = 1
+
+# Those the gateway gave no reason for.
+[measure.trees_refused_without_a_reason]
+max = 0
+
+# Those still holding a server place afterwards.
+[measure.server_places_held]
+max = 0
+
+# The deleted worktree's page, when its title does not name the game and say it is offline.
+[measure.missing_worktree_tabs_untitled]
+max = 0

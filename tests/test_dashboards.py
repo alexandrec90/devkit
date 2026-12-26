@@ -797,6 +797,46 @@ def test_the_starting_page_escapes_the_project_and_polls_the_wake_path():
     assert 'document.title.replace("(starting)", "(offline)")' in text, "a failed wake"
 
 
+def test_the_starting_page_loads_the_dashboard_that_answers_its_poll():
+    """Robo QA of #1319: the poll went out on a connection already forwarded to the app,
+    whose own page came back, and the tab said "Waiting for the dashboard gateway" for 30 s
+    with the app awake. Only a request that got no answer may say that."""
+    script = dashboards.STARTING_PAGE.partition("async function poll()")[2]
+    asking, _, reading = script.partition("s = await res.json();")
+    assert asking.index("await fetch(") < asking.index("} catch") < asking.index("Waiting for")
+    assert reading.index("catch") < reading.index("location.reload()") < reading.index("s.output")
+    assert "Waiting for" not in reading
+
+
+def test_the_offline_page_links_where_else_to_go():
+    page = dashboards.offline_page("p", "gone", (("<a>", "http://a/?b&c"),), "404 Not Found")
+    assert page.startswith(b"HTTP/1.1 404 Not Found")
+    assert b'<li><a href="http://a/?b&amp;c">&lt;a&gt;</a></li>' in page
+    assert b"<ul>" not in dashboards.offline_page("p", "gone")
+
+
+def test_page_status_asks_as_a_browser_does(tmp_path):
+    asked: list[str] = []
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.headers["Accept"])
+            self.send_error(404)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert dashboards.page_status(server.server_address[1], "/") == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert asked[0].startswith("text/html")
+    assert dashboards.page_status(server.server_address[1], "/") == 0, "nothing answers"
+
+
 def test_the_offline_page_is_titled_with_the_project_and_escapes_the_reason():
     status, _, rest = dashboards.offline_page("<a&b>", "no $PROJECT <x>").partition(b"\r\n")
     assert status == b"HTTP/1.1 503 Service Unavailable"
@@ -1337,17 +1377,35 @@ def test_main_gaps_prints_the_checks_numbers(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.splitlines() == ["restarts = 1", "longest_gap_seconds = 30"]
 
 
-def test_the_gateway_never_retires_while_a_dashboard_is_awake(tmp_path):
-    backend = Machine().backend(HOST_DASHBOARD, tmp_path)
+def test_merged_gateway_code_waits_an_hour_at_most_for_an_awake_dashboard(tmp_path):
+    """Robo QA of #1314: desktop-b9fc8vp's gateway served replaced code for over four
+    hours, since one of its seven dashboards was always awake."""
+    machine = Machine()
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    stale = [False]
     asked: list[int] = []
-    gateway = quiet_gateway(backend, lambda: asked.append(1) or True)
+    gateway = quiet_gateway(backend, lambda: asked.append(1) or stale[0])
+    gateway.clock = machine.clock
     try:
         backend.awake = True
+        machine.clock.advance(5 * dashboards.HANDOVER_WAIT)
+        assert not gateway.retiring(), "the hour runs from the merge, not from the start"
+        stale[0] = True
         assert not gateway.retiring()
-        assert asked == []
-        backend.awake = False
+        asked.clear()
+        machine.clock.advance(dashboards.HANDOVER_WAIT - 1)
+        assert not gateway.retiring()
+        assert asked == [], "known to be replaced: git is not asked again every tick"
+        machine.clock.advance(1)
         assert gateway.retiring()
+        stale[0] = False  # the checkout left the default branch meanwhile
+        assert not gateway.retiring()
+        stale[0] = True
+        assert not gateway.retiring(), "the hour starts over"
+        backend.awake = False
+        assert gateway.retiring(), "at once, when nobody is cut off"
     finally:
+        backend.awake = False
         gateway.close()
 
 

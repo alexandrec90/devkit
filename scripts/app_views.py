@@ -30,6 +30,11 @@ The dev server is the main checkout's own, run there with the worktree as its ar
 checkout's can be deleted while it is served. `Views.tick` stops the server of a
 worktree that is gone.
 
+**An address with nothing to show says so, in a titled page**: a worktree that was landed or
+deleted, with links to those that are there, and one whose files hold no page, a branch from
+before the app had a web version say. That one's server answers 404 at the app's own page,
+so it is stopped at once and holds none of the `MAX_AWAKE` places (`dashboards.NoPage`).
+
 `show` is what an agent runs, through the vendored `/show` skill: it wakes the address of
 the tree it stands in and prints it. Tested in `tests/test_app_views.py`.
 """
@@ -81,6 +86,11 @@ def host_label(host: str) -> str:
     name = host.rpartition(":")[0] if re.search(r":\d+$", host) else host
     name = name.lower().rstrip(".")
     return name[: -len(SUFFIX)] if name.endswith(SUFFIX) else ""
+
+
+def gone(host: str) -> str:
+    """Why nothing is served at `host`, whose worktree is not there."""
+    return f"no worktree here is called {host_label(host)!r}: it was landed or deleted."
 
 
 def address(port: int, label: str = "", path: str = "/") -> str:
@@ -191,13 +201,14 @@ class Views:
 
     def missing(self, host: str, port: int) -> str:
         """What to say to a request for a worktree that is not there."""
-        lines = [f"no worktree here is called {host_label(host)!r}: it was landed or deleted."]
-        lines += ["", f"main checkout: {address(port)}"]
-        lines += [f"{tree.name}: {address(port, label)}" for label, tree in self._listed()]
+        lines = [gone(host), "", *(f"{name}: {url}" for name, url in self.links(port))]
         return "\n".join(lines) + "\n"
 
-    def _listed(self) -> list[tuple[str, Path]]:
-        return list(trees(self.checkout).items())
+    def links(self, port: int) -> list[tuple[str, str]]:
+        """`(name, address)` of everything of this app that can be opened."""
+        there = trees(self.checkout).items()
+        found = [("main checkout", address(port))]
+        return found + [(tree.name, address(port, label)) for label, tree in there]
 
 
 # --- `dashboards.py show` ---------------------------------------------------------------
