@@ -25,8 +25,9 @@ of `devkit-local-e2e` calls `tend`:
    check for what it found (`.claude/rules/local-e2e.md`), fixes it, and writes an intent
    that the fix pass ships.
 4. **The fix goes back to step one.** It merges, every tier runs again, and once a commit
-   past the failed one is green, a *new* QA session takes the batch again, the fix
-   included. The QA that wrote a fix never grades it.
+   holding the fix is green (`fix_merged`), a *new* QA session takes the batch again, the
+   fix included. The QA that wrote a fix never grades it. A fix that has not merged
+   within `FIX_DEADLINE` is waited for no longer: any newer green commit is judged.
 5. **The second failed round** (`MAX_ROUNDS`) is reported: it stays on devkit's dashboard
    (`qa_state.view`) until dismissed and is a notice there (`notices.py`), and QA moves on
    from that batch. A session that could not be started is reported once and tried
@@ -90,10 +91,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 MAX_ROUNDS = 2
 QA_DEADLINE = _dt.timedelta(hours=6)
+# How long after its dispatch a failing session's fix is waited for. A fix that lands in
+# another repository, or never, has no PR here to see.
+FIX_DEADLINE = _dt.timedelta(days=1)
+NO_VERDICT = "the QA session recorded no verdict"
 # The local tiers whose result counts, where one exists for the project.
 TIERS = (e2e_results.E2E, e2e_results.MEDIUM, e2e_results.HEALTH)
 # A squash merge's subject ends with its PR number.
 SUBJECT_PR = re.compile(r"\(#(\d+)\)\s*$")
+# The line a PR that fixes, finishes or redoes an earlier one carries.
+FOLLOWS = re.compile(r"^\s*Follows:\s*#(\d+)", re.MULTILINE | re.IGNORECASE)
 PR_FIELDS = "number,title,body,url,headRefName,author"
 BODY_LIMIT = 2000
 PASS, FAIL, DEFER = "pass", "fail", "defer"
@@ -240,7 +247,43 @@ def merged_prs(git: Git, gh: Git, since: str, target: str) -> list[dict]:
     return found
 
 
+def fix_merged(state: State, prs: list[dict]) -> bool:
+    """Whether a failed batch's fix is in `prs`, every PR up to the green commit. The fix is
+    a PR from the failing session's own branch, or one whose `Follows:` line names a PR of
+    the batch. Any newer commit once counted: social-scraper's second round was spent on a
+    devkit adoption while the fix was unshipped (90ab81b3)."""
+    batch = {pr.get("number") for pr in state.prs}
+    for pr in prs:
+        if pr.get("number") in batch:
+            continue
+        follows = {int(number) for number in FOLLOWS.findall(str(pr.get("body") or ""))}
+        if (state.fix_branch and pr.get("headRefName") == state.fix_branch) or follows & batch:
+            return True
+    return False
+
+
+def fix_awaited(state: State, now: _dt.datetime) -> bool:
+    """Whether a fix that has not merged is still worth waiting for: the batch is `FIXING`,
+    its branch is known, and `FIX_DEADLINE` has not passed."""
+    sent = _time(state.dispatched)
+    if state.status != FIXING or not state.fix_branch or sent is None:
+        return False
+    return now - sent < FIX_DEADLINE
+
+
 # --- 3. the QA session ---------------------------------------------------------------------
+
+
+def _since_failed(state: State) -> str:
+    """What the brief of a later round says became of the last one's fix."""
+    if state.why == NO_VERDICT:
+        return "Whether that session fixed anything is not known."
+    if state.fix_branch:
+        return (
+            f"No PR from its branch {state.fix_branch} is known to have merged, so its fix may "
+            "have landed elsewhere or not at all: look for it before you write another."
+        )
+    return "A fix has merged and passed every tier since."
 
 
 def owner_rule(python: str, root: Path = REPO_ROOT) -> str:
@@ -260,8 +303,8 @@ def brief(project: str, target: str, prs: list[dict], state: State, root: Path =
     )
     again = (
         f"\nThis is round {state.round + 1} of {MAX_ROUNDS}. The last QA of this batch "
-        f"failed: {state.why}\nA fix has merged and passed every tier since. Judge the "
-        "batch afresh; that fix is one of the changes below.\n"
+        f"failed: {state.why}\n{_since_failed(state)} Judge the batch afresh; what merged "
+        "since is among the changes below.\n"
         if state.round
         else ""
     )
@@ -407,6 +450,13 @@ def _round(state: State, result: str, why: str, now: _dt.datetime) -> State:
     return replace(state, history=[*state.history, entry])
 
 
+def fix_branch(tree: str, seams: Seams) -> str:
+    """The branch the session in `tree` ships from, "" where it cannot be read. A tree that
+    lost its `.git` answers for the checkout above it, so only a task branch is believed."""
+    said = _out(seams.git_for(Path(tree))("branch", "--show-current")) if tree else ""
+    return said if said.startswith(tb.BRANCH_PREFIX) else ""
+
+
 def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
     """Read back the QA session out on `state`: `(state, the line to print)`."""
     verdict = qa_state.read_verdict(project, seams.root)
@@ -416,7 +466,7 @@ def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
     if fresh and verdict.get("target") == state.target:
         result, why = str(verdict.get("result", "")), str(verdict.get("why", ""))
     elif sent is not None and now - sent >= QA_DEADLINE:
-        result, why = FAIL, "the QA session recorded no verdict"
+        result, why = FAIL, NO_VERDICT
     else:
         return state, f"{project}: QA of {state.target[:9]} in progress"
     checks = [str(c) for c in verdict.get("checks", [])] if result == DEFER else []
@@ -432,7 +482,8 @@ def conclude(project: str, state: State, seams: Seams) -> tuple[State, str]:
     if result == PASS:
         state = replace(state, qa_through=state.target, status=IDLE, round=0, why="", tree="")
         return state, f"{project}: QA passed at {state.target[:9]}"
-    state = replace(state, round=state.round + 1, why=why, tree="")
+    branch = "" if why == NO_VERDICT else fix_branch(state.tree, seams)
+    state = replace(state, round=state.round + 1, why=why, tree="", fix_branch=branch)
     if state.round >= MAX_ROUNDS:
         state = report(project, state, f"QA failed {state.round} rounds: {why}", seams)
         state = replace(state, qa_through=state.target, status=IDLE, round=0)
@@ -519,6 +570,10 @@ def _tend(project: str, checkout: Path, state: State, seams: Seams) -> tuple[Sta
         waiting = "its fix" if state.status == FIXING else "a change"
         return state, f"{project}: QA waits for {waiting} to pass every tier"
     prs = merged_prs(git, gh, state.qa_through, target)
+    if fix_merged(state, prs):
+        state = replace(state, fix_branch="")
+    if fix_awaited(state, seams.now()):
+        return state, f"{project}: QA waits for its fix ({state.fix_branch}) to merge"
     real = [pr for pr in prs if not pr["bookkeeping"]]
     if not real:
         state = replace(state, qa_through=target, status=IDLE, round=0, why="")
@@ -543,7 +598,7 @@ def dispatch(
     into it would fail its round by saying nothing."""
     if seams.login_refused(seams.root):
         return state, f"{project}: QA waits: this machine's Claude Code login is refused"
-    target, prs = batch.target, batch.prs
+    target, prs, before = batch.target, batch.prs, state
     state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
     prompt = brief(project, target, prs, state, seams.root)
     qa_state.project_dir(project, seams.root).joinpath(qa_state.VERDICT_FILE).unlink(
@@ -552,6 +607,10 @@ def dispatch(
     code, tree, said = seams.launch(project, checkout, base, prompt)
     if code != 0:
         state = report(project, state, f"the QA session could not start: {said}", seams)
+        # The commit it waits past stays the failed one: moved to `target`, a failed
+        # batch's next fire would wait for a commit newer than its own fix.
+        if before.status == FIXING:
+            state = replace(state, target=before.target, prs=before.prs)
         return state, f"{project}: QA not started -- {said}"
     state = replace(state, status=QA, dispatched=_stamp(seams.now()), tree=tree)
     numbers = ", ".join(f"#{pr['number']}" for pr in state.prs)

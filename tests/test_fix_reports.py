@@ -724,6 +724,19 @@ def test_a_call_that_printed_before_it_was_moved_is_still_a_task_out(tmp_path):
     assert fix_reports.pending_tasks(log) == {"bpp7a4nu9"}
 
 
+def test_a_task_the_session_stopped_itself_is_not_still_out(tmp_path):
+    """1c591e27: a QA session ended its own wait with `TaskStop`, which sends no
+    notification, and its finished tree was held from shipping for `QUIET_AFTER`."""
+    log = tmp_path / "s.jsonl"
+    said = {"message": "Successfully stopped task: b172nyn6g (until ! ssh x)"}
+    stopped = json.dumps({"type": "user", "toolUseResult": said}) + "\n"
+    log.write_text(LAUNCH + stopped, encoding="utf-8")
+    assert fix_reports.pending_tasks(log) == frozenset()
+    # Only read about in another transcript, the stop is not this session's.
+    log.write_text(LAUNCH + json.dumps({"content": stopped}) + "\n", encoding="utf-8")
+    assert fix_reports.pending_tasks(log) == {"b172nyn6g"}
+
+
 def test_only_the_stamped_live_session_is_asked_about_background_tasks(tmp_path):
     now = _dt.datetime.now(_dt.UTC)
     projects = tmp_path / "projects"

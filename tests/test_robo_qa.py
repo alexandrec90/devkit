@@ -36,7 +36,12 @@ PRS = {
     2: {"number": 2, "title": "Add a volume leveller", "body": "Dialogue as loud as music."},
     3: {"number": 3, "title": "Release v1.2.0", "body": "", "headRefName": "release/v1.2.0"},
     4: {"number": 4, "title": "Make the guide load faster", "body": "Under a second."},
-    5: {"number": 5, "title": "Fix the leveller", "body": "Within 2 LU."},
+    5: {
+        "number": 5,
+        "title": "Fix the leveller",
+        "body": "Within 2 LU.",
+        "headRefName": "agent/qa-tv",
+    },
 }
 
 
@@ -59,6 +64,8 @@ class Repo:
             return done(0, "refs/remotes/origin/main")
         if args[0] == "rev-parse":
             return done(0, SHA[self.tip])
+        if args[0] == "branch":  # asked in the QA session's own tree
+            return done(0, "agent/qa-tv\n")
         if args[0] == "merge-base":
             older, newer = SHA.index(args[2]), SHA.index(args[3])
             return done(0 if older <= newer else 1)
@@ -328,6 +335,96 @@ def test_a_fail_waits_for_its_fix_to_pass_every_tier_then_a_new_qa_takes_the_bat
     prompt = harness.launched[-1]
     assert "round 2 of 2" in prompt and "music 5.4 LU over dialogue" in prompt
     assert len(harness.launched) == 2, "a fresh session; the one that fixed never grades it"
+
+
+def failed_at_4(tmp_path: Path, **pr5) -> Harness:
+    """A batch QA failed at SHA[4], and #5 (its fields overridden) green past it."""
+    prs = {**PRS, 5: {**PRS[5], **pr5}}
+    harness = start(tmp_path, through=1, tip=4, runs=[gate(SHA[4])], prs=prs)
+    harness.tend()
+    harness.verdict("fail", "music 5.4 LU over dialogue")
+    state, _ = harness.tend()
+    assert state.fix_branch == "agent/qa-tv"
+    harness.repo.tip, harness.repo.runs = 5, [gate(SHA[5])]
+    return harness
+
+
+def test_a_green_commit_without_the_fix_is_not_taken_for_it(tmp_path):
+    """90ab81b3: social-scraper's round 2 was sent at a devkit adoption, the only commit
+    past the failed one, while the fix was still unshipped, and it used up MAX_ROUNDS."""
+    harness = failed_at_4(tmp_path, title="Adopt devkit v1", headRefName="agent/auto/up")
+    state, line = harness.tend()
+    assert state.status == qa_state.FIXING and "its fix" in line
+    assert state.round == 1 and len(harness.launched) == 1
+
+
+def test_a_fix_from_another_branch_counts_by_its_follows_line(tmp_path):
+    harness = failed_at_4(tmp_path, headRefName="agent/fix-tv", body="Why.\n\nFollows: #4\n")
+    state, _ = harness.tend()
+    assert state.status == qa_state.QA and state.fix_branch == ""
+    assert "A fix has merged" in harness.launched[-1]
+
+
+def test_a_fix_that_never_merges_is_waited_for_a_day_and_the_brief_says_so(tmp_path):
+    harness = failed_at_4(tmp_path, headRefName="agent/other")
+    harness.now = NOW + robo_qa.FIX_DEADLINE
+    state, _ = harness.tend()
+    assert state.status == qa_state.QA and state.target == SHA[5]
+    prompt = harness.launched[-1]
+    assert "A fix has merged" not in prompt and "agent/qa-tv" in prompt
+
+
+def test_fix_merged_reads_only_prs_past_the_failed_batch():
+    state = qa_state.State(prs=[{"number": 4}, {"number": 5}], fix_branch="agent/qa-tv")
+    in_batch = {"number": 5, "body": "Follows: #4"}
+    assert not robo_qa.fix_merged(state, [in_batch]), "it was there when QA failed"
+    assert not robo_qa.fix_merged(state, [{"number": 6, "body": "Follows: #2"}])
+    assert robo_qa.fix_merged(state, [{"number": 6, "body": "Follows: #4"}])
+    assert robo_qa.fix_merged(state, [{"number": 6, "headRefName": "agent/qa-tv"}])
+    unread = replace(state, fix_branch="")
+    assert not robo_qa.fix_merged(unread, [{"number": 6, "headRefName": ""}])
+
+
+def test_fix_awaited_needs_a_branch_and_stops_at_the_deadline():
+    state = qa_state.State(
+        status=qa_state.FIXING, dispatched=NOW.isoformat(), fix_branch="agent/qa-tv"
+    )
+    assert robo_qa.fix_awaited(state, NOW)
+    assert not robo_qa.fix_awaited(replace(state, status=qa_state.IDLE), NOW)
+    assert not robo_qa.fix_awaited(state, NOW + robo_qa.FIX_DEADLINE)
+    assert not robo_qa.fix_awaited(replace(state, fix_branch=""), NOW)
+
+
+def test_fix_branch_believes_only_a_task_branch(tmp_path):
+    seams = Harness(tmp_path, Repo()).seams()
+    assert robo_qa.fix_branch("C:/trees/qa-tv", seams) == "agent/qa-tv"
+    assert robo_qa.fix_branch("", seams) == ""
+    above = replace(seams, git_for=lambda _p: lambda *_a, **_k: done(0, "main"))
+    assert robo_qa.fix_branch("C:/trees/husk", above) == ""
+    gone = replace(seams, git_for=lambda _p: lambda *_a, **_k: done(128, ""))
+    assert robo_qa.fix_branch("C:/trees/gone", gone) == ""
+
+
+def test_a_round_with_no_verdict_waits_for_no_fix_and_claims_none(tmp_path):
+    harness = start(tmp_path, through=1, tip=4, runs=[gate(SHA[4])])
+    harness.tend()
+    harness.now = NOW + robo_qa.QA_DEADLINE
+    state, _ = harness.tend()
+    assert state.fix_branch == "" and state.why == robo_qa.NO_VERDICT
+    harness.repo.tip, harness.repo.runs = 5, [gate(SHA[5])]
+    harness.tend()
+    assert "round 2 of 2" in harness.launched[-1]
+    assert "A fix has merged" not in harness.launched[-1]
+
+
+def test_a_second_round_that_could_not_start_is_sent_again_on_the_next_fire(tmp_path):
+    harness = failed_at_4(tmp_path)
+    harness.code = 1
+    state, line = harness.tend()
+    assert "not started" in line and state.target == SHA[4], "still waiting past the failed commit"
+    harness.code = 0
+    state, _ = harness.tend()
+    assert state.status == qa_state.QA and state.target == SHA[5]
 
 
 def test_the_second_failed_round_is_reported_on_the_dashboard_and_qa_moves_on(tmp_path):
