@@ -206,6 +206,20 @@ command = [
 host = "desktop-ml5f3pj"
 startSeconds = 300
 
+# The game, from its working files: an `app`, not a dashboard (scripts/app_views.py). Each
+# worktree is at `<worktree>.localhost:5194` too. On ML5F3PJ, where its sessions run and
+# sprite-bench's `runs/` are. The port is its Vite one (5173 + slot 21), which its own
+# config names. An open tab keeps a server awake, so five minutes is five after it closes.
+[settings."devkit.dashboards".sprite-arena]
+command = [
+  "node", "node_modules/vite/bin/vite.js", "{tree}",
+  "--host", "127.0.0.1", "--port", "{port}", "--strictPort",
+]
+app = true
+port = 5194
+host = "desktop-ml5f3pj"
+idleMinutes = 5
+
 # Options an installer should keep, keyed by installer file name. The daily
 # `devkit-installers` pass (`installers.py`) re-registers a scheduled job from what its
 # installer builds today, and an option chosen at install time is remembered by nothing

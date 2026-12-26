@@ -82,9 +82,10 @@ def already(table: str) -> str:
 
 
 def served(registry: Path = REPO_ROOT) -> set[str]:
-    """The projects the devkit checkout at `registry` declares a dashboard for."""
+    """The projects the devkit checkout at `registry` declares a dashboard for. An `app`
+    is none: it is the program itself, with no worker whose results it hands over."""
     found, _notes = dashboards.declared(registry)
-    return {dashboard.project for dashboard in found}
+    return {dashboard.project for dashboard in found if not dashboard.app}
 
 
 def switched_on(text: str, name: str = DASHBOARD) -> tuple[str, str]:
