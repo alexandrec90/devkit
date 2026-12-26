@@ -1306,6 +1306,12 @@ python scripts/collectors.py release ibkr_trader # forget one: neither started n
 
 A machine never assigned is **hands off**, so a fresh workstation starts nothing.
 
+The dashboard's Jobs tab lists every declared collector, whether or not any PC runs it, and
+turns it on or off from there. So declare one that is meant to stay off too: undeclared, it
+has no entry at all, as d2-trader's `worker` had none until 2026-12-25. One whose data
+cannot leave a PC names that PC as its `host`: the tab then offers only "off" and that PC,
+and `run-here` refuses on any other.
+
 **Moving a collector, data and all, is one command** on the machine that runs it — to
 free a PC before a game, say:
 

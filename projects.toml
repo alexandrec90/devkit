@@ -121,6 +121,17 @@ rebalance = true
 # Its datasets merge by union, so a second PC may take it over without a move.
 failover = true
 
+# Off unless the owner turns it on, from the dashboard's Jobs tab (2026-12-25): declared so
+# that it is listed there either way. No `health` or `handoff`, since d2-trader has neither
+# command: a running one is judged only by its container being up, and its database cannot
+# leave the PC it ran on. `host` is that PC, the only one the dashboard offers: anywhere
+# else it would collect into an older copy that nobody reads.
+[settings."devkit.collectors".d2-trader]
+service = "worker"
+host = "desktop-b9fc8vp"
+# Its `worker` and `db` caps.
+memoryGb = 1.5
+
 # On the host, not in a container: it drives the installed Chrome with the browser
 # profiles in its checkout. `handoff` dumps its `db` through the archive store; boto3 is a
 # core dependency, so no extra.

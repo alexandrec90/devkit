@@ -135,6 +135,8 @@ class Placement:
     project: str
     handoff: bool
     runs_on: tuple[str, ...] = ()
+    # The one PC that can run it (`collectors_config.Collector.host`); "" is any.
+    only_on: str = ""
 
 
 @dataclass(frozen=True)
@@ -161,7 +163,10 @@ def known_from(state: Mapping[str, Any]) -> Known:
     rows = view.get("collectors")
     placements = {
         str(row["project"]): Placement(
-            str(row["project"]), bool(row.get("handoff")), tuple(row.get("runs_on") or ())
+            str(row["project"]),
+            bool(row.get("handoff")),
+            tuple(row.get("runs_on") or ()),
+            str(row.get("only_on") or ""),
         )
         for row in (rows if isinstance(rows, list) else [])
         if isinstance(row, dict) and row.get("project")
@@ -246,6 +251,8 @@ def plan_collector(ask: Ask, known: Known) -> tuple[list[Step], str]:
             f"{ask.name}: try again once it has"
         )
     project, now, target = placement.project, placement.runs_on, ask.host
+    if target and placement.only_on not in ("", target):
+        return [], f"{project} runs only on {placement.only_on}"
     if target and target not in known.hosts:
         return [], f"{target} is not answering the dashboard now"
     if not target:

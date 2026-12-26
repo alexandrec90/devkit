@@ -200,7 +200,7 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
     <div class="controls" id="controls"></div>
     <div class="tablewrap"><table id="jobs"></table></div>
     <h2 style="margin-top:22px">Collectors</h2>
-    <p class="sub">Each collector in <span class="mono">devkit.collectors</span> and the PC that runs it. Choosing a PC runs <span class="mono">collectors.py</span> there: <span class="mono">run-here</span> from off, <span class="mono">stop-here</span> for off, and <span class="mono">move</span>, data and all, from another PC. Only a collector that declares a <span class="mono">handoff</span> can move; turn any other off first, then on where you want it.</p>
+    <p class="sub">Each collector in <span class="mono">devkit.collectors</span> and the PC that runs it. Choosing a PC runs <span class="mono">collectors.py</span> there: <span class="mono">run-here</span> from off, <span class="mono">stop-here</span> for off, and <span class="mono">move</span>, data and all, from another PC. Only a collector that declares a <span class="mono">handoff</span> can move; turn any other off first, then on where you want it. One that declares a <span class="mono">host</span> offers only that PC.</p>
     <div class="tablewrap"><table id="collectors"></table></div>
     <div id="collector-notes"></div>
   </section>
@@ -512,7 +512,7 @@ function renderCollectors(s) {
         : now.length && !c.handoff && !now.includes(h) ? "no handoff: turn it off first" : "";
       const options = [`<option value=""${now.length ? "" : " selected"}>off</option>`]
         .concat(now.length > 1 ? [`<option value="*" selected disabled>${esc(now.join(", "))}</option>`] : [])
-        .concat([...new Set([...hosts, ...now])].map((h) => {
+        .concat([...new Set([...(c.only_on ? [c.only_on] : hosts), ...now])].map((h) => {
           const off = !hosts.includes(h) ? "not answering" : why(h);
           return `<option value="${esc(h)}"${h === one ? " selected" : ""}${off ? ` disabled title="${esc(off)}"` : ""}>${esc(h)}${off && h !== one ? ` (${esc(off)})` : ""}</option>`;
         }));

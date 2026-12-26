@@ -3045,6 +3045,28 @@ def test_reassign_refuses_a_typo_without_writing(tmp_path):
     assert report.failures == 1 and not (tmp_path / config.ASSIGNMENT).exists()
 
 
+def test_run_here_refuses_a_collector_kept_to_another_pc(tmp_path, monkeypatch):
+    monkeypatch.setattr(collectors.handoff, "this_host", lambda: "pc-b")
+    kept = [config.Collector("a", "s", host="pc-a"), config.Collector("b", "s")]
+    report = collectors.Report()
+    named = collectors.parse_args(["run-here", "a"])
+    assert collectors.reassign(named, tmp_path, kept, report) is None
+    assert "a runs only on pc-a" in report.lines[0]
+    assert report.failures == 1 and not (tmp_path / config.ASSIGNMENT).exists()
+    # Taking "all of them" takes the ones this PC may run, and stopping is always allowed.
+    everything = collectors.parse_args(["run-here"])
+    assert collectors.reassign(everything, tmp_path, kept, report) == {"b": RUN}
+    stop = collectors.parse_args(["stop-here", "a"])
+    assert collectors.reassign(stop, tmp_path, kept, report) == {"a": STOP, "b": RUN}
+
+
+def test_run_here_takes_a_collector_kept_to_this_pc(tmp_path, monkeypatch):
+    monkeypatch.setattr(collectors.handoff, "this_host", lambda: "pc-a")
+    args = collectors.parse_args(["run-here", "a"])
+    kept = [config.Collector("a", "s", host="pc-a")]
+    assert collectors.reassign(args, tmp_path, kept, collectors.Report()) == {"a": RUN}
+
+
 def test_status_names_an_engine_it_could_not_ask(tmp_path):
     chosen = [target(tmp_path)]
     report = collectors.Report()

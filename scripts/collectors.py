@@ -2416,13 +2416,23 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def reassign(args: argparse.Namespace, base: Path, collectors, report: Report) -> dict | None:
-    """Apply a `run-here`/`stop-here`/`release`; the new assignment, or None on a typo."""
+    """Apply a `run-here`/`stop-here`/`release`; the new assignment, or None on a typo or
+    a `run-here` naming a collector that runs only on another PC (`Collector.host`)."""
     picked, unknown = config.pick(collectors, args.projects)
     if unknown:
         report.fail(f"not declared in `{config.SETTING}`: {', '.join(unknown)}")
         return None
     path = base / config.ASSIGNMENT
     mode = VERBS[args.mode]
+    if mode == config.RUN:
+        this = handoff.this_host()
+        elsewhere = [c for c in picked if not c.may_run_on(this)]
+        # Named, it is refused; swept up in "all of them", it is simply not this PC's.
+        if elsewhere and args.projects:
+            said = ", ".join(f"{c.project} runs only on {c.host}" for c in elsewhere)
+            report.fail(f"{said} -- not on {this}, so nothing was assigned")
+            return None
+        picked = [c for c in picked if c.may_run_on(this)]
     updated = config.assign(config.load_assignment(path), [c.project for c in picked], mode)
     config.save_assignment(path, updated)
     sent = handoff.load_outgoing(base / handoff.OUTGOING)
