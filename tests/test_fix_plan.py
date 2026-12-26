@@ -518,6 +518,36 @@ def test_the_lint_runner_contract_is_read_as_a_check_of_the_projects_runner():
     assert fix_plan.project_owned_subject(entry) == "scripts/lint-all.py"
 
 
+@pytest.mark.parametrize(
+    ("name", "subject"),
+    [
+        ("test_instruction_files_stay_under_500_lines", "CLAUDE.md"),
+        # Reads only the rules: no `CLAUDE.md` in it or in a helper it calls.
+        ("test_rule_frontmatter_has_required_fields", ""),
+    ],
+)
+def test_an_instruction_file_contract_is_read_through_its_helper(name, subject):
+    """tvshell's `CLAUDE.md` reached 500 lines on 2026-12-25. The test names that file only
+    inside `_instruction_files()`, so the red went to a devkit session as the harness's."""
+    assert fix_plan.project_owned_subject(f"{VENDORED_FILE}::{name}") == subject
+
+
+def test_a_helper_is_followed_one_call_deep_and_its_docstring_skipped(tmp_path):
+    (tmp_path / VENDORED_FILE).parent.mkdir(parents=True)
+    (tmp_path / VENDORED_FILE).write_text(
+        'def _deep():\n    return "CLAUDE.md"\n\n\n'
+        'def _near():\n    """Not .devkit.toml."""\n    return _deep()\n\n\n'
+        "def test_near():\n    assert _deep()\n\n\n"
+        "def test_far():\n    assert _near()\n",
+        encoding="utf-8",
+    )
+    said = {
+        name: fix_plan.project_owned_subject(f"{VENDORED_FILE}::{name}", tmp_path)
+        for name in ("test_near", "test_far")
+    }
+    assert said == {"test_near": "CLAUDE.md", "test_far": ""}
+
+
 def test_the_vendored_paths_are_sync_devkits_manifest():
     known = fix_plan.vendored_paths()
     assert known is not None

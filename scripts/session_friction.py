@@ -142,7 +142,8 @@ ASKING_PAUSE = re.compile(
     r"(?:\A|&&|\|\||[;\n])\s*sleep\s+(?P<seconds>\d+)\s*(?:&&|[;\n])(?P<read>.*)\Z", re.S
 )
 WAITS = re.compile(r"\b(?:sleep|Start-Sleep|until|while)\b")
-ASKS_NOTHING = re.compile(r"(?:cd|pushd|popd|echo|printf|date|true)\b")
+ASKS_NOTHING = re.compile(r"(?:cd|pushd|popd|echo|printf|date|true|wait|done)\b")
+LOOP_BODY = re.compile(r"\Ado\s+")
 READS_FILE = re.compile(
     r"(?:!\s*)?(?:(?:cat|tail|head|grep|sed|awk|ls|wc|less|test|type|Get-Content|gc|"
     r"Select-String)\b|\[)"
@@ -220,6 +221,7 @@ NOT_DRIVEN = re.compile(
 )
 FOR_HEADER = re.compile(r"for\s+(?P<var>\w+)\s+in\s+(?P<words>.*?)[\s;]*$", re.S)
 GENERATED_WORDS = re.compile(r"\$\(|`|\{[^}]*\.\.[^}]*\}|\$\w")
+COUNTS_BELOW = 1000
 # The rewrite a call that sets Git Bash's own conversion switches was measuring, beside the
 # setting that stops it: the probe that put `MSYS2_ARG_CONV_EXCL` in the agent env was
 # filed as the defect it measured (d71a2caf).
@@ -1046,25 +1048,38 @@ def settles(command: str) -> bool:
 def settle_read(command: str) -> str | None:
     """What `command` asks once after one bounded sleep, or None when it is not that shape.
 
-    The call holds one sleep of at most `READ_ONCE_MAX` seconds, no loop, and then asks
+    The call holds one sleep of at most `READ_ONCE_MAX` seconds, in no loop, and then asks
     something it had not asked before the sleep -- see `ASKING_PAUSE`. A session is excused
     one of these for each distinct question. Asking once is not a poll; asking the same
-    thing again is (`fixer.md`, the *second* identical poll).
+    thing again is (`fixer.md`, the *second* identical poll). A `for` that asks each of
+    several named things is that many questions, each asked once: seven dashboards, 40 s
+    after they were woken (bf233b75).
     """
     found = ASKING_PAUSE.search(_masked(command))
-    if found is None or len(WAITS.findall(command)) != 1 or _loops(command):
+    waits = list(WAITS.finditer(command))
+    if found is None or len(waits) != 1:
         return None
-    asked = [
-        step for step in statements(command[found.start("read") :]) if not ASKS_NOTHING.match(step)
-    ]
-    if not asked or set(asked) & set(statements(command[: found.start()])):
+    for start, body, end, kind in _loops(command):
+        each = kind == "for" and _distinct_runs(command[start : body - 2], command[body:end])
+        if not each or body <= waits[0].start() < end:
+            return None
+    over, asked = _questions(command[found.start("read") :])
+    if not asked or set(asked) & set(_questions(command[: found.start()])[1]):
         return None
     if any(map(READS_FILE.match, asked)) and not OUTSIDE_READ.match(asked[0]):
         return None
     # A `gh` read asks GitHub, whose settle is a run attaching: `SETTLE_MAX`.
     asks_github = any(re.match(r"gh\b", step) for step in asked)
     bound = SETTLE_MAX if asks_github else READ_ONCE_MAX
-    return "; ".join(asked) if int(found["seconds"]) <= bound else None
+    return "; ".join(over + asked) if int(found["seconds"]) <= bound else None
+
+
+def _questions(command: str) -> tuple[list[str], list[str]]:
+    """`(each `for` header, each statement that asks something)` of `command`, a loop's
+    statements read without the keyword before them."""
+    steps = [LOOP_BODY.sub("", step) for step in statements(command)]
+    over = [step for step in steps if FOR_HEADER.match(step)]
+    return over, [step for step in steps if step not in over and not ASKS_NOTHING.match(step)]
 
 
 def statements(command: str) -> list[str]:
@@ -1255,7 +1270,8 @@ def _loops(command: str) -> list[tuple[int, int, int, str]]:
 
 def _distinct_runs(header: str, body: str) -> bool:
     """`for VAR in WORDS; do BODY` runs different work each pass: WORDS are two or more
-    literal items, not all numbers, and BODY uses VAR."""
+    literal items, not a counter's numbers, and BODY uses VAR. A port or a PR number names
+    a thing, and no session counts its tries by hand from `COUNTS_BELOW` (bf233b75)."""
     head = FOR_HEADER.match(header)
     if head is None or GENERATED_WORDS.search(head["words"]):
         return False
@@ -1263,7 +1279,7 @@ def _distinct_runs(header: str, body: str) -> bool:
         items = shlex.split(head["words"])
     except ValueError:
         return False
-    if len(set(items)) < 2 or all(item.isdigit() for item in items):
+    if len(set(items)) < 2 or all(item.isdecimal() and int(item) < COUNTS_BELOW for item in items):
         return False
     return re.search(rf"\$\{{?{head['var']}\b", body) is not None
 

@@ -207,6 +207,16 @@ def test_one_without_a_handoff_is_turned_off_first_not_moved():
     assert "no `handoff`" in why and "turn it off" in why
 
 
+def test_one_kept_to_a_pc_is_turned_on_there_and_nowhere_else():
+    row = {"project": "kept", "handoff": False, "runs_on": [], "only_on": "pc-b"}
+    placements = ctl.known_from({"collectors": {"collectors": [row]}}).collectors
+    facts = known(collectors=placements)
+    assert steps_of(ctl.Ask("collector", "kept", "pc-b"), facts) == [
+        ("pc-b", "collectors.py", ("run-here", "kept"))
+    ]
+    assert "runs only on pc-b" in refusal_of(ctl.Ask("collector", "kept", "pc-a"), facts)
+
+
 def test_one_on_several_pcs_is_turned_off_before_one_is_chosen():
     assert "turn it off first" in refusal_of(ctl.Ask("collector", "twice", "pc-c"))
 
@@ -463,6 +473,7 @@ def test_the_collectors_view_names_where_each_runs_and_who_has_not_said():
         "project": "lake",
         "handoff": True,
         "scheduled": False,
+        "only_on": "",
         "runs_on": ["pc-b"],
         "stopped_on": ["pc-a"],
     }
@@ -544,6 +555,9 @@ def test_the_page_sends_controls_the_way_the_server_takes_them():
     assert f'startsWith("{ctl.schedule_health.PREFIX}")' in switch and 'j.kind !== "job"' in switch
     for element in ('id="collectors"', 'id="controls"', "renderCollectors(s)", "renderControls(s)"):
         assert element in text, element
+    # A collector kept to one PC offers that PC alone.
+    table = text.split("function renderCollectors(", 1)[1].split("\n}\n", 1)[0]
+    assert "...(c.only_on ? [c.only_on] : hosts)" in table
 
 
 def test_the_overview_highlights_every_pc_it_names_in_a_sentence():

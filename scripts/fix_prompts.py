@@ -742,7 +742,8 @@ def upstream_prompt(failures: tuple[Failure, ...], branch: str) -> str:
             "test, or the template that generates the project-owned file it names -- not in "
             "each consumer. A template reaches no project already generated, though: where "
             "the test is right and checks a consumer's own "
-            f"{', '.join(PROJECT_OWNED)}, that copy is fixed on its PR's branch."
+            f"{', '.join(PROJECT_OWNED)}, that copy is fixed on its PR's branch, "
+            "or, for a red default branch, in a new worktree of that project cut from it."
             if vendored
             else ""
         )

@@ -80,6 +80,8 @@ def test_the_upstream_prompt_names_every_project_and_pr_and_ends_in_the_ship_ski
     # of a project's own runner is fixed in that project.
     assert "A template reaches no project already generated" in text
     assert all(owned in text for owned in fix_plan.PROJECT_OWNED)
+    # tvshell's main, 2026-12-25: no PR to fix its own file on.
+    assert "for a red default branch, in a new worktree of that project" in text
     assert "ship-intent.md" in text and "agent/fix-x-0918" in text
 
 

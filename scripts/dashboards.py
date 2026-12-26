@@ -91,6 +91,11 @@ is stdlib and reads every PC, so it costs little here and shows the same fleet. 
 Tailscale says the host is back (`STAND_IN_CHECK_SECONDS`), the copy here stops and the
 next request goes to the host.
 
+**An entry with `app = true` is a program being changed, not a dashboard** (`app_views.py`):
+served from its working files, `{tree}` in its command, with each of its worktrees at
+`http://<worktree>.localhost:<port>` beside the main checkout. A merge restarts none of
+them, since a dev server follows its files, and only a page load wakes one.
+
 On Windows the gateway puts itself in a job object that kills its children when it ends
 (`resident.die_with_me`), so a dashboard never outlives its gateway holding memory on a
 port nothing forwards to.
@@ -101,6 +106,7 @@ port nothing forwards to.
     dashboards.py gaps            # how long the ports were closed across each restart
     dashboards.py open PROJECT    # its page in the browser, which wakes it
     dashboards.py scripts PROJECT # its scripts page in the browser, which wakes nothing
+    dashboards.py show [PATH]     # an app's worktree (default: this one) on screen
 
 `install-dashboards.py` registers the task. Tested in `tests/test_dashboards.py`.
 """
@@ -129,6 +135,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import app_views
 import collector_handoff
 import devkit_ports
 import node_toolchain
@@ -161,6 +168,8 @@ DEFAULT_SERVICE = "app"
 # The placeholders a `command` carries (module docstring).
 PORT_SLOT = "{port}"
 PYTHON_SLOT = "{python}"
+# The folder an app is served from: its main checkout or one of its worktrees.
+TREE_SLOT = "{tree}"
 
 ARTIFACT = Path("logs/dashboards.log")
 STATE = Path("logs/dashboards.state.json")
@@ -178,8 +187,12 @@ LISTENING = ": listening on "
 TUNNEL_SECONDS = 20
 # How often a dashboard standing in here asks whether its own host is back.
 STAND_IN_CHECK_SECONDS = 300
-PROBE_INTERVAL = 0.5
+PROBE_INTERVAL = 0.1
 PROBE_TIMEOUT = 2.0
+# How long a probe waits to connect. A listening loopback port accepts at once, and Windows
+# takes two seconds to refuse a closed one, on each of `LOOPBACKS`: a server up in under a
+# second was seen four seconds later.
+CONNECT_TIMEOUT = 0.25
 # How long an accepted connection may send nothing before it is dropped unserved.
 FIRST_BYTE_SECONDS = 60
 CHUNK = 65536
@@ -204,6 +217,10 @@ class Dashboard:
     host: str = ""
     # Whether another PC runs it itself while `host` cannot be reached (module docstring).
     stand_in: bool = False
+    # A program being changed, its worktrees served beside it (`app_views`), and which of
+    # them this is: "" for the main checkout.
+    app: bool = False
+    view: str = ""
 
     @property
     def container(self) -> bool:
@@ -211,7 +228,7 @@ class Dashboard:
 
     @property
     def url(self) -> str:
-        return f"http://{HOST}:{self.port}{self.path}"
+        return app_views.address(self.port, self.view, self.path)
 
     @property
     def scripts_url(self) -> str:
@@ -310,6 +327,21 @@ def _option_fields(project: str, raw: Mapping[str, Any]) -> Fields:
     return fields, ""
 
 
+def _app_fields(project: str, raw: Mapping[str, Any]) -> Fields:
+    """`app`, on a command that says which folder to serve. Never with `standIn`: another
+    PC's worktrees are not here."""
+    if "app" not in raw:
+        return {}, ""
+    app = raw["app"]
+    if not isinstance(app, bool):
+        return {}, f"{project}: `app` must be true or false"
+    if app and not any(TREE_SLOT in part for part in raw.get("command") or ()):
+        return {}, f"{project}: an `app`'s `command` must carry {TREE_SLOT}, the folder to serve"
+    if app and raw.get("standIn"):
+        return {}, f"{project}: an `app` cannot have `standIn`"
+    return {"app": app}, ""
+
+
 def parse_entry(
     project: str,
     raw: object,
@@ -331,6 +363,10 @@ def parse_entry(
     options, why = _option_fields(project, raw)
     if why:
         return None, why
+    app, why = _app_fields(project, raw)
+    if why:
+        return None, why
+    options.update(app)
     options.setdefault("host", default_host)
     return Dashboard(project=project, port=port, **fields, **options), ""
 
@@ -459,9 +495,13 @@ def checkout_of(project: str, root: Path) -> Path:
 # --- decisions -------------------------------------------------------------------------
 
 
-def expand(command: Sequence[str], port: int, python: str) -> list[str]:
+def expand(command: Sequence[str], port: int, python: str, tree: str = "") -> list[str]:
     """`command` with its tokens filled in."""
-    return [part.replace(PORT_SLOT, str(port)).replace(PYTHON_SLOT, python) for part in command]
+    filled = ((PORT_SLOT, str(port)), (PYTHON_SLOT, python), (TREE_SLOT, tree))
+    parts = list(command)
+    for slot, value in filled:
+        parts = [part.replace(slot, value) for part in parts]
+    return parts
 
 
 def is_idle(last_activity: float, now: float, idle_minutes: int) -> bool:
@@ -727,7 +767,7 @@ async function poll() {
   }
   if (!s.waking) return location.reload();
   $("status").textContent = `Starting… ${s.seconds}s` + (s.limit ? ` (allowed ${s.limit}s)` : "");
-  setTimeout(poll, 1000);
+  setTimeout(poll, s.seconds < 5 ? 200 : 1000);
 }
 poll();
 </script>
@@ -846,9 +886,13 @@ def probe_http(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> bool:
 
 def _answers(host: str, port: int, path: str, timeout: float) -> bool:
     """A connect alone is not enough: Docker Desktop's port proxy accepts a connection to
-    a published port before the container behind it listens, then resets it."""
-    connection = http.client.HTTPConnection(host, port, timeout=timeout)
+    a published port before the container behind it listens, then resets it.
+
+    The connect has a shorter limit of its own (`CONNECT_TIMEOUT`)."""
+    connection = http.client.HTTPConnection(host, port, timeout=min(timeout, CONNECT_TIMEOUT))
     try:
+        connection.connect()
+        connection.sock.settimeout(timeout)
         connection.request("GET", path)
         connection.getresponse().read(0)
     except (OSError, http.client.HTTPException):
@@ -1053,7 +1097,8 @@ def stop_reason(backend: Backend) -> str:
     if backend.host.back(backend.remote):
         return f"{backend.remote} is back; next request goes there"
     runs_here = backend.host.standing_in or not backend.remote
-    if runs_here and not dashboard.container and backend.code.merged():
+    follows_files = dashboard.container or dashboard.app
+    if runs_here and not follows_files and backend.code.merged():
         return "merged code; next request starts it"
     return ""
 
@@ -1094,8 +1139,13 @@ class Backend:
     ):
         machinery = machinery or Machinery()
         run = machinery.run
+        self.machinery = machinery
         # The port's scripts page, which `serve` hands each backend; None serves none.
         self.scripts: script_runs.ScriptRunner | None = None
+        # An app's servers, one of them this; None for a dashboard. `serve` sets it.
+        self.views: app_views.Views | None = None
+        # The folder an app serves: a worktree's own, with `checkout` still the main one.
+        self.tree = checkout
         # The PC this dashboard runs on, when it is not this one.
         self.remote = ""
         self.host = HostWatch(machinery.peer, machinery.clock)
@@ -1117,6 +1167,8 @@ class Backend:
         self.backend_port = 0
         self.code = RunningCode(checkout, run)
         self.last_activity = self.clock()
+        # When a page of it was last loaded, which an open tab's own traffic is not.
+        self.last_used = self.last_activity
         self.error = ""
         # The wake a page load started (`wake_in_background`), and when, for its page.
         self.kick_lock = threading.Lock()
@@ -1131,7 +1183,7 @@ class Backend:
     def wake(self) -> int:
         """The port the dashboard serves on, starting it first if it sleeps."""
         with self.lock:
-            self.last_activity = self.clock()
+            started = self.last_activity = self.clock()
             if self.awake and self._alive():
                 return self.backend_port
             self.awake = False
@@ -1143,7 +1195,8 @@ class Backend:
                 raise
             self.awake = True
             self.error = ""
-            self.log(f"{self.dashboard.project}: awake on {self.backend_port}")
+            took = f"after {self.clock() - started:.1f}s"
+            self.log(f"{self.dashboard.project}: awake on {self.backend_port} {took}")
             return self.backend_port
 
     def ready(self) -> bool:
@@ -1297,7 +1350,7 @@ class Backend:
             deadline = self.clock() + dashboard.start_seconds
             port = free_port()
             self.code.start()
-            argv = expand(dashboard.command, port, self.python)
+            argv = expand(dashboard.command, port, self.python, str(self.tree))
             self._launch(argv, node_toolchain.environ(node))
         self._await(port, deadline)
 
@@ -1342,6 +1395,28 @@ class Backend:
         self.awake = False
 
 
+def views_of(main: Backend) -> app_views.Views:
+    """The servers of the app `main` is the main checkout of: each worktree's is `main`'s
+    command run on that worktree, from the main checkout and its install."""
+    project = main.dashboard.project
+
+    def make(label: str, tree: Path) -> Backend:
+        backend = Backend(
+            replace(main.dashboard, project=f"{project}/{label}", view=label),
+            main.checkout,
+            python=main.python,
+            log=main.log,
+            output=main.output.with_name(f"{project}--{label}.log"),
+            machinery=main.machinery,
+        )
+        backend.tree = tree
+        backend.views = views
+        return backend
+
+    views = app_views.Views(main, main.checkout, make, log=main.log)
+    return views
+
+
 # --- forwarding ------------------------------------------------------------------------
 
 
@@ -1380,12 +1455,37 @@ def answered_here(client: socket.socket, first: bytes, backend: Backend) -> bool
         with contextlib.suppress(OSError):
             client.sendall(respond("200 OK", "application/json", body))
         return True
-    if is_page_load(request) and not backend.ready():
+    loading = is_page_load(request)
+    views = backend.views
+    if views is not None and loading:
+        backend.last_used = backend.clock()
+    if (views is None and not loading) or backend.ready():
+        return False
+    if loading:
+        if views is not None:
+            views.make_room(backend)
         backend.wake_in_background()
+        answer = starting_page(backend.dashboard.project)
+    else:
+        answer = unavailable("it is asleep, and only loading its page wakes it")
+    with contextlib.suppress(OSError):
+        client.sendall(answer)
+    return True
+
+
+def routed(client: socket.socket, first: bytes, backend: Backend) -> Backend | None:
+    """The server `first` is for: `backend`, or for an app the one its `Host` names. None
+    once `client` has been told there is no such worktree."""
+    request = None if backend.views is None else parse_request(first)
+    if backend.views is None or request is None:
+        return backend
+    host = request.headers.get("host", "")
+    found = backend.views.route(host)
+    if found is None:
+        said = backend.views.missing(host, backend.dashboard.port).encode()
         with contextlib.suppress(OSError):
-            client.sendall(starting_page(backend.dashboard.project))
-        return True
-    return False
+            client.sendall(respond("404 Not Found", "text/plain; charset=utf-8", said))
+    return found
 
 
 def dial_upstream(
@@ -1412,7 +1512,7 @@ def dial_upstream(
 
 def serve_connection(
     client: socket.socket,
-    backend: Backend,
+    listener: Backend,
     dial: Callable[[int], socket.socket] = connect,
 ) -> None:
     """Hand one accepted connection to its dashboard, waking it on the first byte."""
@@ -1423,6 +1523,9 @@ def serve_connection(
         except OSError:
             return
         if not first:
+            return
+        backend = routed(client, first, listener)
+        if backend is None:
             return
         backend.refresh()
         if answered_here(client, first, backend):
@@ -1524,6 +1627,8 @@ class Gateway:
         for backend in self.backends:
             try:
                 backend.tick()
+                if backend.views is not None:
+                    backend.views.tick()
             # One dashboard's fault must not stop the others' clock: what a tick's git,
             # docker and process calls raise is logged, and anything else is a bug.
             except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
@@ -1538,15 +1643,26 @@ class Gateway:
             entry = backend.state()
             entry["error"] = entry["error"] or self.bind_errors.get(backend.dashboard.project, "")
             entry["listening"] = backend.dashboard.project in self.listeners
+            if backend.views is not None:
+                worktrees = backend.views.worktrees()
+                entry["worktrees"] = {name: one.state() for name, one in worktrees.items()}
             state[backend.dashboard.project] = entry
         payload = {"pid": os.getpid(), "dashboards": state}
         with contextlib.suppress(OSError):
             self.state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
+    def servers(self) -> list[Backend]:
+        """Every backend, an app's worktrees included."""
+        found = list(self.backends)
+        for backend in self.backends:
+            if backend.views is not None:
+                found.extend(backend.views.worktrees().values())
+        return found
+
     def retiring(self) -> bool:
         """Whether to stop for merged gateway code: never while a dashboard is awake or a
         script runs, since stopping would cut off whoever is using it (module docstring)."""
-        if self.stale is None or any(backend.awake for backend in self.backends):
+        if self.stale is None or any(backend.awake for backend in self.servers()):
             return False
         if any(backend.scripts is not None and backend.scripts.busy() for backend in self.backends):
             return False
@@ -1573,7 +1689,7 @@ class Gateway:
         for server in self.listeners.values():
             with contextlib.suppress(OSError):
                 server.close()
-        for backend in self.backends:
+        for backend in self.servers():
             backend.shutdown()
         self.write_state()
 
@@ -1609,7 +1725,15 @@ def status_lines(dashboards: Sequence[Dashboard], state: Mapping[str, Any]) -> l
         return [f"dashboards: none declared in `{SETTING}`"]
     if not isinstance(rows, Mapping):
         rows = {}
-    return [f"{d.project:<16} {d.url:<28} {_verdict(rows.get(d.project))}" for d in dashboards]
+    lines = []
+    for dashboard in dashboards:
+        row = rows.get(dashboard.project)
+        lines.append(f"{dashboard.project:<16} {dashboard.url:<28} {_verdict(row)}")
+        worktrees = row.get("worktrees") if isinstance(row, Mapping) else None
+        for name, one in (worktrees or {}).items():
+            url = app_views.address(dashboard.port, name)
+            lines.append(f"  {url}  {_verdict({'listening': True, **one})}")
+    return lines
 
 
 def read_state(path: Path) -> dict[str, Any]:
@@ -1631,7 +1755,46 @@ def build_parser() -> argparse.ArgumentParser:
     opener.add_argument("project")
     lister = verbs.add_parser("scripts", help="open a project's scripts page in the browser")
     lister.add_argument("project")
+    shower = verbs.add_parser("show", help="serve an app's worktree and print its address")
+    shower.add_argument("path", nargs="?", type=Path, help="the worktree (default: this one)")
+    shower.add_argument("--no-open", action="store_true", help="print it, open no browser tab")
     return parser
+
+
+def open_page(project: str, dashboards: Sequence[Dashboard], *, scripts: bool) -> int:
+    """The `open` and `scripts` verbs: 2 for a project that declares no dashboard."""
+    match = next((d for d in dashboards if d.project == project), None)
+    if match is None:
+        known = ", ".join(d.project for d in dashboards) or "none"
+        print(f"dashboards: {project} declares no dashboard (declared: {known})")
+        return 2
+    url = match.scripts_url if scripts else match.url
+    webbrowser.open(url)
+    print(f"opening {url}")
+    return 0
+
+
+def show(path: Path, dashboards: Sequence[Dashboard], *, browse: bool) -> int:
+    """The `show` verb: 0 once the worktree serves, 1 when it does not, 2 for a project
+    that declares no app. A tab is opened only for one that was asleep, so one already
+    open is not opened twice."""
+    located = app_views.locate(path.resolve())
+    checkout, tree = located or (path, path)
+    match = next((d for d in dashboards if d.app and d.project == checkout.name), None)
+    if match is None:
+        print(f"dashboards: {checkout.name} declares no `app` in devkit's `{SETTING}`")
+        return 2
+    if elsewhere := remote_host(match, names_here()):
+        print(f"dashboards: {match.project} is served by {elsewhere}, from its own files")
+        return 1
+    shown = app_views.show(match.port, tree, checkout, WAKE_PATH)
+    if shown.problem:
+        print(f"dashboards: {shown.url} is not serving: {shown.problem}")
+        return 1
+    if browse and not shown.was_awake:
+        webbrowser.open(shown.url)
+    print(shown.url)
+    return 0
 
 
 def serve(
@@ -1682,6 +1845,8 @@ def serve(
             output=output,
         )
         backend.remote = remote
+        if dashboard.app:
+            backend.views = views_of(backend)
         backend.scripts = script_runs.ScriptRunner(
             place,
             python=python,
@@ -1732,16 +1897,10 @@ def main(argv: list[str] | None = None) -> int:
     dashboards, notes = declared(root)
     if args.verb == "gateway":
         return serve(root, dashboards, notes, fresh=False)
+    if args.verb == "show":
+        return show(args.path or Path.cwd(), dashboards, browse=not args.no_open)
     if args.verb in ("open", "scripts"):
-        match = next((d for d in dashboards if d.project == args.project), None)
-        if match is None:
-            known = ", ".join(d.project for d in dashboards) or "none"
-            print(f"dashboards: {args.project} declares no dashboard (declared: {known})")
-            return 2
-        url = match.url if args.verb == "open" else match.scripts_url
-        webbrowser.open(url)
-        print(f"opening {url}")
-        return 0
+        return open_page(args.project, dashboards, scripts=args.verb == "scripts")
     for line in status_lines(dashboards, read_state(root / STATE)):
         print(line)
     for note in notes:

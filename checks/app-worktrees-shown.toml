@@ -1,0 +1,45 @@
+request = """
+I'm making a web based game, sprite-arena. I had the game served at url
+http://127.0.0.1:5194 but I believe there's a devkit job that periodically kills those
+servers. Should the game be served like a dashboard? I'm only interested in testing the
+latest changes so I want as quick a delivery mechanism from prompt to screen. My machines
+don't have a lot of memory and I hate running commands manually to provision vite servers.
+
+(Follow-up, same day.) It seems wasteful to wait for change to reach main before I can
+even see it. I'll usually want something changed. What about a skill for agent to serve
+change from worktree
+
+(Follow-up, same day.) What if I'm working on different sessions in parralel?
+
+(Follow-up, same day, on the answer: each worktree at an address of its own, started when
+its page is opened, stopped five minutes after its tab closes, three at most at once.)
+please do
+"""
+symptom = """
+A change an agent made to the game in a worktree could be seen only by starting a Vite
+server by hand, on a port only one session could have. The reaper ended two such servers
+while their sessions ran (2026-12-23 18:00 and 2026-12-24 12:45).
+"""
+asked = "2026-12-25"
+# The PC the owner makes the game on, and the one its entry names as `host`.
+on = "DESKTOP-ML5F3PJ"
+run = ["{python} {checkout}/checks/app_worktrees_shown.py {checkout} sprite-arena"]
+# Only a session changing the game shows a worktree: wait for one.
+case = "worktrees_shown"
+
+# The case: times a worktree of the game came up at its own address.
+[measure.worktrees_shown]
+min = 1
+
+# Times the game, from a worktree or the main checkout, was asked for and did not start.
+[measure.failed_starts]
+max = 0
+
+# The slowest start. The owner asked for quick: Vite takes about a second here, and a
+# start that provisions or builds anything takes far longer than this.
+[measure.slowest_start_seconds]
+max = 15
+
+# The most of the game's servers awake at one moment, which is what holds memory.
+[measure.most_awake_at_once]
+max = 3

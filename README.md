@@ -1306,6 +1306,12 @@ python scripts/collectors.py release ibkr_trader # forget one: neither started n
 
 A machine never assigned is **hands off**, so a fresh workstation starts nothing.
 
+The dashboard's Jobs tab lists every declared collector, whether or not any PC runs it, and
+turns it on or off from there. So declare one that is meant to stay off too: undeclared, it
+has no entry at all, as d2-trader's `worker` had none until 2026-12-25. One whose data
+cannot leave a PC names that PC as its `host`: the tab then offers only "off" and that PC,
+and `run-here` refuses on any other.
+
 **Moving a collector, data and all, is one command** on the machine that runs it — to
 free a PC before a game, say:
 
@@ -1526,6 +1532,24 @@ A host dashboard is restarted onto merged code once its checkout's default branc
 The gateway's own log is `logs/dashboards.log`, and each dashboard's output from its last
 wake is in `logs/dashboards/<project>.log`. A wake that dies before serving names the line
 of that output saying why, in the log, the state file and the 503.
+
+**A web app or game you are changing is served the same way, from its working files.** Its
+entry says `app = true`, and its command runs the project's dev server on `{tree}`. The
+main checkout is at `http://127.0.0.1:<port>`, and each worktree under
+`.claude/worktrees/` is at `http://<worktree>.localhost:<port>`, so parallel sessions are
+side by side in tabs and nothing has to be merged, or committed, to be seen. Loading the
+page starts its server, `idleMinutes` after the tab closes stops it, and at most
+`app_views.MAX_AWAKE` run at once: one more stops the one loaded longest ago, whose tab
+shows it again when reloaded. The vendored `/show` skill
+(`.claude/skills/show/SKILL.md`, in projects with `[frontend] enabled`) has a session
+wake its own worktree's address and hand it over:
+
+```bash
+python scripts/dashboards.py show ../sprite-arena/.claude/worktrees/jump-physics
+```
+
+An `app` owes no `dashboard_e2e` or `dashboard_perf` test: it hands over no worker's
+results.
 
 **To give a project a dashboard, tell a session there to create one, or type
 `/create-dashboard`.** The vendored skill (`.claude/skills/create-dashboard/SKILL.md`)

@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from support import load_script
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import deploy_merged as dm
@@ -462,6 +463,36 @@ def test_a_recheck_cut_short_leaves_the_red_standing(tmp_path):
     assert _recheck(tmp_path, Slow(code=dm.sweep.TIMED_OUT)) == red
     assert dm.read("tvshell", tmp_path / "devkit") == red
     assert (True, dm.RECHECK_TIMEOUT) in limits
+
+
+@pytest.mark.parametrize(
+    ("again", "status"), [(0, dm.PASSED), (dm.LATER, dm.DEPLOYING), (1, dm.FAILED)]
+)
+def test_a_recheck_cut_short_asks_once_more_whether_it_installed(tmp_path, again, status):
+    """e4067cbf: tvshell's deploy installs in seconds and then tests for four minutes. Its
+    recheck installed the merge, was ended mid-tests, and a fixer was sent at a deploy
+    already in place; asked again, it answers "nothing to do"."""
+    red = _red(tmp_path)
+    codes, limits = [dm.sweep.TIMED_OUT, again], []
+
+    class CutShort(Runner):
+        def __call__(self, argv, timeout, **kwargs):
+            if argv[-1].endswith("deploy.py"):
+                limits.append(timeout)
+                self.code = codes.pop(0)
+            return super().__call__(argv, timeout, **kwargs)
+
+    result = _recheck(tmp_path, CutShort())
+    assert result.status == status
+    assert limits == [dm.RECHECK_TIMEOUT, dm.RECHECK_AGAIN]
+    recorded = dm.read("tvshell", tmp_path / "devkit")
+    assert recorded == (red if again == dm.LATER else result)
+
+
+def test_a_recheck_and_its_second_ask_fit_the_fix_passes_reserve():
+    fix_pass = load_script("scripts/fix-pass.py")
+    assert dm.RECHECK_TIMEOUT + dm.RECHECK_AGAIN < fix_pass.SEND_RESERVE_SECONDS - 60
+    assert dm.LOCK_WAIT > dm.RECHECK_TIMEOUT + dm.RECHECK_AGAIN, "the job outwaits it"
 
 
 def test_two_deploys_of_one_project_never_run_at_once(tmp_path, monkeypatch):

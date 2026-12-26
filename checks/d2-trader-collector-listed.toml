@@ -1,0 +1,31 @@
+request = """
+"http://127.0.0.1:8790/#jobs I don't see any entry for d2-trader. Is its collector not
+running?" Then, once a session had started it: "I didn't want to start it. I just wanted it
+to be controllable through dashboard. Even if it's off, there should still be an entry."
+Then, told to pick desktop-b9fc8vp because only that PC has its data: "I shouldn't have to
+choose desktop-b9fc8vp if it's not really an option."
+"""
+symptom = """
+On 2026-12-25 the Jobs tab listed three collectors, ibkr_trader, sports_betting and
+social-scraper, and nothing for d2-trader, whose collector had been off since 2026-12-23.
+Nothing on the page could turn it on or off.
+"""
+asked = "2026-12-25"
+# The PC the owner opened the page on.
+on = "DESKTOP-ML5F3PJ"
+# Reads only: it never turns the collector on or off, which is the owner's choice. Also
+# prints, unbounded, `collector_on` (either answer is right) and `pcs_not_reported` (while
+# above 0 the page holds every collector's control until those PCs report).
+run = ['{python} "{checkout}/checks/collector_listed.py" d2-trader desktop-b9fc8vp']
+
+# The Jobs tab's data has an entry for it, on or off.
+[measure.collector_listed]
+min = 1
+
+# PCs its "runs on" control offers besides "off".
+[measure.pcs_to_choose]
+min = 1
+
+# Of those, the ones without its data.
+[measure.wrong_pcs_offered]
+max = 0

@@ -46,6 +46,9 @@ def test_either_kind_may_declare_its_placement(kind):
         ({"memoryGb": "2"}, "memoryGb"),
         ({"rebalance": "yes", "handoff": ["x"]}, "`rebalance` must be"),
         ({"rebalance": True}, "needs a `handoff`"),
+        ({"host": ""}, "`host` must be"),
+        ({"host": ["pc-a"]}, "`host` must be"),
+        ({"host": "pc-a", "handoff": ["x"]}, "takes no `handoff`"),
     ],
 )
 @pytest.mark.parametrize("kind", [{"service": "app"}, {"command": ["x"], "minutes": 5}])
@@ -54,6 +57,26 @@ def test_a_malformed_placement_is_refused(kind, placement, refused):
     collectors, errors = config.parse_value(workspace({config.SETTING: {"p": entry}}))
     assert collectors == []
     assert refused in errors[0]
+
+
+@pytest.mark.parametrize("kind", [{"service": "app"}, {"command": ["x"], "minutes": 5}])
+def test_a_collector_may_be_kept_to_one_pc(kind):
+    [pinned], errors = config.parse_value({"p": {**kind, "host": "PC-A"}})
+    assert errors == [] and pinned.host == "pc-a"
+    assert pinned.may_run_on("pc-a") and not pinned.may_run_on("pc-b")
+    [free], _ = config.parse_value({"p": kind})
+    assert free.may_run_on("pc-a") and free.may_run_on("pc-b")
+
+
+def test_one_kept_to_a_pc_does_not_fail_over_to_another():
+    found, errors = config.parse_value({"p": {"service": "s", "host": "pc-a", "failover": True}})
+    assert found == [] and "`failover`" in errors[0]
+
+
+def test_d2_trader_runs_only_where_its_database_is():
+    """2026-12-25, the owner: "I shouldn't have to choose desktop-b9fc8vp if it's not
+    really an option.\""""
+    assert {c.project: c.host for c in committed() if c.host} == {"d2-trader": "desktop-b9fc8vp"}
 
 
 def test_a_declared_collector_is_read_with_its_health_command():
@@ -157,11 +180,13 @@ def test_a_scheduled_collector_may_declare_its_handoff():
 
 
 def test_the_workspace_declares_a_handoff_for_every_collector():
-    """The user may keep neither PC, so each collector has to be movable, data and all."""
+    """The user may keep neither PC, so each collector has to be movable, data and all.
+    d2-trader still owes its command: it was declared without one so that the dashboard
+    could list it, and it was no more movable undeclared."""
     by_name = {c.project: c.handoff for c in committed()}
     plain = ("uv", "run", "python", "scripts/handoff.py")
     assert by_name["social-scraper"] == plain, "boto3 is a core dependency there"
-    assert all(by_name.values()), [name for name, argv in by_name.items() if not argv]
+    assert [name for name, argv in by_name.items() if not argv] == ["d2-trader"]
 
 
 def test_the_workspace_s_sports_betting_handoff_brings_the_sibling_data_lake():
@@ -303,8 +328,10 @@ def test_the_committed_registry_declares_the_collectors():
     assert {c.project: c.service for c in containers} == {
         "ibkr_trader": "app",
         "sports_betting": "collector",
+        "d2-trader": "worker",
     }
-    assert all(c.health for c in containers)
+    # d2-trader has no health command of its own to name, and is declared to be listed.
+    assert {c.project for c in containers if not c.health} == {"d2-trader"}
     scheduled = {c.project: c for c in found if c.scheduled}
     assert set(scheduled) == {"social-scraper"}
     assert scheduled["social-scraper"].needs == ("db",)

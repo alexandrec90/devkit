@@ -87,8 +87,10 @@ RETRY = _dt.timedelta(hours=1)
 # send deadline is five minutes (`fix-pass.SEND_RESERVE_SECONDS`), a launch included.
 RECHECK_AFTER = _dt.timedelta(minutes=5)
 RECHECK_TIMEOUT = 2 * 60.0
+# How long a recheck cut short there may take to answer that its first run did install.
+RECHECK_AGAIN = 45.0
 # The scheduled job outwaits a recheck; a lock older than any deploy is a dead holder's.
-LOCK_WAIT = RECHECK_TIMEOUT + 60.0
+LOCK_WAIT = RECHECK_TIMEOUT + RECHECK_AGAIN + 60.0
 LOCK_STALE = TIMEOUT + 5 * 60.0
 # The failure-artifact rule's pointer, and how much of the file it names is kept.
 DETAILS_IN = re.compile(r"\bdetails in\s+(\S+)", re.I)
@@ -317,7 +319,11 @@ def recheck(
     pathswitch's red of 23:00 was installed at 23:05 by a health fixer over SSH, and the
     pass sent a deploy fixer at 23:21, whose first run answered "already installed;
     nothing to do" (cf4a7a8f). A run ended at `RECHECK_TIMEOUT` says nothing about the
-    deploy, whose own limit is longer, so the red on record stands."""
+    deploy, whose own limit is longer, but it may have installed before it was ended:
+    tvshell's installs in seconds and then tests for four minutes, so no recheck could
+    ever clear its red (e4067cbf). So the contract is asked once more, for
+    `RECHECK_AGAIN`: one with nothing left to do says so at once. The red on record
+    stands when that is cut short too."""
     last = read(name, root)
     if last is None or not is_old_red(last, now()):
         return last
@@ -331,6 +337,8 @@ def recheck(
         if not is_old_red(last, now()):
             return last
         code, output = run_contract(checkout, tip, runner, RECHECK_TIMEOUT)
+        if code == sweep.TIMED_OUT:
+            code, output = run_contract(checkout, tip, runner, RECHECK_AGAIN)
         if code == sweep.TIMED_OUT:
             return last
         if code == LATER:

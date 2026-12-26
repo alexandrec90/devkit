@@ -1107,7 +1107,8 @@ def collectors_view(
     machines: object,
 ) -> dict:
     """Every declared collector and the PCs told to run it, for the page's "runs on"
-    choice (`dashboard_controls`). `hosts` are the PCs it may choose; `blind` are the
+    choice (`dashboard_controls`). `hosts` are the PCs it may choose, but for a row whose
+    `only_on` names the one PC that can run it; `blind` are the
     ones that answered but did not say what they run, so no choice is made while they
     may already run one."""
     told = assignment if isinstance(assignment, dict) else {}
@@ -1117,6 +1118,7 @@ def collectors_view(
             "project": collector.project,
             "handoff": bool(collector.handoff),
             "scheduled": collector.scheduled,
+            "only_on": collector.host,
             "runs_on": sorted(
                 host
                 for host, modes in told.items()

@@ -127,6 +127,17 @@ publish = [
 ]
 publishMinutes = 360
 
+# Off unless the owner turns it on, from the dashboard's Jobs tab (2026-12-25): declared so
+# that it is listed there either way. No `health` or `handoff`, since d2-trader has neither
+# command: a running one is judged only by its container being up, and its database cannot
+# leave the PC it ran on. `host` is that PC, the only one the dashboard offers: anywhere
+# else it would collect into an older copy that nobody reads.
+[settings."devkit.collectors".d2-trader]
+service = "worker"
+host = "desktop-b9fc8vp"
+# Its `worker` and `db` caps.
+memoryGb = 1.5
+
 # On the host, not in a container: it drives the installed Chrome with the browser
 # profiles in its checkout. `handoff` dumps its `db` through the archive store; boto3 is a
 # core dependency, so no extra.
@@ -211,6 +222,20 @@ command = [
 ]
 host = "desktop-ml5f3pj"
 startSeconds = 300
+
+# The game, from its working files: an `app`, not a dashboard (scripts/app_views.py). Each
+# worktree is at `<worktree>.localhost:5194` too. On ML5F3PJ, where its sessions run and
+# sprite-bench's `runs/` are. The port is its Vite one (5173 + slot 21), which its own
+# config names. An open tab keeps a server awake, so five minutes is five after it closes.
+[settings."devkit.dashboards".sprite-arena]
+command = [
+  "node", "node_modules/vite/bin/vite.js", "{tree}",
+  "--host", "127.0.0.1", "--port", "{port}", "--strictPort",
+]
+app = true
+port = 5194
+host = "desktop-ml5f3pj"
+idleMinutes = 5
 
 # Options an installer should keep, keyed by installer file name. The daily
 # `devkit-installers` pass (`installers.py`) re-registers a scheduled job from what its
