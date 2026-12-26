@@ -71,7 +71,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def rule(python: str, left: str, root: Path = REPO_ROOT) -> str:
     """What a session nobody is watching is told about not disturbing the owner. `left`
-    finishes the sentence on what it does with the steps an owner in the way left undone."""
+    finishes the sentence on what it does with the steps an owner in the way left undone.
+
+    Claude Code stops an idle session's background command on a PC short of memory, and
+    says so rather than exiting: one session read that as an owner still there and queued
+    its work again after 28 minutes (92eecdc0). The switch its notice names cannot be set
+    in the launcher's environment, which a `claude --bg` session does not get, and its
+    documentation says it does nothing on Windows. So the session starts the wait again."""
     tool = root / "scripts" / "owner_presence.py"
     return (
         "The owner may be at this PC, on a controller or watching the TV, and keyboard and "
@@ -81,7 +87,10 @@ def rule(python: str, left: str, root: Path = REPO_ROOT) -> str:
         f'"{python}" "{tool}" --wait-minutes 120 '
         "with run_in_background and end your turn. Exit 0 is free: go on, and run it again "
         "without --wait-minutes right before each later such step (input you sent yourself "
-        f"reads as theirs). Exit 1 is in use: do none of those steps, {left}"
+        "reads as theirs). A notice that the wait was stopped because the system is running "
+        "low on memory is neither: it is no answer, and the wait is tiny, so run it again "
+        "the same way with the minutes left of the 120, each time that happens. "
+        f"Exit 1 is in use: do none of those steps, {left}"
     )
 
 
