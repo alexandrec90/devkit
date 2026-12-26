@@ -47,6 +47,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import harness_events  # noqa: E402 - sibling hooks dir, put on the path just above
 import project_registry  # noqa: E402 - a sibling, imported after the path edit above
+import utf8_console  # noqa: E402 - a sibling, imported after the path edit above
 
 # The event names that mean a human or an agent should look. Kept here rather than in
 # `workspace-status.py` so the session-start line and this tool cannot disagree about
@@ -1249,4 +1250,5 @@ def count_line(
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

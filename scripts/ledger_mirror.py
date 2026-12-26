@@ -45,6 +45,7 @@ import fix_loop
 import fleet
 import harness_triage as triage
 import machine_role
+import utf8_console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = "ledger_mirror.py"
@@ -284,4 +285,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

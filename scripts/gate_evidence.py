@@ -34,6 +34,7 @@ import fix_plan
 import junit_report
 import sweep
 import task_branch as tb
+import utf8_console
 from _loader import load_by_path
 from branch_facts import branch_tip, clean_merge, is_behind, is_tagged
 
@@ -902,4 +903,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

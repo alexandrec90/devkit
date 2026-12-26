@@ -75,6 +75,7 @@ import job_claims
 import session_friction
 import sweep
 import task_branch as tb
+import utf8_console
 import worktree
 
 # Qualified rather than imported name by name, and that is the load-bearing part: the
@@ -531,4 +532,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

@@ -96,6 +96,7 @@ import claude_login
 import notices
 import qa_state
 import schedule_health
+import utf8_console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PAGE = Path(__file__).resolve().with_name("devkit_dashboard.html")
@@ -1655,4 +1656,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

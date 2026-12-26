@@ -45,6 +45,7 @@ import machine_path
 import project_settings
 import session_transcripts as st
 import sweep
+import utf8_console
 
 Event = st.Event
 harness_events = fix_findings.harness_events
@@ -2594,4 +2595,5 @@ def _workspace_root() -> Path:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

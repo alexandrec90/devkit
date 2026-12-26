@@ -52,6 +52,7 @@ import harness_triage as triage
 import projects_root
 import session_friction
 import session_transcripts as st
+import utf8_console
 import worktree_tiers as wt  # on the path `projects_root` put `scripts/hooks/` on
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -551,4 +552,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())

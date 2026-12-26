@@ -72,6 +72,7 @@ import schedule_health
 import self_retiring
 import sweep
 import toolchain
+import utf8_console
 import worktree
 import wt_profile
 
@@ -1233,4 +1234,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_console.pin()
     sys.exit(main())
