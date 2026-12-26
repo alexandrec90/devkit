@@ -131,6 +131,15 @@ USER_BUDGET = 30 * 60
 PASS_BUDGET = 230 * 60
 # What `run_command` says of a step it stopped.
 TIMED_OUT = "timed out after"
+# What winget says while the installer it would run is open in another process: the one a
+# stopped try left behind, since ending winget does not end the installer it started.
+# 2026-12-25: a loaded PC took 21 minutes to scan Ollama's 2 GB, the first try was stopped
+# six minutes into the install, and the second failed on this three minutes before that
+# install finished (3283fa48). It is waited out, never ended: an installer killed midway
+# leaves an app half replaced.
+IN_USE = "0x80070020"
+INSTALLER_WAIT = 30 * 60
+INSTALLER_POLL = 60
 POLL = 30
 DOCKER_TIMEOUT = 300
 # How long the Docker this job stopped is kept stopped: the worker's answer, and Docker and
@@ -484,12 +493,22 @@ def finish_slow_apps(
 ) -> None:
     """Try each upgrade that outlasted `worker.UPGRADE_TIMEOUT` once more, with what is left
     before `deadline`. With no more than that timeout left, it would only end the same
-    way, so it is a failure unstarted."""
+    way, so it is a failure unstarted. An installer the first try left running is given
+    `INSTALLER_WAIT` to let go of its files (`IN_USE`); winget then finds nothing to
+    upgrade where that installer finished, which is an upgrade done."""
     for upgrade in slow:
         left = int(deadline - host.clock())
         if left > worker.UPGRADE_TIMEOUT:
             argv = worker.upgrade_argv(winget, upgrade[0], upgrade[2], worker.USER_SCOPE)
+            give_up = min(deadline - worker.UPGRADE_TIMEOUT, host.clock() + INSTALLER_WAIT)
             done = host.run(argv, left)
+            while (
+                done.returncode
+                and IN_USE in f"{done.stdout}{done.stderr}".lower()
+                and host.clock() + INSTALLER_POLL < give_up
+            ):
+                host.sleep(INSTALLER_POLL)
+                done = host.run(argv, int(deadline - host.clock()))
         else:
             said = f"{TIMED_OUT} {worker.UPGRADE_TIMEOUT}s, and no time was left to try again"
             done = subprocess.CompletedProcess([], 1, "", said)

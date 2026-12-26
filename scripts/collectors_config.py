@@ -109,6 +109,11 @@ class Collector:
     `failover` lets several machines be assigned `run` at once and has exactly one act on
     it, by a claim on GitHub (`collector_lease`). Containers only, and only where a second
     machine collecting into its own copy of the data loses nothing: no data moves.
+
+    `publish` is the argv of the project's own command that puts what a container wrote on
+    this machine's disk where the other machines read it, run on the host from its checkout
+    every `publish_minutes` (`publishMinutes`) by the machine running the collector
+    (`collector_publish`), with the collector still running.
     """
 
     project: str
@@ -123,6 +128,8 @@ class Collector:
     memory_gb: float = 0.0
     rebalance: bool = False
     failover: bool = False
+    publish: tuple[str, ...] = ()
+    publish_minutes: int = 0
 
     @property
     def scheduled(self) -> bool:
@@ -167,6 +174,20 @@ def _movement(project: str, raw: dict) -> tuple[dict[str, Any], str]:
     return {"handoff": handoff, "memory_gb": float(memory), "rebalance": rebalance}, ""
 
 
+def _publishing(project: str, raw: dict) -> tuple[dict[str, Any], str]:
+    """`publish` and `publishMinutes` as `Collector` fields, or the reason one was refused."""
+    publish = _argv(raw.get("publish", []))
+    if publish is None:
+        return {}, f"{project}: `publish` must be a list of strings (argv, not a shell line)"
+    minutes = raw.get("publishMinutes", 0)
+    # `bool` is an `int`, as for `minutes`.
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 0:
+        return {}, f"{project}: `publishMinutes` must be a whole number of minutes"
+    if bool(publish) != bool(minutes):
+        return {}, f"{project}: `publish` and a positive `publishMinutes` go together"
+    return {"publish": publish, "publish_minutes": minutes}, ""
+
+
 def _scheduled_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     """A `command` entry, or `None` and the reason it was refused."""
     if "service" in raw:
@@ -183,6 +204,9 @@ def _scheduled_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
         return None, f"{project}: `needs` must be a list of compose service names"
     if raw.get("failover"):
         return None, f"{project}: `failover` is for a `service`, not a scheduled `command`"
+    if "publish" in raw:
+        # Its command runs on the host already, so a push is a step of that command.
+        return None, f"{project}: `publish` is for a `service`; put it in the `command`"
     if project.startswith(DEVKIT_PREFIX):
         # The task is named after the collector, and `devkit-` is devkit's own jobs'
         # namespace: `schedule_health` and the fix pass would report it as a devkit job.
@@ -224,8 +248,9 @@ def _container_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
     if not isinstance(failover, bool):
         return None, f"{project}: `failover` must be true or false"
     movement, why = _movement(project, raw)
-    if why:
-        return None, why
+    publishing, unpublished = _publishing(project, raw)
+    if why or unpublished:
+        return None, why or unpublished
     return Collector(
         project,
         service,
@@ -234,6 +259,7 @@ def _container_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
         builds_from=builds_from,
         failover=failover,
         **movement,
+        **publishing,
     ), ""
 
 

@@ -1979,6 +1979,17 @@ def test_a_runtime_move_is_excused_its_baseline_run_and_one_on_the_result():
     assert classes([sent, baseline, result_run]) == ["full-suite"], "nothing moved between"
     assert classes([sent, baseline, pin, result_run, again]) == ["full-suite"]
 
+    # 28da8ca2, 52e07aba: devkit and homelab pin their Python in files that are no
+    # `SUITE_WIDE_FILE`, so the run on the result was filed.
+    config = _tool("Edit", "c", file_path=".devkit.toml")
+    gate = _tool("Edit", "g", file_path=".github/workflows/pr-gate.yml")
+    note = _tool("Write", "n", file_path="C:\\t\\logs\\friction.md")
+    assert classes([sent, baseline, gate, config, result_run]) == []
+    assert classes([sent, gate, baseline, config, result_run]) == []
+    assert classes([sent, baseline, note, result_run]) == ["full-suite"], "a log moves nothing"
+    assert classes([sent, baseline, config, result_run, gate, again]) == ["full-suite"]
+    assert classes([sent, baseline, pin, result_run, gate, again]) == ["full-suite"]
+
     other = replace(red, signature=(f"{fix_plan.UNCOVERED_ENTRY}npm in /",))
     entry = user(fix_prompts.coverage_prompt(other, "agent/fix-d"))
     assert classes([entry, baseline]) == ["full-suite"], "no runtime to move"
@@ -2082,6 +2093,20 @@ def test_an_edit_call_carries_the_file_it_names():
         assert event.path == "a/b.py", key
     [bash] = st.claude_events(call("ls", "1"), 1)
     assert bash.path == ""
+
+
+@pytest.mark.parametrize(
+    ("tool", "path", "ships"),
+    [
+        ("Edit", "C:\\t\\.devkit.toml", True),
+        ("Write", "scripts/logs_reader.py", True),
+        ("Write", "logs/ship-intent.md", False),
+        ("Edit", "C:\\t\\logs\\friction.md", False),
+        ("Read", ".devkit.toml", False),
+    ],
+)
+def test_edits_the_tree_is_an_edit_of_a_file_that_ships(tool, path, ships):
+    assert sf.edits_the_tree(st.Event("call", 1, tool=tool, path=path)) is ships
 
 
 def test_changes_the_suite_reads_the_file_edited_and_the_command_run():

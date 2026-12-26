@@ -120,6 +120,12 @@ memoryGb = 0.5
 rebalance = true
 # Its datasets merge by union, so a second PC may take it over without a move.
 failover = true
+# Its container writes this PC's disk and has no store client, so the other PC sees none of
+# it until this pushes it. Minutes: six hours, as its jobs run.
+publish = [
+    "uv", "run", "--with-editable", "../data-lake[archive]", "python", "scripts/handoff.py", "publish",
+]
+publishMinutes = 360
 
 # On the host, not in a container: it drives the installed Chrome with the browser
 # profiles in its checkout. `handoff` dumps its `db` through the archive store; boto3 is a

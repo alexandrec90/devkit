@@ -518,6 +518,9 @@ WHOLE_SUITE_SKILLS = frozenset({"supervise-fix-pass"})
 # How `fix_prompts.coverage_prompt` sends a fixer to move a runtime (held equal by a test).
 # Its first whole run is the baseline of a change to what every test reads, though no file
 # has changed yet: 817904fc filed skinamp's, before its move from python 3.12 to 3.14.
+# Its first edit after that baseline is the move, whatever file it is in, so the run on the
+# result is asked for too: devkit and homelab pin their Python in `.devkit.toml` and a
+# workflow, neither a `SUITE_WIDE_FILE` (28da8ca2, 52e07aba).
 RUNTIME_MOVE = " Move each runtime: "
 INVOKED_SKILL = re.compile(r"<command-name>/([\w:-]+)</command-name>")
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"})
@@ -975,6 +978,11 @@ def changes_the_suite(event: Event) -> bool:
     return any(SUITE_WIDE_FILE.search(path) for path in paths if path) or bool(
         SUITE_WIDE_COMMAND.search(event.command)
     )
+
+
+def edits_the_tree(event: Event) -> bool:
+    """`event` edits a file that ships: not one under the ignored `logs/`."""
+    return event.tool in EDIT_TOOLS and "/logs/" not in "/" + event.path.replace("\\", "/")
 
 
 def declared_text(event: Event) -> str:
@@ -1559,6 +1567,7 @@ class _Session:
     # After a suite-wide change (`changes_the_suite`, `reports_suite_change`), or from the
     # start of a `RUNTIME_MOVE`, the suite roots run whole since; None while there is none.
     checked: set[str] | None = None
+    moving: bool = False  # sent on a `RUNTIME_MOVE` whose first edit is still to come
     # call id -> the roots its whole runs added to `checked`, until its result says.
     claimed: dict[str, set[str]] = field(default_factory=dict)
     suite_asked: bool = False  # it invoked a `WHOLE_SUITE_SKILLS` skill
@@ -1614,7 +1623,7 @@ class _Session:
             self.checker = event.text.lstrip().startswith(CHECKER_MARK)
             self.prompt = event.text
             if self.dispatched and RUNTIME_MOVE in event.text:
-                self.checked = set()
+                self.checked, self.moving = set(), True
         self.request = event.text
         if any(name in WHOLE_SUITE_SKILLS for name in INVOKED_SKILL.findall(event.text)):
             self.suite_asked = True
@@ -1630,8 +1639,7 @@ class _Session:
             self.last_said = None  # it went on working: that text was not how it ended
         if QUEUE_DIR in f"{event.path} {event.command}":
             self.queued = True
-        if changes_the_suite(event):
-            self.checked = set()
+        self._note_suite_change(event)
         if said := declared_text(event):
             self.declared.append((event.line, said))
         self._note_command(event)
@@ -1651,6 +1659,14 @@ class _Session:
         elif runs_tests(event.command):
             # Only a test run: reading `git status` thrice between edits is not waste.
             self._rerun(event)
+
+    def _note_suite_change(self, event: Event) -> None:
+        """Give every suite root its one whole run back where `event` changes what each
+        test reads, or is a `RUNTIME_MOVE`'s first edit since its baseline."""
+        moved = self.moving and bool(self.checked) and edits_the_tree(event)
+        if moved or changes_the_suite(event):
+            self.checked = set()
+        self.moving = self.moving and not moved
 
     def _note_command(self, event: Event) -> None:
         """What the call's command is friction as, less what this session was excused."""

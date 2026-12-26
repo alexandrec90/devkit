@@ -93,7 +93,8 @@ def test_the_time_limit_lets_a_pass_restore_a_handoff_and_start_it():
     collectors = load_script("scripts/collectors.py")
     hours = int(installer.TIME_LIMIT.removeprefix("PT").removesuffix("H"))
     assert f"<ExecutionTimeLimit>{installer.TIME_LIMIT}</ExecutionTimeLimit>" in document()
-    assert hours * 3600 >= collectors.PICKUP_BOUND + collectors.TARGET_BOUND
+    push = collectors.collector_publish.TIMEOUT
+    assert hours * 3600 >= collectors.PICKUP_BOUND + collectors.TARGET_BOUND + push
 
 
 def test_the_parser_is_read_only_by_default():

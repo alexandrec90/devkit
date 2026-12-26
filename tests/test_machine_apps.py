@@ -488,6 +488,48 @@ def test_an_upgrade_too_slow_for_its_turn_is_finished_last_with_the_time_left():
     assert "astral-sh.uv" not in apps.behind_in("\n".join(report.lines))
 
 
+def held_machine(held: int) -> tuple[Machine, list[int]]:
+    """A machine whose first uv upgrade outlasts its turn, and whose installer then keeps
+    its files open for `held` more seconds; and the clock at each try after it."""
+    tries: list[int] = []
+
+    class Held(Machine):
+        let_go = 0
+
+        def run(self, argv, timeout):
+            done = super().run(argv, timeout)
+            if "--id" not in argv or argv[1] in ("list", "show"):
+                return done
+            if not self.let_go:
+                self.clock += timeout
+                self.let_go = self.clock + held
+                return subprocess.CompletedProcess(argv, 1, "", f"{apps.TIMED_OUT} {timeout}s")
+            tries.append(self.clock)
+            if self.clock < self.let_go:
+                said = f"{apps.IN_USE} : The process cannot access the file"
+                return subprocess.CompletedProcess(argv, 1, said, "")
+            return subprocess.CompletedProcess(argv, worker.WINGET_NO_UPDATE, "", "")
+
+    return Held(), tries
+
+
+def test_the_second_try_waits_out_the_installer_the_first_left_running():
+    """3283fa48: ending winget left Ollama's setup running, so the second try found its
+    files open and failed, three minutes before that setup finished the upgrade."""
+    machine, tries = held_machine(12 * 60)
+    report = run(machine)
+    assert not report.failed, report.lines
+    assert "  upgraded astral-sh.uv 0.12.18 -> 0.13.10" in report.lines
+    assert len(tries) > 1
+
+
+def test_files_nothing_lets_go_of_are_a_failure_with_the_pass_over_in_time():
+    machine, tries = held_machine(10**6)
+    report = run(machine)
+    assert report.causes == ["astral-sh.uv did not upgrade"]
+    assert tries[-1] - tries[0] <= apps.INSTALLER_WAIT
+
+
 def test_an_upgrade_slower_than_the_whole_pass_is_a_failure():
     machine, bounds = slow_machine(10**6)
     report = run(machine)
