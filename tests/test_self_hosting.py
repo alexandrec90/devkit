@@ -884,10 +884,8 @@ def test_devkit_passes_its_python_version_to_the_action_it_vendors():
     """The action's default cannot be any project's version, devkit's included.
 
     Every generated gate passes `python-version` explicitly at each call site for that
-    reason. devkit's own version happens to equal the default, which is exactly why
-    leaving it implicit here would be wrong — the convention would be untested in the
-    one repo that ships it, and the first consumer to move off 3.12 would find out by
-    provisioning the wrong interpreter with nothing red.
+    reason. A step that left it out would provision the default's interpreter instead of
+    the pinned one, with nothing red.
     """
     yaml = _yaml()
     parsed = yaml.safe_load((WORKFLOWS / "pr-gate.yml").read_text(encoding="utf-8"))
@@ -899,6 +897,23 @@ def test_devkit_passes_its_python_version_to_the_action_it_vendors():
         and not (step.get("with") or {}).get("python-version")
     ]
     assert not implicit, f"these steps rely on the vendored action's default: {implicit}"
+
+
+def test_every_workflow_job_runs_the_python_devkit_toml_pins():
+    """The pin is written once per job as well as in `.devkit.toml`, so a move that missed
+    a job would leave it gating on the old interpreter with nothing red."""
+    manifest = tomllib.loads((REPO_ROOT / ".devkit.toml").read_text(encoding="utf-8"))
+    pinned = manifest["python"]["version"]
+    literals = [
+        (path.name, version)
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        for version in re.findall(
+            r"^\s*python-version:\s*['\"]?(\d[\d.]*)", path.read_text(encoding="utf-8"), re.M
+        )
+    ]
+    assert literals, "no workflow names a Python version any more; this test reads nothing"
+    off = [found for found in literals if found[1] != pinned]
+    assert not off, f".devkit.toml pins Python {pinned}, and these jobs do not: {off}"
 
 
 def _action_pins(*globbed: list) -> dict[str, set[str]]:

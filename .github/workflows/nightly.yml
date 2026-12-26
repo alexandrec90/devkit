@@ -58,7 +58,7 @@ jobs:
         # Every check after the first runs once this has, as in pr-gate.yml (f872ef7c).
         id: env
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Format
         # First, before anything that can rewrite a file — `lint-all.py` auto-fixes by
         # design, so running it earlier repairs drift and then reports clean.
@@ -98,7 +98,7 @@ jobs:
       # the committed uv.lock, which is the one thing this job exists to ignore.
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Install uv
         run: pip install uv
       - name: Resolve the dev group at its newest allowed versions

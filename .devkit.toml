@@ -26,12 +26,13 @@ tests = "tests/"
 # that an app-code change selects is the suite itself.
 unit_tests = "tests"
 
-# The interpreter, matching `requires-python` in pyproject.toml. devkit runs its own
-# harness, so this is also the field's first consumer: without it `worktree.py provision`
-# builds a box's .venv from whatever Python is running the provisioner, which on this
-# workstation is a newer release than the floor devkit's syntax is tested against.
+# The interpreter devkit is developed and gated on, and not `requires-python` in
+# pyproject.toml: that is a floor, which ruff's `target-version` and mypy's
+# `python_version` follow so that vendored files still parse in older consumers. devkit
+# runs its own harness, so this is also the field's first consumer: without it
+# `worktree.py provision` builds a box's .venv from whatever Python runs the provisioner.
 [python]
-version = "3.12"
+version = "3.14"
 
 # The direct flow, like every project the owner runs (2026-11-23). Safe for devkit too:
 # consumers pin a tag, and a tag is cut only after the full suite passes on it

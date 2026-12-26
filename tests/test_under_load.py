@@ -22,12 +22,13 @@ PRIORITY = (
 
 
 def _run(*args):
+    """No timeout: what runs here yields to everything else on the PC by design, so beside
+    a whole suite on every core it has no bound. 60 s was once not enough."""
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--workers", "1", *args],
         capture_output=True,
         text=True,
         check=False,
-        timeout=60,
     )
 
 

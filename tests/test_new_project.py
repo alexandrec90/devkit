@@ -1675,13 +1675,15 @@ def test_a_tree_with_no_venv_provisions_one_and_runs_its_tests_there(tmp_path):
     session in such a tree, each one provisioning by hand and filing the same friction.
     The caller is a bare venv, because the runner spawns pytest under `sys.executable`
     and an interpreter flag such as `-S` would not reach that child; the project's own
-    `install_command` is what builds the tree's venv, as it would be for real.
+    `install_command` is what builds the tree's venv, as it would be for real. The project
+    pins the Python running this test, the only one the stub's `venv` module can copy.
     """
     import subprocess
     import sysconfig
     import venv
 
-    root = generate(tmp_path, {})
+    running = f"{sys.version_info.major}.{sys.version_info.minor}"
+    root = generate(tmp_path, {"python_version": running})
     venv.create(tmp_path / "bare", with_pip=False)
     bare = tmp_path / "bare" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     stub = tmp_path / "provision_stub.py"
