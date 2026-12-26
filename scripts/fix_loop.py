@@ -395,19 +395,24 @@ def left_nothing(rows: list[dict], tree: Path, branch: str, runner=ship_intent.r
     return heads.returncode == 0 and len(shas) == 2 and shas[0] == shas[1]
 
 
+def _live_transcript(ctx: Context, tree: Path, rows: list[dict]) -> Path | None:
+    """The transcript lately written in `tree`, unless the listing shows its session left."""
+    live = fix_reports.active_transcript(tree, ctx.now)
+    return None if live is not None and bg_sessions.gone(rows, tree, live) else live
+
+
 def _judge_session(
     ctx: Context, tree: fix_reports.Tree, where: str, journal: fix_findings.Journal, closed: Closed
 ) -> bool:
     """Judge the tree's stamped session; whether anyone is at work in the tree now."""
     key = str(tree.stamp.get("key", ""))
-    state, transcript = fix_reports.session_state(tree.path, ctx.now, booted=ctx.booted)
+    up = bg_sessions.live_ids(closed.listing)
+    state, transcript = fix_reports.session_state(tree.path, ctx.now, booted=ctx.booted, live=up)
     if state in (fix_reports.DONE, *fix_reports.DEAD):
         closed.finished.append(str(tree.path))
     if state == fix_reports.DONE:
         _note_signed_in(closed, transcript)
-    live = fix_reports.active_transcript(tree.path, ctx.now)
-    if live is not None and bg_sessions.gone(closed.listing, tree.path, live):
-        live = None
+    live = _live_transcript(ctx, tree.path, closed.listing)
     # By its transcript, the stamped session is never "another" one: a finished fixer's
     # own transcript held six branches while this very pass shipped their intents. A
     # session listed busy in the tree is at work whoever it is, intent or no intent.
@@ -420,7 +425,8 @@ def _judge_session(
         closed.lines.extend(judge_dead(ctx, tree, where, state, transcript, journal))
     elif at_work and fix_ledger.is_upstream(key):
         closed.harness_busy = str(tree.path)
-    return running or live is not None
+    waiting = state == fix_reports.WORKING and Path(transcript).stem in up
+    return running or live is not None or waiting
 
 
 def _note_signed_in(closed: Closed, transcript: str) -> None:
@@ -583,8 +589,27 @@ def fixers_working() -> frozenset[str]:
     were left unstaged for the resolver to find, and 0926-19, whose second fix needed a
     second commit. Background only: the supervisor that runs the pass by hand is an
     interactive session, busy by definition, and ships its own tree through it.
+
+    One `waiting` on a background task lists as idle and is as busy, for as long as its
+    process is up (807cd4ac): it is read here too, so its intent is not shipped mid-wait.
     """
-    return bg_sessions.working(bg_sessions.listed(ship_intent.run_quiet), ("background",))
+    rows = session_listing()
+    now, live = _dt.datetime.now(_dt.UTC), bg_sessions.live_ids(rows)
+    held = [
+        {**row, "status": "busy"} if _waits(row, now, live) else row
+        for row in rows
+        if row.get("kind") == "background"
+    ]
+    return bg_sessions.working(held)
+
+
+def _waits(row: dict, now: _dt.datetime, live: frozenset[str]) -> bool:
+    """Whether a listed session is quiet on a background task it started."""
+    ident, cwd = str(row.get("sessionId") or ""), str(row.get("cwd") or "")
+    if not cwd or ident not in live:
+        return False
+    log = fix_reports.transcript_dir(Path(cwd)) / f"{ident}.jsonl"
+    return fix_reports.waiting(log, now, live)
 
 
 def still_working(busy: frozenset[str], tree: Path, now: _dt.datetime) -> bool:

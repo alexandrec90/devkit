@@ -203,9 +203,15 @@ def launch_session(task: Task, board: Board, prompt: str) -> tuple[int, str, str
 
 def session_state(tree: Path, now: float) -> str:
     """What the fix pass's own read-back says of the session in `tree`. A tree it cannot
-    judge, with no stamp or a dead one, has no session left to wait for."""
+    judge, with no stamp or a dead one, has no session left to wait for. One that looks
+    over is judged again against the live sessions, which only then are asked for: it may
+    be waiting on a background task (`fix_reports.waiting`)."""
     moment = _dt.datetime.fromtimestamp(now, _dt.UTC)
-    state, _ = fix_reports.session_state(tree, moment, booted=fix_reports.booted_at(moment))
+    booted = fix_reports.booted_at(moment)
+    state, _ = fix_reports.session_state(tree, moment, booted=booted)
+    if state in (fix_reports.NO_OUTCOME, fix_reports.DONE):
+        live = bg_sessions.live_ids(fix_loop.session_listing())
+        state, _ = fix_reports.session_state(tree, moment, booted=booted, live=live)
     return state or fix_reports.NO_OUTCOME
 
 

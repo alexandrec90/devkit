@@ -164,6 +164,14 @@ def test_a_listed_session_with_no_process_is_never_stopped():
     assert bg_sessions.alive({"kind": "interactive", "status": "idle"}), "a person's is"
 
 
+def test_the_live_ids_are_the_sessions_whose_process_is_up():
+    """A `blocked` row outlives its process for weeks, so being listed is not enough."""
+    row = {"kind": "background", "state": "blocked", "sessionId": "s"}
+    assert bg_sessions.live_ids([row, *ROWS, "junk"]) == frozenset()
+    assert bg_sessions.live_ids([{**row, "pid": 7}]) == frozenset({"s"})
+    assert bg_sessions.live_ids(None) == frozenset(), "an unreadable listing shows none"
+
+
 def test_stop_is_false_where_claude_refuses_or_is_missing():
     def refuses(argv, **_kwargs):
         return subprocess.CompletedProcess(argv, 1, "", "no such session")
