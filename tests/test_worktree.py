@@ -4920,6 +4920,66 @@ def test_a_checkout_holding_work_is_reported_rather_than_parked():
     assert [row["held"] for row in summary["rows"]] == [False, True]
 
 
+HOUR = 3600.0
+COMMITTED = 1_790_000_000.0
+
+
+def _committed_at(monkeypatch, stdout: str) -> None:
+    monkeypatch.setattr(
+        sweep,
+        "git_for",
+        lambda path: lambda *args: subprocess.CompletedProcess(args, 0, stdout, ""),
+    )
+
+
+def test_checkout_quiet_days_counts_from_the_newest_commit_or_edit(tmp_path, monkeypatch):
+    _committed_at(monkeypatch, f"{COMMITTED:.0f}\n")
+    held = state(path=str(tmp_path), dirty_files=("edited.py", "deleted.py"))
+    now = COMMITTED + 48 * HOUR
+    assert worktree.checkout_quiet_days(held, now) == 2.0, "nothing on disk to read"
+    (tmp_path / "edited.py").write_text("", encoding="utf-8")
+    os.utime(tmp_path / "edited.py", (now - 12 * HOUR, now - 12 * HOUR))
+    assert worktree.checkout_quiet_days(held, now) == 0.5
+
+
+def test_checkout_quiet_days_is_unknown_when_git_says_nothing(tmp_path, monkeypatch):
+    _committed_at(monkeypatch, "")
+    assert worktree.checkout_quiet_days(state(path=str(tmp_path)), COMMITTED) is None
+
+
+@pytest.mark.parametrize(
+    ("verdict", "hours", "stranded"),
+    [
+        (sweep.READY, 72, True),
+        (sweep.NEEDS_BRANCH, 72, True),
+        (sweep.READY, 5, False),  # somebody is still in it
+        (sweep.CLEAN, 72, False),
+        (sweep.BLOCKED, 72, False),  # nowhere to ship it
+    ],
+)
+def test_a_held_checkout_left_over_a_day_is_marked_and_said(monkeypatch, verdict, hours, stranded):
+    """The regression (fleet audit 2026-12-26): sprite-arena's checkout held three commits
+    that were nowhere else, printed as held every fifteen minutes and marked by nothing."""
+    _committed_at(monkeypatch, f"{COMMITTED:.0f}")
+    results = _results(("sprite-arena", verdict))
+    summary = worktree.checkout_sync_summary(results, 0)
+    worktree.mark_stranded_checkouts(
+        summary["rows"], [r.state for r in results], COMMITTED + hours * HOUR
+    )
+    assert summary["rows"][0].get("stranded", False) is stranded
+    rendered = "\n".join(worktree.render_checkout_sync(summary, applied=True))
+    assert ("-- stranded on master, quiet 3d" in rendered) is stranded
+
+
+def test_sync_checkouts_marks_what_it_steps_over(workspace, monkeypatch):
+    """The wiring: the scheduled pass itself has to do the marking."""
+    _committed_at(monkeypatch, "1000")
+    monkeypatch.setattr(sweep, "sweep", lambda *a, **k: _results(("demo", sweep.READY)))
+    monkeypatch.setattr(sweep, "run_mode", lambda *a, **k: ("", 0))
+    _, summary = worktree.sync_checkouts(workspace, apply=True)
+    assert summary["rows"][0]["stranded"] is True
+
+
 def test_every_syncable_verdict_counts_as_synced():
     """spent-branch is the one the whole change is for -- a merged PR's branch, still
     checked out, keeping the local default branch from ever advancing."""

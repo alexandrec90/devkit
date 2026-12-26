@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stranded boxes on the harness ledger, so a session is sent at them.
+"""Stranded boxes, trees and checkouts on the harness ledger, so a session is sent at them.
 
 `worktree.py reconcile` calls a box **stranded** once it has held work for a day with no
 PR (`worktree.stranded`), and names `/triage-boxes` as the remedy. That heading reached
@@ -30,6 +30,11 @@ stranded state in the other tier: `session_trees` names it, and whether its work
 wanted is a session's to judge. Its row stays open while the report leaves the tree
 unjudged (`unjudged`), or an hour of GitHub answering nothing would retire and refile it.
 
+**And so is a static checkout parked on unshipped work** (`stranded_checkouts`), which the
+same reconcile report marks (`worktree.mark_stranded_checkouts`) and only printed until the
+fleet audit of 2026-12-26: two checkouts held the only copy of their commits for days, and
+fell behind origin while they did, since the sync steps over a checkout holding work.
+
 **A report older than a resolution files nothing against it** (`unanswered`). The reports
 are up to fifteen minutes old: on 2026-12-25 a fixer removed two stranded trees and
 resolved their rows, and five minutes later the pass filed both again off the old log.
@@ -58,6 +63,13 @@ HEADING = re.compile(r"^\s*stranded -- ")
 BOX_LINE = re.compile(r"^ {4}(?P<box>\S+) -- ")
 # `worktree.py`'s box names: `<project>--<task>`.
 BOX_SEPARATOR = "--"
+
+CHECKOUT_KIND = "stranded-checkout"
+# `worktree.render_checkout_sync`: the count it opens with, then a checkout per line.
+CHECKOUTS_READ = re.compile(r"^  checkouts: ", re.MULTILINE)
+CHECKOUT_LINE = re.compile(
+    r"^ {4}(?P<project>\S+) \[[\w-]+\] -- .* -- stranded on (?P<branch>\S+), quiet \d+d$"
+)
 
 LOCKED_KIND = "locked-tree"
 # `reap-stale.ARTIFACT`, and the line `session_trees.admin_only` puts in it.
@@ -111,6 +123,23 @@ def detail(box: str) -> str:
         f"{box} has held work over a day with no PR, and nobody is in it: read it, then "
         f"ship it (`python scripts/worktree.py rescue {box} --ship`) or reap it, as "
         "/triage-boxes does"
+    )
+
+
+def stranded_checkouts(text: str) -> list[tuple[str, str]]:
+    """`(project, branch)` for each static checkout the reconcile report `text` says holds
+    work nobody has touched for over a day."""
+    found = (CHECKOUT_LINE.match(line) for line in text.splitlines())
+    return [(named["project"], named["branch"]) for named in found if named]
+
+
+def checkout_detail(project: str, branch: str) -> str:
+    """The finding's detail for a stranded checkout: its host leads, since only there is it."""
+    return (
+        f"on {fix_findings.harness_events.host_name()} the {project} checkout has sat on "
+        f"{branch} for over a day with work no open PR holds: read it, then land what is still "
+        f"wanted from a fresh worktree cut off {branch} (uncommitted files copied over), and "
+        "once merged put the checkout back on its default branch, or nothing syncs it"
     )
 
 
@@ -206,18 +235,22 @@ def unanswered(
 
 
 def findings(devkit_dir: Path) -> list[fix_findings.Finding]:
-    """A finding per box the last reconcile report calls stranded, and per session tree
-    the last reap report calls locked or stranded, bar one resolved since (`unanswered`)."""
-    boxes = stranded_boxes(read_report(devkit_dir) or "")
+    """A finding per box and static checkout the last reconcile report calls stranded, and
+    per session tree the last reap report calls locked or stranded, bar one resolved since
+    (`unanswered`)."""
+    reconciled = read_report(devkit_dir) or ""
+    held = [
+        fix_findings.Finding(KIND, project_of(box), detail(box))
+        for box in stranded_boxes(reconciled)
+    ] + [
+        fix_findings.Finding(CHECKOUT_KIND, project, checkout_detail(project, branch))
+        for project, branch in stranded_checkouts(reconciled)
+    ]
     reaped = read_report(devkit_dir, REAP_LOG) or ""
     trees = [
         (LOCKED_KIND, tree, locked_detail(tree, command)) for tree, command in locked_trees(reaped)
     ] + [(TREE_KIND, tree, tree_detail(tree, path)) for tree, path in stranded_trees(reaped)]
-    return unanswered(
-        devkit_dir,
-        RECONCILE_LOG,
-        [fix_findings.Finding(KIND, project_of(box), detail(box)) for box in boxes],
-    ) + unanswered(
+    return unanswered(devkit_dir, RECONCILE_LOG, held) + unanswered(
         devkit_dir,
         REAP_LOG,
         [fix_findings.Finding(kind, tree.partition(":")[0], said) for kind, tree, said in trees],
@@ -246,12 +279,17 @@ def _retire(
 
 
 def retire_unstranded(devkit_dir: Path) -> list[str]:
-    """Retire each open row whose box or tree the last report no longer names; lines for
-    the record. A report that cannot be read retires nothing of its kind."""
+    """Retire each open row whose box, checkout or tree the last report no longer names;
+    lines for the record. A report that cannot be read retires nothing of its kind, nor one
+    whose checkout half ran out of time (`worktree.sync_in_time`) a checkout's."""
     lines: list[str] = []
     if (text := read_report(devkit_dir)) is not None:
         note = "the last reconcile no longer calls the box stranded: shipped, reaped or given a PR"
         lines += _retire(devkit_dir, KIND, {detail(box) for box in stranded_boxes(text)}, note)
+        if CHECKOUTS_READ.search(text):
+            note = "the last reconcile no longer calls the checkout stranded: landed or in use"
+            now = {checkout_detail(project, on) for project, on in stranded_checkouts(text)}
+            lines += _retire(devkit_dir, CHECKOUT_KIND, now, note)
     if (text := read_report(devkit_dir, REAP_LOG)) is not None:
         note = "the last reap no longer finds the tree locked: it is gone"
         now = {locked_detail(tree, command) for tree, command in locked_trees(text)}
