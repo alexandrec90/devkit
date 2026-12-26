@@ -12,7 +12,9 @@ from support import load_script
 measure = load_script("checks/dashboard_gateway_current.py")
 
 CHECK = Path(__file__).resolve().parents[1] / ac.CHECKS_DIR / "dashboard-gateway-current.toml"
-NOW = dt.datetime.now().astimezone()
+# A fixed time, handed to `main` as its clock: against the real one, a reading grew by however
+# long the suite took to get here (3.39 h for 3 h, half an hour into a Medium Tier run).
+NOW = dt.datetime(2026, 1, 15, 12, tzinfo=dt.UTC).astimezone()
 
 
 def ago(hours: float) -> dt.datetime:
@@ -63,10 +65,10 @@ def test_the_numbers_it_prints_are_the_ones_the_check_bounds(monkeypatch, capsys
     monkeypatch.setenv("DEVKIT_ACCEPTANCE_SINCE", since)
     monkeypatch.setattr(measure, "started_at", lambda _checkout: ago(5))
     monkeypatch.setattr(measure, "said_by", said)
-    assert measure.main(["x", str(CHECK.parents[1])]) == 0
+    assert measure.main(["x", str(CHECK.parents[1])], lambda: NOW) == 0
     printed = ac.readings(capsys.readouterr().out)
     assert printed["gateways_running"] == 1
-    assert printed["hours_on_replaced_code"] == pytest.approx(hours, abs=0.05)
+    assert printed["hours_on_replaced_code"] == hours
     check = ac.parse(CHECK.stem, CHECK.read_text(encoding="utf-8"))
     assert {bound.name for bound in check.bounds} == set(printed)
 
