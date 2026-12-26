@@ -474,6 +474,16 @@ STATEMENT = re.compile(r"&&|\|\||[;\n]")
 # "No module named" is the environment. `status` prints only the tree's own paths, and
 # leads the diff a ship step reads (5453c7ae).
 GIT_DIAGNOSTIC = re.compile(r"^(?:fatal|error|warning): .*$", re.M)
+# A line a program prints to say it failed: git, Python's exception or `python -m`, a
+# shell, cmd.exe, the Store's Python stub. A hook's output shares a call with a file the
+# next statement printed, and source quotes an error mid-line: a `Get-Content` of a test
+# after `git worktree add` was filed for the exception that test builds (fc70e1d4).
+SPOKEN = re.compile(
+    r"^(?:(?:fatal|error|warning): |(?:E\s+)?\w+Error: |[^'\"\n]*python[\w.]*: No module named |"
+    r"\S+: (?:line \d+: )?\S+: command not found|'[^'\n]+' is not recognized as |"
+    r"Python was not found).*$",
+    re.M | re.I,
+)
 GIT_READERS = frozenset(
     {"diff", "show", "log", "blame", "grep", "cat-file", "format-patch", "status"}
 )
@@ -1478,10 +1488,28 @@ def git_reads_only(command: str) -> bool:
     )
 
 
+def prints_source(command: str) -> bool:
+    """Some statement of `command` prints a file or the repository's text."""
+    return any(
+        READS_FILE.match(part) or git_reads_only(part)
+        for part in statements(command_position(command))
+    )
+
+
 def environment_text(command: str, text: str) -> str:
     """The part of a call's output that can report the environment: git's diagnostics
-    alone when git only printed the repository's own text."""
-    return "\n".join(GIT_DIAGNOSTIC.findall(text)) if git_reads_only(command) else text
+    alone when git only printed the repository's own text, and the lines a program says
+    for itself when a git that runs a hook shares the call with a read of a file."""
+    if git_reads_only(command):
+        return "\n".join(GIT_DIAGNOSTIC.findall(text))
+    hooked = HOOKED_GIT.search(_masked(command_position(command)))
+    if (
+        hooked
+        and prints_source(command)
+        and not (runs_tests(command) or TASK_OUTPUT.search(command))
+    ):
+        return "\n".join(SPOKEN.findall(text))
+    return text
 
 
 def passed_text(command: str, text: str) -> str:
