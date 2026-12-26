@@ -435,6 +435,39 @@ def test_a_worker_that_is_not_installed_is_reported_not_failed():
     assert machine.ran("desktop", "start"), "a Docker it stopped is started again"
 
 
+DROPPED = f"a machine app is behind; {worker.DROPPED}"
+WSL_BEHIND = LISTING + "WSL             Microsoft.WSL         2.6.3.0   3.0.5      winget\r\n"
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [
+        ({"worker_says": (DROPPED,)}, "the worker's rate limit dropped the request"),
+        ({"worker_says": ()}, "the worker did not answer"),
+        (
+            {"request": "the elevated worker is not installed on this PC"},
+            "the worker was not asked",
+        ),
+    ],
+)
+def test_a_request_that_moved_nothing_names_every_app_it_left_behind(said, why):
+    """desktop-ml5f3pj, 2026-12-25: three nights of dropped requests, and `--measure`
+    read 0, since no line named Docker or WSL."""
+    report = run(Machine(listing=WSL_BEHIND, **said))
+    assert f"  held Docker.DockerDesktop 4.98.0 -> 4.100.1: {why}" in report.lines
+    assert f"  held Microsoft.WSL: {why}" in report.lines
+    assert {"Docker.DockerDesktop", "Microsoft.WSL"} <= apps.behind_in("\n".join(report.lines))
+
+
+def test_a_worker_blind_to_an_old_wsl_leaves_wsl_named_and_an_answer_adds_nothing():
+    plan = machine_plan(WSL_BEHIND)
+    assert apps.left_behind(plan, True, [worker.LEFT_ALONE]) == [
+        "held Microsoft.WSL: the worker found nothing behind"
+    ]
+    assert apps.left_behind(machine_plan(), True, [worker.LEFT_ALONE]) == []
+    assert apps.left_behind(plan, True, ["upgraded GitHub.cli 2.101.0 -> 2.106.0"]) == []
+
+
 def test_a_docker_that_will_not_stop_holds_and_is_not_started():
     machine = Machine(codes={"stop": 1})
     machine.engine = True

@@ -382,6 +382,25 @@ def still_down(docker: str, ids: list[str], host: Host) -> list[str]:
     return [one for one in ids if one not in running]
 
 
+def left_behind(plan: worker.AppsPlan, was_asked: bool, answer: Sequence[str]) -> list[str]:
+    """A `held` line for each app of `plan` a request moved nothing for, so `nights_behind`
+    counts it: the worker's own lines name an app only when it ran. A worker that found
+    nothing behind is believed except on WSL, which it once could not see."""
+    if not was_asked:
+        why = "the worker was not asked"
+    elif not answer:
+        why = "the worker did not answer"
+    elif any(line.endswith(worker.DROPPED) for line in answer):
+        why = "the worker's rate limit dropped the request"
+    elif worker.LEFT_ALONE in answer:
+        why = "the worker found nothing behind"
+        return [f"held {worker.WSL_APP}: {why}"] if plan.wsl_behind else []
+    else:
+        return []
+    wsl = [f"held {worker.WSL_APP}: {why}"] if plan.wsl_behind else []
+    return [f"held {app} {old} -> {new}: {why}" for app, old, new in plan.upgrades] + wsl
+
+
 def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
     """Ask the worker for the per-machine upgrades, stopping and restarting an idle Docker
     around it when Docker or WSL is among them, and the containers stopped with it."""
@@ -398,6 +417,8 @@ def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
         previous = moved(line)
         if previous:
             report.say(f"    roll back with: {rollback(*previous)}")
+    for line in left_behind(plan, asked(said), answer):
+        report.say(f"  {line}")
     if stopped is not None and docker:
         if asked(said) and not answer:
             report.say("  Docker Desktop left stopped: the worker may still be upgrading it", True)

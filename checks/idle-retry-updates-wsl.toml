@@ -1,0 +1,30 @@
+request = """
+I notice there's a pending update for docker. All updates should be handled automatically
+by tasks. Not just docker. All moving parts. And on all PCs.
+
+(Robo QA, failing devkit #1340's promise under that request: "desktop-ml5f3pj is still on
+2.6.3 and moves at its first nightly pass after the reinstall".)
+"""
+symptom = """
+desktop-ml5f3pj is off at 05:00, so its pass runs at boot with someone at it, holds WSL
+because Docker runs, and still spent the elevated worker's 12-hour window. The retry on the
+idle PC then stopped Docker and three containers, and the worker answered "inside its rate
+limit; request dropped": 2026-12-23 15:35, 12-24 10:05 and 12-25 15:05, every retry there
+was. WSL stayed at 2.6.3 with 3.0.5 out, and `machine-apps.py --measure` said 0 nights.
+"""
+asked = "2026-12-14"
+# The PC that is off at 05:00, and the one whose WSL is behind.
+on = "DESKTOP-ML5F3PJ"
+run = ["{python} {checkout}/checks/idle_retry_lands.py {checkout}"]
+# Docker is stopped only once the owner has left the PC idle for half an hour: wait for it.
+case = "wsl_moved"
+
+# The case: whether the WSL installed there is newer than the 2.6.3 it was stuck at.
+[measure.wsl_moved]
+min = 1
+
+# Passes that stopped Docker and its containers, and had their request dropped, from 12
+# hours after the elevated worker there was last installed: until then the rate-limit window
+# may be one the copy before it opened.
+[measure.stops_refused]
+max = 0

@@ -36,7 +36,9 @@ What a change here has to keep, each held by a test in `tests/test_elevated_work
   queries that need no elevation and a bound on each.
 - **A loop cannot restart it twice.** `RESTART_EVERY` is kept in the admin-only folder,
   where an unelevated bug cannot reset it. The window is written *before* anything runs,
-  and a verb whose window cannot be written does not run.
+  and a verb whose window cannot be written does not run. A run held back by a running
+  Docker is owed one more inside its window, once Docker is stopped; that too is spent in
+  the same folder before it runs (`serve`).
 - **The pass hears about it.** `RESULTS` is what `fix_elevated.py` reads: a run that
   failed or was refused goes on the ledger, and `worker.log` is only the detail. This job
   cannot write the ledger, and its exit code alone is overwritten by the next fire.
@@ -125,7 +127,10 @@ asks for this verb by name.
   (`docker_running`, asked of `tasklist`). An upgrade stops Docker and so every container,
   and this cannot count containers: Docker's CLI loads plugins from the user's `~/.docker`,
   so it is never run here. The unelevated `machine-apps.py` stops an idle Docker before it
-  asks and starts it again after; a request made while Docker runs updates everything else.
+  asks and starts it again after; a request made while Docker runs updates everything else,
+  and what it held moves at the next request that finds Docker stopped, inside the window
+  too: a PC off at 05:00 has its first pass at boot, with someone at it, and its idle
+  retry was refused every time (desktop-ml5f3pj, 2026-12-23 to 25).
 - **Git is held while anything of Git's runs** (`git_running`): its installer aborts then,
   so upgrading anyway would fail every night an agent's Git Bash is open. Git goes after
   every other app and the list is read for ten minutes (`GIT_SAMPLES`, `git_stays_busy`),
@@ -421,6 +426,9 @@ INSTALL_BEHAVIOR = "installBehavior"
 ARCHIVE_EXTRACTION = "archiveExtractionMethod"
 EXTRACT_BY_TAR = "tar"
 APPS_EVERY = 12 * 60 * 60
+# Why Docker and WSL wait, as a `held` line ends. A run that says it is owed one more
+# inside its window, once Docker is stopped (`Verb.held_by`).
+DOCKER_HOLDS = "Docker is running"
 LISTING_TIMEOUT = 120
 # One upgrade, download included. winget downloads through Delivery Optimization, which
 # trickles: Docker's 605 MB took 15.5 minutes on 2026-12-11, and on 2026-12-15 the .NET SDK
@@ -1251,7 +1259,7 @@ def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
     names = {app for app, _old, _new in plan.upgrades}
     busy: dict[str, str] = {}
     if (DOCKER_APP in names or plan.wsl_behind) and docker_running(machine):
-        busy[DOCKER_APP] = "Docker is running"
+        busy[DOCKER_APP] = DOCKER_HOLDS
     return busy
 
 
@@ -1532,6 +1540,11 @@ class Verb:
     # whether this machine has the thing at all; a machine that does not is never checked.
     standing: bool = False
     applies: Callable[[Machine], bool] = lambda _machine: True
+    # The reason a `held` line ends with when something running made this verb leave work
+    # undone, and whether that still runs. Such a run is owed one more inside its window,
+    # taken only once the holder is gone (`serve`). "" is a verb never owed one.
+    held_by: str = ""
+    holding: Callable[[Machine], bool] = lambda _machine: True
 
 
 VERBS: dict[str, Verb] = {
@@ -1556,6 +1569,8 @@ VERBS: dict[str, Verb] = {
             f"an upgrade failed; worker.log says which, and winget's own logs in "
             f"{WINGET_LOGS} say why"
         ),
+        held_by=DOCKER_HOLDS,
+        holding=docker_running,
     ),
     "clear-pytest-roots": Verb(
         pytest_unhealthy,
@@ -1758,33 +1773,69 @@ def append_log(path: str, lines: Sequence[str], when: float, keep: int = LOG_BYT
 # --- a cycle ----------------------------------------------------------------------
 
 
+# What a request that ran nothing is answered with, after the verb and why it was asked.
+# `machine-apps.py` reads both.
+LEFT_ALONE = "healthy; left alone"
+DROPPED = "inside its rate limit; request dropped"
+
+
+def owed_key(verb: str) -> str:
+    """Where the limits record says `verb` is owed a run: no verb's own name has a colon."""
+    return f"{verb}:owed"
+
+
+def note_owed(
+    verb: str, lines: Sequence[str], limits: dict[str, float], layout: Layout, now: float
+) -> str:
+    """Record that a run whose `lines` say its holder held something back is owed one more;
+    "" or why that could not be saved."""
+    held_by = VERBS[verb].held_by
+    held = (line.startswith("held ") and line.endswith(f": {held_by}") for line in lines)
+    if not held_by or not any(held):
+        return ""
+    limits[owed_key(verb)] = now
+    try:
+        write_limits(layout.limits, limits)
+    except OSError as exc:
+        return f"what Docker held could not be noted ({exc}); it waits for the next window"
+    return ""
+
+
 def serve(
     entry: Entry, verb: str, limits: dict[str, float], layout: Layout, machine: Machine
 ) -> Report:
     """Act on one request. Health first, so a healthy service spends no window and reports
     no refusal; then the order is the safety: the window is checked, the request is gone
     and the window is saved, all before anything runs, so a crash at any point leaves a
-    verb that did not run rather than one that runs again."""
+    verb that did not run rather than one that runs again.
+
+    One run a window, and one more where the first was held back by something that has
+    since stopped (`Verb.held_by`): the caller that stops Docker for the upgrade is the
+    one the window would refuse. That second run is spent before it starts, leaves the
+    window where the first put it, and is never owed another."""
     report = Report()
     spec = VERBS[verb]
     why = spec.unhealthy(machine, layout)
     gone = remove(entry)
     if not why:
-        report.say(f"{verb}: healthy; left alone", failed=not gone)
+        report.say(f"{verb}: {LEFT_ALONE}", failed=not gone)
         report.result(verb, HEALTHY, "left alone")
         return report
     now = machine.now()
-    if limited(limits.get(verb), spec.every, now):
+    inside = limited(limits.get(verb), spec.every, now)
+    if inside and (owed_key(verb) not in limits or spec.holding(machine)):
         # Dropped, not held: a restart run hours late, on a stale request, ends whatever
         # is running by then. A caller that still needs it asks again.
-        report.say(f"{verb}: {why}; inside its rate limit; request dropped", failed=not gone)
+        report.say(f"{verb}: {why}; {DROPPED}", failed=not gone)
         report.result(verb, REFUSED, f"{why}, inside its {window(spec.every)} rate limit")
         return report
     if not gone:
         report.say(f"{verb}: the request could not be deleted; not run", failed=True)
         report.result(verb, REFUSED, "its request could not be deleted")
         return report
-    limits[verb] = now
+    limits.pop(owed_key(verb), None)
+    if not inside:
+        limits[verb] = now
     try:
         write_limits(layout.limits, limits)
     except OSError as exc:
@@ -1793,6 +1844,9 @@ def serve(
         return report
     recovered, lines = spec.recover(machine, layout)
     report.lines += [f"{verb}: {why}", *(f"{verb}: {shown_line(line)}" for line in lines)]
+    unnoted = "" if inside else note_owed(verb, lines, limits, layout, now)
+    if unnoted:
+        report.say(f"{verb}: {unnoted}", failed=True)
     report.failed = report.failed or not recovered
     report.result(
         verb,

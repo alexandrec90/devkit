@@ -2148,6 +2148,103 @@ def test_the_apps_verb_runs_at_most_twice_a_day(tmp_path):
     assert rig.results[APPS]["result"] == worker.REFUSED
 
 
+def ask_apps(rig: AppsRig, docker: str, after: float = 3600.0) -> None:
+    """One more request `after` seconds on, with Docker as `docker`; `rig.ran` starts over."""
+    rig.ran.clear()
+    rig.clock += after
+    rig.docker = docker
+    rig.ask(APPS)
+    rig.fire()
+
+
+def test_what_a_running_docker_held_moves_once_docker_is_stopped_inside_the_window(tmp_path):
+    """desktop-ml5f3pj, 2026-12-23 to 25: the boot pass held WSL for the person there and
+    spent the window, so each idle retry stopped Docker and three containers for nothing."""
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    rig.ask(APPS)
+    rig.fire()
+    assert worker.WSL_UPDATE not in rig.ran and worker.DOCKER_APP not in rig.upgraded
+    ask_apps(rig, DOCKER_DOWN)
+    assert worker.WSL_UPDATE in rig.ran and worker.DOCKER_APP in rig.upgraded
+    assert rig.results[APPS]["result"] == worker.RECOVERED
+
+
+def test_a_docker_still_running_is_refused_and_keeps_what_it_is_owed(tmp_path):
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    rig.ask(APPS)
+    rig.fire()
+    ask_apps(rig, DOCKER_UP)
+    assert rig.ran == [] and rig.results[APPS]["result"] == worker.REFUSED
+    ask_apps(rig, "")
+    assert rig.ran == [], "a process list that does not answer is a running Docker"
+    ask_apps(rig, DOCKER_DOWN)
+    assert worker.WSL_UPDATE in rig.ran
+
+
+def test_the_owed_run_is_one_and_does_not_move_the_window(tmp_path):
+    """A failed upgrade must not loop, and the next 05:00 pass must not be refused."""
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    rig.ask(APPS)
+    rig.fire()
+    first = rig.clock
+    rig.codes[worker.DOCKER_APP] = 1
+    ask_apps(rig, DOCKER_DOWN)
+    assert worker.DOCKER_APP in rig.upgraded
+    ask_apps(rig, DOCKER_DOWN)
+    assert rig.ran == [] and rig.results[APPS]["result"] == worker.REFUSED
+    ask_apps(rig, DOCKER_DOWN, after=first + worker.APPS_EVERY - rig.clock)
+    assert worker.DOCKER_APP in rig.upgraded, "the window still counts from the first run"
+
+
+def test_an_owed_run_that_cannot_be_saved_as_spent_does_not_run(tmp_path, monkeypatch):
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    rig.ask(APPS)
+    rig.fire()
+
+    def refused(*_a, **_k):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(worker, "write_limits", refused)
+    ask_apps(rig, DOCKER_DOWN)
+    assert rig.ran == []
+
+
+def test_a_held_run_that_cannot_be_noted_says_so(tmp_path, monkeypatch):
+    rig = AppsRig(tmp_path, docker=DOCKER_UP)
+    save, saves = worker.write_limits, []
+
+    def once(path, limits):
+        saves.append(dict(limits))
+        if len(saves) > 1:
+            raise PermissionError("no")
+        save(path, limits)
+
+    monkeypatch.setattr(worker, "write_limits", once)
+    rig.ask(APPS)
+    assert rig.fire() == 1
+    assert "what Docker held could not be noted" in rig.log
+
+
+def test_only_a_verb_docker_holds_is_ever_owed_a_run(tmp_path):
+    assert [name for name, verb in worker.VERBS.items() if verb.held_by] == [APPS]
+    rig = AppsRig(tmp_path)
+    rig.ask(APPS)
+    rig.fire()
+    saved = json.loads((rig.home / worker.LIMITS_NAME).read_text(encoding="utf-8"))
+    assert saved == {APPS: NOW}, "nothing held, nothing owed"
+
+
+def test_a_run_is_owed_only_for_a_line_docker_held(tmp_path):
+    rig = AppsRig(tmp_path)
+    held = f"held {worker.WSL_APP}: {worker.DOCKER_HOLDS}"
+    for verb, line in [(APPS, "held Git.Git 1 -> 2: bash.exe ran"), (RESTART, held)]:
+        limits: dict[str, float] = {}
+        assert worker.note_owed(verb, [line], limits, rig.layout, NOW) == ""
+        assert limits == {}
+    assert worker.note_owed(APPS, [held], limits, rig.layout, NOW) == ""
+    assert worker.read_limits(rig.layout.limits, NOW) == {worker.owed_key(APPS): NOW}
+
+
 @pytest.mark.parametrize(
     ("name", "version"),
     [
