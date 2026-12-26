@@ -3952,6 +3952,39 @@ def test_a_git_that_runs_no_hook_beside_a_script_lends_it_no_voice():
     assert sf.passed_text('git archive x; echo "then git commit it"', missing) == ""
 
 
+def test_a_file_read_beside_a_git_that_runs_a_hook_lends_the_hook_no_words():
+    """fc70e1d4: `git worktree add` can run a hook, so its call was read whole for the
+    environment, and the test file a `Get-Content` printed after it built a
+    `ModuleNotFoundError("No module named 'psycopg'")` to render."""
+    command = (
+        r"git -C C:\w\data-lake fetch -q origin; git -C C:\w\data-lake worktree add -q -b t "
+        r"C:\w\data-lake\.claude\worktrees\t origin/main; "
+        r"Get-Content C:\w\data-lake\.claude\worktrees\t\tests\test_lake_dashboard.py | "
+        r"Select-Object -Skip 420 -First 75"
+    )
+    source = (
+        "devkit: .venv provisioned by `uv sync` in 7s (this worktree's own)\r\n\r\n"
+        "    block = dash.error_block(ModuleNotFoundError(\"No module named 'psycopg'\"))\r\n"
+        "    assert block.startswith('<p class=\"err\">ModuleNotFoundError: No module')\r\n"
+    )
+    for error in (False, True):
+        assert classes([call(command, "1"), result(source, "1", error=error)]) == [], error
+        # The hook still speaks: on a line of its own, as a program prints it.
+        for said in (
+            "ModuleNotFoundError: No module named 'yaml'",
+            r"C:\Program Files\py\python.exe: No module named ruff",
+            ".git/hooks/post-checkout: line 3: uv: command not found",
+            "'uv' is not recognized as an internal or external command,",
+            "fatal: ambiguous argument 'origin\\main;x': unknown revision",
+        ):
+            both = [call(command, "2"), result(f"{said}\r\n{source}", "2", error=error)]
+            assert classes(both) == ["environment"], (said, error)
+    # A diff is the repository's text as a file is; a message in a heredoc reads nothing.
+    assert sf.prints_source("git commit -qm x; git diff HEAD~1")
+    assert not sf.prints_source("git commit -F - <<'EOF'\ncat the file\nEOF")
+    assert not sf.prints_source("git commit -qm x | tail -3")
+
+
 def test_git_status_before_a_diff_is_still_only_git_reading():
     """5453c7ae: a ship step's `git status --short; git diff`, whose diff added
     `except ModuleNotFoundError:`, was filed as the environment: `status` made the line
