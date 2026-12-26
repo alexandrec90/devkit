@@ -109,6 +109,10 @@ class Collector:
     `failover` lets several machines be assigned `run` at once and has exactly one act on
     it, by a claim on GitHub (`collector_lease`). Containers only, and only where a second
     machine collecting into its own copy of the data loses nothing: no data moves.
+
+    `host` is the one PC that can run it, for a collector whose data cannot leave that PC:
+    the dashboard offers no other, and `run-here` refuses anywhere else. Empty is any PC.
+    It excludes `handoff` and `failover`, each of which says another PC may have it.
     """
 
     project: str
@@ -123,10 +127,15 @@ class Collector:
     memory_gb: float = 0.0
     rebalance: bool = False
     failover: bool = False
+    host: str = ""
 
     @property
     def scheduled(self) -> bool:
         return bool(self.command)
+
+    def may_run_on(self, host: str) -> bool:
+        """Whether the PC named `host` (`collector_handoff.this_host`) can run it."""
+        return self.host in ("", host)
 
 
 def home(root: Path = REPO_ROOT) -> Path:
@@ -151,7 +160,8 @@ def _argv(raw: object) -> tuple[str, ...] | None:
 
 def _movement(project: str, raw: dict) -> tuple[dict[str, Any], str]:
     """What either kind declares about moving between machines -- `handoff`, `memoryGb`,
-    `rebalance` -- as `Collector` fields, or the reason one was refused."""
+    `rebalance` -- or about not moving, `host`, as `Collector` fields, or the reason one
+    was refused."""
     handoff = _argv(raw.get("handoff", []))
     if handoff is None:
         return {}, f"{project}: `handoff` must be a list of strings (argv, not a shell line)"
@@ -164,7 +174,17 @@ def _movement(project: str, raw: dict) -> tuple[dict[str, Any], str]:
         return {}, f"{project}: `rebalance` must be true or false"
     if rebalance and not handoff:
         return {}, f"{project}: `rebalance` needs a `handoff` to carry its data"
-    return {"handoff": handoff, "memory_gb": float(memory), "rebalance": rebalance}, ""
+    host = raw.get("host", "")
+    if not isinstance(host, str) or ("host" in raw and not host.strip()):
+        return {}, f"{project}: `host` must be the name of the one PC that can run it"
+    if host and (handoff or raw.get("failover")):
+        return {}, f"{project}: `host` keeps it on one PC, so it takes no `handoff` or `failover`"
+    return {
+        "handoff": handoff,
+        "memory_gb": float(memory),
+        "rebalance": rebalance,
+        "host": host.strip().lower(),
+    }, ""
 
 
 def _scheduled_entry(project: str, raw: dict) -> tuple[Collector | None, str]:
