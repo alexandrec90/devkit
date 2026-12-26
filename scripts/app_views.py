@@ -174,7 +174,9 @@ class Views:
         """Drop each worktree that is gone, then run the others' clocks."""
         there = trees(self.checkout)
         with self.lock:
-            gone = [label for label, (tree, _one) in self.opened.items() if there.get(label) != tree]
+            gone = [
+                label for label, (tree, _one) in self.opened.items() if there.get(label) != tree
+            ]
             dropped = [self.opened[label][1] for label in gone]
         for one in dropped:
             if one.awake:

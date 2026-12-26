@@ -184,9 +184,7 @@ class Served:
             machinery=dashboards.Machinery(node=lambda _checkout: None),
         )
         self.main.views = dashboards.views_of(self.main)
-        self.gateway = dashboards.Gateway(
-            [self.main], log=self.lines.append, state_path=self.state
-        )
+        self.gateway = dashboards.Gateway([self.main], log=self.lines.append, state_path=self.state)
         self.gateway.tick()
 
     def get(self, label="", *, page=True):
@@ -278,7 +276,13 @@ def test_the_gateways_state_and_status_name_the_worktrees(served, checkout):
     state = json.loads(served.state.read_text(encoding="utf-8"))
     assert state["dashboards"]["game"]["worktrees"]["one"]["awake"] is True
     lines = dashboards.status_lines([served.main.dashboard], state)
-    assert lines[1].split() == [f"http://one.localhost:{served.port}/", "awake,", "idle", "0", "min"]
+    assert lines[1].split() == [
+        f"http://one.localhost:{served.port}/",
+        "awake,",
+        "idle",
+        "0",
+        "min",
+    ]
 
 
 def test_merged_gateway_code_waits_for_a_worktree_on_screen(served, checkout):
@@ -380,7 +384,9 @@ def test_the_verb_opens_a_tab_only_for_one_that_was_asleep(checkout, browser, mo
     tree = make_tree(checkout, "one")
     asleep = [app_views.Shown(url), app_views.Shown(url, was_awake=True), app_views.Shown(url)]
     monkeypatch.setattr(app_views, "show", lambda *_: asleep.pop(0))
-    assert [dashboards.show(tree, [APP], browse=browse) for browse in (True, True, False)] == [0] * 3
+    assert [dashboards.show(tree, [APP], browse=browse) for browse in (True, True, False)] == [
+        0
+    ] * 3
     assert browser == [url] and capsys.readouterr().out.splitlines() == [url] * 3
 
 
