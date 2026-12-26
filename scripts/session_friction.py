@@ -1584,7 +1584,8 @@ class _Session:
     # start of a `RUNTIME_MOVE`, the suite roots run whole since; None while there is none.
     checked: set[str] | None = None
     moving: bool = False  # sent on a `RUNTIME_MOVE` whose first edit is still to come
-    # call id -> the roots its whole runs added to `checked`, until its result says.
+    # call id -> the roots its whole runs added to `checked`, handed back if it never ran
+    # them: its result says so, or, for one it backgrounded, the notice that it was killed.
     claimed: dict[str, set[str]] = field(default_factory=dict)
     suite_asked: bool = False  # it invoked a `WHOLE_SUITE_SKILLS` skill
     targeted_runner: bool = False  # its `RUNNER` runs the tests for what changed, bare
@@ -1621,15 +1622,22 @@ class _Session:
             del self.found[(cls, what)]
             self.at.get(noted.line, set()).discard(cls)
 
+    def _jobs_ended(self, event: Event) -> None:
+        """Settle each backgrounded job a task notice says is over."""
+        for job in JOB_ENDED.findall(event.text):
+            self.jobs.pop(job, None)
+            if self.checked is not None and STARVED.search(event.text):
+                # Killed for memory, it tested nothing whole: its rerun is the one owed.
+                self.checked -= self.claimed.get(job, set())
+            look = self.looks.pop(job, None)
+            if look and waited_out(look, event.at):
+                self.note("poll", COMMAND_DETAIL["poll"], look)
+
     def user(self, event: Event) -> None:
         if STARVED.search(event.text):
             self.starved = True
         if event.text.lstrip().startswith("<task-notification>"):
-            for job in JOB_ENDED.findall(event.text):
-                self.jobs.pop(job, None)
-                look = self.looks.pop(job, None)
-                if look and waited_out(look, event.at):
-                    self.note("poll", COMMAND_DETAIL["poll"], look)
+            self._jobs_ended(event)
         if self.rejected and not event.text.lstrip().startswith(INTERRUPTED):
             if RESUMED.search(event.text):
                 self.retract("user-rejected", *self.rejected)
@@ -1776,7 +1784,7 @@ class _Session:
 
     def _unclaim(self, event: Event) -> None:
         """Hand back the roots a whole run claimed when pytest says it ran nothing."""
-        claimed = self.claimed.pop(event.call_id, set())
+        claimed = self.claimed.get(event.call_id, set())
         if self.checked is not None and (
             RAN_NOTHING.search(event.text) or NEVER_RAN.match(event.text)
         ):

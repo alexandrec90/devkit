@@ -39,7 +39,9 @@ def artifact(tmp_path, monkeypatch) -> Path:
     # A bare temp root has no git to ask, which is the "run the suite" case; the tests
     # for the targeted default replace this with a changed set of their own.
     monkeypatch.setattr(run_tests, "changed_paths", lambda root, run=None: None)
-    for name in run_tests.FULL_SUITE_ENV:
+    # Nor to hash for a resume, whose git calls a stubbed `subprocess.run` would record.
+    monkeypatch.setattr(run_tests, "_tree_key", lambda: None)
+    for name in run_tests.ONE_RUN_ENV:
         monkeypatch.delenv(name, raising=False)
     return path
 
@@ -1056,7 +1058,64 @@ def test_all_ci_pre_commit_and_explicit_targets_run_the_whole_suite(
     run_tests.main([])
     monkeypatch.delenv("PRE_COMMIT")
     run_tests.main(["tests/test_sweep.py"])
-    assert [cmd[-1] for cmd in seen] == ["-q", "-q", "-q", "tests/test_sweep.py"]
+    # `--all` names the files, since it runs in parts; this tree holds the one.
+    whole = "tests/test_fix_plan.py"
+    assert [cmd[-1] for cmd in seen] == [whole, "-q", "-q", "tests/test_sweep.py"]
+
+
+def three_files(monkeypatch, tmp_path) -> list[str]:
+    names = ("test_a.py", "test_b.py", "test_c.py")
+    changed(monkeypatch, tmp_path, tests=names)
+    monkeypatch.setattr(run_tests, "_tree_key", lambda: "same code")
+    return [f"tests/{name}" for name in names]
+
+
+def test_all_goes_on_from_where_a_stopped_run_was(artifact, monkeypatch, tmp_path):
+    """4b4b6476: Claude Code killed `run-tests.py --all` for low memory, nothing of it was
+    kept, and the session finished the suite as five `--only` shards cut by hand. A red
+    part from before the stop still fails the run that finishes, and is in its artifact."""
+    files = three_files(monkeypatch, tmp_path)
+    ran: list[str] = []
+    stopping = True
+
+    def fake_run(cmd, **_kwargs):
+        ran.append(cmd[-1])
+        if stopping and cmd[-1] == files[1]:
+            raise KeyboardInterrupt
+        red = cmd[-1] == files[0]
+        return subprocess.CompletedProcess(cmd, int(red), FAILING_OUTPUT if red else "", "")
+
+    monkeypatch.setattr(run_tests.subprocess, "run", fake_run)
+    with pytest.raises(KeyboardInterrupt):
+        run_tests.main(["--all"])
+    stopping = False
+    ran.clear()
+    assert run_tests.main(["--all"]) == 1
+    assert ran == files[1:]
+    assert "test_b.py::test_b_thing" in artifact.read_text(encoding="utf-8")
+    ran.clear()
+    run_tests.main(["--all"])
+    assert ran == files, "a run that reached its end is not replayed"
+
+
+def test_each_part_sizes_its_workers_by_the_memory_free_then(artifact, monkeypatch, tmp_path):
+    three_files(monkeypatch, tmp_path)
+    seen = stub_pytest(monkeypatch, 0)
+    sizes = iter(["4", "2", "3"])
+    monkeypatch.setattr(run_tests, "_parallel_args", lambda: ["-n", next(sizes)])
+    assert run_tests.main(["--all"]) == 0
+    assert [cmd[cmd.index("-n") + 1] for cmd in seen] == ["4", "2", "3"]
+
+
+def test_the_suite_is_one_pytest_where_no_run_is_ever_given_again(artifact, monkeypatch, tmp_path):
+    three_files(monkeypatch, tmp_path)
+    seen = stub_pytest(monkeypatch, 0)
+    for name in run_tests.ONE_RUN_ENV:
+        monkeypatch.setenv(name, "1")
+        run_tests.main(["--all"])
+        monkeypatch.delenv(name)
+    assert len(seen) == len(run_tests.ONE_RUN_ENV)
+    assert load_script("scripts/tier-pass.py").ENV_FLAG in run_tests.ONE_RUN_ENV
 
 
 def test_when_git_cannot_say_what_changed_the_suite_runs(artifact, monkeypatch, capsys):

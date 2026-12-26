@@ -1140,7 +1140,9 @@ RUNTIME_TESTS = (
     " A new runtime changes what every test reads, so in this session the whole suite is "
     "yours to run, whatever is said below of whole suites: once before you change anything "
     "and once on the result, with python scripts/run-tests.py --all where its --help lists "
-    "--all and with no arguments where it does not."
+    "--all and with no arguments where it does not. If Claude Code stops such a run because "
+    "the system is running low on memory, give the same command again: where --help says the "
+    "suite runs in parts, it goes on from the part it had reached, so never split it by hand."
 )
 
 
