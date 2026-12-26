@@ -134,6 +134,8 @@ asks for this verb by name.
 - **An app only an administrator may update is upgraded by literal id** (`PACKAGED_APPS`),
   since winget lists it as the user's: its installed version is read off the system's own
   `WindowsApps` folder, never from anything the user can write.
+- **WSL is measured by its installer's record under `HKLM`** (`wsl_outdated`), since winget
+  lists it only for the user it is registered to, and never for SYSTEM.
 - **Bounded to fit `TIME_LIMIT`.** No step starts once `APPS_BUDGET` has gone, and what is
   left waits for the next request. Each step may take `UPGRADE_TIMEOUT`, which a slow
   download needs. The budget is sized for a whole machine's backlog, not a list of nine.
@@ -249,6 +251,7 @@ SYSTEM32 = r"C:\Windows\System32"
 SC = SYSTEM32 + r"\sc.exe"
 TASKKILL = SYSTEM32 + r"\taskkill.exe"
 WSL = SYSTEM32 + r"\wsl.exe"
+REG = SYSTEM32 + r"\reg.exe"
 # What every child runs with. Not an inherited environment, for the module docstring's
 # reason. Machine constants, plus a `TEMP` an unelevated process cannot write in.
 CHILD_ENV = {
@@ -277,6 +280,14 @@ WSL_QUERY = (SC, "query", WSL_SERVICE)
 WSL_KILL = (TASKKILL, "/F", "/FI", f"SERVICES eq {WSL_SERVICE}")
 WSL_LIST = (WSL, "--list", "--quiet")
 WSL_UPDATE = (WSL, "--update")
+# Which WSL is installed, off the record its installer keeps under `HKLM`. winget lists WSL
+# only for the user it is registered to, and this runs as SYSTEM: from 2026-12-15 every
+# request read it as current, while `machine-apps.py`, which is that user, stopped Docker
+# for it every night (fleet audit 2026-12-26, two PCs a major behind).
+# A registry path, which reads as base64.
+WSL_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\MSI"  # pragma: allowlist secret
+WSL_INSTALLED = (REG, "query", WSL_KEY, "/v", "Version")
+WSL_VERSION = re.compile(r"^\s*Version\s+REG_SZ\s+(\S+)\s*$", re.M)
 
 # How often the verb may run. Ending the service ends every distro and Docker's VM, and a
 # service this restart did not cure wants a person rather than another restart.
@@ -422,9 +433,8 @@ UPGRADE_TIMEOUT = 30 * 60
 # mid-install. An hour: a whole machine is about twenty apps, most a minute or two, and
 # a backlog left past it waits `APPS_EVERY` for the next request.
 APPS_BUDGET = 60 * 60
-# The listings a request reads: the machine's apps and WSL, each in `unhealthy` and again
-# in `recover`.
-LISTINGS = 4
+# The listings a request reads: the machine's apps, in `unhealthy` and again in `recover`.
+LISTINGS = 2
 # Each of the two questions a `SUCCESSORS` app costs in both. Short, because the worst run
 # has only minutes to spare under the time limit; one that times out waits for a night.
 SUCCESSOR_TIMEOUT = 45
@@ -974,9 +984,9 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
 
 
 def show_argv(winget: str, app: str) -> tuple[str, ...]:
-    """winget's description of one `PACKAGED_APPS` or `SUCCESSORS` id: the newest version it
-    can install."""
-    if app not in PACKAGED_APPS and app not in SUCCESSORS:
+    """winget's description of WSL, or of one `PACKAGED_APPS` or `SUCCESSORS` id: the newest
+    version it can install."""
+    if app != WSL_APP and app not in PACKAGED_APPS and app not in SUCCESSORS:
         raise ValueError(f"not a packaged app or a successor: {app!r}")
     return (winget, "show", "--id", app, "--exact", *WINGET_SOURCE, *WINGET_QUIET)
 
@@ -1071,14 +1081,27 @@ class AppsPlan:
     error: str = ""
 
 
-def plan_apps(
-    listing: str, winget: str = "", leave: Sequence[str] = (), wsl_listing: str | None = None
-) -> AppsPlan:
+def wsl_installed(machine: Machine) -> str:
+    """The version of WSL on this PC, "" where its installer left no record of one."""
+    found = WSL_VERSION.search(machine.query(WSL_INSTALLED, QUERY_TIMEOUT))
+    return found[1] if found else ""
+
+
+def wsl_outdated(machine: Machine, winget: str) -> bool:
+    """Whether winget has a newer WSL than the one installed; False when either is unread."""
+    here = dotted(wsl_installed(machine))
+    if here is None:
+        return False
+    shown = SHOWN_VERSION.search(machine.query(show_argv(winget, WSL_APP), LISTING_TIMEOUT))
+    newest = dotted(shown[1]) if shown else None
+    return newest is not None and here < newest
+
+
+def plan_apps(listing: str, winget: str = "", leave: Sequence[str] = ()) -> AppsPlan:
     """Every app `listing` names as behind, bar WSL (`wsl --update`'s) and `leave`, with
-    `NETWORK_APPS` last. WSL is read from `wsl_listing`, else `listing`. Shared with
-    `machine-apps.py`, which plans the per-user apps from the same words."""
+    `NETWORK_APPS` last. Shared with `machine-apps.py`, which plans the per-user apps from
+    the same words."""
     behind = parse_listing(listing)
-    wsl = parse_listing(listing if wsl_listing is None else wsl_listing)
     skip = {WSL_APP, *leave}
     upgrades = [
         (app, installed, available)
@@ -1087,24 +1110,25 @@ def plan_apps(
     ]
     # Git after the rest (`GIT_SAMPLES`), and what cuts the network after everything.
     upgrades.sort(key=lambda row: (row[0] in NETWORK_APPS, row[0] == GIT_APP))
-    wsl_behind = WSL_APP in wsl and wsl[WSL_APP][0] != wsl[WSL_APP][1]
-    return AppsPlan(winget, tuple(upgrades), (), wsl_behind)
+    installed_wsl, newest_wsl = behind.get(WSL_APP, ("", ""))
+    return AppsPlan(winget, tuple(upgrades), (), installed_wsl != newest_wsl)
 
 
 def apps_plan(machine: Machine) -> AppsPlan:
-    """Find winget and read its listings: `plan_apps` over the per-machine apps, WSL from
-    the unscoped listing, where winget lists it, and `packaged_behind` first, ahead of what
-    has to go last. Writes nothing."""
+    """Find winget and read its listing: `plan_apps` over the per-machine apps, WSL by its
+    own record (`wsl_outdated`), and `packaged_behind` first, ahead of what has to go last.
+    Writes nothing."""
     winget = machine.winget() if machine.winget is not None else ""
     if not winget:
         return AppsPlan(error="no winget under the system's WindowsApps folder")
     listing = machine.query(listing_argv(winget, MACHINE_SCOPE), LISTING_TIMEOUT)
     if not listing.strip():
         return AppsPlan(winget, error="winget's listing came back empty")
-    everything = machine.query(listing_argv(winget), LISTING_TIMEOUT)
-    plan = with_successors(plan_apps(listing, winget, wsl_listing=everything), machine.query)
+    plan = with_successors(plan_apps(listing, winget), machine.query)
     packaged = packaged_behind(machine, winget, [app for app, _old, _new in plan.upgrades])
-    return replace(plan, upgrades=packaged + plan.upgrades)
+    return replace(
+        plan, upgrades=packaged + plan.upgrades, wsl_behind=wsl_outdated(machine, winget)
+    )
 
 
 def git_holder(machine: Machine) -> str:
@@ -1232,11 +1256,18 @@ def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
 
 
 def update_wsl(machine: Machine, held: str) -> tuple[bool, str]:
-    """`wsl --update` unless `held` says why not: `(not failed, the line saying so)`."""
+    """`wsl --update` unless `held` says why not: `(not failed, the line saying so)`. An
+    update that exits 0 and leaves the version where it was has failed: Docker was stopped
+    for it, and would be again every night."""
     if held:
         return True, f"held {WSL_APP}: {held}"
+    before = wsl_installed(machine)
     code = machine.run(WSL_UPDATE, WSL_UPDATE_TIMEOUT)
-    return code == 0, f"wsl --update exited {code}"
+    after = wsl_installed(machine)
+    if code != 0 or after == before:
+        why = f"wsl --update exited {code}" + (", version unmoved" if code == 0 else "")
+        return False, f"FAILED ({why}) {WSL_APP} {before}"
+    return True, f"upgraded {WSL_APP} {before} -> {after}"
 
 
 def out_of_time(machine: Machine, started: float) -> str:

@@ -154,7 +154,14 @@ def test_a_stuck_service_gets_exactly_its_literal_argvs(rig):
 
 
 @pytest.mark.parametrize(
-    "argv", [worker.WSL_QUERY, worker.WSL_KILL, worker.WSL_LIST, worker.WSL_UPDATE]
+    "argv",
+    [
+        worker.WSL_QUERY,
+        worker.WSL_KILL,
+        worker.WSL_LIST,
+        worker.WSL_UPDATE,
+        worker.WSL_INSTALLED,
+    ],
 )
 def test_every_program_is_a_literal_absolute_path_under_system32(argv):
     """A bare `sc` would be found through the user's PATH or cwd, and `%SystemRoot%` is an
@@ -1454,21 +1461,25 @@ NODE_LTS = "OpenJS.NodeJS.LTS"
 
 
 class AppsRig(Rig):
-    """A machine whose winget lists `listing` for its per-machine apps and `everything`
-    unscoped (by default the same), and whose Docker is up or down."""
+    """A machine whose winget, asked as SYSTEM, lists `listing` for its per-machine apps,
+    whose installed WSL is `wsl` with 3.0.5 out, and whose Docker is up or down."""
 
     def __init__(
         self,
         tmp_path: Path,
         listing: str = MACHINE_LISTING,
         docker: str = DOCKER_DOWN,
-        everything: str | None = None,
+        wsl: str | None = None,
     ):
         super().__init__(tmp_path)
         self.listing = listing
-        if everything is None:
-            everything = APPS_LISTING if listing == MACHINE_LISTING else listing
-        self.everything = everything
+        if wsl is None:
+            wsl = "2.6.3.0" if listing == MACHINE_LISTING else "3.0.5.0"
+        # As its installer records it, what `winget show` names, and what an update leaves.
+        self.wsl = wsl
+        self.wsl_shown = "Found Windows Subsystem for Linux [Microsoft.WSL]\r\nVersion: 3.0.5\r\n"
+        self.wsl_after = "3.0.5.0"
+        self.wsl_code = 0
         self.docker = docker
         self.processes = '"explorer.exe","1","Console","1","1 K"\r\n'
         self.codes: dict[str, int] = {}
@@ -1488,6 +1499,9 @@ class AppsRig(Rig):
         self.timeouts.append(timeout)
         self.run_timeouts.append(timeout)
         self.clock += self.step
+        if tuple(argv) == worker.WSL_UPDATE:
+            self.wsl = self.wsl_after
+            return self.wsl_code
         app = argv[argv.index("--id") + 1] if "--id" in argv else ""
         if self.then.get(app):
             return self.then[app].pop(0)
@@ -1505,8 +1519,10 @@ class AppsRig(Rig):
             return self.docker
         if tuple(argv) == worker.PROCESSES:
             return self.processes
-        if tuple(argv) == worker.listing_argv(WINGET):
-            return self.everything
+        if tuple(argv) == worker.WSL_INSTALLED:
+            return f"\r\n{worker.WSL_KEY}\r\n    Version    REG_SZ    {self.wsl}\r\n\r\n"
+        if tuple(argv) == worker.show_argv(WINGET, worker.WSL_APP):
+            return self.wsl_shown
         assert tuple(argv) == worker.listing_argv(WINGET, worker.MACHINE_SCOPE)
         return self.listing
 
@@ -1597,11 +1613,10 @@ def test_a_new_major_moves_like_any_release_and_wsl_is_seen_behind():
     assert worker.WSL_APP not in [app for app, *_ in plan.upgrades]
 
 
-def test_the_plan_leaves_what_it_is_told_and_reads_wsl_where_told():
-    plan = worker.plan_apps(MACHINE_LISTING, WINGET, leave=("7zip.7zip",), wsl_listing="")
+def test_the_plan_leaves_what_it_is_told():
+    plan = worker.plan_apps(MACHINE_LISTING, WINGET, leave=("7zip.7zip",))
     assert [app for app, *_ in plan.upgrades] == MACHINE_APPS[1:]
     assert not plan.wsl_behind
-    assert worker.plan_apps(MACHINE_LISTING, wsl_listing=APPS_LISTING).wsl_behind
 
 
 def test_an_app_that_cuts_the_network_is_upgraded_last():
@@ -1699,8 +1714,11 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
     assert minutes is not None
     longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT)
-    # Each packaged app is described once for each time the listings are read.
-    listings = (worker.LISTINGS + 2 * len(worker.PACKAGED_APPS)) * worker.LISTING_TIMEOUT
+    # WSL and each packaged app are described once for each time the listing is read.
+    shown = 2 * (1 + len(worker.PACKAGED_APPS))
+    listings = (worker.LISTINGS + shown) * worker.LISTING_TIMEOUT
+    # WSL's installed version: once for each of those, and on either side of its update.
+    listings += 4 * worker.QUERY_TIMEOUT
     # And each app followed out of its major is asked about twice for each.
     listings += 4 * len(worker.SUCCESSORS) * worker.SUCCESSOR_TIMEOUT
     # Git's watch for a quiet moment starts inside the budget and may end past it, and so
@@ -2060,11 +2078,45 @@ def test_a_new_major_alone_is_upgraded(tmp_path):
 
 
 def test_wsl_behind_alone_is_a_request_to_serve(tmp_path):
-    """winget lists WSL only unscoped, so the machine listing alone would never see it."""
-    rig = AppsRig(tmp_path, listing="Name  Id  Version  Available\r\n", everything=APPS_LISTING)
+    """2026-12-15 to 12-26: as SYSTEM no winget listing names WSL, so two PCs stayed a major
+    behind while the nightly job stopped Docker for the update every night."""
+    rig = AppsRig(tmp_path, listing="Name  Id  Version  Available\r\n", wsl="2.6.3.0")
     rig.ask(APPS)
     assert rig.fire() == 0
     assert rig.upgraded == [] and rig.ran == [worker.WSL_UPDATE]
+    assert "upgraded Microsoft.WSL 2.6.3.0 -> 3.0.5.0" in rig.log
+
+
+@pytest.mark.parametrize(
+    ("installed", "shown", "outdated"),
+    [
+        ("2.6.3.0", "Version: 3.0.5\r\n", True),
+        ("3.0.5.0", "Version: 3.0.5\r\n", False),
+        ("3.1.0.0", "Version: 3.0.5\r\n", False),
+        ("", "Version: 3.0.5\r\n", False),
+        ("2.6.3.0", "", False),
+        ("2.6.3.0", "Version: latest;calc\r\n", False),
+    ],
+)
+def test_wsl_is_outdated_only_when_both_versions_are_read(tmp_path, installed, shown, outdated):
+    rig = AppsRig(tmp_path, wsl=installed)
+    rig.wsl_shown = shown
+    assert worker.wsl_installed(rig.machine) == installed
+    assert worker.wsl_outdated(rig.machine, WINGET) is outdated
+
+
+@pytest.mark.parametrize(
+    ("code", "why"),
+    [(1, "wsl --update exited 1"), (0, "wsl --update exited 0, version unmoved")],
+)
+def test_a_wsl_update_that_moved_nothing_is_a_failure_the_check_counts(tmp_path, code, why):
+    """`checks/apps-stay-current.toml` counts only `held` and `FAILED <app>` lines."""
+    rig = AppsRig(tmp_path)
+    rig.wsl_code, rig.wsl_after = code, "2.6.3.0"
+    fine, line = worker.update_wsl(rig.machine, "")
+    assert not fine and line == f"FAILED ({why}) Microsoft.WSL 2.6.3.0"
+    apps = load_script("scripts/machine-apps.py")
+    assert apps.behind_in(f"  {line}") == {worker.WSL_APP}
 
 
 @pytest.mark.parametrize(
@@ -2132,7 +2184,7 @@ def test_the_plan_helpers_answer_directly(tmp_path):
     assert plan.winget == WINGET and plan.wsl_behind and not plan.error
     assert worker.apps_unhealthy(rig.machine, rig.layout) == "a machine app is behind"
     ok, lines = worker.apps_recover(rig.machine, rig.layout)
-    assert ok and lines[-1] == "wsl --update exited 0"
+    assert ok and lines[-1] == "upgraded Microsoft.WSL 2.6.3.0 -> 3.0.5.0"
     assert not worker.docker_running(rig.machine)
     rig.docker = DOCKER_UP
     assert worker.docker_running(rig.machine)
@@ -2172,7 +2224,7 @@ def test_busy_apps_and_wsl_each_say_why_they_wait(tmp_path):
         f"held {worker.WSL_APP}: Docker is running",
     )
     assert rig.ran == []
-    assert worker.update_wsl(rig.machine, "") == (True, "wsl --update exited 0")
+    assert worker.update_wsl(rig.machine, "") == (True, "upgraded Microsoft.WSL 2.6.3.0 -> 3.0.5.0")
     assert rig.ran == [worker.WSL_UPDATE]
 
 
@@ -2308,7 +2360,7 @@ def test_the_process_list_is_not_asked_when_git_is_current(tmp_path):
 
 def test_wsl_is_never_upgraded_through_winget(tmp_path):
     """`wsl --update` is how WSL moves, as the first verb moves it."""
-    rig = AppsRig(tmp_path, listing=APPS_LISTING)
+    rig = AppsRig(tmp_path, listing=APPS_LISTING, wsl="2.6.3.0")
     rig.ask(APPS)
     rig.fire()
     assert worker.WSL_APP not in rig.upgraded

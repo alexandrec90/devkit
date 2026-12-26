@@ -5383,6 +5383,37 @@ def checkout_sync_summary(results: list[sweep.Result], code: int) -> dict:
     return {"rows": rows, "failed": code == 2}
 
 
+def checkout_quiet_days(state: sweep.State, now: float) -> float | None:
+    """Days since anything moved in a static checkout: its last commit, or the newest of
+    its uncommitted files. None when git will not say, which reads as not quiet."""
+    try:
+        moved = [float(sweep._out(sweep.git_for(Path(state.path))("log", "-1", "--format=%ct")))]
+    except ValueError:
+        return None
+    for name in state.dirty_files:
+        with contextlib.suppress(OSError):  # a deleted file has no time to read
+            moved.append((Path(state.path) / name).stat().st_mtime)
+    return (now - max(moved)) / 86400
+
+
+def mark_stranded_checkouts(rows: list[dict], states: Iterable[sweep.State], now: float) -> None:
+    """Put `stranded` and `quiet_days` on each held row nobody has touched for over
+    `STRANDED_AGE_DAYS`: the box tier's stranded state, in a static checkout.
+
+    A held checkout was only ever printed. book-scout's sat on `agent/project-brief` for
+    nine days and sprite-arena's on `agent/arena-game` for three, a whole game that
+    existed on one disk, and no session was sent at either (fleet audit, 2026-12-26).
+    `fix_stranded.py` files what this marks. A `BLOCKED` one is left out: with no origin
+    or no base branch there is nothing to ship it to."""
+    by_name = {state.name: state for state in states}
+    for row in rows:
+        if not row["held"] or row["verdict"] == sweep.BLOCKED:
+            continue
+        quiet = checkout_quiet_days(by_name[row["checkout"]], now)
+        if quiet is not None and quiet > STRANDED_AGE_DAYS:
+            row.update(stranded=True, quiet_days=quiet)
+
+
 def sync_checkouts(
     root: Path,
     *,
@@ -5448,6 +5479,7 @@ def sync_checkouts(
     results = sweep.sweep(root, names, fetch=fetch)
     report, code = sweep.run_mode(root, results, "sync", apply=apply, fetch=fetch)
     summary = checkout_sync_summary(results, code)
+    mark_stranded_checkouts(summary["rows"], [result.state for result in results], time.time())
     summary["report"] = report
     return (1 if summary["failed"] else 0), summary
 
@@ -6186,7 +6218,13 @@ def render_checkout_sync(summary: dict, *, applied: bool) -> list[str]:
     verb = "synced" if applied else "would sync"
     lines = [f"\n  checkouts: {len(rows) - len(held)} {verb}, {len(held)} holding work"]
     for row in held:
-        lines.append(f"    {row['checkout']} [{row['verdict']}] -- {row['reason']}")
+        # `fix_stranded.CHECKOUT_LINE` reads the stranded half.
+        stranded = (
+            f" -- stranded on {row['branch']}, quiet {row['quiet_days']:.0f}d"
+            if row.get("stranded")
+            else ""
+        )
+        lines.append(f"    {row['checkout']} [{row['verdict']}] -- {row['reason']}{stranded}")
     if summary.get("failed"):
         lines.append("    [warn] a step failed -- sweep's own report follows")
         lines.extend(f"    {line}" for line in (summary.get("report") or "").splitlines())

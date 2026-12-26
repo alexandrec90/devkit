@@ -116,6 +116,49 @@ def test_retire_unstranded_retires_a_box_no_longer_stranded(tmp_path):
     assert [item.id for item in left] == [triage.item_id(kept)]
 
 
+def _checkouts(*held: tuple[str, str, float]) -> str:
+    """The reconcile report's checkout half, as `worktree` renders it."""
+    rows = [{"checkout": "devkit", "held": False}]
+    for project, branch, quiet in held:
+        row = {"checkout": project, "branch": branch, "verdict": "ready", "held": True}
+        row |= {"reason": "3 commit(s), never pushed"}
+        rows.append(row | ({"stranded": True, "quiet_days": quiet} if quiet > 1 else {}))
+    return "\n".join(worktree.render_checkout_sync({"rows": rows}, applied=True))
+
+
+ARENA = ("sprite-arena", "agent/arena-game", 2.7)
+
+
+def test_stranded_checkouts_reads_only_the_ones_marked_stranded():
+    text = _checkouts(ARENA, ("devkit", "agent/in-use", 0.2))
+    assert fix_stranded.stranded_checkouts(text) == [ARENA[:2]]
+    assert fix_stranded.stranded_checkouts("") == []
+
+
+def test_checkout_detail_is_a_fixers_step_on_one_pc(monkeypatch):
+    monkeypatch.setenv(fix_findings.harness_events.HOST_ENV, "some-pc")
+    said = fix_stranded.checkout_detail(*ARENA[:2])
+    assert said.startswith("on some-pc the sprite-arena checkout has sat on agent/arena-game ")
+    assert triage.PERSON_STEP not in said
+
+
+def test_a_stranded_checkout_is_filed_until_a_report_that_read_it_drops_it(tmp_path):
+    """The regression (fleet audit 2026-12-26): book-scout's brief and sprite-arena's game
+    sat unpushed in their checkouts for days, with no ledger row for either."""
+    _write(tmp_path, _checkouts(ARENA))
+    [found] = fix_stranded.findings(tmp_path)
+    assert (found.kind, found.project) == (fix_stranded.CHECKOUT_KIND, "sprite-arena")
+    row = fix_findings.harness_events.event_line(
+        "2026-12-26T11:00:00+00:00", found.event, found.fields()
+    )
+    (tmp_path / "logs" / "harness-events.log").write_text(row + "\n", encoding="utf-8")
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "still stranded"
+    _write(tmp_path, _report())
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "the checkouts were not reached"
+    _write(tmp_path, _checkouts())
+    assert len(fix_stranded.retire_unstranded(tmp_path)) == 1
+
+
 def _locked_report(monkeypatch, tree: Path) -> str:
     """The reap's own line for `tree`, as `session_trees.admin_only` words it."""
     st = session_trees

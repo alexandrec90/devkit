@@ -26,6 +26,16 @@ log_wrap = load_script("scripts/log-wrap.py")
 status_installer = load_script("scripts/install-workspace-status.py")
 
 
+@pytest.fixture(autouse=True)
+def _own_headroom_log(tmp_path, monkeypatch):
+    """Keep `main`'s disk sample out of the workstation's own history.
+
+    `record_headroom` writes under the checkout the tests run from a tree of, so every run
+    of this file on a PC added samples seconds apart to `logs/headroom.log`, and the daily
+    pass read its trend against one of those (fleet audit 2026-12-26: 70 on one PC)."""
+    monkeypatch.setattr(ws, "HEADROOM_LOG", tmp_path / "logs" / "headroom.log")
+
+
 def result(name: str, verdict: str) -> sweep.Result:
     return sweep.Result(sweep.State(name=name), verdict, "reason", [])
 
@@ -1317,6 +1327,13 @@ def test_record_headroom_returns_the_previous_session_and_appends_this_one(tmp_p
 
     assert ws.record_headroom(20 * _GB, source=tmp_path, now=4600.0) == (30 * _GB, 3600.0)
     assert len(log.read_text(encoding="utf-8").strip().splitlines()) == 2
+
+
+def test_a_pass_under_test_samples_the_disk_into_its_own_log(tmp_path, monkeypatch):
+    """`main` patches nothing about the log itself, so the fixture is what contains it."""
+    _workspace_reporting(monkeypatch, tmp_path, "")
+    assert ws.main([]) == 0
+    assert len((tmp_path / "logs" / "headroom.log").read_text(encoding="utf-8").split()) == 2
 
 
 def test_record_headroom_skips_unparseable_lines_rather_than_failing(tmp_path):
