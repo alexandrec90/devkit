@@ -4428,6 +4428,27 @@ def test_a_maintain_vouches_for_what_this_machine_runs_past_the_lock(tmp_path, m
     ]
 
 
+@pytest.mark.parametrize(("mode", "pushed"), [(RUN, ["ibkr_trader"]), (STOP, [])])
+def test_a_maintain_publishes_only_what_this_machine_runs_and_past_the_lock(
+    tmp_path, monkeypatch, mode, pushed
+):
+    root = handoff_home(tmp_path, monkeypatch, {"ibkr_trader": mode})
+    seen = []
+
+    def publish(running, path, _report):
+        seen.append(([c.project for c, _checkout in running], path))
+        assert not (root / collectors.PASS_LOCK).exists()
+
+    monkeypatch.setattr(collectors.lease, "vouch", lambda *_args: None)
+    monkeypatch.setattr(collectors.collector_publish, "publish", publish)
+    collectors.main(
+        ["maintain"],
+        docker=FakeDocker([project(tmp_path, "c1", "app")]),
+        handoffs=FakeHandoff(),
+    )
+    assert seen == [(pushed, root / collectors.collector_publish.RECORD)]
+
+
 def test_handoff_status_says_nothing_when_nothing_waits(tmp_path, monkeypatch):
     here = here_at(tmp_path, monkeypatch)
     collectors.handoff_status(declared_here(here), {}, here)

@@ -86,6 +86,7 @@ import collector_build
 import harness_events
 import collector_handoff as handoff
 import collector_lease as lease
+import collector_publish
 import collector_tasks
 import collectors_config as config
 import docker_hold
@@ -2688,6 +2689,9 @@ def run_pass(
         act(chosen, here.base, here.docker, here.report, run)
     # Past the lock: its pushes gate nothing, so they add nothing to `pass_bound`.
     lease.vouch(mine, assignment, here.base / lease.VOUCHED, claimant)
+    if args.mode == "maintain":
+        running = [(t.collector, t.checkout) for t in chosen if t.mode == config.RUN]
+        collector_publish.publish(running, here.base / collector_publish.RECORD, here.report)
 
 
 def act(

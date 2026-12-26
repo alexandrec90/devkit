@@ -120,6 +120,42 @@ def test_a_container_collector_may_declare_its_handoff():
     assert found == [config.Collector("p", "s", (), handoff=tuple(handoff))] and notes == []
 
 
+def test_a_container_collector_may_declare_the_push_of_its_data():
+    entry = {"service": "s", "publish": ["uv", "push"], "publishMinutes": 360}
+    found, notes = config.parse_value(workspace({config.SETTING: {"p": entry}}))
+    assert notes == []
+    assert found == [config.Collector("p", "s", publish=("uv", "push"), publish_minutes=360)]
+
+
+@pytest.mark.parametrize(
+    ("entry", "says"),
+    [
+        ({"publish": ["uv"]}, "go together"),
+        ({"publishMinutes": 5}, "go together"),
+        ({"publish": "uv push", "publishMinutes": 5}, "argv"),
+        ({"publish": ["uv"], "publishMinutes": True}, "whole number"),
+        ({"publish": ["uv"], "publishMinutes": -5}, "whole number"),
+    ],
+)
+def test_a_malformed_push_is_refused_rather_than_dropped(entry, says):
+    text = workspace({config.SETTING: {"p": {"service": "s", **entry}}})
+    found, (note,) = config.parse_value(text)
+    assert found == [] and says in note
+
+
+def test_a_scheduled_collector_pushes_in_its_own_command():
+    entry = {"command": ["uv"], "minutes": 30, "publish": ["uv"]}
+    found, (note,) = config.parse_value(workspace({config.SETTING: {"p": entry}}))
+    assert found == [] and "put it in the `command`" in note
+
+
+def test_sports_betting_pushes_what_its_container_writes():
+    """Its docs/collector-handoff.md promises this push, which sat in an unmerged tree from
+    2026-11-03 while its data stayed on one PC's disk (883c851a)."""
+    [sports] = [c for c in committed() if c.project == "sports_betting"]
+    assert sports.publish == (*sports.handoff, "publish") and sports.publish_minutes == 360
+
+
 def test_no_handoff_is_a_collector_moved_by_hand():
     found, _ = config.parse_value(workspace({config.SETTING: {"p": {"service": "s"}}}))
     assert found[0].handoff == ()

@@ -1339,6 +1339,12 @@ overdue. A machine is named as the ledger names it (`$DEVKIT_HOST`, else its hos
 any case). `python scripts/collectors.py` shows a handoff waiting in either direction.
 `collector_handoff.py` holds the contract the project's command answers to.
 
+A container that writes only its own PC's disk leaves the other PC without the data, however
+healthy it reports. `publish`, with `publishMinutes`, is the project's command that pushes
+it to the shared store, and the PC running the collector runs it on that interval
+(`scripts/collector_publish.py`). A failed push is tried again on the next pass and fails
+the pass only after a day.
+
 A collector without a `handoff` moves by hand, and its data stays where it was: `stop-here`
 on the old machine, then `run-here` on the new one.
 
