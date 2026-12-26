@@ -781,6 +781,16 @@ def test_the_starting_page_escapes_the_project_and_polls_the_wake_path():
     assert "Cache-Control: no-store" in text and "text/html" in text
     assert "&lt;a&amp;b&gt;" in text and "<a&b>" not in text
     assert f'fetch("{dashboards.WAKE_PATH}"' in text and "$" + "PROJECT" not in text
+    assert "<title>&lt;a&amp;b&gt; (starting)</title>" in text
+    assert 'document.title.replace("(starting)", "(offline)")' in text, "a failed wake"
+
+
+def test_the_offline_page_is_titled_with_the_project_and_escapes_the_reason():
+    status, _, rest = dashboards.offline_page("<a&b>", "no $PROJECT <x>").partition(b"\r\n")
+    assert status == b"HTTP/1.1 503 Service Unavailable"
+    text = rest.decode()
+    assert "text/html" in text and "<title>&lt;a&amp;b&gt; (offline)</title>" in text
+    assert "no $PROJECT &lt;x&gt;" in text and "$WHY" not in text
 
 
 # --- forwarding, over real loopback sockets --------------------------------------------
@@ -1846,6 +1856,28 @@ def test_every_request_for_a_remote_dashboard_goes_through_the_tunnel(upstream, 
     finally:
         server.close()
     assert backend.wakes == 1 and backend.kicks == 0
+
+
+def test_a_page_load_on_a_dashboard_whose_pc_is_off_gets_a_titled_page():
+    """2026-12-25: six tabs read `127.0.0.1:<port>`, because the 503 was plain text."""
+    backend = RemoteBackend()
+    backend.error = "pc-b, the PC that runs it, is off: power it on"
+    server = gateway_for(backend)
+    try:
+        status, page = navigate(server.getsockname()[1])
+        _status, text = get(server.getsockname()[1])
+    finally:
+        server.close()
+    assert status == 503 and "<title>photo&lt;lab&gt; (offline)</title>" in page
+    assert "pc-b, the PC that runs it, is off: power it on" in page
+    assert text.startswith("dashboard unavailable: pc-b"), "not a page to a script"
+
+
+def test_refusal_is_a_page_only_to_a_browser_navigating():
+    backend = AsleepBackend()
+    assert b"(offline)</title>" in dashboards.refusal(backend, PAGE_LOAD, "why")
+    for other in (b"", b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", b"\x16\x03\x01"):
+        assert dashboards.refusal(backend, other, "why") == dashboards.unavailable("why")
 
 
 PAGE_LOAD = b"GET / HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\n\r\n"

@@ -34,7 +34,8 @@ what the readiness probe asks for (any HTTP answer counts, a 404 included).
 A connection wakes nothing until the client sends a byte, so a port scan, a `status`
 check or a browser's speculative preconnect leaves an asleep dashboard asleep. A request
 that cannot be served gets a `503` that names why, and the same line goes to
-`logs/dashboards.log`.
+`logs/dashboards.log`. To a browser that `503` is a page (`offline_page`), so its tab is
+titled with the project; to anything else it is a line of text.
 
 **A page load is answered at once, not held for the wake** (`is_page_load`). A wake can
 take minutes -- a build, a `uv sync`, a migration -- and a browser holding its first
@@ -676,7 +677,7 @@ STARTING_PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Starting $PROJECT</title>
+<title>$PROJECT (starting)</title>
 <style>
 :root { color-scheme: light dark; --muted: #6b6b6b; --bad: #b42318; --line: #d9d9d9; }
 @media (prefers-color-scheme: dark) { :root { --muted: #a3a3a3; --bad: #f97066; --line: #3a3a3a; } }
@@ -718,6 +719,7 @@ async function poll() {
   $("output").textContent = (s.output || []).join("\\n");
   if (s.awake) { $("status").textContent = "Ready, loading…"; return location.reload(); }
   if (s.error) {
+    document.title = document.title.replace("(starting)", "(offline)");
     $("status").innerHTML = '<span class="bad"></span>';
     $("status").firstChild.textContent = "Could not start: " + s.error;
     $("bar").hidden = true; $("hint").hidden = true; $("retry").hidden = false;
@@ -738,6 +740,43 @@ def starting_page(project: str) -> bytes:
     """The answer to a page load while `project` wakes (module docstring)."""
     page = STARTING_PAGE.replace("$PROJECT", html.escape(project)).replace("$WAKE_PATH", WAKE_PATH)
     return respond("503 Service Unavailable", "text/html; charset=utf-8", page.encode())
+
+
+OFFLINE_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$PROJECT (offline)</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 820px; margin: 10vh auto; padding: 0 20px; }
+h1 { font-size: 20px; margin: 0 0 6px; }
+</style>
+</head>
+<body>
+<h1>$PROJECT is offline</h1>
+<p>$WHY</p>
+<p><a href="">Try again</a></p>
+</body>
+</html>
+"""
+
+
+def offline_page(project: str, why: str) -> bytes:
+    """`unavailable` for a page load: a browser names a tab with no title after its
+    address, so a plain-text answer left six tabs reading `127.0.0.1:<port>`."""
+    # The reason goes in last: it is arbitrary text, and may hold the other token.
+    page = OFFLINE_PAGE.replace("$PROJECT", html.escape(project)).replace("$WHY", html.escape(why))
+    return respond("503 Service Unavailable", "text/html; charset=utf-8", page.encode())
+
+
+def refusal(backend: Backend, first: bytes, why: str) -> bytes:
+    """Why there is no dashboard, as a page to a browser navigating and text to the rest."""
+    request = parse_request(first)
+    if request is not None and is_page_load(request):
+        return offline_page(backend.dashboard.project, why)
+    return unavailable(why)
 
 
 # --- the machine: git, processes, sockets ----------------------------------------------
@@ -1350,21 +1389,24 @@ def answered_here(client: socket.socket, first: bytes, backend: Backend) -> bool
 
 
 def dial_upstream(
-    client: socket.socket, backend: Backend, dial: Callable[[int], socket.socket]
+    client: socket.socket,
+    backend: Backend,
+    dial: Callable[[int], socket.socket],
+    first: bytes = b"",
 ) -> socket.socket | None:
     """The woken dashboard's connection, tried twice; None once `client` has been told why
-    there is none."""
+    there is none, in the form its request `first` asks for (`refusal`)."""
     for _attempt in range(2):
         try:
             return dial(backend.wake())
         except WakeError as exc:
             with contextlib.suppress(OSError):
-                client.sendall(unavailable(str(exc)))
+                client.sendall(refusal(backend, first, str(exc)))
             return None
         except OSError:
             backend.lost()
     with contextlib.suppress(OSError):
-        client.sendall(unavailable("it accepted no connection"))
+        client.sendall(refusal(backend, first, "it accepted no connection"))
     return None
 
 
@@ -1385,7 +1427,7 @@ def serve_connection(
         backend.refresh()
         if answered_here(client, first, backend):
             return
-        upstream = dial_upstream(client, backend, dial)
+        upstream = dial_upstream(client, backend, dial, first)
         if upstream is None:
             return
         with contextlib.closing(upstream):

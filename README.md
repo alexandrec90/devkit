@@ -1530,7 +1530,7 @@ the dashboard here.
 [`.claude/rules/dashboards.md`](.claude/rules/dashboards.md), a project whose
 `.devkit.toml` sets `[dashboard] enabled = true` must have at least one `dashboard_e2e`
 test and one `dashboard_perf` test, and the vendored `test_dashboard_tests.py` checks
-this in that project's own suite. A perf test holds each request to `[dashboard]
+this in that project's own suite, along with a page `<title>` that names the project. A perf test holds each request to `[dashboard]
 budget_ms` (default in `harness_config.DashboardConfig`) while the worker's computation is still running, timed with
 `scripts/hooks/dashboard_tests.py`. Each adoption of a devkit release turns the switch on
 for every project declared here (`scripts/dashboard_switch.py`, run by
