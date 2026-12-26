@@ -1764,6 +1764,8 @@ class _Session:
     def ending(self) -> None:
         """Judge the last thing the agent said, once the session's events are read."""
         said = self.last_said
+        if said and said.sidechain:
+            return  # a subagent's answer, read by the session that asked and by no person
         if self.dispatched and said and HANDED_BACK.search(own_words(said.text)):
             self.note("handed-back", "a dispatched session ended on a decision for nobody", said)
         owed = said and not self.queued and not self.dispatched and not self.checker

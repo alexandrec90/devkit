@@ -3059,6 +3059,19 @@ def test_a_session_ending_on_a_job_for_the_person_is_filed(ending):
     assert classes([user("go"), say(ending)]) == ["left-to-do"]
 
 
+def test_a_subagents_ending_is_its_callers_to_read_not_a_persons_job():
+    """6ba39571: a docs lookup returned "it is used for the whole session unless you run
+    `/login`" to the session that asked. No person reads a subagent's last words; what its
+    caller passes on is judged at the caller's own ending."""
+    ending = (
+        "- **Interactive sessions:** the precedence list and env-vars page say it is used "
+        "for the whole session unless you run `/login`."
+    )
+    assert subagent([user("answer from the docs"), say(ending)]) == []
+    assert subagent([user("go"), say("You need to run `make db`.")]) == []
+    assert classes([user("go"), say("You need to run `make db`.")]) == ["left-to-do"]
+
+
 @pytest.mark.parametrize("ending", NOT_TO_DOS)
 def test_a_session_ending_on_anything_else_is_not(ending):
     """A crude pattern matched 54 of 393 endings, and every false one costs a session."""
