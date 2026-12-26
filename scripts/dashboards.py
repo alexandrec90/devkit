@@ -705,6 +705,10 @@ def is_page_load(request: Request) -> bool:
     return "text/html" in request.headers.get("accept", "")
 
 
+# A dev server colours its output, and a page shows the codes as text.
+_ESCAPES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
 def tail_since(path: Path, since: float, lines: int = TAIL_LINES) -> list[str]:
     """The last `lines` of `path`, or none if it was last written before `since` (epoch
     seconds): until the wake spawns, the file still holds the previous wake's output."""
@@ -717,6 +721,7 @@ def tail_since(path: Path, since: float, lines: int = TAIL_LINES) -> list[str]:
             text = source.read().decode("utf-8", errors="replace")
     except OSError:
         return []
+    text = _ESCAPES.sub("", text)
     return [line.rstrip() for line in text.splitlines() if line.strip()][-lines:]
 
 
@@ -745,7 +750,7 @@ button { font: inherit; padding: 5px 12px; margin-top: 8px; cursor: pointer; }
 </style>
 </head>
 <body>
-<h1>Starting $PROJECT</h1>
+<h1 id="heading">Starting $PROJECT</h1>
 <p id="status" role="status" aria-live="polite">Waking it up…</p>
 <p class="muted" id="hint">It was asleep to save memory. This page reloads by itself once it serves.</p>
 <div class="bar" id="bar"><i></i></div>
@@ -769,6 +774,7 @@ async function poll() {
   if (s.awake) { $("status").textContent = "Ready, loading…"; return location.reload(); }
   if (s.error) {
     document.title = document.title.replace("(starting)", "(offline)");
+    $("heading").textContent = document.title;
     $("status").innerHTML = '<span class="bad"></span>';
     $("status").firstChild.textContent = "Could not start: " + s.error;
     $("bar").hidden = true; $("hint").hidden = true; $("retry").hidden = false;
@@ -1008,6 +1014,13 @@ class WakeError(RuntimeError):
     """A dashboard that could not be started; the message says why."""
 
 
+class Asleep(WakeError):
+    """An app's server that is not running, asked for by something that may not start it."""
+
+
+ASLEEP = "it is asleep, and only loading its page wakes it"
+
+
 class NoPage(WakeError):
     """An app's tree whose server runs and has no page to show. The tree's, not a failure:
     its log line is not the "could not wake" that counts as one."""
@@ -1040,7 +1053,7 @@ def build_cause(output: Path) -> str:
             text = source.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    lines = [line.strip() for line in _ESCAPES.sub("", text).splitlines() if line.strip()]
     lines = [line for line in lines if not _NOISE.search(line)]
     for pattern in _CAUSE_PATTERNS:
         hits = [line for line in lines if pattern.search(line)]
@@ -1257,7 +1270,10 @@ class Backend:
 
     def _wake_unwatched(self) -> None:
         with contextlib.suppress(WakeError):  # recorded in `error` by `wake`
-            self.wake()
+            if self.views is None:
+                self.wake()
+            else:
+                self.views.start(self, self.wake)
 
     def progress(self) -> dict[str, Any]:
         """What `starting_page` polls: serving yet, still waking, or why not."""
@@ -1508,15 +1524,18 @@ def answered_here(client: socket.socket, first: bytes, backend: Backend) -> bool
     if (views is None and not loading) or backend.ready():
         return False
     if loading:
-        if views is not None:
-            views.make_room(backend)
-        backend.wake_in_background()
-        answer = starting_page(backend.dashboard.project)
+        answer = started_for_page(backend)
     else:
-        answer = unavailable("it is asleep, and only loading its page wakes it")
+        answer = unavailable(ASLEEP)
     with contextlib.suppress(OSError):
         client.sendall(answer)
     return True
+
+
+def started_for_page(backend: Backend) -> bytes:
+    """Start `backend` for a page load, and the page to watch it start on."""
+    backend.wake_in_background()
+    return starting_page(backend.dashboard.project)
 
 
 def routed(client: socket.socket, first: bytes, backend: Backend) -> Backend | None:
@@ -1542,6 +1561,16 @@ def routed(client: socket.socket, first: bytes, backend: Backend) -> Backend | N
     return found
 
 
+def port_if_awake(app: Backend) -> int:
+    """The port `app` serves on; `Asleep` rather than a start, also for one that was being
+    stopped as this was asked, which the lock waits out."""
+    with app.lock:
+        if not app.ready():
+            raise Asleep(ASLEEP)
+        app.touch()
+        return app.backend_port
+
+
 def dial_upstream(
     client: socket.socket,
     backend: Backend,
@@ -1549,10 +1578,19 @@ def dial_upstream(
     first: bytes = b"",
 ) -> socket.socket | None:
     """The woken dashboard's connection, tried twice; None once `client` has been told why
-    there is none, in the form its request `first` asks for (`refusal`)."""
+    there is none, in the form its request `first` asks for (`refusal`). An app is never
+    started here: one stopped since `answered_here` found it ready is started by a page
+    load as any asleep one is, and by nothing else."""
     for _attempt in range(2):
         try:
-            return dial(backend.wake())
+            return dial(backend.wake() if backend.views is None else port_if_awake(backend))
+        except Asleep as exc:
+            request = parse_request(first)
+            loading = request is not None and is_page_load(request)
+            answer = started_for_page(backend) if loading else unavailable(str(exc))
+            with contextlib.suppress(OSError):
+                client.sendall(answer)
+            return None
         except WakeError as exc:
             with contextlib.suppress(OSError):
                 client.sendall(refusal(backend, first, str(exc)))

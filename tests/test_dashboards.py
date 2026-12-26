@@ -755,6 +755,13 @@ def test_the_page_shows_only_this_wakes_output(tmp_path):
     assert dashboards.tail_since(tmp_path / "missing.log", 0) == []
 
 
+def test_a_dev_servers_colours_are_not_shown_as_text(tmp_path):
+    out = tmp_path / "out.log"
+    out.write_text("\x1b[32mready\x1b[39m\n\x1b[31mError: \x1b[1mno\x1b[0m\n", encoding="utf-8")
+    assert dashboards.tail_since(out, 0) == ["ready", "Error: no"]
+    assert dashboards.build_cause(out) == "Error: no"
+
+
 def test_a_containers_progress_carries_no_output(tmp_path):
     machine = Machine()
     backend = machine.backend(CONTAINER, tmp_path)
