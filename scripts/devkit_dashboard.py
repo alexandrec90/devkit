@@ -30,7 +30,7 @@ What each PC reads, all of it on that PC. Reading writes nothing but its cache:
 | notices | `logs/notices.jsonl`: what devkit's jobs used to push to a phone or a toast (`notices.view`) |
 | resources | `logs/resources.jsonl`, a memory and disk sample every 5 minutes, written by `devkit-resources` (`host_resources.view`) |
 | claude logins | `claude auth status` and the credentials file's mtime, at most every 5 minutes (`claude_login.view`) |
-| changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py` (`change_log.view`) |
+| changes | `logs/changes/<project>.json`, every change's trail, written by `change_audit.py`, joined across PCs (`change_fleet.view`) |
 
 **Every other dashboard is linked from here, read off the same registry the gateway
 serves from**, so a project's dashboard appears on this page from the moment its entry
@@ -91,7 +91,7 @@ import fix_cycle
 import fleet
 import harness_triage
 import host_resources
-import change_log
+import change_fleet
 import claude_login
 import notices
 import qa_state
@@ -1335,7 +1335,7 @@ def judged(state: dict) -> list[Verdict]:
         verdicts.append((WARN, f"{notes['attention']} notice(s) need you on the Notices tab"))
     changes = state.get("changes")
     if isinstance(changes, dict) and changes.get("attention"):
-        verdicts.append((WARN, f"{changes['attention']} change(s) flagged on the Changes tab"))
+        verdicts.append((WARN, f"{changes['attention']} change(s) need a look on the Changes tab"))
     return verdicts
 
 
@@ -1440,7 +1440,9 @@ def snapshot(
     items = _section(lambda: harness_triage.load(root))
     items = items if isinstance(items, list) else []
     mine = machine_snapshot(root, now, skip, items)
-    merged = merge_machines(mine, peers() if peers else {})
+    others = peers() if peers else {}
+    merged = merge_machines(mine, others)
+    trails = {host: (said.get("snapshot") or {}).get("trail") for host, said in others.items()}
     state = {
         "generated": _iso(now),
         "host": socket.gethostname(),
@@ -1451,9 +1453,11 @@ def snapshot(
         ),
         "ledger": _section(lambda: ledger_view(fleet_items(root, items), now)),
         "dashboards": _section(lambda: _dashboards(root)),
-        # The change trail is the repo's, not a PC's: read here, never asked of peers.
+        # Each PC's trail holds only the results that PC produced, so every PC's is joined.
         "changes": (
-            dict(PENDING) if "changes" in skip else _section(lambda: change_log.view(root, now))
+            dict(PENDING)
+            if "changes" in skip
+            else _section(lambda: change_fleet.view(root, now, trails))
         ),
     }
     state["overall"] = overall(state)
@@ -1627,7 +1631,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.machine:
-        print(json.dumps(machine_snapshot()))
+        # The trail goes to the serving PC alone, never into the page's own state: packed,
+        # it means nothing there.
+        print(json.dumps({**machine_snapshot(), "trail": change_fleet.packed()}))
         return 0
     if args.once or not args.port:
         print(json.dumps(snapshot(), indent=2))

@@ -568,19 +568,27 @@ def test_the_snapshot_assembles_every_section(tmp_path, monkeypatch):
     assert state["fixers"]["sessions"] == [] and state["ledger"]["open_count"] == 0
     assert state["dashboards"]["dashboards"] == [], "no projects.toml here: none declared"
     assert state["qa"] == {"projects": [], "reports": []}, "no project QA'd here yet"
-    assert state["changes"] == {"projects": [], "changes": [], "attention": 0}, "no trail yet"
+    assert state["changes"]["changes"] == [] and state["changes"]["attention"] == 0, "no trail yet"
     json.dumps(state)  # what the page is handed must serialise
 
 
-def test_the_change_trail_is_the_repos_and_survives_the_fleet_merge(tmp_path, monkeypatch):
-    """The trail is read once by the serving PC: a peer's `--machine` never carries it,
-    and merging the PCs' sections must not drop it from the page."""
+def test_the_change_trail_is_joined_from_every_pc_that_sent_one(tmp_path, monkeypatch):
+    """Each PC's trail holds only what it ran, so the page is handed every PC's; the
+    packed form itself never reaches the page."""
     monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    handed = {}
     trail = {"projects": ["p"], "changes": [], "attention": 1}
-    monkeypatch.setattr(dash.change_log, "view", lambda root, now: trail)
+    monkeypatch.setattr(
+        dash.change_fleet, "view", lambda root, now, trails: handed.update(trails) or trail
+    )
     slow = frozenset({"fixers", "jobs"})
     assert "changes" not in dash.machine_snapshot(tmp_path, NOW, skip=slow)
-    state = dash.snapshot(tmp_path, NOW, skip=slow, peers=lambda: {})
+    peers = {
+        "pc-b": {"snapshot": {**machine("pc-b"), "trail": "PACKED"}},
+        "pc-c": {"error": "ssh exited 255"},
+    }
+    state = dash.snapshot(tmp_path, NOW, skip=slow, peers=lambda: peers)
+    assert handed == {"pc-b": "PACKED", "pc-c": None} and "PACKED" not in json.dumps(state)
     assert state["changes"] == trail and state["overall"] == dash.WARN
     assert dash.snapshot(tmp_path, NOW, skip=dash.SLOW, peers=lambda: {})["changes"] == dash.PENDING
 
@@ -605,7 +613,8 @@ def test_a_flagged_change_asks_for_attention_and_the_trail_is_drawn_once_read():
     text = dash.PAGE.read_text(encoding="utf-8")
     nav = text.split('<nav class="views"', 1)[1].split("</nav>", 1)[0]
     assert nav.index('data-view="changes"') < nav.index('data-view="fixers"'), "second tab"
-    assert "renderChanges(s)" in text and "What went wrong" in text
+    assert "renderChanges(s)" in text and "Technical details" in text
+    assert '"Medium"' not in text and "c.flags[0].text" in text, "words come from change_log"
 
 
 def test_a_request_never_reads_it_only_hands_over_the_last_read():
@@ -1395,10 +1404,12 @@ def test_the_snapshot_merges_what_the_peers_answered(tmp_path, monkeypatch):
     json.dumps(state)
 
 
-def test_machine_prints_this_pcs_own_sections(monkeypatch, capsys):
+def test_machine_prints_this_pcs_own_sections_and_its_trail_of_changes(monkeypatch, capsys):
     monkeypatch.setattr(dash, "machine_snapshot", lambda: {"host": "pc-a", "jobs": []})
+    monkeypatch.setattr(dash.change_fleet, "packed", lambda: "PACKED")
     assert dash.main(["--machine"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"host": "pc-a", "jobs": []}
+    said = json.loads(capsys.readouterr().out)
+    assert said == {"host": "pc-a", "jobs": [], "trail": "PACKED"}
 
 
 def test_the_page_shows_which_pc_each_row_is_from():

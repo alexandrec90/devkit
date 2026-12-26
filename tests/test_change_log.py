@@ -121,8 +121,41 @@ def test_robo_qas_note_says_where_a_pr_with_no_round_stands():
     assert change_log.stage_status(log, before, "qa")["status"] == change_log.NA
     assert change_log.stage_status(log, waiting, "qa") == {
         "status": change_log.PENDING,
+        "label": "pending",
         "detail": "waits for every tier to pass, then QA",
     }
+    for note, label in (
+        ("a QA session is checking it now", "running"),
+        ("QA failed; its fix is in the tiers: x", "being fixed"),
+        ("before robo QA started here", "not tracked"),
+    ):
+        assert change_log.stage_status(log, rec("#3", qa_note=note), "qa")["label"] == label
+
+
+def test_every_result_says_what_happened_and_never_its_columns_name():
+    """The owner, 2026-12-25: every cell of a column repeated the column's name."""
+    log = log_of(tiers=dict.fromkeys(change_log.STAGES, True))
+    reported = {**passed(), "status": change_log.REPORTED}
+    untracked = {**passed(), "status": change_log.NA}
+    for stage in change_log.STAGES:
+        done = "deployed" if stage == "deploy" else "passed"
+        for seen, label in (
+            (passed(), done),
+            (failed("x"), "failed"),
+            (reported, "failed twice"),
+            (untracked, "not tracked"),
+            (None, "pending"),
+        ):
+            record = rec("#1", stages={stage: seen} if seen else {})
+            assert change_log.stage_status(log, record, stage)["label"] == label
+        none = change_log.stage_status(log_of(), rec("#1"), stage)
+        assert none["label"] in {"not set up", "nothing to install", "not started"}
+        closed = change_log.stage_status(log, rec("#1", state=change_log.CLOSED), stage)
+        assert closed["label"] == "not merged"
+    tidy = rec("#1", kind=change_log.BOOKKEEPING)
+    assert change_log.stage_status(log, tidy, "qa")["label"] == "not needed"
+    assert change_log.label_of("deploy", change_log.PASSED) == "deployed"
+    assert change_log.label_of("ci", "something new") == "not tracked"
 
 
 # --- flags ----------------------------------------------------------------------------------------
@@ -133,7 +166,8 @@ def test_a_pr_closed_without_merging_is_flagged_unless_another_did_its_work():
     replaced = rec("#2", state=change_log.CLOSED, superseded_by="#3")
     tidy = rec("#4", state=change_log.CLOSED, kind=change_log.BOOKKEEPING)
     log = log_of(lost, replaced, tidy)
-    assert change_log.flags(log, [lost], NOW) == ["#1 was closed without merging: title #1"]
+    [said] = change_log.flags(log, [lost], NOW)
+    assert "#1 was closed without being merged" in said["text"] and said["detail"] == "title #1"
     assert change_log.flags(log, [replaced], NOW) == []
     assert change_log.flags(log, [tidy], NOW) == []
 
@@ -142,9 +176,9 @@ def test_a_revert_is_flagged_until_a_reland_merges_after_it():
     original = rec("#1", merged="2026-12-10T00:00:00Z")
     revert = rec("#2", kind=change_log.REVERT, follows="#1", merged="2026-12-11T00:00:00Z")
     log = log_of(original, revert)
-    assert change_log.flags(log, [original, revert], NOW) == [
-        "#1 was reverted by #2 and not relanded"
-    ]
+    [said] = change_log.flags(log, [original, revert], NOW)
+    assert said["text"] == "#1 was merged, then undone by #2, and never put back."
+    assert said["raised"] == "2026-12-11T00:00:00Z"
     reland = rec("#3", kind=change_log.RELAND, follows="#1", merged="2026-12-12T00:00:00Z")
     assert change_log.flags(log, [original, revert, reland], NOW) == []
 
@@ -156,8 +190,28 @@ def test_a_red_is_flagged_once_it_has_stood_a_day_and_a_reported_qa_at_once():
     log = log_of(fresh, stale, gave_up)
     assert change_log.flags(log, [fresh], NOW) == []
     [said] = change_log.flags(log, [stale], NOW)
-    assert said.startswith("#2: Health red since") and said.endswith("crash")
-    assert change_log.flags(log, [gave_up], NOW) == ["#3: robo QA failed twice: 4 LU apart"]
+    assert said["text"].startswith("Since Dec 13, the health check") and "#2" in said["text"]
+    assert said["raised"] == NOW.isoformat(), "it became a flag a day after the red"
+    [reported] = change_log.flags(log, [gave_up], NOW)
+    assert "#3" in reported["text"] and reported["detail"] == "4 LU apart"
+
+
+def test_a_flag_keeps_commits_and_raw_output_out_of_its_sentence():
+    raw = "devkit: scripts/run-tests.py exited 124 naming no failing test"
+    red = rec("#1", stages={"medium": failed((NOW - change_log.STUCK).isoformat(), raw)})
+    [said] = change_log.flags(log_of(red), [red], NOW)
+    for words in (said["label"], said["text"], said["next"]):
+        assert raw not in words and "b" * 7 not in words and "edium" not in words
+    assert raw in said["detail"] and "b" * 9 in said["detail"]
+
+
+def test_a_flag_raised_after_the_owner_looked_shows_again():
+    early = {"text": "a", "raised": "2026-12-10T00:00:00Z"}
+    late = {"text": "b", "raised": "2026-12-12T00:00:00Z"}
+    undated = {"text": "c", "raised": ""}
+    seen = {"at": "2026-12-11T00:00:00Z"}
+    assert change_log.unseen([early, late, undated], seen) == [late]
+    assert change_log.unseen([early, late], {}) == [early, late]
 
 
 # --- the view --------------------------------------------------------------------------------------
@@ -169,7 +223,7 @@ def test_a_chain_is_red_while_flagged_and_a_seen_flag_stops_counting():
     log = log_of(original, revert, tiers={"ci": True})
     chain = change_log.chain_view(log, "#1", [original, revert], NOW)
     assert chain["state"] == "fail" and chain["flags"] and len(chain["members"]) == 2
-    original["acked"] = {"at": "x", "why": "on purpose", "flags": list(chain["flags"])}
+    original["acked"] = {"at": "x", "why": "on purpose", "flags": []}
     seen = change_log.chain_view(log, "#1", [original, revert], NOW)
     assert seen["flags"] == [] and seen["acked"]["why"] == "on purpose" and seen["state"] == "ok"
 
@@ -206,11 +260,11 @@ def test_the_view_shows_recent_changes_newest_first_and_flagged_ones_at_any_age(
     )
     change_log.save(log, tmp_path)
     seen = change_log.view(tmp_path, NOW)
+    assert seen == change_log.view_of([log], NOW), "the files are the only thing `view` adds"
     assert [c["key"] for c in seen["changes"]] == ["#4", "#3", "#2"], "#1 is old and unflagged"
     assert seen["attention"] == 1 and seen["changes"][0]["bookkeeping"]
     assert seen["projects"][0]["project"] == "tv"
-    assert change_log.view(tmp_path / "none", NOW) == {
-        "projects": [],
-        "changes": [],
-        "attention": 0,
-    }
+    assert [s["key"] for s in seen["stages"]] == list(change_log.STAGES)
+    assert all(s["about"] and s["name"] != "Medium" for s in seen["stages"])
+    none = change_log.view(tmp_path / "none", NOW)
+    assert (none["projects"], none["changes"], none["attention"]) == ([], [], 0)

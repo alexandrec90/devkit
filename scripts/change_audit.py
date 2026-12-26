@@ -8,7 +8,7 @@ project's trail (`change_log.py`) up to date from what this PC can read:
 | --- | --- |
 | the change | `gh pr list`: every PR, merged, closed or open, with the description it was given |
 | CI | the default branch's PR Gate runs (`change_verdicts.ci_verdicts`) |
-| E2E, Medium, Health | this PC's tier results (`e2e_results`) |
+| E2E, Full tests, Health | this PC's tier results (`e2e_results`) |
 | Deployed | this PC's deploy record (`deploy_merged`) |
 | QA | robo QA's state (`qa_state`): each round names the PRs it judged |
 
@@ -16,7 +16,8 @@ Which PR follows which is `change_links.py`'s; what each stage said of each PR, 
 how a red that went green is kept, is `change_verdicts.py`'s. **Result files have no
 history**, so the trail is the history: it records each verdict as it is seen and
 never drops one. It starts `BACKFILL` before its first run; a stage from before that is
-what GitHub still holds, or nothing.
+what GitHub still holds, or nothing. It holds this PC's results alone: the dashboard
+joins every PC's trail (`change_fleet.py`), and `list` prints only this one.
 
     change_audit.py run [<project>...]              # bring the trail up to date now
     change_audit.py list [<project>]                # every recent change, flags first
@@ -193,7 +194,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         for member in chain["members"][1:]:
             print(f"    {member['key']} {member['kind']}: {member['title']} ({member['link_why']})")
         for flag in chain["flags"]:
-            print(f"    FLAG {flag}")
+            print(f"    FLAG {flag['text']} ({flag['detail']})")
     return 0
 
 
@@ -210,9 +211,10 @@ def cmd_ack(args: argparse.Namespace, root: Path = REPO_ROOT) -> int:
         return 2
     now = _dt.datetime.now(_dt.UTC)
     raised = change_log.flags(log, change_log.chains(records)[key], now)
-    records[key]["acked"] = {"at": iso(now), "why": args.why.strip(), "flags": raised}
+    said = [flag["text"] for flag in raised]
+    records[key]["acked"] = {"at": iso(now), "why": args.why.strip(), "flags": said}
     change_log.save(log, root)
-    print(f"{args.project} {key}: {len(raised)} flag(s) marked as seen")
+    print(f"{args.project} {key}: every flag raised so far is marked as seen")
     return 0
 
 

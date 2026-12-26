@@ -1,0 +1,38 @@
+request = """
+http://127.0.0.1:8790/#changes Why is there a column "medium"? Also, I don't like every entry
+in column X just saying X with a different color. Colors are fine but labels should be more
+meaningful like passed, failed, pending, etc. Also, deployed and QA and grey for most recent
+entries. Why? And what are flags? If I click on one, it's mostly incomprehensible technical
+jargon.
+"""
+symptom = """
+On 2026-12-25 every cell of the Changes tab repeated its column's name, one column was called
+"Medium", and a flag read "#1266: Medium red since 2026-12-24 14:32 at e07868a1d: devkit:
+scripts/run-tests.py exited 124 naming no failing test". Deployed and QA were grey because the
+page read only the results of the PC that serves it, desktop-b9fc8vp, which held no deploy and
+robo QA's state for one project; desktop-900mt6f held robo QA's state for eighteen.
+"""
+asked = "2026-12-25"
+# The PC that runs robo QA and most deploys, whose results the page did not show.
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/change_results_plain.py" "{checkout}"']
+
+# Changes the page listed: none means nothing below was measured.
+[measure.changes_listed]
+min = 1
+
+# Columns called "Medium", or with no sentence saying what they mean.
+[measure.columns_unexplained]
+max = 0
+
+# Cells with no word for their result, or only their column's name again.
+[measure.cells_repeating_their_column]
+max = 0
+
+# Deploy and QA results this PC holds for a listed change that the page shows as none.
+[measure.results_not_shown]
+max = 0
+
+# Flags whose sentence carries a commit id, a script's name or an exit code.
+[measure.flags_in_jargon]
+max = 0
