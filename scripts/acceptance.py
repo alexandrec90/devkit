@@ -166,8 +166,10 @@ COMPARISONS = {
     "above": (">", lambda value, limit: value > limit),
 }
 # The placeholders a command may use, replaced as text: braces anything else names (a
-# device GUID) are left alone, which `str.format` would not do.
-PLACES = ("checkout", "work", "python", "home")
+# device GUID) are left alone, which `str.format` would not do. `checkout` is the code being
+# measured, and `deployed` the checkout the installed program runs from, whose `logs/` no
+# worktree has: one folder but in a fixer's `measure --checkout` (`reading_installed`).
+PLACES = ("checkout", "deployed", "work", "python", "home")
 # The keys a check file says outside its `[measure.<name>]` tables.
 TOP_LEVEL = (
     *("request", "symptom", "asked", "run", "on", "timeout", "owner_switch", "case"),
@@ -586,6 +588,7 @@ def _steps(
     work.mkdir(parents=True, exist_ok=True)
     places = {
         "checkout": str(checkout),
+        "deployed": str(checkout),
         "work": str(work),
         "python": sweep.console_python(),
         "home": str(Path.home()),
@@ -1229,6 +1232,15 @@ def check_in_tree(tree: Path, ident: str) -> tuple[Path, Check]:
         raise SystemExit(f"acceptance: cannot read {path}: {exc}") from exc
 
 
+def reading_installed(check: Check, deployed: Path) -> Check:
+    """`check` with `{deployed}` filled in its `run`, for a tree that is not what is installed.
+
+    data-lake's check read `{checkout}/logs/lake-dashboard-rounds.log`, which only the
+    deployed dashboard writes: measured in a fixer's worktree it raised
+    `FileNotFoundError`, and the fixer copied the log in by hand (1c5032c4)."""
+    return replace(check, run=tuple(c.replace("{deployed}", str(deployed)) for c in check.run))
+
+
 def cmd_measure(args: argparse.Namespace) -> int:
     """The checker's measurement, or with `--checkout` a fixer's, of its own worktree.
 
@@ -1237,6 +1249,7 @@ def cmd_measure(args: argparse.Namespace) -> int:
     """
     if args.checkout:
         checkout, check = check_in_tree(Path(args.checkout), args.id)
+        check = reading_installed(check, _checkout(args.project, REPO_ROOT))
     else:
         checkout, check = check_on_origin(args.project, args.id)
     if check.problems:
@@ -1296,7 +1309,8 @@ def build_parser() -> argparse.ArgumentParser:
             verb.add_argument(
                 "--checkout",
                 metavar="TREE",
-                help="measure this worktree and its own copy of the check, recording nothing",
+                help="measure this worktree and its own copy of the check, recording nothing; "
+                "{deployed} still names the project's main checkout",
             )
         if name == "verdict":
             verb.add_argument("--measures", choices=("yes", "no"), required=True)

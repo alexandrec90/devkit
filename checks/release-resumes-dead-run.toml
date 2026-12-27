@@ -17,7 +17,7 @@ asked = "2026-12-19"
 # The fix pass that starts releases runs here (devkit.fixPass dispatch) and writes the
 # history this reads.
 on = "DESKTOP-900MT6F"
-run = ['{python} "{checkout}/checks/release_inflight_span.py" "{checkout}"']
+run = ['{python} "{checkout}/checks/release_inflight_span.py" "{deployed}"']
 # Only a release PR open while a pass runs brings a hold about: wait for one.
 case = "inflight_refusals"
 

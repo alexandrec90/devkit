@@ -15,7 +15,7 @@ was. WSL stayed at 2.6.3 with 3.0.5 out, and `machine-apps.py --measure` said 0 
 asked = "2026-12-14"
 # The PC that is off at 05:00, and the one whose WSL is behind.
 on = "DESKTOP-ML5F3PJ"
-run = ["{python} {checkout}/checks/idle_retry_lands.py {checkout}"]
+run = ["{python} {checkout}/checks/idle_retry_lands.py {deployed}"]
 # Docker is stopped only once the owner has left the PC idle for half an hour: wait for it.
 case = "idle_passes"
 

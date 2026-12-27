@@ -340,6 +340,8 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         # f3c2b614: without the tree it measured origin's check in the main checkout.
         "scripts/acceptance.py measure PROJECT ID --checkout TREE",
         "the next checker gives that",
+        # 1c5032c4: a check reading the installed program's log found none in the tree.
+        "that is {deployed} in its command, not {checkout}",
         # 6977cdae: a red because the owner switched it off had no way out but a no-change
         # intent while the check stayed red.
         "owner switched off what the check measures",
