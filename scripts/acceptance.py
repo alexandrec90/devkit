@@ -843,6 +843,29 @@ RECEIPT = "DEVKIT_FILES.json"
 ADOPTION_PATHS = frozenset(
     {RECEIPT, "DEVKIT_VERSION", ".pre-commit-config.yaml", ".github/workflows/pr-gate.yml"}
 )
+# The subject `upgrade-project.commit_message` gives an adoption, with how many files it wrote.
+ADOPTED = re.compile(r"^Adopt devkit \S+ \((\d+) vendored file\(s\)\)")
+
+
+def _written_by_adoptions(git: Git, judged: str, tip: str) -> set[str]:
+    """The paths that only adoptions changed from `judged` to `tip`.
+
+    An adoption also refreshes files the project owns (`upgrade-project._update_owned_files`:
+    its test runner, `ruff.toml`, a ratchet), which no receipt lists, so a merge is known by
+    its own count: one that changed more files than its subject says carries someone's work."""
+    shape = ("--first-parent", "-m", "--name-only", "--no-renames", "--format=%x00%s")
+    log = git("log", *shape, f"{judged}..{tip}")
+    if log.returncode:
+        return set()
+    adopted: set[str] = set()
+    others: set[str] = set()
+    for entry in log.stdout.split("\0")[1:]:
+        subject, *rest = entry.splitlines()
+        paths = {path for path in rest if path}
+        said = ADOPTED.match(subject)
+        whole = said is not None and len(paths) == int(said[1])
+        (adopted if whole else others).update(paths)
+    return adopted - others
 
 
 def adoption_only(checkout: Path, judged: str, tip: str) -> bool:
@@ -852,15 +875,17 @@ def adoption_only(checkout: Path, judged: str, tip: str) -> bool:
     reported as failed twice on 2026-12-27 with no fixer ever sent: an adoption merged
     between, its new tip started a second checker, and that was the second fail (82be234e).
     Nor is a tip that moved and changed nothing, as a second adoption of one release leaves
-    it (d2-trader #160). Anything unreadable is a no, so the check goes to a checker as it
-    always did."""
+    it (d2-trader #160). A file no receipt lists counts as an adoption's only where every
+    merge that changed it was one (`_written_by_adoptions`). Anything
+    unreadable is a no, so the check goes to a checker as it always did."""
     if not judged:
         return False
     git = sweep.git_for(checkout)
     changed = git("diff", "--name-only", "--no-renames", judged, tip)
     if changed.returncode:
         return False
-    if not changed.stdout.strip():
+    left = set(changed.stdout.splitlines()) - _written_by_adoptions(git, judged, tip)
+    if not left:
         return True
     receipt = git("show", f"{tip}:{RECEIPT}")
     if receipt.returncode:
@@ -869,7 +894,7 @@ def adoption_only(checkout: Path, judged: str, tip: str) -> bool:
         vendored = set(json.loads(receipt.stdout)["files"])
     except (ValueError, KeyError, TypeError):
         return False
-    return set(changed.stdout.splitlines()) <= vendored | ADOPTION_PATHS
+    return left <= vendored | ADOPTION_PATHS
 
 
 @dataclass(frozen=True)
