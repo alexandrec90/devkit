@@ -345,6 +345,18 @@ def read(project: str, root: Path = REPO_ROOT, tier: Tier = E2E) -> Result | Non
         return None
 
 
+def passed_since(failure: fix_plan.Failure, root: Path = REPO_ROOT) -> str:
+    """The commit `failure`'s tier has passed at since it was read as red, or "".
+
+    Only the last run is on record, so a pass there is one made after the red. "" for a
+    failure no tier here recorded, and while the last run is red or was skipped."""
+    tier = next((t for t in (E2E, MEDIUM, HEALTH) if t.workflow == failure.workflow), None)
+    if tier is None or failure.kind != fix_plan.LOCAL:
+        return ""
+    last = read(failure.project, root, tier)
+    return (last.sha or "its tip") if last is not None and last.status == PASSED else ""
+
+
 def to_failure(
     result: Result, tip: str, root: Path = REPO_ROOT, tier: Tier = E2E
 ) -> fix_plan.Failure | None:

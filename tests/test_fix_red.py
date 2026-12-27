@@ -133,6 +133,57 @@ def test_collect_red_marks_a_health_red_whose_deploy_failed_here(monkeypatch, tm
     assert [f.deploy_failed for f in failures] == ["abc123"]
 
 
+def _health_red(devkit: Path, output: str = "FAILED health::check::data-lake::rows"):
+    results = fix_red.e2e_results
+    red = results.Result(
+        "data-lake", results.FAILED, "dd051c5", "main", signature=("health::check::rows",)
+    )
+    results.record(red, output, devkit, results.HEALTH)
+    failure = results.to_failure(red, "dd051c5", devkit, results.HEALTH)
+    assert failure is not None
+    return red, failure
+
+
+def test_a_reds_evidence_outlives_the_run_that_replaces_it(tmp_path):
+    """e5ef0f09: the fixer's `output.log` was the empty one of a pass made since."""
+    results = fix_red.e2e_results
+    red, failure = _health_red(tmp_path / "devkit")
+    [kept] = fix_red.keep_evidence([failure], tmp_path / ".evidence")
+    green = dataclasses.replace(red, status=results.PASSED, signature=())
+    results.record(green, "", tmp_path / "devkit", results.HEALTH)
+    placed = fix_red.gate_evidence.place(kept, tmp_path / "tree")
+    assert placed is not None
+    assert (placed / results.OUTPUT_FILE).read_text(encoding="utf-8").startswith("FAILED health")
+
+
+def test_a_red_replaced_by_a_pass_before_its_evidence_was_kept_is_dropped(tmp_path):
+    results = fix_red.e2e_results
+    red, failure = _health_red(tmp_path / "devkit")
+    results.record(
+        dataclasses.replace(red, status=results.PASSED), "", tmp_path / "devkit", results.HEALTH
+    )
+    assert fix_red.keep_evidence([failure], tmp_path / ".evidence") == []
+
+
+def test_evidence_that_is_not_a_local_runs_or_cannot_be_copied_is_left_as_it_is(tmp_path):
+    _, failure = _health_red(tmp_path / "devkit")
+    gone = dataclasses.replace(failure, evidence=str(tmp_path / "nowhere"))
+    bare = dataclasses.replace(failure, evidence="")
+    gate = dataclasses.replace(failure, kind=fix_plan.BRANCH)
+    failures = [gone, bare, gate]
+    assert fix_red.keep_evidence(failures, tmp_path / ".evidence") == failures
+
+
+def test_an_older_reds_evidence_is_not_mixed_into_the_next_ones(tmp_path):
+    _, failure = _health_red(tmp_path / "devkit")
+    old = tmp_path / ".evidence" / "data-lake-runtime-health-main"
+    old.mkdir(parents=True)
+    (old / "runtime-health.json").write_text("{}", encoding="utf-8")
+    [kept] = fix_red.keep_evidence([failure], tmp_path / ".evidence")
+    assert Path(kept.evidence) == old
+    assert not (old / "runtime-health.json").exists()
+
+
 def test_regate_dispatches_the_gate_on_the_default_branch(monkeypatch, tmp_path):
     """devkit main at a merge the auto-merge workflow made: `GITHUB_TOKEN` raises no push
     event, so no gate ran at the tip and every pass held every project PR behind it."""

@@ -146,6 +146,14 @@ FAILING_GRACE = 75 * 60
 # step only a person can take (`tailnet_peers.offline_step`); `fix_loop.collector_findings`
 # puts it on the finding after `PERSON_STEP`, so the group awaits that person (30c7c9d5).
 OFFLINE_PEER_STEP = "offline_peer_step"
+# When a redeploy was first held for an external volume this PC does not have
+# (`Docker.absent_volumes`), kept while it is. Compose never makes one: a project moves its
+# data into it, in a task of its own after the merge. 2026-12-27: ibkr_trader's move to
+# PostgreSQL 18 merged, and the pass six minutes on, ahead of the task that carries the
+# database over, spent a build only to be refused `ibkr_trader_pgdata18` (20eb178d). Held
+# past `VOLUME_GRACE`, nobody is making it, and the job fails.
+VOLUME_SINCE = "volume_since"
+VOLUME_GRACE = 24 * 60 * 60
 
 # Present while a `maintain` pass is acting on containers, `{started_at, until}`, and
 # removed when it ends. A start or redeploy builds for minutes and then leaves the
@@ -494,6 +502,23 @@ def desktop_status(text: str) -> str | None:
     return status if isinstance(status, str) else None
 
 
+def external_volumes(text: str) -> list[str]:
+    """The names of the external volumes in what `docker compose config --format json`
+    printed, sorted; [] when it holds none or cannot be read. Read wherever the JSON sits,
+    as `desktop_status` reads its own."""
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        said = json.loads(text[start : end + 1]) if 0 <= start < end else None
+    except ValueError:
+        return []
+    volumes = said.get("volumes") if isinstance(said, dict) else None
+    return sorted(
+        str(spec.get("name") or key)
+        for key, spec in (volumes if isinstance(volumes, dict) else {}).items()
+        if isinstance(spec, dict) and spec.get("external")
+    )
+
+
 def desktop_listed(run: Callable[[Sequence[str], int], tuple[int, str]]) -> bool | None:
     """Whether the task list, asked through `run` (`Docker.run`), names `DESKTOP_IMAGE`;
     None when it cannot say, and off Windows."""
@@ -596,6 +621,19 @@ class Docker(WslProbes):
             INSPECT_TIMEOUT,
         )
         return parse_created(out) if code == 0 else None
+
+    def absent_volumes(self, checkout: Path, service: str) -> list[str]:
+        """The external volumes `service` and what it depends on need that this PC does not
+        have: compose refuses to start on one, and says so only after the build. [] when
+        the engine or compose cannot say, so that the deploy itself does."""
+        argv = ["docker", "compose", "config", service, "--format", "json"]
+        code, out = self.run(argv, INSPECT_TIMEOUT, checkout)
+        needed = external_volumes(out) if code == 0 else []
+        if not needed:
+            return []
+        code, out = self.run(["docker", "volume", "ls", "--format", "{{.Name}}"], INSPECT_TIMEOUT)
+        have = set(out.split())
+        return [name for name in needed if name not in have] if code == 0 else []
 
     def deploy(self, checkout: Path, service: str, files: Sequence[Path] = ()) -> tuple[bool, str]:
         # Builds first and recreates only once the build succeeded, so a build that fails
@@ -932,16 +970,39 @@ def redeploy(
             f"{name}: `{service}` runs code older than {sha} and was not redeployed -- {held}"
         )
         return {CODE_AT: known, **built, HELD: held}
+    if absent := docker.absent_volumes(target.checkout, service):
+        return {CODE_AT: known, **built, **_await_volumes(target, absent, sha, report, last)}
     ok, out = deploy_sources(target, sources, docker, git)
     if not ok:
-        report.fail(
-            f"{name}: could not redeploy `{service}` onto {sha} -- {first_line(out) or 'no output'}"
-        )
-        report.lines.extend(f"    {line}" for line in out.splitlines()[-20:])
+        _say_refused(target, sha, out, report)
         return {CODE_AT: known, **built}
     report.say(f"{name}: redeployed `{service}` onto {sha} -- its code was older")
     commits = {source.root.name: source.sha for source in sources}
     return {CODE_AT: newest.committed, BUILT_FROM: commits, "deployed": True}
+
+
+def _say_refused(target: Target, sha: str, out: str, report: Report) -> None:
+    """Fail the job for a redeploy onto `sha` that printed `out`, led by why it failed."""
+    name, service = target.collector.project, target.collector.service
+    why = start_failure(out) or "no output"
+    report.fail(f"{name}: could not redeploy `{service}` onto {sha} -- {why}")
+    report.lines.extend(f"    {line}" for line in out.splitlines()[-20:])
+
+
+def _await_volumes(
+    target: Target, absent: Sequence[str], sha: str, report: Report, last: dict
+) -> dict:
+    """Hold a redeploy for the `absent` external volumes, and what to record of it: a line
+    until `VOLUME_GRACE` has passed since the first such hold, a failure of the job after."""
+    before, clock = last.get(VOLUME_SINCE), _clock()
+    since = before if isinstance(before, (int, float)) else clock
+    why = f"this PC has no external volume {', '.join(absent)}, which its compose file needs"
+    name, service = target.collector.project, target.collector.service
+    if clock - since < VOLUME_GRACE:
+        report.say(f"{name}: `{service}` was not redeployed onto {sha} -- {why} yet")
+    else:
+        report.fail(f"{name}: could not redeploy `{service}` onto {sha} -- {why}")
+    return {HELD: why, VOLUME_SINCE: since}
 
 
 def never_run(path: str) -> bool:

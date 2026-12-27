@@ -129,6 +129,9 @@ class FakeDocker:
         self.calls.append(("started", container.id))
         return self.started_at
 
+    def absent_volumes(self, checkout, service):
+        return getattr(self, "absent_answer", [])  # kept out of `calls`
+
     def deploy(self, checkout, service, files=()):
         self.calls.append(("deploy", Path(checkout).name, service))
         # What a staged deploy hands compose, read while the staging still exists.
@@ -607,6 +610,99 @@ def test_a_redeploy_that_fails_fails_the_job_and_the_old_container_is_still_judg
     assert report.failures == 1 and any("pip install" in line for line in report.lines)
     assert health["ibkr_trader"][collectors.CODE_AT] == 1000.0
     assert any(call[0] == "health" for call in docker.calls)
+
+
+def test_a_failed_redeploy_is_named_by_its_error_not_the_builds_first_line(tmp_path):
+    """20eb178d: every failed build filed as `#1 [internal] load local bake definitions`."""
+    docker, report = FakeDocker([ours(tmp_path)], built=1000.0), collectors.Report()
+    said = (
+        "#1 [internal] load local bake definitions\n#18 DONE 78.4s\n"
+        'external volume "ibkr_trader_pgdata18" not found'
+    )
+    docker.deploy = lambda *_args: (False, said)
+    collectors.redeploy(target(tmp_path), ours(tmp_path), docker, FakeGit(), report, {})
+    assert report.failures == 1
+    assert report.cause.endswith('-- external volume "ibkr_trader_pgdata18" not found')
+
+
+def test_a_redeploy_waits_for_an_external_volume_and_fails_once_nobody_makes_it(
+    tmp_path, monkeypatch
+):
+    """20eb178d: ibkr_trader's PostgreSQL 18 merge was built for four minutes and refused
+    while the task that moves the database into the new volume had yet to run."""
+    docker = FakeDocker([ours(tmp_path)], built=1000.0)
+    docker.absent_answer = ["ibkr_trader_pgdata18"]
+    health: dict = {}
+
+    def run_at(clock):
+        monkeypatch.setattr(collectors, "_clock", lambda: clock)
+        report = collectors.Report()
+        collectors.maintain([target(tmp_path)], docker, report, health, FakeGit())
+        return report
+
+    first = run_at(5000.0)
+    assert first.failures == 0 and any("ibkr_trader_pgdata18" in line for line in first.lines)
+    record = health["ibkr_trader"]
+    assert record[collectors.VOLUME_SINCE] == 5000.0
+    assert "ibkr_trader_pgdata18" in record[collectors.HELD]
+    assert record[collectors.CODE_AT] == 1000.0, "still owed"
+
+    assert run_at(5000.0 + collectors.VOLUME_GRACE - 1).failures == 0
+    late = run_at(5000.0 + collectors.VOLUME_GRACE)
+    assert late.failures == 1 and "ibkr_trader_pgdata18" in late.cause
+    assert not any(call[0] == "deploy" for call in docker.calls), "never built for a refusal"
+
+    docker.absent_answer = []
+    assert run_at(5000.0 + collectors.VOLUME_GRACE + 1).failures == 0
+    assert any(call[0] == "deploy" for call in docker.calls)
+    assert collectors.VOLUME_SINCE not in health["ibkr_trader"]
+
+
+CONFIG = json.dumps(
+    {
+        "services": {"app": {}},
+        "volumes": {
+            "applogs": {"name": "ibkr_trader_applogs"},
+            "pgdata18": {"name": "ibkr_trader_pgdata18", "external": True},
+        },
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (CONFIG, ["ibkr_trader_pgdata18"]),
+        (f"{CONFIG}\ntime=now level=warning msg=unset", ["ibkr_trader_pgdata18"]),
+        ('{"services": {}}', []),
+        ('{"volumes": null}', []),
+        ("no such service: app", []),
+        ("{broken}", []),
+    ],
+)
+def test_external_volumes_are_read_from_composes_own_config(text, expected):
+    assert collectors.external_volumes(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("config_said", "volumes_said", "expected"),
+    [
+        ((0, CONFIG), (0, "ibkr_trader_pgdata\nibkr_trader_applogs"), ["ibkr_trader_pgdata18"]),
+        ((0, CONFIG), (0, "ibkr_trader_pgdata18"), []),
+        ((1, CONFIG), (0, ""), []),
+        ((0, CONFIG), (1, "engine down"), []),
+    ],
+)
+def test_absent_volumes_names_only_what_docker_says_is_missing(
+    monkeypatch, tmp_path, config_said, volumes_said, expected
+):
+    docker = collectors.Docker()
+    monkeypatch.setattr(
+        docker,
+        "run",
+        lambda argv, _timeout, _cwd=None: config_said if argv[1] == "compose" else volumes_said,
+    )
+    assert docker.absent_volumes(tmp_path, "app") == expected
 
 
 def test_a_container_newer_than_its_checkout_asks_nothing_more(tmp_path):

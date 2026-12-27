@@ -29,6 +29,7 @@ import agent_models
 import branch_facts
 import claude_login
 import deploy_merged
+import e2e_results
 import fix_budget
 import fix_claims
 import fix_cycle
@@ -332,6 +333,19 @@ def deployed_since(failure: fix_plan.Failure, root: Path) -> tuple[str, int] | N
     return None
 
 
+def passed_since(decision: fix_plan.Decision, root: Path) -> str:
+    """The record line when every failure of `decision` is a tier's red on this machine
+    that has passed since the plan read it, or "".
+
+    A send runs minutes after that read. e5ef0f09: data-lake's health check passed at
+    03:31, and at 03:33 a fixer was sent at the red before it, "is red on origin/main".
+    """
+    passed = [e2e_results.passed_since(f, root / fix_cycle.DEVKIT) for f in decision.failures]
+    if not passed or not all(passed):
+        return ""
+    return f"passed at {passed[0][:12]} since the plan read it; nothing to send"
+
+
 def dispatch(
     decision: fix_plan.Decision, root: Path, launch: agent_models.Launch, problem: str = ""
 ) -> int:
@@ -509,7 +523,8 @@ def _settled_unfiled(
     ctx: fix_loop.Context,
     left: Callable[[], float] | None,
 ) -> tuple[str, int] | None:
-    """`deployed_since`'s answer for a red deploy about to be escalated, or None to file it.
+    """`deployed_since`'s answer for a red deploy about to be escalated, `passed_since`'s for
+    a tier's red, or None to file it.
 
     `_send_one` asks the deploy again before a fixer goes, but a spent budget never got
     that far: pathswitch's red of 23:00 was installed at 23:05, the PC slept until
@@ -518,7 +533,11 @@ def _settled_unfiled(
     ask, so it waits for the next pass rather than being filed unasked.
     """
     first = decision.failures[0]
-    if verdict.finding is None or not ctx.writes or not _is_deploy(first):
+    if verdict.finding is None or not ctx.writes:
+        return None
+    if passed := passed_since(decision, ctx.root):
+        return passed, EXIT_OK
+    if not _is_deploy(first):
         return None
     if late := _no_time(decision, left):
         return late, DEFERRED
@@ -649,7 +668,7 @@ def _send_one(
         would = {fix_plan.UPDATE: "update the branch", fix_plan.RERUN: "re-run the workflow"}
         return f"would {would.get(decision.action, f'send ({decision.action})')}", EXIT_OK
     first = decision.failures[0]
-    if gone := closed_since(first, ctx.root):
+    if gone := closed_since(first, ctx.root) or passed_since(decision, ctx.root):
         return gone, EXIT_OK
     if settled := deployed_since(first, ctx.root):
         return settled

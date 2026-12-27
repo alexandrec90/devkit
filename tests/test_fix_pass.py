@@ -1530,6 +1530,59 @@ def test_a_deploy_still_red_the_same_way_is_sent(monkeypatch, tmp_path, known):
     assert code == fix_pass.EXIT_OK and len(sent) == 1
 
 
+def _tier_reds(tmp_path, *statuses):
+    """A health red per status, each project's last run since recorded with that status."""
+    results = fix_pass.fix_send.e2e_results
+    reds = []
+    for index, status in enumerate(statuses):
+        red = results.Result(f"p{index}", results.FAILED, "dd051c5", "main", signature=("x",))
+        reds.append(results.to_failure(red, "dd051c5", tmp_path / "devkit", results.HEALTH))
+        now = replace(red, status=status)
+        results.record(now, "", tmp_path / "devkit", results.HEALTH)
+    return fix_plan.Decision(fix_plan.DISPATCH, "red", tuple(reds))
+
+
+@pytest.mark.parametrize(
+    ("statuses", "sent"),
+    [
+        (("passed",), False),
+        (("failed",), True),
+        (("skipped",), True),
+        (("passed", "passed"), False),
+        (("passed", "failed"), True),
+    ],
+)
+def test_a_tiers_red_that_passed_since_the_plan_is_sent_no_fixer(
+    monkeypatch, tmp_path, statuses, sent
+):
+    """e5ef0f09: a fixer was told data-lake "is red on origin/main" two minutes after its
+    health check had passed there."""
+    went = []
+
+    def dispatch(*args):
+        went.append(args)
+        return fix_pass.EXIT_OK
+
+    monkeypatch.setattr(fix_pass.fix_send, "dispatch", dispatch)
+    launch = fix_pass.agent_models.Launch("claude", "", "")
+    line, code = fix_pass.fix_send._send_one(
+        _tier_reds(tmp_path, *statuses), _ctx(tmp_path), launch, "", fix_pass.Journal(tmp_path)
+    )
+    assert code == fix_pass.EXIT_OK and bool(went) is sent
+    assert ("passed at dd051c5 since" in line) is not sent
+
+
+def test_a_tiers_red_that_passed_since_is_not_escalated(tmp_path):
+    send = fix_pass.fix_send
+    assert send.passed_since(_tier_reds(tmp_path, "passed"), tmp_path).startswith("passed at")
+    assert send.passed_since(fix_plan.Decision(fix_plan.DISPATCH, "red", ()), tmp_path) == ""
+    spent = send.fix_budget.Budget(False, "spent", fix_findings.Finding("k", "p0", "d"))
+    settled = send._settled_unfiled(_tier_reds(tmp_path, "passed"), spent, _ctx(tmp_path), None)
+    assert settled is not None and settled[1] == fix_pass.EXIT_OK
+    still = _tier_reds(tmp_path, "failed")
+    assert send._settled_unfiled(still, spent, _ctx(tmp_path), None) is None
+
+
 def test_only_a_red_deploy_is_deployed_again(monkeypatch, tmp_path):
     monkeypatch.setattr(
         fix_pass.fix_send.deploy_merged, "recheck", lambda *a, **k: pytest.fail("not a deploy")

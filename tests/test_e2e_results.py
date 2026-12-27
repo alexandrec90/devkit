@@ -6,6 +6,7 @@ import datetime as _dt
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +153,21 @@ def test_collect_leaves_the_tip_unknown_when_git_cannot_read_it(tmp_path):
     e2e_results.write(red(), tmp_path / "devkit")
     found = e2e_results.collect(tmp_path, ["carameli"], lambda _p: _git("x", code=1))
     assert [f.tip for f in found] == [""]
+
+
+def test_passed_since_reads_the_tier_the_red_came_from(tmp_path):
+    medium = e2e_results.MEDIUM
+    failure = e2e_results.to_failure(red(), "tip", tmp_path, medium)
+    assert failure is not None
+    assert e2e_results.passed_since(failure, tmp_path) == "", "no result on record"
+    e2e_results.write(red(status=e2e_results.PASSED), tmp_path)
+    assert e2e_results.passed_since(failure, tmp_path) == "", "the other tier's pass"
+    e2e_results.write(red(), tmp_path, medium)
+    assert e2e_results.passed_since(failure, tmp_path) == ""
+    e2e_results.write(red(status=e2e_results.PASSED, sha="abc"), tmp_path, medium)
+    assert e2e_results.passed_since(failure, tmp_path) == "abc"
+    gate = replace(failure, kind=fix_plan.BRANCH)
+    assert e2e_results.passed_since(gate, tmp_path) == ""
 
 
 # --- the shared halves ----------------------------------------------------------------------
