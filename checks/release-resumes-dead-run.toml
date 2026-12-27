@@ -18,10 +18,12 @@ asked = "2026-12-19"
 # history this reads.
 on = "DESKTOP-900MT6F"
 run = ['{python} "{checkout}/checks/release_inflight_span.py" "{deployed}"']
-# Only a release PR open while a pass runs brings a hold about: wait for one.
+# Only a release PR whose run died brings the symptom about: wait for one.
 case = "inflight_refusals"
 
-# The case: passes since #1183's deploy that held a release because a release PR was open.
+# The case: passes since #1183's deploy that held a release for a release PR that outlived
+# its run, open longer than the 90-minute claim TTL. A healthy release's PR is open five
+# minutes and is not counted: until 2026-12-27 it was, and the check passed on 11 of those.
 [measure.inflight_refusals]
 min = 1
 
