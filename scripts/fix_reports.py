@@ -122,6 +122,12 @@ def stamp(
     return path
 
 
+def unstamp(tree: Path) -> None:
+    """Take back `stamp`, for a dispatch the pass itself gave up before its launch: left,
+    it reads as a session that never started and is filed as one."""
+    (tree / STAMP_FILE).unlink(missing_ok=True)
+
+
 def note_on_stamp(tree: Path, field: str, value: str) -> None:
     """Add `field` to the tree's stamp, so a verdict about this dispatch is reached once."""
     payload = read_stamp(tree)

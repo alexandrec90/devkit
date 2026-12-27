@@ -195,6 +195,12 @@ def until(deadline: float | None) -> Iterator[None]:
             _until = min(_deadlines, default=None)
 
 
+def deadline() -> float | None:
+    """The `time.monotonic()` the open `until` blocks end by, None outside one: for a
+    runner that is not `run_bounded` and has to end by it too (`ship_intent.run_quiet`)."""
+    return _until
+
+
 def past_until() -> bool:
     """Whether `until`'s deadline has passed: what a `TIMED_OUT` inside it owes to the
     clock rather than to the call."""

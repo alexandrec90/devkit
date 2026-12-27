@@ -685,6 +685,12 @@ def rescue(
     git(root, "fetch", "--quiet", "origin", base)
     added = git(root, "worktree", "add", "--no-track", "-b", branch, str(tree), f"origin/{base}")
     if added.returncode != 0:
+        if added.returncode == TIMED_OUT:
+            # Ended by force, git leaves half a checkout locked `initializing`, which every
+            # reaper reads as a session's: two stood here, one for nine days. Nobody was
+            # ever in it, and its branch holds no commit.
+            git(root, "worktree", "remove", "--force", "--force", str(tree))
+            git(root, "branch", "-D", branch)
         return f"no rescue: could not cut {branch}: {added.stderr.strip()[-200:]}"
     (tree / FAILURE_LOG).parent.mkdir(parents=True, exist_ok=True)
     (tree / FAILURE_LOG).write_text(output, encoding="utf-8")

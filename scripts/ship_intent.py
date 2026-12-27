@@ -196,12 +196,20 @@ def run_quiet(
     `TypeError` here, with the record unwritten, because every test on either side
     had replaced the other. The window flag and a non-raising call are forced; the
     rest is the caller's. Inside `bounded`, it ends by the deadline (`_run_bounded`).
+    Inside `sweep.until` alone it ends by that one, and answers as `sweep.run_bounded`
+    does, returncode `TIMED_OUT`: 84dad81f, a `git worktree add` whose checkout hook sat
+    in `uv sync` for fourteen minutes, ran through here with nothing to end it.
     """
     options: dict = {"capture_output": True, "text": True}
     options.update(kwargs)
     options["check"] = False
     if _deadline is not None and "timeout" not in options:
         return _run_bounded(argv, cwd, env, options, _deadline - time.monotonic())
+    if (stop := sweep.deadline()) is not None and "timeout" not in options:
+        try:
+            return _run_bounded(argv, cwd, env, options, stop - time.monotonic())
+        except OutOfTime as stopped:
+            return subprocess.CompletedProcess(argv, sweep.TIMED_OUT, "", str(stopped))
     return subprocess.run(
         argv,
         cwd=None if cwd is None else str(cwd),

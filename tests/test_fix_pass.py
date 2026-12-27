@@ -26,6 +26,7 @@ import fix_findings
 import fix_ledger
 import fix_plan
 import fix_stall
+import fix_trees
 import fix_tripwires
 import ship_intent
 import ship_step
@@ -2047,6 +2048,48 @@ def test_no_session_is_launched_once_the_pass_is_out_of_time(world, tmp_path):
     assert len(fix_ledger.read_ledger(ctx.ledger_path)) == 1, "#1 is free to go next pass"
     in_time = fix_pass.Journal(tmp_path, left=lambda: 60.0)
     assert send.send_all(go[:1], ctx, "claude", in_time)[0] == ["carameli #1 -- dispatch"]
+
+
+def test_a_send_still_running_at_the_deadline_is_ended_and_held(world, tmp_path, monkeypatch):
+    """84dad81f: the send runs `always`, so the bound #1111 gave its provisioning was set
+    by nobody, and a data-lake tree's `uv sync` held it to the watchdog's stop. It is the
+    pass's clock, so nothing is filed or recorded, and its claim is given back."""
+    send = fix_pass.fix_send
+    turns: list[NoOtherPC] = []
+    monkeypatch.setattr(
+        send.fix_claims, "Turn", lambda *a, **k: turns.append(NoOtherPC()) or turns[-1]
+    )
+
+    def stalled(*_args):
+        hang = [sys.executable, "-c", "import time; time.sleep(60)"]
+        return ship_intent.run_quiet(hang, check=False).returncode
+
+    monkeypatch.setattr(send, "dispatch", stalled)
+    monkeypatch.setattr(send, "SEND_GRACE_SECONDS", 1.0)
+    traced: list[str] = []
+    journal = fix_pass.Journal(tmp_path, left=lambda: 1.0, trace=traced.append)
+    ctx = _ctx(tmp_path)
+    go = [fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=1),))]
+    started = time.monotonic()
+    sent, capped, worst = journal.step(
+        "send", send.send_all, go, ctx, "claude", journal, always=True
+    )
+    assert time.monotonic() - started < 30
+    assert (sent, worst) == ([], fix_pass.EXIT_OK)
+    [(held, why)] = capped
+    assert held is go[0] and why.startswith(send.HELD_FOR_TIME)
+    assert journal.findings == [] and fix_ledger.read_ledger(ctx.ledger_path) == {}
+    assert turns[0].given_back == go
+    assert traced == ["send", "send carameli #1"], "a pass stopped here names which send"
+    assert send.sweep.deadline() is None, "the bound ends with the step"
+
+
+def test_the_send_grace_leaves_the_record_its_time():
+    """What runs past the deadline: the grace, then clearing the cut it ended, whose three
+    git calls are bounded each. The record needs what is left of the reserve."""
+    send = fix_pass.fix_send
+    clearing = 3 * fix_trees.DISCARD_TIMEOUT
+    assert send.SEND_GRACE_SECONDS + clearing + 60 <= fix_pass.SEND_RESERVE_SECONDS
 
 
 def test_a_pass_out_of_time_still_writes_its_record_and_leaves_the_rest(world, tmp_path):

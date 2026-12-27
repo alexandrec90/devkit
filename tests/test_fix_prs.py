@@ -22,6 +22,7 @@ import datetime as _dt
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -868,6 +869,57 @@ def test_a_git_refusal_on_a_fresh_branch_names_the_branch(monkeypatch, tmp_path)
         None,
         "agent/fix-x",
     )
+
+
+@pytest.fixture
+def slow_checkout(tmp_path):
+    """A real checkout with an `origin` and a `post-checkout` hook that outlasts any test,
+    as a stalled `uv sync` did inside `git worktree add` (84dad81f)."""
+    origin, checkout = tmp_path / "origin", tmp_path / "carameli"
+
+    def git(where, *args):
+        who = ("-c", "user.name=t", "-c", "user.email=t@t")
+        subprocess.run(["git", "-C", str(where), *who, *args], check=True, capture_output=True)
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    git(origin, "commit", "-q", "--allow-empty", "-m", "x")
+    git(origin, "branch", "agent/x")
+    subprocess.run(["git", "clone", "-q", str(origin), str(checkout)], check=True)
+    hooks = checkout / ".git" / "test-hooks"
+    hooks.mkdir()
+    hook = hooks / "post-checkout"
+    hook.write_text("#!/bin/sh\nsleep 60\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    git(checkout, "config", "core.hooksPath", str(hooks))
+    return checkout
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_a_cut_still_in_its_checkout_hook_at_the_deadline_is_ended_and_cleared(
+    slow_checkout, monkeypatch, fresh
+):
+    """The default runner, so every caller that names none ends by its step's deadline
+    too. Left behind, a PR's half-made tree would be the one the next fixer opened in."""
+    monkeypatch.setattr(fix_trees.worktree, "retired_branch_probe", lambda _path: None)
+    started = time.monotonic()
+    with fix_trees.sweep.until(time.monotonic() + 8):
+        if fresh:
+            cut = fix_trees.cut_fresh_tree(slow_checkout, "agent/fix-x-1227", "main")[0]
+        else:
+            cut = fix_trees.cut_tree(slow_checkout, "agent/x")
+    assert cut is None and time.monotonic() - started < 50
+    git = fix_trees.sweep.git_for(slow_checkout)
+    listed = git("worktree", "list", "--porcelain").stdout
+    assert listed.count("worktree ") == 1, listed
+    assert not list((slow_checkout / ".claude" / "worktrees").glob("*"))
+    assert not git("branch", "--list", "agent/fix-x-1227").stdout.strip()
+
+
+def test_a_cut_that_will_not_go_says_so_and_keeps_its_branch(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(fix_trees.disposable_tree, "destroy", lambda *_a: "could not remove it")
+    monkeypatch.setattr(fix_trees.sweep, "run_to_files", lambda *_a: pytest.fail("branch gone"))
+    fix_trees.discard_cut(tmp_path, tmp_path / "tree", "agent/x")
+    assert "could not remove it" in capsys.readouterr().err
 
 
 # --- opening the session ----------------------------------------------------------

@@ -17,6 +17,7 @@ import io
 import json
 import re
 import sys
+import time
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -184,6 +185,10 @@ HELD_FOR_MEMORY = "held for memory"
 # before the watchdog's stop). A launch provisions a tree and starts a session, 1-2.5
 # minutes each on 2026-10-08, and the pass stopped after its third had no record written.
 HELD_FOR_TIME = "held for time"
+# How far past that deadline the send step's calls may run (`send_all`): most launches
+# begun just inside it, and no more, so that clearing a cut it ended
+# (`fix_trees.discard_cut`) and the record both fit in the five-minute reserve.
+SEND_GRACE_SECONDS = 2 * 60.0
 # Why an update or a rerun GitHub could not take this minute (`sweep.transient`) is tried
 # again next pass, not filed: 50dd8937, d2-trader #115's update refused over a spent API
 # quota, went to a devkit session after the PR had merged. Constant, with no error in it,
@@ -390,7 +395,27 @@ def send_all(
     is what an escalation names. At or past the journal's deadline (`Journal.left`), no
     session is launched (`HELD_FOR_TIME`). What is left is claimed first, so a second PC
     running this pass sends nothing this one did (`fix_claims`).
+
+    Every call the step makes ends `SEND_GRACE_SECONDS` past that deadline. The step runs
+    `always`, so `Journal.step` sets no bound for it, and until 84dad81f nothing did: a
+    `git worktree add` begun in time was still in its checkout hook's `uv sync` fourteen
+    minutes later, when the watchdog stopped the pass.
     """
+    left = None if journal is None else journal.left
+    stop = None if left is None else time.monotonic() + left() + SEND_GRACE_SECONDS
+    with sweep.until(stop):
+        return _send_each(go, ctx, launch, journal, closed, items)
+
+
+def _send_each(
+    go: list[fix_plan.Decision],
+    ctx: fix_loop.Context,
+    launch: agent_models.Launch,
+    journal: Journal | None,
+    closed: fix_loop.Closed | None,
+    items: list | None,
+) -> tuple[list[str], list[tuple[fix_plan.Decision, str]], int]:
+    """`send_all`'s loop, inside the bound it sets."""
     left = None if journal is None else journal.left
     closed = closed or fix_loop.Closed()
     ledger = fix_ledger.read_ledger(ctx.ledger_path)
@@ -615,9 +640,9 @@ def _send_one(
     The ledger is written only for a dispatch that opened; one that did not is filed. A
     PR that closed since the plan is neither: nothing went wrong and nothing is owed. Nor
     is a deploy that passes now (`deployed_since`), nor an update or a rerun that GitHub
-    failed on its own side (`DEFERRED`). One that opens a session is
-    still filed: what it says covers provisioning a tree too, where "timed out" is as
-    likely this machine's.
+    failed on its own side, nor a send the pass's own clock ended (`DEFERRED`). Any other
+    that opens a session is still filed: what it says covers provisioning a tree too,
+    where "timed out" is as likely this machine's.
     """
     if not ctx.writes:
         would = {fix_plan.UPDATE: "update the branch", fix_plan.RERUN: "re-run the workflow"}
@@ -629,33 +654,43 @@ def _send_one(
         return settled
     how = agent_models.Launch(launch.agent, launch.model, effort) if effort else launch
     problem = fix_ledger.problem_key(decision)
+    if journal is not None and journal.trace is not None:
+        # A pass stopped in here named only `send`; which send took a search of every tree.
+        journal.trace(f"send {_names(decision)}")
     code, said = saying(dispatch, decision, ctx.root, how, problem)
+    if code != EXIT_OK and sweep.past_until():
+        return f"{HELD_FOR_TIME}: ended at the pass's deadline; the next pass sends it", DEFERRED
     if code != EXIT_OK and decision.action in fix_plan.NO_SESSION and sweep.transient(said):
         return HELD_FOR_GITHUB, DEFERRED
     if code != EXIT_OK:
-        detail, kind = f"{_names(decision)}: {decision.note[:160]}", f"{decision.action}-failed"
-        if fix_reports.untrusted(said):
-            if fix_reports.trust(ctx.root / first.project):
-                # The machine's setup, not this problem, and the pass's own to answer.
-                return (
-                    "refused, its checkout untrusted -- trusted it; sent again next pass",
-                    EXIT_OK,
-                )
-            # One the pass cannot answer for: the group the dead session files too,
-            # awaiting the person who trusts the checkout (`fix_loop.UNTRUSTED_KIND`).
-            detail = fix_loop.untrusted_detail(ctx.root / first.project)
-            kind = fix_loop.UNTRUSTED_KIND
-        # Why it failed is only ever printed, and a scheduled pass's streams go nowhere:
-        # the finding for #538 named no step until its push was reproduced by hand.
-        where = ""
-        if journal is not None and said.strip():
-            where = fix_findings.evidence_file(f"{detail}\n\n{said}", journal.devkit_dir, kind)
-        fix_findings.file(journal, kind, first.project, detail, evidence=where)
-        if kind == fix_loop.UNTRUSTED_KIND:
-            return f"refused, its checkout untrusted ({kind} filed)", EXIT_FAILED
-        return f"FAILED to {decision.action}", EXIT_FAILED
+        return _send_failed(decision, ctx, said, journal)
     fix_ledger.record_sent(ctx.ledger_path, decision, ctx.now, fix_budget.source(decision))
     return decision.action + (f" at effort {effort}" if effort else ""), EXIT_OK
+
+
+def _send_failed(
+    decision: fix_plan.Decision, ctx: fix_loop.Context, said: str, journal: Journal | None
+) -> tuple[str, int]:
+    """File a dispatch that failed, with what it `said`; `_send_one`'s answer for it."""
+    checkout = ctx.root / decision.failures[0].project
+    detail, kind = f"{_names(decision)}: {decision.note[:160]}", f"{decision.action}-failed"
+    if fix_reports.untrusted(said):
+        if fix_reports.trust(checkout):
+            # The machine's setup, not this problem, and the pass's own to answer.
+            return "refused, its checkout untrusted -- trusted it; sent again next pass", EXIT_OK
+        # One the pass cannot answer for: the group the dead session files too,
+        # awaiting the person who trusts the checkout (`fix_loop.UNTRUSTED_KIND`).
+        detail = fix_loop.untrusted_detail(checkout)
+        kind = fix_loop.UNTRUSTED_KIND
+    # Why it failed is only ever printed, and a scheduled pass's streams go nowhere:
+    # the finding for #538 named no step until its push was reproduced by hand.
+    where = ""
+    if journal is not None and said.strip():
+        where = fix_findings.evidence_file(f"{detail}\n\n{said}", journal.devkit_dir, kind)
+    fix_findings.file(journal, kind, checkout.name, detail, evidence=where)
+    if kind == fix_loop.UNTRUSTED_KIND:
+        return f"refused, its checkout untrusted ({kind} filed)", EXIT_FAILED
+    return f"FAILED to {decision.action}", EXIT_FAILED
 
 
 class _Tee(io.TextIOBase):

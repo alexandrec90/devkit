@@ -19,11 +19,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import agent_worktrees as aw
+import disposable_tree
 import fix_reports
 import ship_intent
 import stray_worktree as stray
@@ -76,8 +78,35 @@ def existing_tree(project_dir: Path, branch: str) -> tuple[Path | None, str]:
     return Path(held), ""
 
 
-def cut_tree(project_dir: Path, branch: str, runner=sweep.run_windowless) -> Path | None:
-    """Cut a default-tier worktree on the PR's own head branch. None when git refused.
+# What each git call that clears a cut the clock ended may take. Short, since it runs past
+# the caller's deadline, inside what the fix pass keeps for its record.
+DISCARD_TIMEOUT = 30.0
+
+
+def _past_deadline(argv: list[str], _timeout: float) -> subprocess.CompletedProcess[str]:
+    """`disposable_tree`'s runner for `discard_cut`: `run_to_files`, which `sweep.until`
+    does not reach, since the deadline has passed by the time there is a cut to clear."""
+    return sweep.run_to_files(argv, DISCARD_TIMEOUT)
+
+
+def discard_cut(project_dir: Path, path: Path, branch: str = "") -> None:
+    """Clear a `git worktree add` that `sweep.until` ended part way, and `branch` when the
+    cut made it.
+
+    Ended by force, git cleans up nothing: it leaves half a checkout locked
+    `initializing`, which reads as a session's to every reaper and, on a PR's head, as the
+    tree to open the next fixer in. No session was ever in it, so nothing in it is work.
+    """
+    left = disposable_tree.destroy(project_dir, path, _past_deadline)
+    if left:
+        print(f"  {left}", file=sys.stderr)
+    elif branch:
+        _past_deadline(["git", "-C", str(project_dir), "branch", "-D", branch], DISCARD_TIMEOUT)
+
+
+def cut_tree(project_dir: Path, branch: str, runner=ship_intent.run_quiet) -> Path | None:
+    """Cut a default-tier worktree on the PR's own head branch. None when git refused, or
+    when the caller's deadline (`sweep.until`) ended the cut, which is then cleared.
 
     The fetch first is `agent-worktree.create`'s and for its reason: a checkout that has
     not fetched is however stale it last was, and here that decides the question below
@@ -95,7 +124,9 @@ def cut_tree(project_dir: Path, branch: str, runner=sweep.run_windowless) -> Pat
     taken = [entry.name for entry in root.iterdir()] if root.is_dir() else []
     path = root / aw.tree_name(branch, taken)
     argv = ["git", "-C", str(project_dir), *aw.add_steps(branch, str(path), local)]
-    if runner(argv, check=False).returncode != 0:
+    if (code := runner(argv, check=False).returncode) != 0:
+        if code == sweep.TIMED_OUT and path.exists():
+            discard_cut(project_dir, path)
         return None
     # Nothing is written to make this appear in the delete dropdown, because that menu
     # has no file behind it: `agent-worktree.py rows` scans `git worktree list
@@ -335,7 +366,7 @@ def cut_fresh_tree(
     project_dir: Path,
     branch: str,
     base: str,
-    runner=sweep.run_windowless,
+    runner=ship_intent.run_quiet,
     retired: Callable[[str], bool] | None = None,
 ) -> tuple[Path | None, str]:
     """Cut a default-tier worktree on a new `branch` off `origin/<base>`.
@@ -372,6 +403,8 @@ def cut_fresh_tree(
     # default branch the worktree was cut from, which is where a bare push would land.
     add = ("worktree", "add", "--no-track", "-b", name, str(path), f"origin/{base}")
     argv = ["git", "-C", str(project_dir), *add]
-    if runner(argv, check=False).returncode != 0:
+    if (code := runner(argv, check=False).returncode) != 0:
+        if code == sweep.TIMED_OUT and path.exists():
+            discard_cut(project_dir, path, name)
         return None, name
     return path, name
