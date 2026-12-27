@@ -1677,6 +1677,24 @@ def test_a_powershell_alias_sent_to_another_shell_is_no_environment_gap():
     assert sf._result_class(mixed, command) == ("environment", "uv: command not found")
 
 
+def test_a_powershell_variable_sent_to_another_shell_is_no_environment_gap():
+    """93a18199: `ssh pc '$p = ...; & $p x.py'` reached b9fc8vp's cmd.exe, which called
+    `$p` a missing program. No program's name opens with a `$`, in either shell's words."""
+    command = (
+        "ssh -o BatchMode=yes desktop-b9fc8vp 'cd $HOME/vs-code/devkit; $p = "
+        '(Get-ScheduledTask devkit-machine-apps).Actions[0].Execute -replace "pythonw", '
+        '"python"; & $p checks/dashboard_gateway_current.py .\''
+    )
+    said = "Exit code 1\n'{}' is not recognized as an internal or external command,\r\n"
+    for variable in ("$p", "$env:PATH", "$HOME/x.py"):
+        assert sf._result_class(said.format(variable), command) == ("", ""), variable
+        bash = f"/usr/bin/bash: line 1: {variable}: command not found"
+        assert sf._result_class(bash, command) == ("", ""), variable
+    # A real gap in the same output is still filed.
+    mixed = said.format("$p") + said.format("uv")
+    assert sf._result_class(mixed, command) == ("environment", "uv: command not found")
+
+
 def test_the_rule_names_the_spelling_that_avoids_the_error_the_detector_files():
     """A sweep documented the Git Bash `rev:path` rewrite only in the evidence file, and
     the next session paid for it again. The rule every session reads names the spelling,
