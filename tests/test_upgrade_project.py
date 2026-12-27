@@ -2155,19 +2155,20 @@ def test_landed_meanwhile_asks_the_open_pr_first_and_the_merge_only_with_a_sourc
 
 @pytest.fixture
 def two_pcs(tmp_path, monkeypatch):
-    """Two checkouts of one bare origin, as one project on two machines, with real claims
-    and the adoption landed nowhere."""
+    """Two checkouts of one bare origin, as one project on two machines, each in a projects
+    root of its own, with real claims and the adoption landed nowhere."""
     origin = tmp_path / "origin.git"
     made = [["git", "init", "-q", "--bare", str(origin)]]
-    for name in ("pc-a", "pc-b"):
-        made.append(["git", "init", "-q", str(tmp_path / name)])
-        made.append(["git", "-C", str(tmp_path / name), "remote", "add", "origin", str(origin)])
+    checkouts = tmp_path / "pc-a" / "photolab", tmp_path / "pc-b" / "photolab"
+    for checkout in checkouts:
+        made.append(["git", "init", "-q", str(checkout)])
+        made.append(["git", "-C", str(checkout), "remote", "add", "origin", str(origin)])
     for command in made:
         subprocess.run(command, capture_output=True, text=True, check=True)
     monkeypatch.setattr(up.job_claims, "claim", REAL_CLAIM)
     monkeypatch.setattr(up.job_claims, "release", REAL_RELEASE)
     monkeypatch.setattr(up, "landed_meanwhile", lambda *_a: "")
-    return tmp_path / "pc-a", tmp_path / "pc-b"
+    return checkouts
 
 
 def adopting(monkeypatch, project, host, adopt, tag="v0.11.170"):
@@ -2199,6 +2200,38 @@ def test_only_one_pc_adopts_a_release_in_a_project(two_pcs, monkeypatch, capsys)
 
     assert adopting(monkeypatch, a, "pc-a", on_a).code == 0
     assert "pc-a is already adopting devkit v0.11.170" in capsys.readouterr().out
+
+
+def test_only_one_run_on_a_pc_adopts_a_release_in_a_project(two_pcs, monkeypatch, capsys):
+    """v0.11.173 was adopted twice in six projects (data-lake #231 and #232) after the claim
+    above shipped: two runs on one PC share it, and the second's branch is the first's with
+    -2, so no commit or push was refused."""
+    a, _ = two_pcs
+    ran: list[str] = []
+
+    def second():
+        ran.append("second")
+        return up.Outcome("photolab", 0)
+
+    def first():
+        ran.append("first")
+        assert adopting(monkeypatch, a, "pc-a", second) == up.Outcome("photolab", 0)
+        assert ran == ["first"], "the second run adopted beside the first"
+        adopting(monkeypatch, a, "pc-a", second, tag="v0.11.171")
+        assert ran == ["first", "second"], "another release is another adoption"
+        return up.Outcome("photolab", 0)
+
+    assert adopting(monkeypatch, a, "pc-a", first).code == 0
+    said = capsys.readouterr().out
+    assert "another run on this PC is already adopting devkit v0.11.170" in said
+    adopting(monkeypatch, a, "pc-a", second)
+    assert ran == ["first", "second", "second"], "the lock went back with the first run"
+
+
+def test_a_lock_that_cannot_be_made_does_not_hold_the_adoption(two_pcs, monkeypatch):
+    a, _ = two_pcs
+    (a.parent / up.worktree.BOXES_DIR_NAME).write_text("a file, not a folder", encoding="utf-8")
+    assert adopting(monkeypatch, a, "pc-a", done(1)).code == 1
 
 
 def test_an_adoption_gives_its_claim_back_however_it_ends(two_pcs, monkeypatch):

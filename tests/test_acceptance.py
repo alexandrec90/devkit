@@ -581,7 +581,8 @@ def test_a_devkit_adoption_is_no_attempt_at_a_failed_check(tmp_path):
         ("DEVKIT_VERSION\n.claude/fixer.md\n.github/workflows/pr-gate.yml\n", 0, True),
         ("DEVKIT_VERSION\napp/filter.py\n", 0, False),
         ("DEVKIT_VERSION\nchecks/levels.toml\n", 0, False),
-        ("", 0, False),
+        # d2-trader #160: a second adoption of one release moves the tip and changes nothing.
+        ("", 0, True),
         ("DEVKIT_VERSION\n", 128, False),
     ],
 )
@@ -597,6 +598,14 @@ def test_adoption_only_reads_the_paths_against_the_receipt(
     monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
     assert ac.adoption_only(tmp_path, TIP, LATER_TIP) is expected
     assert not ac.adoption_only(tmp_path, "", LATER_TIP)
+
+
+def test_a_diff_git_cannot_make_is_not_an_empty_one(monkeypatch, tmp_path):
+    def git(*args):
+        return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
+
+    monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
+    assert not ac.adoption_only(tmp_path, TIP, LATER_TIP)
 
 
 def test_a_fail_that_measures_as_passing_at_the_same_tip_goes_back_to_a_checker(tmp_path):
