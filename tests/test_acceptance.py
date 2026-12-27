@@ -94,6 +94,7 @@ class World:
         self.stopped: list[Path] = []
         self.login_refused = False
         self.behind = ""
+        self.adopted = False
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
@@ -104,6 +105,7 @@ class World:
             host=host,
             login_refused=lambda _root: self.login_refused,
             behind=lambda _checkout, _tip: self.behind,
+            adopted=lambda _checkout, _judged, _tip: self.adopted,
         )
 
     def _notify(self, title: str, message: str, attention: bool = False) -> None:
@@ -555,6 +557,46 @@ def test_a_fail_goes_to_the_fixer_with_the_numbers_until_the_tip_moves(tmp_path)
     assert len(world.launched) == 1, "no second checker while the fix has not moved"
     state, lines = world.tend(speaker(), tip=LATER_TIP)
     assert (state.status, state.tip, lines, len(world.launched)) == (ac.CHECKING, LATER_TIP, [], 2)
+
+
+def test_a_devkit_adoption_is_no_attempt_at_a_failed_check(tmp_path):
+    """82be234e: an adoption merged after d2-trader's first fail, a second checker was sent
+    at its tip, and the check was reported as failed twice with no fixer ever sent."""
+    world = World(tmp_path)
+    world.tend(speaker())
+    world.checker_says(speaker(), GOOD, measures=False)
+    world.tend(speaker())
+    world.adopted = True
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.fails, state.tip) == (ac.FAILED, 1, TIP)
+    assert lines and len(world.launched) == 1, "still red for the project's fixer"
+    world.adopted = False
+    state, _ = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.tip) == (ac.CHECKING, LATER_TIP)
+
+
+@pytest.mark.parametrize(
+    ("changed", "receipt", "expected"),
+    [
+        ("DEVKIT_VERSION\n.claude/fixer.md\n.github/workflows/pr-gate.yml\n", 0, True),
+        ("DEVKIT_VERSION\napp/filter.py\n", 0, False),
+        ("DEVKIT_VERSION\nchecks/levels.toml\n", 0, False),
+        ("", 0, False),
+        ("DEVKIT_VERSION\n", 128, False),
+    ],
+)
+def test_adoption_only_reads_the_paths_against_the_receipt(
+    monkeypatch, tmp_path, changed, receipt, expected
+):
+    def git(*args):
+        if args[0] == "show":
+            files = '{"files": {".claude/fixer.md": "35cd"}}'
+            return subprocess.CompletedProcess(args, receipt, files, "")
+        return subprocess.CompletedProcess(args, 0, changed, "")
+
+    monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
+    assert ac.adoption_only(tmp_path, TIP, LATER_TIP) is expected
+    assert not ac.adoption_only(tmp_path, "", LATER_TIP)
 
 
 def test_a_fail_that_measures_as_passing_at_the_same_tip_goes_back_to_a_checker(tmp_path):
