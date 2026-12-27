@@ -983,6 +983,9 @@ def test_a_project_red_in_both_local_tiers_keeps_both_runs_output():
     )
     assert ev.evidence_slot(e2e) == "devkit-local-main"
     assert ev.evidence_slot(medium) == "devkit-medium-tier-main"
+    health = replace(medium, workflow=fix_plan.RUNTIME_HEALTH)
+    assert ev.evidence_slot(health) == "devkit-runtime-health-main"
+    assert ev.evidence_slot(replace(medium, workflow=fix_plan.DEPLOY)) == "devkit-deploy-main"
 
 
 def test_the_newest_completed_run_at_the_tip_is_the_branchs_verdict(monkeypatch, tmp_path):

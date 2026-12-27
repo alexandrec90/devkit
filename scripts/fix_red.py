@@ -18,7 +18,9 @@ Tested in `tests/test_fix_red.py`, and through the pass in `tests/test_fix_pass.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import sys
 import time
 from dataclasses import replace
@@ -92,9 +94,44 @@ def collect_red(
     health = e2e_results.collect(root, e2e_here(projects), sweep.git_for, tier=e2e_results.HEALTH)
     health = runtime_health.undeployed(runtime_health.redeployed(health, devkit), devkit)
     failures += runtime_health.rechecked(health)
+    failures = keep_evidence(failures, gate_evidence.evidence_root(root))
     green, _ = branches.get(fix_cycle.DEVKIT, (None, None))
     unread = [name for name, (verdict, _) in branches.items() if verdict is None]
     return failures, green, unread
+
+
+def keep_evidence(failures: list[fix_plan.Failure], root: Path) -> list[fix_plan.Failure]:
+    """`failures`, each red run of this machine's pointing at a copy of its evidence under
+    `root`, and without one whose run was replaced by a passing one before the copy.
+
+    A tier's result directory holds its last run alone, and a fixer's tree is cut minutes
+    after the red is read. 2026-12-27: data-lake's health run of 03:30 passed in between,
+    and the fixer sent at the red found an empty `output.log` (e5ef0f09).
+    """
+    kept: list[fix_plan.Failure] = []
+    for failure in failures:
+        if failure.kind != fix_plan.LOCAL or not failure.evidence:
+            kept.append(failure)
+            continue
+        copy = root / gate_evidence.evidence_slot(failure)
+        try:
+            shutil.rmtree(copy, ignore_errors=True)
+            shutil.copytree(failure.evidence, copy, dirs_exist_ok=True)
+        except OSError:  # shutil.Error is one: a file the run is writing now
+            kept.append(failure)
+            continue
+        if not _passed(copy / e2e_results.RESULT_FILE):
+            kept.append(replace(failure, evidence=str(copy)))
+    return kept
+
+
+def _passed(result: Path) -> bool:
+    """Whether the result file `result` records a pass; False when it cannot be read."""
+    try:
+        said = json.loads(result.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(said, dict) and said.get("status") == e2e_results.PASSED
 
 
 # What the fix pass's machine reclaim (`fix-pass.reclaim_disk`) writes, under devkit's

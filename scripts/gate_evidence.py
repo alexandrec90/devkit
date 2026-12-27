@@ -575,6 +575,13 @@ def evidence_root(root: Path) -> Path:
     return root / ".evidence"
 
 
+LOCAL_SLOTS = {
+    fix_plan.MEDIUM_TIER: "medium-tier",
+    fix_plan.RUNTIME_HEALTH: "runtime-health",
+    fix_plan.DEPLOY: "deploy",
+}
+
+
 def evidence_slot(failure: fix_plan.Failure) -> str:
     """The directory one failure's evidence lives in: `carameli-pr-412`, `devkit-branch-main`.
 
@@ -583,8 +590,8 @@ def evidence_slot(failure: fix_plan.Failure) -> str:
     project under a directory named for the project would overwrite each other.
     """
     where = failure.number or tb.slugify(failure.head or failure.base or "?")
-    # The two local tiers share a kind and a base, and a project can be red in both.
-    kind = "medium-tier" if failure.workflow == fix_plan.MEDIUM_TIER else failure.kind
+    # What runs on this machine shares a kind and a base, and a project can be red in each.
+    kind = LOCAL_SLOTS.get(failure.workflow, failure.kind)
     return f"{failure.project}-{kind}-{where}"
 
 
