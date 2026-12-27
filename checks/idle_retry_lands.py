@@ -1,11 +1,17 @@
-"""Measure for checks/idle-retry-updates-wsl.toml: whether stopping Docker bought the update.
+"""Measure for checks/idle-retry-updates-wsl.toml and checks/owed-run-lands-wsl.toml: whether
+a pass nobody's use of the PC held back brought the WSL update.
 
 Reads `logs/machine-apps.log` in the devkit checkout and WSL's own record of its version.
 The log counts from `DEVKIT_ACCEPTANCE_SINCE` or from 12 hours after the elevated worker
 here was installed, the later: the worker refuses the request, a merge reaches it only by
-a reinstall, and the window open at that moment is the old copy's. Prints two `name = value` lines:
+a reinstall, and the window open at that moment is the old copy's. Prints `name = value` lines:
 
-- `wsl_moved`: 1 when the installed WSL is newer than `STUCK_AT`, else 0;
+- `idle_passes`: passes that could have updated WSL (`could_update`), whatever came of it.
+  This is the case the checks wait for, so it counts the occasion and never the success:
+  counting the success read a pass that failed as one still to come;
+- `wsl_left_behind`: 1 when there was such a pass and WSL is still at `STUCK_AT`, else 0;
+- `wsl_moved`: 1 when the installed WSL is newer than `STUCK_AT`, else 0. For the reader:
+  the two above can hold together only when it is 1;
 - `stops_refused`: passes that stopped Docker Desktop for an upgrade and were then told
   their request was dropped.
 
@@ -25,6 +31,13 @@ STUCK_AT = (2, 6, 3)
 RUN = re.compile(r"^=== (\d{4}-\d\d-\d\d \d\d:\d\d)$", re.M)
 STOPPED = "stopped Docker Desktop for its upgrade"
 DROPPED = "request dropped"
+# What a pass says when it could not have updated WSL: Docker was up under someone using the
+# PC, winget could not be reached for a listing, or it was run by hand to report only.
+NO_CHANCE = (
+    "held Docker and WSL for another night: someone is using this PC",
+    "offline: winget's listing",
+    "dry run -- pass --yes to upgrade",
+)
 WORKER = Path(r"C:\ProgramData\devkit\elevated\elevated_worker.py")
 # `elevated_worker.APPS_EVERY`.
 WINDOW = dt.timedelta(hours=12)
@@ -59,15 +72,26 @@ def counted_from(since: str, worker: Path) -> dt.datetime | None:
     return max(known, default=None)
 
 
-def stops_refused(log: str, since: dt.datetime | None) -> int:
-    """How many runs from `since` on stopped Docker and had their request dropped."""
+def runs_from(log: str, since: dt.datetime | None) -> list[str]:
+    """What each run from `since` on said, every run when it is None."""
     parts = RUN.split(log)
-    runs = zip(parts[1::2], parts[2::2], strict=True)
-    return sum(
-        STOPPED in body and DROPPED in body
-        for when, body in runs
+    return [
+        body
+        for when, body in zip(parts[1::2], parts[2::2], strict=True)
         if since is None or dt.datetime.strptime(when, "%Y-%m-%d %H:%M") >= since
-    )
+    ]
+
+
+def could_update(body: str) -> bool:
+    """Whether a run had its chance at WSL: any that does not say why not (`NO_CHANCE`). So
+    a Docker that would not stop or answer, a worker that held WSL again, dropped the
+    request or failed, and a run that never saw WSL behind are all chances it wasted."""
+    return not any(why in body for why in NO_CHANCE)
+
+
+def stops_refused(runs: list[str]) -> int:
+    """How many of `runs` stopped Docker and had their request dropped."""
+    return sum(STOPPED in body and DROPPED in body for body in runs)
 
 
 def moved(record: str) -> int | None:
@@ -91,8 +115,12 @@ def main(argv: list[str]) -> int:
         print("error: WSL's record of its version could not be read")
         return 1
     since = counted_from(os.environ.get("DEVKIT_ACCEPTANCE_SINCE", ""), WORKER)
+    runs = runs_from(log, since)
+    idle_passes = sum(could_update(body) for body in runs)
+    print(f"idle_passes = {idle_passes}")
+    print(f"wsl_left_behind = {int(idle_passes > 0 and not wsl)}")
     print(f"wsl_moved = {wsl}")
-    print(f"stops_refused = {stops_refused(log, since)}")
+    print(f"stops_refused = {stops_refused(runs)}")
     return 0
 
 
