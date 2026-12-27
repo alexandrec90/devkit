@@ -106,6 +106,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import change_audit
 import collector_tasks
 import deploy_merged
+import desktop_lease
 import devkit_project
 import disposable_tree
 import e2e_results
@@ -153,6 +154,8 @@ DEFAULT_UNTIL = "06:30"
 DEFAULT_TIMEOUT_MINUTES = 60
 # How often the idle wait looks again.
 POLL_SECONDS = 120
+# Who the scheduled runs hold the desktop as (`desktop_lease.py`).
+DESKTOP = "e2e-pass"
 
 Clock = Callable[[], _dt.datetime]
 Idle = Callable[[], float]
@@ -728,6 +731,13 @@ def idle_minutes_for(name: str, asked: float) -> float:
     return max(asked, WINDOWED_IDLE_MINUTES) if name in OPENS_WINDOWS else asked
 
 
+def not_now(name: str, asked: float, seams: Seams) -> str:
+    """Why this PC cannot start `name`'s run at this fire, or ""."""
+    if seams.idle() < idle_minutes_for(name, asked) * 60.0:
+        return "not idle long enough"
+    return job_claims.disk_refusal(seams.disk())
+
+
 def is_due(name: str, result: e2e_results.Result | None, tip: str, now: _dt.datetime) -> bool:
     """Whether `name` is owed a run at `tip`: never judged there, and not run just now. A
     tip that could not be read is owed nothing."""
@@ -794,19 +804,23 @@ def run_due(
     having, lacking = opted_in(checkouts, due)
     having += to_run_after_all(checkouts, lacking, seams)
     for name in having:
-        if seams.idle() < idle_minutes_for(name, args.idle_minutes) * 60.0:
-            print(f"{name}: not idle long enough; the next fire looks again", flush=True)
-            continue
-        if why := job_claims.disk_refusal(seams.disk()):
+        if why := not_now(name, args.idle_minutes, seams):
             print(f"{name}: {why}; the next fire looks again", flush=True)
             continue
         job = job_id(name, tips.get(name, ""))
-        if role and (why := not_ours(name, checkouts / name, job, role, seams)):
-            print(f"{name}: {why}", flush=True)
-            continue
-        print(f"{name}: running {e2e_results.CONTRACT}", flush=True)
-        result = run_one(name, checkouts / name, args.timeout_minutes * 60.0, seams)
-        print(line_for(result), flush=True)
+        # A run may take focus, so it has the desktop as a session does (110940cb).
+        with desktop_lease.held(
+            DESKTOP, f"{name}'s end-to-end run", args.timeout_minutes, seams.root
+        ) as other:
+            if other:
+                print(f"{name}: {other}; the next fire looks again", flush=True)
+                continue
+            if role and (why := not_ours(name, checkouts / name, job, role, seams)):
+                print(f"{name}: {why}", flush=True)
+                continue
+            print(f"{name}: running {e2e_results.CONTRACT}", flush=True)
+            result = run_one(name, checkouts / name, args.timeout_minutes * 60.0, seams)
+            print(line_for(result), flush=True)
         if role:
             finished(checkouts / name, job, seams.git_for, seams.host)
     return exit_for(names, seams.root, seams.now())

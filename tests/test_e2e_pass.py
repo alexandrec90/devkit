@@ -613,6 +613,25 @@ def _due_run(tmp_path, names, idle: float):
     return code, ran, log
 
 
+def test_not_now_says_the_pc_is_in_use_or_short_of_disk(tmp_path):
+    def seams(idle, disk):
+        return e2e_pass.Seams(root=tmp_path, idle=lambda: idle, disk=lambda: disk)
+
+    assert e2e_pass.not_now("carameli", 10, seams(599, 10**9)) == "not idle long enough"
+    assert e2e_pass.not_now("carameli", 10, seams(600, 10**9)) == ""
+    assert e2e_pass.not_now("carameli", 10, seams(600, 1))
+
+
+def test_a_run_waits_for_the_session_at_the_desktop_and_gives_it_back(tmp_path, capsys):
+    """110940cb: this job and a session each had the one tray and game to drive."""
+    lease = e2e_pass.desktop_lease
+    lease.take("a-session", "after-merge-tray", 30, tmp_path / "taken" / "devkit")
+    assert _due_run(tmp_path / "taken", ["carameli"], idle=90)[:2] == (0, [])
+    assert "after-merge-tray has the desktop" in capsys.readouterr().out
+    assert _due_run(tmp_path / "free", ["carameli"], idle=90)[1] == ["carameli"]
+    assert lease.holder(tmp_path / "free" / "devkit") is None
+
+
 def test_a_pc_in_use_is_left_alone_without_so_much_as_a_fetch(tmp_path, capsys):
     assert _due_run(tmp_path, ["carameli"], idle=2) == (0, [], [])
     assert "the PC is in use" in capsys.readouterr().out

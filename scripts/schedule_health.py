@@ -100,8 +100,20 @@ STOOD_DOWN_TOO_LONG = ": stood down past the limit"
 # the configuration and not a kill switch left on: 1842f46c asked for `devkit-rc-servers`
 # back where nothing is served. Set again, a job still down is overdue like any other.
 NEEDS_SETTING = {"devkit-rc-servers": "devkit.remoteControl"}
-# `Schedule Type` values of a trigger that fires on an event rather than a clock.
-EVENT_TRIGGERS = frozenset({"At logon time", "At system start up", "On event", "At idle time"})
+# `Schedule Type` values of a trigger that fires on an event rather than a clock. A task
+# with no trigger at all is one too: only something asking starts it, so no scheduled fire
+# of it was ever skipped. ff2fd380 filed `pathswitch`, which its tray starts and which was
+# already up, as "its runs are overlapping".
+EVENT_TRIGGERS = frozenset(
+    {
+        "At logon time",
+        "At system start up",
+        "On event",
+        "When an event occurs",
+        "At idle time",
+        "On demand only",
+    }
+)
 
 # The other spelling of "never ran", and the one that actually turned up: Windows fills
 # both fields with sentinels rather than leaving them empty. `11/30/1999` is the epoch
@@ -124,8 +136,18 @@ SCHED_S_TASK_TERMINATED = 267014  # 0x00041306
 # Signed by `schtasks`, unsigned by `Get-ScheduledTaskInfo`, as below.
 STATUS_CONTROL_C_EXIT = -1073741510  # 0xC000013A
 STATUS_CONTROL_C_EXIT_UNSIGNED = 3221225786
+# What PowerShell's `Stop-Process` leaves as the exit code of what it ended: a session
+# stopped pathswitch's tray that way to see what a crash leaves behind (4388d792).
+STOP_PROCESS_EXIT = -1
+STOP_PROCESS_EXIT_UNSIGNED = 4294967295
 RESIDENT_ENDS = frozenset(
-    {SCHED_S_TASK_TERMINATED, STATUS_CONTROL_C_EXIT, STATUS_CONTROL_C_EXIT_UNSIGNED}
+    {
+        SCHED_S_TASK_TERMINATED,
+        STATUS_CONTROL_C_EXIT,
+        STATUS_CONTROL_C_EXIT_UNSIGNED,
+        STOP_PROCESS_EXIT,
+        STOP_PROCESS_EXIT_UNSIGNED,
+    }
 )
 
 # devkit's own resident jobs: installed with no time limit, so nothing of the scheduler's
