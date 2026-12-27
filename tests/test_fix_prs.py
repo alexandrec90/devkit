@@ -28,6 +28,7 @@ import pytest
 from support import REPO_ROOT, load_script
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import fix_ledger
 import fix_plan
 
 # `support.load_script` rather than `_loader.load_by_path`, which is what the script
@@ -213,10 +214,14 @@ def test_a_pr_in_a_live_devkit_box_opens_in_that_box(monkeypatch, tmp_path, agen
     monkeypatch.setattr(fix_prs, "cut_tree", lambda *_: pytest.fail("reuse the existing box"))
     opened = []
     monkeypatch.setattr(
-        fix_prs.agent_box, "open_agent", lambda cli, tree, *a, **k: opened.append((cli, tree)) or 0
+        fix_prs.fix_sessions.agent_box,
+        "open_agent",
+        lambda cli, tree, *a, **k: opened.append((cli, tree)) or 0,
     )
     monkeypatch.setattr(
-        fix_prs, "launch_background", lambda cli, tree, *a, **k: opened.append((cli, tree)) or 0
+        fix_prs.fix_sessions,
+        "launch_background",
+        lambda cli, tree, *a, **k: opened.append((cli, tree)) or 0,
     )
 
     assert fix_prs.run_one(menu.Pick("carameli", 412), tmp_path / "w.code-workspace", agent) == 0
@@ -425,88 +430,6 @@ def test_a_git_refusal_on_a_fresh_branch_names_the_branch(monkeypatch, tmp_path)
 # --- opening the session ----------------------------------------------------------
 
 
-def test_the_background_argv_passes_the_prompt_as_one_argument():
-    """No shell in this mode, so no quoting -- and the words handed over are the same
-    ones the tab mode hands over."""
-    assert fix_prs.background_argv("claude", "do a; b") == ["claude", "--bg", "do a; b"]
-
-
-def test_the_three_modes_map_to_two_clis_and_two_ways_of_opening():
-    """Codex has no background session, so there is deliberately no `codex-bg`."""
-    assert fix_prs.AGENT_MODES["claude"] == ("claude", fix_prs.TAB)
-    assert fix_prs.AGENT_MODES["claude-bg"] == ("claude", fix_prs.BACKGROUND)
-    assert fix_prs.AGENT_MODES["codex"] == ("codex", fix_prs.TAB)
-    assert "codex-bg" not in fix_prs.AGENT_MODES
-
-
-def test_the_background_launch_runs_the_resolved_exe_in_the_box(monkeypatch, tmp_path):
-    seen = {}
-
-    def runner(argv, **kwargs):
-        seen.update(argv=argv, kwargs=kwargs)
-        return subprocess.CompletedProcess(argv, 0, "session abc123", "")
-
-    # `which` resolves to an absolute path, and that resolved path is what must be
-    # spawned: the argv is handed to `subprocess.run` with no shell, so the bare name
-    # would be looked up a second time -- against the child's PATH, not this one's.
-    resolved = r"C:\bin\claude.exe"
-    monkeypatch.setattr(fix_prs.shutil, "which", lambda _cli: resolved)
-    code = fix_prs.launch_background("claude", tmp_path, "fix #412", False, runner)
-    assert code == fix_prs.EXIT_OK
-    assert seen["argv"] == [resolved, "--bg", "fix #412"]
-    assert seen["kwargs"]["cwd"] == str(tmp_path)
-    assert fix_prs.agent_box.harness_switch.HOOKS_OFF_ENV not in seen["kwargs"]["env"]
-
-
-def test_the_background_launch_carries_the_hooks_switch_as_an_env_var(monkeypatch, tmp_path):
-    """There is no shell in this mode, so the `$env:` prefix the tab uses has nowhere to
-    go -- the switch has to reach the child through its environment or not at all."""
-    seen = {}
-
-    def runner(argv, **kwargs):
-        seen.update(kwargs)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
-    monkeypatch.setattr(fix_prs.shutil, "which", lambda _cli: "claude")
-    fix_prs.launch_background("claude", tmp_path, "p", True, runner)
-    switch = fix_prs.agent_box.harness_switch
-    assert seen["env"][switch.HOOKS_OFF_ENV] == switch.HOOKS_OFF_VALUE
-
-
-def test_a_cli_that_is_not_on_path_is_reported_rather_than_spawned(monkeypatch, tmp_path, capsys):
-    def explode(*_a, **_k):
-        raise AssertionError("nothing should be spawned")
-
-    monkeypatch.setattr(fix_prs.shutil, "which", lambda _cli: None)
-    assert fix_prs.launch_background("claude", tmp_path, "p", False, explode) == fix_prs.EXIT_FAILED
-    assert "not on PATH" in capsys.readouterr().out
-
-
-def test_a_background_session_that_failed_to_start_is_a_failure(monkeypatch, tmp_path):
-    def runner(argv, **_kwargs):
-        return subprocess.CompletedProcess(argv, 1, "", "no credit")
-
-    monkeypatch.setattr(fix_prs.shutil, "which", lambda _cli: "claude")
-    assert fix_prs.launch_background("claude", tmp_path, "p", False, runner) == fix_prs.EXIT_FAILED
-
-
-def test_open_session_is_the_one_place_a_mode_becomes_a_tab_or_a_background(monkeypatch, tmp_path):
-    opened = []
-    monkeypatch.setattr(
-        fix_prs.agent_box,
-        "open_agent",
-        lambda cli, tree, branch, run, **k: opened.append(("tab", cli, k["title"])) or 0,
-    )
-    monkeypatch.setattr(
-        fix_prs,
-        "launch_background",
-        lambda cli, tree, prompt, off, run: opened.append(("bg", cli, prompt)) or 0,
-    )
-    fix_prs.open_session("codex", tmp_path, "agent/x", "p", "t")
-    fix_prs.open_session("claude-bg", tmp_path, "agent/x", "p", "t")
-    assert opened == [("tab", "codex", "t"), ("bg", "claude", "p")]
-
-
 # --- one PR, by hand ----------------------------------------------------------------
 
 
@@ -525,12 +448,14 @@ def run_one_with(monkeypatch, tmp_path, view: dict, mode: str = "claude", then: 
     monkeypatch.setattr(fix_prs, "existing_tree", lambda *a, **k: (None, ""))
     monkeypatch.setattr(fix_prs, "cut_tree", lambda *a, **k: Path("/trees/x"))
     monkeypatch.setattr(
-        fix_prs.agent_box,
+        fix_prs.fix_sessions.agent_box,
         "open_agent",
         lambda *args, **kwargs: opened.update(args=args, kwargs=kwargs) or 0,
     )
     monkeypatch.setattr(
-        fix_prs, "launch_background", lambda *args, **kwargs: opened.update(bg=args) or 0
+        fix_prs.fix_sessions,
+        "launch_background",
+        lambda *args, **kwargs: opened.update(bg=args) or 0,
     )
     (tmp_path / "w" / "carameli").mkdir(exist_ok=True)
     code = fix_prs.run_one(menu.Pick("carameli", 412), workspace, mode)
@@ -645,7 +570,7 @@ def test_an_open_worktree_on_the_head_branch_is_used_and_nothing_is_cut(monkeypa
     monkeypatch.setattr(fix_prs, "existing_tree", lambda *a, **k: (Path("/trees/held"), ""))
     monkeypatch.setattr(fix_prs, "cut_tree", explode)
     monkeypatch.setattr(
-        fix_prs.agent_box,
+        fix_prs.fix_sessions.agent_box,
         "open_agent",
         lambda *args, **kwargs: opened.update(args=args) or 0,
     )
@@ -671,7 +596,7 @@ def test_a_branch_held_outside_the_tier_stops_the_run_and_opens_nothing(
         fix_prs, "existing_tree", lambda *a, **k: (None, "agent/x is checked out at C:/ws/devkit")
     )
     monkeypatch.setattr(fix_prs, "cut_tree", explode)
-    monkeypatch.setattr(fix_prs.agent_box, "open_agent", explode)
+    monkeypatch.setattr(fix_prs.fix_sessions.agent_box, "open_agent", explode)
     code = fix_prs.run_one(menu.Pick("carameli", 412), workspace, "claude")
     assert code == fix_prs.EXIT_FAILED
     assert "checked out at C:/ws/devkit" in capsys.readouterr().err
@@ -707,7 +632,7 @@ def root(tmp_path):
 def capture_sessions(monkeypatch):
     opened: list[dict] = []
     monkeypatch.setattr(
-        fix_prs,
+        fix_prs.fix_sessions,
         "open_session",
         lambda mode, tree, branch, prompt, title, runner=None: (
             opened.append(
@@ -828,7 +753,9 @@ def test_a_nightly_decision_opens_in_its_own_project_off_its_default_branch(monk
 def test_a_fresh_cut_git_refused_opens_nothing(monkeypatch, root, capsys):
     decision = fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(kind=fix_plan.NIGHTLY, head=""),))
     monkeypatch.setattr(fix_prs, "cut_fresh_tree", lambda *a: (None, "agent/fix-nightly-0918"))
-    monkeypatch.setattr(fix_prs, "open_session", lambda *a, **k: pytest.fail("nothing to open in"))
+    monkeypatch.setattr(
+        fix_prs.fix_sessions, "open_session", lambda *a, **k: pytest.fail("nothing to open in")
+    )
     assert fix_prs.dispatch_fresh(decision, root, "claude") == fix_prs.EXIT_FAILED
     assert "could not cut agent/fix-nightly-0918" in capsys.readouterr().err
 
@@ -841,12 +768,12 @@ def test_a_checkout_the_workspace_does_not_have_opens_nothing(monkeypatch, root,
     assert "no checkout 'ghost'" in capsys.readouterr().err
 
 
-def planned(monkeypatch, root, failures, latest="v0-11-21"):
+def planned(monkeypatch, root, failures, latest="v0.11.21"):
     """`run_plan` with the scan, the evidence and the dispatches all replaced."""
     sent: list[str] = []
     monkeypatch.setattr(menu, "scan", lambda _ws: {"carameli": [], "devkit": []})
     monkeypatch.setattr(evidence, "collect", lambda _ws, _found: failures)
-    monkeypatch.setattr(evidence, "latest_tag", lambda _devkit: latest)
+    monkeypatch.setattr(evidence, "newest_release", lambda _devkit: latest)
     monkeypatch.setattr(
         fix_prs, "dispatch_pr", lambda f, *_a: sent.append(f"pr {f.project}#{f.number}") or 0
     )
@@ -877,9 +804,9 @@ def test_a_click_sends_what_is_new_records_it_and_a_second_click_sends_nothing(
     workspace = root / "alex.code-workspace"
     assert fix_prs.run_plan(workspace, "claude", dry_run=False, redo=False) == 0
     assert sent == ["pr carameli#412"]
-    ledger = fix_plan.read_ledger(fix_prs.worktree.boxes_root(root) / fix_plan.LEDGER_NAME)
+    ledger = fix_ledger.read_ledger(fix_prs.worktree.boxes_root(root) / fix_ledger.LEDGER_NAME)
     assert list(ledger) == [
-        fix_plan.decision_key(fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),)))
+        fix_ledger.decision_key(fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(),)))
     ]
 
     capsys.readouterr()
@@ -918,6 +845,52 @@ def test_a_conflict_and_a_refused_commit_go_through_the_branch_path(monkeypatch,
     assert sorted(sent) == ["pr carameli#0", "pr carameli#1"]
 
 
+def test_a_held_decision_is_neither_sent_nor_recorded(monkeypatch, root):
+    """A PR behind a red base waits for the base's fixer; the plan says so and the
+    click sends nothing at it."""
+    red = failure(
+        kind=fix_plan.BRANCH,
+        number=0,
+        head="",
+        base="main",
+        workflow="PR Gate",
+        signature=("t::a",),
+    )
+    sent = planned(monkeypatch, root, [red, failure(number=1, head="agent/a", signature=("t::a",))])
+    assert fix_prs.run_plan(root / "alex.code-workspace", "claude", dry_run=False, redo=False) == 0
+    assert sent == ["dispatch carameli"]
+    ledger = fix_ledger.read_ledger(fix_prs.worktree.boxes_root(root) / fix_ledger.LEDGER_NAME)
+    assert [fix_ledger.key_kind(k) for k in ledger] == [fix_plan.BRANCH]
+
+
+def test_a_dispatch_stamps_the_worktree_with_the_key_it_is_recorded_under(monkeypatch, root):
+    """What lets a blocked report from that tree find its ledger entry, whatever branch
+    the tree is on."""
+    tree = root / "carameli" / ".claude" / "worktrees" / "x"
+    tree.mkdir(parents=True)
+    monkeypatch.setattr(fix_prs, "existing_tree", lambda *a: (tree, ""))
+    monkeypatch.setattr(evidence, "place", lambda *a, **k: None)
+    capture_sessions(monkeypatch)
+    assert fix_prs.dispatch_pr(failure(), root, "claude", None, "pr:carameli:412:k") == 0
+    assert fix_prs.fix_reports.read_stamp(tree)["key"] == "pr:carameli:412:k"
+    fresh = root / "devkit" / ".claude" / "worktrees" / "f"
+    fresh.mkdir(parents=True)
+    monkeypatch.setattr(fix_prs.tb, "detect_default_branch", lambda _git: "main")
+    monkeypatch.setattr(fix_prs, "cut_fresh_tree", lambda *a: (fresh, "agent/fix"))
+    decision = fix_plan.Decision(fix_plan.UPSTREAM, "one vendored failure", (failure(),))
+    assert fix_prs.dispatch_fresh(decision, root, "claude", None, "upstream:1:k") == 0
+    assert fix_prs.fix_reports.read_stamp(fresh) == {
+        "key": "upstream:1:k",
+        "what": "one vendored failure",
+        "when": fix_prs.fix_reports.read_stamp(fresh)["when"],
+    }
+    unstamped = root / "carameli" / ".claude" / "worktrees" / "u"
+    unstamped.mkdir(parents=True)
+    monkeypatch.setattr(fix_prs, "existing_tree", lambda *a: (unstamped, ""))
+    assert fix_prs.dispatch_pr(failure(), root, "claude") == 0
+    assert fix_prs.fix_reports.read_stamp(unstamped) == {}, "a hand pick has no ledger key"
+
+
 def test_a_refused_commit_is_titled_by_its_branch(monkeypatch, root):
     monkeypatch.setattr(fix_prs, "existing_tree", lambda *a: (root / "carameli" / "t", ""))
     monkeypatch.setattr(evidence, "place", lambda *a, **k: None)
@@ -952,7 +925,7 @@ def test_a_dispatch_that_failed_to_open_is_not_recorded_and_is_the_exit_code(mon
     monkeypatch.setattr(fix_prs, "dispatch_pr", lambda *_a: fix_prs.EXIT_FAILED)
     workspace = root / "alex.code-workspace"
     assert fix_prs.run_plan(workspace, "claude", dry_run=False, redo=False) == fix_prs.EXIT_FAILED
-    assert fix_plan.read_ledger(fix_prs.worktree.boxes_root(root) / fix_plan.LEDGER_NAME) == {}
+    assert fix_ledger.read_ledger(fix_prs.worktree.boxes_root(root) / fix_ledger.LEDGER_NAME) == {}
 
 
 def test_a_superseded_adoption_is_neither_sent_nor_recorded(monkeypatch, root):

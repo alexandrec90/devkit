@@ -35,17 +35,12 @@ that has no test, write the test in the same commit even if the logic didn't cha
   **A ceiling raised on three consecutive branches is a defect report, not a raise:**
   find out what is filling it before moving it again, and say in the commit message what
   you found.
-- **Run targeted tests** — the module you touched — plus the linter, while you work. The
-  whole gate runs once, in CI, on the PR the fix pass opens for you: a session never
-  pushes, so it never waits on a gate. When the gate is red, the pass downloads the
-  artifact and sends a fresh session at the failure with the failing tests named. The
-  `devkit-push-gate` pre-commit hook still guards a push a person makes by hand.
 - **Fix failures in the code, not in the assertion.** Relaxing an assertion to get green
   deletes the only evidence that something is wrong.
 - A skipped or `xfail` test carries a linked issue or a one-line reason in the marker.
 
-If the toolchain isn't available locally, still write the tests and leave execution to CI.
-"I couldn't run it" defers the run, never the writing.
+The gate runs once, in CI, on the PR the fix pass opens for you; a red gate comes back
+as a fresh session with the failing tests named.
 
 Instruction files — `CLAUDE.md`, `.claude/rules/*`, `.claude/skills/*` — are under this
 same mandate. See `.claude/rules/authoring.md`.

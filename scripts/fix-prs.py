@@ -29,10 +29,9 @@ such boxes; refusing them prevents the task from fixing those PRs. Reuse leaves 
 box's lease and lifecycle with `worktree.py`. This task creates no boxes or port leases.
 `scripts/agent_worktrees.py` owns `holder`, `tree_name` and the `add` argv.
 
-**Three agent modes.** `claude` and `codex` each open a Windows Terminal tab, the one
-`agent-box.py` opens; `claude-bg` is `claude --bg`, read back with `claude attach` /
-`claude logs`. There is no `codex-bg`: `codex exec` streams to the terminal it was
-started in and hands back nothing to attach to.
+**Three agent modes**, `fix_sessions.py`'s: `claude` and `codex` each open a Windows
+Terminal tab, the one `agent-box.py` opens; `claude-bg` is `claude --bg`, read back
+with `claude attach` / `claude logs`.
 
 **Click-only, by decision.** Nothing schedules this. A session is paid for, and a
 dispatch loop that spent one in the background on a failure nobody was going to look
@@ -48,19 +47,19 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
-import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
 import adoption_prs
 import agent_worktrees as aw
 import devkit_project
+import fix_ledger
 import fix_plan
 import fix_prompts
+import fix_reports
+import fix_sessions
 import gate_evidence
 import sweep
 import task_branch as tb
@@ -74,25 +73,8 @@ import worktree
 # path while asserting against a stub.
 import broken_pr_menu as menu
 
-# `agent-box.py` is hyphenated, so it cannot be a plain import. Loaded by path for the
-# one thing worth sharing rather than copying: how a tab's command line is built and
-# which window it lands in. `worktree` above is imported normally on purpose -- see
-# the note on the same pair of inserts in `agent-box.py`.
-from _loader import load_by_path
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
-agent_box = load_by_path("agent_box", REPO_ROOT / "scripts" / "agent-box.py")
-
-# The agent modes the task offers. The value is what reaches `--agent`; the mapping is
-# to how the session is opened, which is the whole of the difference between them.
-TAB = "tab"  # a Windows Terminal tab, watched by whoever clicked
-BACKGROUND = "bg"  # `claude --bg`, read back with `claude attach` / `claude logs`
-AGENT_MODES: dict[str, tuple[str, str]] = {
-    "claude": ("claude", TAB),
-    "claude-bg": ("claude", BACKGROUND),
-    "codex": ("codex", TAB),
-}
+# The `--agent` choices are this CLI's contract; how each opens is `fix_sessions`'.
+AGENT_MODES = fix_sessions.AGENT_MODES
 
 # The checkout a shared vendored failure is fixed in: this repo, by its registry name.
 DEVKIT = "devkit"
@@ -110,9 +92,9 @@ def tab_safe(text: str) -> str:
 
     A newline ends `wt`'s command outright, and there is no escape for one, so the
     prompt is flattened rather than quoted. Semicolons are *not* touched here:
-    `agent_box.wt_argv` escapes them for every string that reaches a tab, which it has
-    to do anyway for the kill switch's own `;` that this function can never see, and two
-    owners for one hazard is how the prefix went unescaped in the first place.
+    `agent-box.py`'s `wt_argv` escapes them for every string that reaches a tab, which
+    it has to do anyway for the kill switch's own `;` that this function can never see,
+    and two owners for one hazard is how the prefix went unescaped in the first place.
     """
     return " ".join(str(text).split())
 
@@ -222,54 +204,6 @@ def cut_fresh_tree(
     return path, name
 
 
-# --- opening the session ----------------------------------------------------------
-
-
-def background_argv(cli: str, prompt: str) -> list[str]:
-    """`claude --bg <prompt>`, as an argv rather than a command line.
-
-    No shell here, so no quoting: the prompt is one argument. That is the one thing the
-    background mode has strictly better than the tab, and it is why `tab_safe` is applied
-    to the prompt anyway -- the two modes must hand the agent the same words, or a report
-    about one says nothing about the other.
-    """
-    return [cli, "--bg", prompt]
-
-
-def launch_background(
-    cli: str, tree: Path, prompt: str, hooks_off: bool, runner=subprocess.run
-) -> int:
-    """Start a detached session and print the id that reads it back."""
-    exe = shutil.which(cli)
-    if not exe:
-        print(f"fix-prs: {cli} is not on PATH; run this yourself:\n  cd {tree}\n  {cli} --bg ...")
-        return EXIT_FAILED
-    env = dict(os.environ)
-    if hooks_off:
-        env[agent_box.harness_switch.HOOKS_OFF_ENV] = agent_box.harness_switch.HOOKS_OFF_VALUE
-    done = runner(
-        background_argv(exe, prompt), cwd=str(tree), capture_output=True, text=True, env=env
-    )
-    sys.stdout.write(done.stdout or "")
-    sys.stderr.write(done.stderr or "")
-    if done.returncode != 0:
-        return EXIT_FAILED
-    print("  read it back with `claude agents`, `claude logs <id>`, `claude attach <id>`")
-    return EXIT_OK
-
-
-def open_session(
-    mode: str, tree: Path, branch: str, prompt: str, title: str, runner=subprocess.run
-) -> int:
-    """The one place a mode becomes a tab or a background session."""
-    cli, how = AGENT_MODES[mode]
-    if how == BACKGROUND:
-        return launch_background(
-            cli, tree, prompt, agent_box.harness_switch.hooks_are_off(), runner
-        )
-    return agent_box.open_agent(cli, tree, branch, runner, prompt=prompt, title=title)
-
-
 def run_one(
     pick: menu.Pick,
     workspace: Path,
@@ -333,8 +267,14 @@ def run(picks: list[menu.Pick], workspace: Path, mode: str, runner=subprocess.ru
 # --- the planned path ---------------------------------------------------------------
 
 
-def dispatch_pr(failure: fix_plan.Failure, root: Path, mode: str, runner=subprocess.run) -> int:
-    """A planned PR: its own head branch, the gate's logs beside it, the plan's prompt."""
+def dispatch_pr(
+    failure: fix_plan.Failure, root: Path, mode: str, runner=subprocess.run, key: str = ""
+) -> int:
+    """A planned PR: its own head branch, the gate's logs beside it, the plan's prompt.
+
+    `key` is the ledger key the pass records this under; stamped into the worktree
+    (`fix_reports.stamp`) so a blocked report from it can be matched back.
+    """
     project_dir = root / failure.project
     name = f"#{failure.number}" if failure.number else failure.head
     print(f"{failure.project} {name} ({failure.reason}) on {failure.head}")
@@ -347,13 +287,17 @@ def dispatch_pr(failure: fix_plan.Failure, root: Path, mode: str, runner=subproc
         print(f"  no worktree for {failure.head}; nothing opened", file=sys.stderr)
         return EXIT_FAILED
     gate_evidence.place(failure, tree)
+    if key:
+        fix_reports.stamp(tree, key, fix_plan.describe(failure))
     print(f"  worktree {tree}")
     prompt = tab_safe(fix_prompts.pr_prompt(failure))
-    return open_session(mode, tree, failure.head, prompt, f"{failure.project} {name}", runner)
+    return fix_sessions.open_session(
+        mode, tree, failure.head, prompt, f"{failure.project} {name}", runner
+    )
 
 
 def dispatch_fresh(
-    decision: fix_plan.Decision, root: Path, mode: str, runner=subprocess.run
+    decision: fix_plan.Decision, root: Path, mode: str, runner=subprocess.run, key: str = ""
 ) -> int:
     """A nightly, or a vendored failure shared across consumers: a fresh branch."""
     first = decision.failures[0]
@@ -372,6 +316,8 @@ def dispatch_fresh(
     for failure in decision.failures:
         # One directory per failure: a devkit session can hold two of one project's.
         gate_evidence.place(failure, tree, gate_evidence.evidence_slot(failure) if upstream else "")
+    if key:
+        fix_reports.stamp(tree, key, decision.note)
     print(f"  worktree {tree} on {branch}")
     if upstream:
         prompt, title = fix_prompts.upstream_prompt(decision.failures, branch), f"devkit {branch}"
@@ -379,7 +325,7 @@ def dispatch_fresh(
         prompt, title = fix_prompts.branch_prompt(first, branch), f"{project} {first.base}"
     else:
         prompt, title = fix_prompts.nightly_prompt(first, branch), f"{project} {first.workflow}"
-    return open_session(mode, tree, branch, tab_safe(prompt), title, runner)
+    return fix_sessions.open_session(mode, tree, branch, tab_safe(prompt), title, runner)
 
 
 def run_plan(workspace: Path, mode: str, dry_run: bool, redo: bool, runner=subprocess.run) -> int:
@@ -391,27 +337,29 @@ def run_plan(workspace: Path, mode: str, dry_run: bool, redo: bool, runner=subpr
     root = workspace.parent
     found = menu.scan(workspace)
     failures = gate_evidence.collect(workspace, found)
-    latest = gate_evidence.latest_tag(root / DEVKIT)
+    newest = gate_evidence.newest_release(root / DEVKIT)
+    latest = tb.slugify(newest) if newest else ""
     decisions = fix_plan.plan(failures, latest, adoption_prs.adoption_prefixes())
-    ledger_path = worktree.boxes_root(root) / fix_plan.LEDGER_NAME
-    ledger = fix_plan.read_ledger(ledger_path)
-    print(fix_plan.render(decisions, ledger))
+    ledger_path = worktree.boxes_root(root) / fix_ledger.LEDGER_NAME
+    ledger = fix_ledger.read_ledger(ledger_path)
+    print(fix_ledger.render(decisions, ledger))
     if dry_run:
         return EXIT_OK
     worst = EXIT_OK
     for decision in decisions:
-        if decision.action == fix_plan.SKIP:
+        if decision.action in (fix_plan.SKIP, fix_plan.HOLD):
             continue
-        if not redo and fix_plan.already_sent(decision, ledger):
+        if not redo and fix_ledger.already_sent(decision, ledger):
             continue
         first = decision.failures[0]
+        key = fix_ledger.decision_key(decision)
         on_branch = first.kind in (fix_plan.PR, fix_plan.COMMIT)
         if decision.action in (fix_plan.DISPATCH, fix_plan.RESOLVE) and on_branch:
-            code = dispatch_pr(first, root, mode, runner)
+            code = dispatch_pr(first, root, mode, runner, key)
         else:
-            code = dispatch_fresh(decision, root, mode, runner)
+            code = dispatch_fresh(decision, root, mode, runner, key)
         if code == EXIT_OK:
-            fix_plan.record(ledger_path, fix_plan.decision_key(decision), decision.note)
+            fix_ledger.record(ledger_path, key, decision.note)
         worst = max(worst, code)
     return worst
 
