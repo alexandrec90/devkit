@@ -199,6 +199,55 @@ def test_a_session_nobody_typed_in_has_no_prompt():
     assert rs.claude_first_prompt([{"type": "mode"}, {"type": "assistant"}]) == ""
 
 
+RELAYED = (
+    "Another Claude session sent a message:\n"
+    '<cross-session-message from="uds:\\\\.\\pipe\\x" from-name="sib-39" from-mode="bypass">\n'
+    "Please move the tray rows\n"
+    "second line\n"
+    "</cross-session-message>"
+)
+
+
+def test_a_session_another_session_started_is_titled_by_what_it_was_asked():
+    records = [
+        {"type": "user", "isMeta": True, "message": {"role": "user", "content": RELAYED}},
+    ]
+    assert rs.relayed_prompt(records) == "Please move the tray rows"
+
+
+def test_an_ordinary_session_relays_nothing():
+    records = [{"type": "user", "message": {"role": "user", "content": "hello"}}]
+    assert rs.relayed_prompt(records) == ""
+
+
+def test_a_session_another_session_started_is_resumable(tmp_path):
+    """Found on the real desk: two working sessions of a megabyte each, open in tabs, read
+    as "never prompted" because nobody had typed in them, so nothing could reopen them."""
+    store, cwd = tmp_path / "store", tmp_path / "repo"
+    cwd.mkdir()
+    (store / "proj").mkdir(parents=True)
+    path = store / "proj" / "relayed.jsonl"
+    record = {
+        "type": "user",
+        "isMeta": True,
+        "cwd": str(cwd),
+        "message": {"role": "user", "content": RELAYED},
+    }
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert rs.parse_claude_session(path).prompt == "Please move the tray rows"
+
+
+def test_a_typed_prompt_outranks_a_relayed_one(tmp_path):
+    """What the person said is what they will recognise the tab by."""
+    store, cwd = tmp_path / "store", tmp_path / "repo"
+    cwd.mkdir()
+    relayed = {"role": "user", "content": RELAYED}
+    path = write_transcript(
+        store, "both", cwd=cwd, prompt="typed", extra=[{"type": "user", "message": relayed}]
+    )
+    assert rs.parse_claude_session(path).prompt == "typed"
+
+
 def test_codex_first_prompt_skips_injected_context():
     records = [
         {
@@ -383,6 +432,314 @@ def test_a_reaped_box_is_partitioned_out(tmp_path):
     )
     assert [s.session_id for s in live] == ["live"]
     assert [s.session_id for s in orphaned] == ["gone"]
+
+
+# --- the checklist -----------------------------------------------------------
+
+
+def menu_store(tmp_path: Path) -> tuple[Path, Path]:
+    """A transcript store and a working directory for it."""
+    store, cwd = tmp_path / "store", tmp_path / "repo"
+    cwd.mkdir()
+    return store, cwd
+
+
+def draw(tmp_path: Path, store: Path, *, seen=None, codex: Path | None = None, registry=None):
+    """The checklist as the first stage writes it, parsed back."""
+    path, ledger = tmp_path / "logs" / "menu.json", tmp_path / "open.json"
+    rs.closed_sessions.save_seen(ledger, seen or {})
+    registry = registry or tmp_path / "no-registry"
+    roots = {"claude": store, "codex": codex or tmp_path / "no-codex"}
+    agents = rs.draw_menu(path, roots, registry, ledger)
+    return json.loads(path.read_text(encoding="utf-8")), agents
+
+
+def rows_of(groups: list[dict]) -> list[tuple[str, bool]]:
+    return [(option["value"], option["picked"]) for group in groups for option in group["options"]]
+
+
+def test_what_closed_together_opens_ticked_and_the_rest_do_not(tmp_path):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "closed-a", cwd=cwd, mtime=10.0)
+    write_transcript(store, "closed-b", cwd=cwd, mtime=20.0)
+    write_transcript(store, "other", cwd=cwd, mtime=30.0)
+    groups, _agents = draw(tmp_path, store, seen={"closed-a": 500.0, "closed-b": 500.0})
+    assert rows_of(groups) == [
+        ("claude:closed-b", True),
+        ("claude:closed-a", True),
+        ("claude:other", False),
+    ]
+    assert groups[0]["label"] == "Open when you last closed"
+    assert groups[1]["label"] == "Other recent sessions"
+
+
+def test_a_session_idle_for_a_month_still_comes_back_ticked(tmp_path):
+    """Recency could never have answered this, and it is the reason for the record: an
+    idle tab that stayed open is as much a part of the desk as the busy one, however far
+    down the store its transcript has sunk."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "idle", cwd=cwd, mtime=1.0)
+    for index in range(rs.MENU_SCAN + 5):
+        write_transcript(store, f"newer-{index}", cwd=cwd, mtime=1000.0 + index)
+    groups, _agents = draw(tmp_path, store, seen={"idle": 500.0})
+    assert ("claude:idle", True) in rows_of(groups)
+
+
+def test_with_no_record_the_newest_few_are_ticked(tmp_path):
+    """A machine the tray never watched draws what the task always opened, not an empty
+    tick list that a person would have to fill in by hand."""
+    store, cwd = menu_store(tmp_path)
+    for index in range(6):
+        write_transcript(store, f"s{index}", cwd=cwd, mtime=float(index + 1))
+    groups, _agents = draw(tmp_path, store)
+    assert "no record" in groups[0]["label"]
+    assert [value for value, picked in rows_of(groups) if picked] == [
+        "claude:s5",
+        "claude:s4",
+        "claude:s3",
+        "claude:s2",
+    ]
+    assert [value for value, picked in rows_of(groups) if not picked] == [
+        "claude:s1",
+        "claude:s0",
+    ]
+
+
+def test_a_running_session_is_not_offered_ticked_or_otherwise(tmp_path):
+    """Resuming one opens a second window on it, and a box checked by default is the worst
+    place for that. Registered here as running, so the record's stale stamp is overruled."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "closed", cwd=cwd, mtime=10.0)
+    write_transcript(store, "open", cwd=cwd, mtime=20.0)
+    registry = tmp_path / "sessions"
+    registry.mkdir()
+    entry = {"pid": os.getpid(), "sessionId": "open"}
+    (registry / "1.json").write_text(json.dumps(entry), encoding="utf-8")
+    groups, _agents = draw(
+        tmp_path, store, seen={"closed": 500.0, "open": 500.0}, registry=registry
+    )
+    assert rows_of(groups) == [("claude:closed", True)]
+
+
+def test_a_closed_session_whose_directory_went_says_so_and_is_not_ticked(tmp_path):
+    """A merged PR's tree is reaped whether or not you closed its session. Dropping the
+    row would make a session you remember look forgotten."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "alive", cwd=cwd, mtime=10.0)
+    write_transcript(store, "reaped", cwd=tmp_path / "gone", mtime=20.0)
+    groups, _agents = draw(tmp_path, store, seen={"alive": 500.0, "reaped": 500.0})
+    assert rows_of(groups) == [("claude:alive", True), ("claude:reaped", False)]
+    assert groups[1]["options"][0]["description"] == "its directory is gone"
+
+
+def test_a_fixer_in_the_record_is_not_reopened(tmp_path):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "mine", cwd=cwd, mtime=10.0)
+    write_transcript(store, "fixer", cwd=cwd, prompt=fix_prompts.ROLE, mtime=20.0)
+    groups, _agents = draw(tmp_path, store, seen={"mine": 500.0, "fixer": 500.0})
+    assert rows_of(groups) == [("claude:mine", True)]
+
+
+def test_a_transcript_that_was_deleted_costs_only_its_row(tmp_path):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "here", cwd=cwd, mtime=10.0)
+    groups, _agents = draw(tmp_path, store, seen={"here": 500.0, "deleted": 500.0})
+    assert rows_of(groups) == [("claude:here", True)]
+
+
+def test_codex_sessions_are_listed_for_adding_and_never_ticked_over_a_record(tmp_path):
+    store, cwd = menu_store(tmp_path)
+    codex = tmp_path / "codex"
+    write_transcript(store, "closed", cwd=cwd, mtime=10.0)
+    write_codex_rollout(codex, "cx", cwd=cwd, mtime=20.0)
+    groups, agents = draw(tmp_path, store, seen={"closed": 500.0}, codex=codex)
+    assert rows_of(groups) == [("claude:closed", True), ("codex:cx", False)]
+    assert agents == ["claude", "codex"]
+
+
+def test_the_stage_names_only_the_agents_on_the_list(tmp_path):
+    """Its answer scopes the model question, so a Codex with no sessions asks nothing."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "one", cwd=cwd, mtime=10.0)
+    assert draw(tmp_path, store)[1] == ["claude"]
+
+
+def test_an_empty_store_draws_a_row_saying_so(tmp_path):
+    """An empty quick-pick cannot be told apart from a command that failed to run, and the
+    row's value has to read as nothing ticked rather than as a session."""
+    groups, agents = draw(tmp_path, tmp_path / "absent")
+    assert rows_of(groups) == [("none", False)]
+    assert rs.picked_ids("none") == []
+    assert agents == ["claude"]
+
+
+def test_the_scan_stops_at_the_rows_it_needs(tmp_path, monkeypatch):
+    """Every parse is a person watching an empty box, so the newest `limit` are enough."""
+    store, cwd = menu_store(tmp_path)
+    for index in range(10):
+        write_transcript(store, f"s{index}", cwd=cwd, mtime=float(index + 1))
+    parsed: list[str] = []
+    real = rs.parse_session
+
+    def counting(path, agent):
+        parsed.append(path.stem)
+        return real(path, agent)
+
+    monkeypatch.setattr(rs, "parse_session", counting)
+    found = rs.recent_sessions({"claude": store}, set(), limit=2)
+    assert [s.session_id for s in found] == ["s9", "s8"]
+    assert parsed == ["s9", "s8"]
+
+
+def test_the_scan_is_bounded_when_nothing_it_reads_qualifies(tmp_path):
+    store, cwd = menu_store(tmp_path)
+    for index in range(5):
+        write_transcript(store, f"f{index}", cwd=cwd, prompt=fix_prompts.ROLE, mtime=float(index))
+    write_transcript(store, "older", cwd=cwd, mtime=0.5)
+    assert rs.recent_sessions({"claude": store}, set(), scan=3) == []
+
+
+def test_transcripts_narrows_to_one_session_without_walking_the_rest(tmp_path):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "one", cwd=cwd)
+    write_transcript(store, "two", cwd=cwd, slug="other")
+    assert [path.stem for path in rs.transcripts(store, "claude", "two")] == ["two"]
+    assert len(rs.transcripts(store, "claude")) == 2
+    assert rs.transcripts(tmp_path / "absent", "claude") == []
+
+
+def test_write_menu_answers_with_the_agents_on_the_list(tmp_path, capsys, monkeypatch):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "one", cwd=cwd, mtime=10.0)
+    monkeypatch.setattr(rs, "draw_menu", lambda _path, _roots: ["claude", "codex"])
+    assert rs.write_menu(tmp_path / "menu.json", store) == 0
+    assert capsys.readouterr().out.split("|")[0] == "claude,codex"
+
+
+def test_menu_groups_leaves_out_an_empty_second_group(tmp_path):
+    groups = rs.menu_groups([session("a", 1.0, tmp_path)], [])
+    assert [group["label"] for group in groups] == ["Open when you last closed"]
+
+
+def test_choose_names_only_orphans_recent_enough_to_have_been_candidates(tmp_path):
+    """The `--count` half. Every reaped box in the store's history is an orphan."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "live", cwd=cwd, mtime=100.0)
+    write_transcript(store, "newer", cwd=tmp_path / "gone", mtime=200.0)
+    write_transcript(store, "ancient", cwd=tmp_path / "gone", mtime=1.0)
+    args = rs.build_parser().parse_args([])
+    selected, stale = rs.choose(args, {"claude": store})
+    assert [s.session_id for s in selected] == ["live"]
+    assert [s.session_id for s in stale] == ["newer"]
+
+
+def test_a_prompt_cannot_reach_the_extensions_variable_resolver(tmp_path):
+    """It resolves `${...}` in every string it displays, and a prompt is free text."""
+    row = rs.menu_row(session("a", 1.0, tmp_path, prompt="use ${input:project} here"), False)
+    assert "${" not in str(row["label"])
+
+
+def test_two_sessions_with_one_title_get_distinct_labels(tmp_path):
+    """The extension requires it, and the same prompt in the same repo is an ordinary
+    afternoon of restarting a session."""
+    rows = [
+        rs.menu_row(session("aaaaaaaaaa", 1.0, tmp_path), True),
+        rs.menu_row(session("bbbbbbbbbb", 2.0, tmp_path), False),
+    ]
+    first, second = rs.distinct_labels(rows)
+    assert first["label"] != second["label"]
+    assert str(second["label"]).endswith("[bbbbbbbb]")
+
+
+def test_a_row_says_which_agent_and_when_and_carries_the_directory(tmp_path):
+    row = rs.menu_row(session("abc", 1.0, tmp_path, agent="codex"), True)
+    assert row["value"] == "codex:abc"
+    assert str(row["description"]).startswith("Codex, last active ")
+    assert row["detail"] == str(tmp_path)
+    assert row["picked"] is True
+
+
+def test_the_stage_prints_one_row_and_no_report(tmp_path, capsys, monkeypatch):
+    """stdout is the quick-pick. `write_menu` printing a second line would be a second
+    row, and the extension would stop to ask a question nobody could answer."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "one", cwd=cwd, mtime=10.0)
+    monkeypatch.setattr(rs.closed_sessions, "running_ids", lambda _registry=None: set())
+    monkeypatch.setattr(rs.closed_sessions, "load_seen", lambda _path: {})
+    menu = tmp_path / "logs" / "menu.json"
+    # Both CLIs read one directory here, so a Claude transcript is what the Codex half scans.
+    assert rs.main(["--sessions-dir", str(store), "--write-menu", str(menu)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].split("|")[0] == "claude"
+    assert menu.is_file()
+
+
+# --- what the checklist hands back ---------------------------------------------
+
+
+def test_picks_split_into_agent_and_id():
+    assert rs.picked_ids("claude:a,codex:b") == [("claude", "a"), ("codex", "b")]
+
+
+@pytest.mark.parametrize("value", ["", "none"])
+def test_a_value_naming_no_session_is_no_picks(value):
+    assert rs.picked_ids(value) == []
+
+
+def test_exactly_what_was_ticked_opens_oldest_first(tmp_path, capsys):
+    """Not "the N most recent": an unticked newer session must stay shut."""
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "older", cwd=cwd, prompt="older task", mtime=10.0)
+    write_transcript(store, "newer", cwd=cwd, prompt="newer task", mtime=20.0)
+    write_transcript(store, "unticked", cwd=cwd, prompt="unticked task", mtime=30.0)
+    picks = "--sessions=claude:newer,claude:older"
+    assert rs.main(["--sessions-dir", str(store), picks, "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "unticked task" not in out
+    assert out.index("older task") < out.index("newer task")
+
+
+def test_ticking_nothing_opens_nothing_and_is_not_a_failure(tmp_path, capsys, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("nothing was ticked")
+
+    monkeypatch.setattr(rs.subprocess, "run", refuse)
+    assert rs.main(["--sessions-dir", str(tmp_path), "--sessions="]) == 0
+    assert "nothing was ticked" in capsys.readouterr().out
+
+
+def test_a_tick_whose_directory_is_gone_is_named_and_the_rest_still_open(tmp_path, capsys):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "alive", cwd=cwd, prompt="still here", mtime=10.0)
+    write_transcript(store, "reaped", cwd=tmp_path / "gone", prompt="in a box", mtime=20.0)
+    picks = "--sessions=claude:alive,claude:reaped"
+    assert rs.main(["--sessions-dir", str(store), picks, "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "still here" in out
+    assert "in a box" in out and "directory is gone" in out
+
+
+def test_ticks_that_all_vanished_fail_loudly(tmp_path, capsys):
+    store = tmp_path / "store"
+    store.mkdir()
+    assert rs.main(["--sessions-dir", str(store), "--sessions=claude:gone", "--list"]) == 1
+    assert "no resumable sessions" in capsys.readouterr().err
+
+
+def test_a_tick_for_an_agent_the_run_was_not_scoped_to_is_ignored(tmp_path, capsys):
+    store, cwd = menu_store(tmp_path)
+    write_transcript(store, "mine", cwd=cwd, prompt="my task", mtime=10.0)
+    picks = "--sessions=claude:mine,codex:stray"
+    assert rs.main(["--sessions-dir", str(store), picks, "--list"]) == 0
+    assert "my task" in capsys.readouterr().out
+
+
+def test_a_codex_tick_is_found_by_the_id_in_its_filename(tmp_path):
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    write_codex_rollout(tmp_path / "codex", "cx-id", cwd=cwd)
+    assert rs.find_session(tmp_path / "codex", "codex", "cx-id").session_id == "cx-id"
 
 
 # --- the launch command ------------------------------------------------------
@@ -717,6 +1074,18 @@ def test_only_the_agents_being_resumed_are_updated(tmp_path, monkeypatch):
     assert stub.calls[0][0] == ("codex",)
 
 
+def test_a_cli_with_nothing_ticked_is_not_updated(tmp_path, monkeypatch):
+    """The task names every agent on its list, and a tick can leave one out. Moving a CLI
+    nobody is about to open is the same defect as moving it on `--agent codex`."""
+    launched: list = []
+    store = launchable(tmp_path, monkeypatch, launched)
+    stub = StubPass()
+    rs.main(
+        ["--agent", "any", "--sessions-dir", str(store), "--sessions=claude:sess"], agent_pass=stub
+    )
+    assert stub.calls[0][0] == ("claude",)
+
+
 def test_the_update_pass_is_asked_to_actually_install(tmp_path, monkeypatch):
     launched: list = []
     store = launchable(tmp_path, monkeypatch, launched)
@@ -779,11 +1148,12 @@ def test_each_agent_store_honours_its_config_home(monkeypatch, tmp_path):
 def test_the_script_is_stdlib_only():
     """devkit ships no runtime dependencies, and this runs from a VS Code task.
 
-    `agent_clis`, `agent_models`, `fix_prompts`, `task_input` and `wt_profile` are the only
-    non-stdlib names allowed, and none is a dependency: all five are sibling scripts in the same
-    directory, reached through the `sys.path` insert above them, and each is stdlib-only
-    itself. Naming them here rather than widening the rule keeps a real third-party
-    import from slipping in behind the exception.
+    `agent_clis`, `agent_models`, `agent_tabs`, `closed_sessions`, `fix_prompts`,
+    `picker_rows`, `task_input` and `wt_profile` are the only non-stdlib names allowed, and
+    none is a dependency: all are sibling scripts in the same directory, reached through the
+    `sys.path` insert above them, and each is stdlib-only itself. Naming them here rather
+    than widening the rule keeps a real third-party import from slipping in behind the
+    exception.
     """
     source = (REPO_ROOT / "scripts" / "resume-sessions.py").read_text(encoding="utf-8")
     for line in source.splitlines():
@@ -794,10 +1164,12 @@ def test_the_script_is_stdlib_only():
                 "agent_clis",
                 "agent_models",
                 "argparse",
+                "closed_sessions",
                 "collections",
                 "fix_prompts",
                 "json",
                 "os",
+                "picker_rows",
                 "re",
                 "shutil",
                 "subprocess",
@@ -811,28 +1183,48 @@ def test_the_script_is_stdlib_only():
             }, f"non-stdlib import: {line}"
 
 
-def test_the_workspace_task_passes_the_resume_agent_checkboxes():
-    """The agent question is still a checkbox list, and it is now a live one.
+def resume_inputs() -> dict[str, dict]:
+    inputs = devkit_project.canonical_tasks()["inputs"]
+    return {spec["id"]: spec for spec in inputs if str(spec["id"]).startswith("resume")}
 
-    It was a `pickStringRemember` until the model chain arrived. The swap is forced
-    rather than cosmetic: `resumeModel` reads this input's answer inside its own
-    command, and `shellCommand.execute` is the only place that extension records one --
-    from anything else it substitutes empty and would draw both catalogues however few
-    agents were ticked. `multiselect` is the property that has to survive: one global
-    recency slice across both stores is the question this task asks.
-    """
-    source = devkit_project.canonical_tasks_text()
-    task = source[source.index('"label": "Agents: Resume Recent Sessions"') :]
-    task = task[: task.index('"problemMatcher"')]
-    assert '"--agent"' in task
-    assert '"${input:resumeAgents}"' in task
 
-    picker = source[source.index('"id": "resumeAgents"') :]
-    picker = picker[: picker.index('"id": "resumeModel"')]
-    assert '"command": "shellCommand.execute"' in picker
-    assert '"multiselect": true' in picker
-    assert '"multiselectSeparator": ","' in picker
-    assert "agent-options.py" in picker
+def test_the_first_stage_writes_the_checklist_without_asking_anything():
+    """It has to be a `shellCommand.execute` input for two reasons at once: that is the
+    only thing that can run a command before the list draws, and the only place the
+    extension records an answer for `resumeModel` to read. `useSingleResult` is what stops
+    it being a question with one possible answer."""
+    args = resume_inputs()["resumeAgents"]["args"]
+    assert "--write-menu logs/resume-menu.json" in args["command"]
+    assert args["useSingleResult"] is True
+    assert not args.get("multiselect")
+
+
+def test_the_checklist_reads_that_file_and_opens_with_its_ticks():
+    """`clearStorage` is the line this feature rests on. Without it the extension replaces
+    each row's `picked` with what was ticked last time, so the list would open correctly
+    once and never again, and no error would say so."""
+    spec = resume_inputs()["resumeSessions"]
+    assert spec["command"] == "extension.commandvariable.pickStringRemember"
+    args = spec["args"]
+    assert args["multiPick"] is True
+    assert args["clearStorage"] is True
+    assert args["separator"] == ","
+    assert args["optionGroups"]["fileFormat"] == "load"
+    assert args["optionGroups"]["fileName"].endswith("/logs/resume-menu.json")
+
+
+def test_the_checklist_is_the_last_thing_asked():
+    """Escaping a `command` input does not stop VS Code resolving the rest, so anything
+    after the list would still be asked once it had been cancelled, and the file it reads
+    has to exist before it draws."""
+    task = next(
+        t
+        for t in devkit_project.canonical_tasks()["tasks"]
+        if t["label"] == "Agents: Resume Recent Sessions"
+    )
+    args = [str(arg) for arg in task["args"]]
+    assert args[-1] == "--sessions=${input:resumeSessions}"
+    assert args.index("${input:resumeAgents}") < len(args) - 1
 
 
 def test_the_resume_task_asks_for_the_model_after_the_agent_and_the_effort_after_that():
@@ -856,30 +1248,39 @@ def test_the_resume_task_asks_for_the_model_after_the_agent_and_the_effort_after
     assert '"--effort=${input:resumeEffort}"' in task
 
 
-def test_a_dismissed_agent_checkbox_list_opens_no_tabs(monkeypatch, capsys):
-    """Escaping that checkbox list must reopen nothing, and say so as a cancel.
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--agent", "${input:resumeAgents}", "--sessions=claude:a"],
+        ["--agent", "claude", "--sessions=${input:resumeSessions}"],
+    ],
+)
+def test_a_dismissed_picker_opens_no_tabs(monkeypatch, capsys, argv):
+    """Escaping must reopen nothing, and say so as a cancel.
 
     This is the one picker task with no `notify-wrap.py` in front of it, and `log-wrap.py`
     passes the literal through untouched, so the guard lives in `main` — and ahead of
     `argparse`, because `--agent` carries a `type=` that would
     reject the literal `${input:resumeAgents}` as a usage error rather than recognise it
-    as the dismissal it is.
+    as the dismissal it is. The checklist's literal would otherwise read as no picks, a
+    "nothing was ticked" that is at least honest, but is not what happened.
     """
 
     def refuse(*args, **kwargs):
         raise AssertionError("a cancelled task must not launch a terminal")
 
     monkeypatch.setattr(rs.subprocess, "run", refuse)
-    assert rs.main(["--agent", "${input:resumeAgents}", "--count", "4"]) == 0
+    assert rs.main(argv) == 0
     assert "cancelled" in capsys.readouterr().out
 
 
 def test_the_parser_is_its_own_function_and_still_carries_every_flag_the_task_passes():
     """Out of `main` for `structure_check`'s `function_lines`; what must not change is
-    what it accepts, because the workspace task spells all five by hand."""
+    what it accepts, because the workspace task spells them by hand."""
     args = rs.build_parser().parse_args(
-        ["--agent", "claude,codex", "--count", "7", "--model=claude:x", "--effort=max"]
+        ["--agent", "claude,codex", "--sessions=claude:a", "--model=claude:x", "--effort=max"]
     )
     assert args.agents == ("claude", "codex")
-    assert (args.count, args.model, args.effort) == (7, "claude:x", "max")
-    assert rs.build_parser().parse_args([]).agents == ("claude",)
+    assert (args.sessions, args.model, args.effort) == ("claude:a", "claude:x", "max")
+    bare = rs.build_parser().parse_args(["--count", "7"])
+    assert (bare.agents, bare.count, bare.sessions) == (("claude",), 7, None)

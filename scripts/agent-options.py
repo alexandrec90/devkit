@@ -54,8 +54,9 @@ import picker_rows
 #             reattach to, so a `codex-bg` row would be a lie or a silent downgrade.
 #   worktree  two, and no background row: a worktree cut to be typed into is the opposite
 #             of unwatched work, and a background session in one is a tab that never opens.
-#   resume    two, ticked rather than picked -- both CLIs at once is one global recency
-#             slice across either store, which is the question that task asks.
+#
+# The resume task has no row here: its session list says which agents are in play, so
+# `resume-sessions.py --write-menu` answers that stage and the two after it scope by it.
 AGENT_ROWS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
     "fix": (
         ("claude", "Claude", "a terminal tab you can watch and steer", ""),
@@ -75,10 +76,6 @@ AGENT_ROWS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
             "or use `codex --worktree`, which cuts under ~/.codex/",
             "",
         ),
-    ),
-    "resume": (
-        ("claude", "Claude", "sessions from ~/.claude/projects", ""),
-        ("codex", "Codex", "sessions from ~/.codex/sessions", ""),
     ),
 }
 

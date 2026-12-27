@@ -121,7 +121,7 @@ class Launch:
     """Which agent, at which model, at what effort. What a click chose.
 
     `agent` is whatever its caller's agent question returns: a CLI name, a *mode* naming
-    one (`claude-bg`), or the resume task's checkbox selection (`claude,codex`). `cli`
+    one (`claude-bg`), or the agents on the resume task's list (`claude,codex`). `cli`
     resolves all three, so nothing downstream repeats the mapping.
     """
 
@@ -143,8 +143,8 @@ class Launch:
         """The model id to pass when opening `agent`, or "" to pass none.
 
         A model picked for the *other* CLI is not an error and not a substitution: it is
-        silently not applied, because one click can open both -- the resume task ticks
-        Claude and Codex together and reopens whichever sessions were most recent.
+        silently not applied, because one click can open both -- the resume task's
+        checklist can hold Claude and Codex sessions together.
         "Codex -- GPT-6-Astra" there means the Codex tabs get it and the Claude tabs keep
         their own default, which is the only reading under which the pick is honest.
         """

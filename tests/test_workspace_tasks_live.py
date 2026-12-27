@@ -58,6 +58,9 @@ CANCEL_SECONDS = 8.0
 # `picker_rows`: value|label|description|detail. A fifth field is a separator that leaked
 # out of a cell, which the extension draws as a row that cannot be picked as itself.
 MAX_FIELDS = 4
+# A file a task's own first stage writes under `logs/` just before a later stage reads it,
+# so it does not exist on a checkout nobody has clicked that task in.
+WRITTEN_BY_AN_EARLIER_STAGE = {"resume-menu.json"}
 
 VARIABLE = re.compile(r"\$\{(?P<kind>workspaceFolder|env|input):(?P<name>[^}]+)\}")
 FOLDER_PATH = re.compile(r"\$\{workspaceFolder:(?P<name>[^}]+)\}(?P<rest>[/\\][^\s\"',;]*)?")
@@ -236,7 +239,7 @@ def test_every_path_a_task_or_picker_names_exists_in_the_checkout_it_names():
         for match in FOLDER_PATH.finditer(text.replace("\\\\", "\\")):
             checked += 1
             target = folder(match["name"]) / (match["rest"] or "").lstrip("/\\")
-            if not target.exists():
+            if target.name not in WRITTEN_BY_AN_EARLIER_STAGE and not target.exists():
                 missing.append(f"{owner}: {match[0]}")
     assert checked, "no task names a path under a workspace folder; the scan is broken"
     assert not missing, "named but not on disk:\n" + "\n".join(sorted(set(missing)))

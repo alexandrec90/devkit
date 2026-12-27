@@ -262,6 +262,16 @@ never renders.
   never promise what an untouched row does — no selection changes nothing, so "leaving
   it alone clones it" was a clone nobody could reach. `tests/test_plug_projects.py` and
   `tests/test_devkit_project.py` cover that contract and the task wiring.
+- **A live list that must open ticked is two inputs.** `shellCommand.execute` has no
+  `picked`, so *Agents: Resume Recent Sessions* runs a `useSingleResult` stage that writes
+  a file, then draws that file with `pickStringRemember` and `optionGroups.fileFormat:
+  "load"`. **`clearStorage` is what makes it live**: from the second click a remembered
+  selection replaces every `picked`, so without it the list opens right once and then
+  silently replays the last click. The drawing input goes last, since Escape on a
+  `command` input leaves VS Code resolving the rest, and it reads the file rather than a
+  stage's answer, so it can sit at the end of a chain. Use this only where the ticks are
+  the feature: a file is a second writer to keep honest, which is what `plugSelection`
+  gave up.
 - **A picker that needs an extension declares it in `extensions.recommendations`, and two
   things hold that.** A `command` input is dead on a machine without the extension behind
   it, and it fails naming a *command* rather than a package: `rioj7.command-variable`
@@ -347,7 +357,9 @@ never renders.
   cache their own catalogue and refresh it every session, so `scripts/agent_models.py`
   reads the vendor's file and the dropdown is current with no edit here. The same file
   gives the effort levels **per model**, which is why the third stage reads the second
-  rather than the first.
+  rather than the first. *Agents: Resume Recent Sessions* is the one that does not ask
+  the first: each session is a row, so `resume-sessions.py --write-menu` answers that
+  stage with the agents on its list, and the chain below it runs unchanged.
   Three consequences, and `tests/test_agent_options.py` holds all of them:
   - the three inputs appear **left to right in dependence order** in the task's
     arguments, and each is a `shellCommand.execute` one, per the chaining bullet above --

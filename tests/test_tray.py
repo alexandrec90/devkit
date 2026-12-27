@@ -22,6 +22,14 @@ tray = load_script("scripts/tray.py")
 tray_state = load_script("scripts/tray_state.py")
 
 
+@pytest.fixture(autouse=True)
+def no_real_session_record(monkeypatch):
+    """A poll writes this machine's session record; a test must not overwrite it."""
+    noted: list[int] = []
+    monkeypatch.setattr(tray.closed_sessions, "note_open_sessions", lambda: noted.append(1))
+    return noted
+
+
 # --- the signatures ---------------------------------------------------------
 
 
@@ -158,6 +166,18 @@ def test_a_poll_that_hits_a_known_failure_leaves_the_icon_up(monkeypatch, error)
     instance = tray.Tray()
     instance.poll()
     assert instance.states == []
+
+
+def test_every_poll_records_which_sessions_are_open(monkeypatch, no_real_session_record):
+    """The tray is what makes "the sessions open at the last close" answerable at all, and
+    the schedule read failing is no reason to miss a look at them."""
+
+    def explode(now=None):
+        raise OSError("schtasks is gone")
+
+    monkeypatch.setattr(tray_state, "refresh", explode)
+    tray.Tray().poll()
+    assert no_real_session_record == [1]
 
 
 def test_a_poll_that_hits_something_unexpected_is_not_swallowed(monkeypatch):

@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
-"""Reopen the most recently active Claude and/or Codex sessions, one tab each.
+"""Reopen Claude and/or Codex sessions, one tab each: by default, what you last closed.
 
 Backs the workspace-level VS Code task "Agents: Resume Recent Sessions".
+
+**The task is a checklist that opens already ticked, the way a browser reopens its tabs.**
+`--write-menu` draws it: the sessions that closed together last are ticked, and recent
+ones are listed beneath them for adding (`closed_sessions.py` owns what "closed together"
+means and where it is recorded). With no record of a close, the `DEFAULT_COUNT` most
+recent are ticked instead. `--sessions` receives what was left ticked; run by hand, with
+neither, `--count` still takes the most recent slice this file was first written for.
+
+The list cannot be drawn by the extension behind every other live picker here, because
+`shellCommand.execute` has no way to pre-tick a row. So it takes two inputs: that
+extension's one-row stage runs `--write-menu` and takes its own answer unasked, then
+`rioj7.command-variable` draws the file it wrote, with `clearStorage` so that the ticks
+are this list's rather than the last click's. The stage answers with the agents the list
+holds, which is what scopes the model question that follows.
 
 **Scope-blind on purpose.** Every other agent task in this workspace starts from a
 checkout: it asks which project, and the answer bounds what it can touch. Picking up
@@ -67,13 +81,15 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_clis
 import agent_tabs
+import closed_sessions
+import picker_rows
 import task_input
 import wt_profile
 from agent_models import NOTHING_PICKED, Launch, add_arguments
@@ -85,6 +101,12 @@ AgentPass = Callable[..., agent_clis.Report]
 
 DEFAULT_COUNT = 4
 SUPPORTED_AGENTS = ("claude", "codex")
+
+# The checklist: at most this many rows below the ticked ones, found by parsing at most
+# `MENU_SCAN` of the newest transcripts. The whole store takes ten seconds to parse, the
+# quick-pick is a person watching an empty box, and fixers are most of any recent stretch.
+OTHER_ROWS = 20
+MENU_SCAN = 120
 
 # How much of a transcript to parse. The working directory and the first prompt are both
 # in its opening records; everything after that is turns, and a long session's file runs
@@ -107,6 +129,9 @@ _UNSAFE_TITLE_RE = re.compile(r'[;"\x00-\x1f]+')
 # output, `<system-reminder>` for harness context. A session whose first *typed* prompt
 # is preceded by any of these must still be titled by that prompt.
 _WRAPPED_RE = re.compile(r"<(command-[a-z-]+|local-command-[a-z]+|system-reminder)>", re.I)
+
+# How a message from another session is wrapped: the line after this tag is what it said.
+_RELAYED_TAG = "<cross-session-message"
 
 # Codex persists these as user-role input blocks before the first thing the human
 # typed. They are context, not a useful tab title.
@@ -223,6 +248,23 @@ def claude_first_prompt(records: list[dict]) -> str:
     return ""
 
 
+def relayed_prompt(records: list[dict]) -> str:
+    """What another session asked this one, or "" if none did.
+
+    A session started by `SendToProject` opens on a message nobody typed, flagged `isMeta`
+    like any other injection, and may never hear from a person at all. It is still a tab
+    with work in it: read as unprompted, an open megabyte session was silently dropped.
+    """
+    for record in records:
+        if record.get("type") != "user":
+            continue
+        lines = [line.strip() for line in _block_text(record.get("message")).splitlines()]
+        opening = next((i for i, text in enumerate(lines) if text.startswith(_RELAYED_TAG)), -1)
+        if opening >= 0:
+            return next((t for t in lines[opening + 1 :] if t and not t.startswith("<")), "")
+    return ""
+
+
 def parse_claude_session(path: Path) -> Session | None:
     """One Claude transcript as a `Session`, or None when it is not resumable.
 
@@ -235,7 +277,7 @@ def parse_claude_session(path: Path) -> Session | None:
     if not records or is_sidechain(records):
         return None
     cwd = next((str(r.get("cwd") or "") for r in records if r.get("cwd")), "")
-    prompt = claude_first_prompt(records)
+    prompt = claude_first_prompt(records) or relayed_prompt(records)
     if not cwd or not prompt:
         return None
     try:
@@ -290,15 +332,69 @@ def is_fixer(session: Session) -> bool:
     return session.prompt.startswith(FIXER_OPENINGS)
 
 
-def collect(root: Path, agent: str) -> list[Session]:
-    """Every resumable session for the chosen agent, in no particular order."""
+def transcripts(root: Path, agent: str, session_id: str = "") -> list[Path]:
+    """The chosen agent's transcript files, `session_id` narrowing them to one session."""
     if not root.is_dir():
         return []
     if agent == "claude":
-        found = (parse_claude_session(path) for path in root.glob("*/*.jsonl"))
-    else:
-        found = (parse_codex_session(path) for path in root.rglob("rollout-*.jsonl"))
+        return list(root.glob(f"*/{session_id or '*'}.jsonl"))
+    return list(root.rglob(f"rollout-*{session_id}.jsonl"))
+
+
+def parse_session(path: Path, agent: str) -> Session | None:
+    """One transcript as a `Session`, by whichever parser owns that agent's format."""
+    return parse_claude_session(path) if agent == "claude" else parse_codex_session(path)
+
+
+def collect(root: Path, agent: str) -> list[Session]:
+    """Every resumable session for the chosen agent, in no particular order."""
+    found = (parse_session(path, agent) for path in transcripts(root, agent))
     return [session for session in found if session is not None and not is_fixer(session)]
+
+
+def find_session(root: Path, agent: str, session_id: str) -> Session | None:
+    """One session by id, reading only its own transcript; None when it is not resumable."""
+    found = (parse_session(path, agent) for path in transcripts(root, agent, session_id))
+    return next((s for s in found if s is not None and not is_fixer(s)), None)
+
+
+def picked_ids(value: str) -> list[tuple[str, str]]:
+    """The checklist's `<agent>:<id>,...` answer as pairs.
+
+    Empty for nothing ticked, and for the row a store with no sessions draws, whose value
+    has no colon because it names none.
+    """
+    pairs = (part.partition(":") for part in value.split(","))
+    return [(agent, session_id) for agent, colon, session_id in pairs if colon]
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def recent_sessions(
+    roots: Mapping[str, Path], skip: set[str], limit: int = OTHER_ROWS, scan: int = MENU_SCAN
+) -> list[Session]:
+    """Up to `limit` resumable sessions, newest first, leaving out the ids in `skip`.
+
+    Sorted on the mtime before anything is parsed, so the cost is `scan` transcripts and
+    not the store's whole history. A session outside the scan is reachable by `--count`.
+    """
+    paths = [(path, agent) for agent, root in roots.items() for path in transcripts(root, agent)]
+    paths.sort(key=lambda item: _mtime(item[0]), reverse=True)
+    found: list[Session] = []
+    for path, agent in paths[:scan]:
+        session = parse_session(path, agent)
+        if session is None or session.session_id in skip or is_fixer(session):
+            continue
+        if session.cwd.is_dir():
+            found.append(session)
+        if len(found) >= limit:
+            break
+    return found
 
 
 # --- choosing which to reopen ------------------------------------------------
@@ -334,6 +430,88 @@ def describe(session: Session) -> str:
     """One report line: when it was last active, where it ran, and what it was about."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(session.mtime))
     return f"{when}  {tab_title(session)}  [{session.agent}:{session.session_id[:8]}]"
+
+
+# --- the checklist -----------------------------------------------------------
+
+
+def menu_row(session: Session, picked: bool, note: str = "") -> dict[str, object]:
+    """One checkbox. The extension resolves `${...}` in what it displays, and a prompt is
+    free text, so the sequence is broken rather than handed to it."""
+    when = time.strftime("%a %d %b %H:%M", time.localtime(session.mtime))
+    return {
+        "label": tab_title(session).replace("${", "$ {"),
+        "value": f"{session.agent}:{session.session_id}",
+        "description": note or f"{session.agent.title()}, last active {when}",
+        "detail": str(session.cwd).replace("${", "$ {"),
+        "picked": picked,
+    }
+
+
+def distinct_labels(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Rows whose labels are unique, which the extension requires of a list: two sessions
+    opened with one prompt in one directory get their ids to tell them apart."""
+    seen: set[object] = set()
+    distinct = []
+    for row in rows:
+        label = row["label"]
+        if label in seen:
+            row = {**row, "label": f"{label} [{str(row['value']).partition(':')[2][:8]}]"}
+        seen.add(label)
+        distinct.append(row)
+    return distinct
+
+
+def menu_groups(
+    closed: list[Session], recent: list[Session], gone: Sequence[Session] = ()
+) -> list[dict[str, object]]:
+    """The checklist's option groups, as `optionGroups` loads them from a file.
+
+    With no record of a close the newest few are ticked, which is what the task always
+    opened. A session that closed with the rest and has lost its directory keeps a row
+    that says so: missing from the list, it would read as forgotten.
+    """
+    heading = "Open when you last closed"
+    ticked = closed
+    if not ticked:
+        heading = "Most recent (no record of what you last closed)"
+        ticked, recent = recent[:DEFAULT_COUNT], recent[DEFAULT_COUNT:]
+    if not ticked and not gone:
+        row = {"label": "No resumable session was found", "value": "none", "picked": False}
+        return [{"label": "Nothing to resume", "options": [row]}]
+    newest_first = sorted(ticked, key=lambda s: s.mtime, reverse=True)
+    rows = [menu_row(session, True) for session in newest_first]
+    rest = [menu_row(session, False, "its directory is gone") for session in gone]
+    rest += [menu_row(session, False) for session in recent]
+    distinct = distinct_labels(rows + rest)
+    groups: list[dict[str, object]] = [{"label": heading, "options": distinct[: len(rows)]}]
+    if rest:
+        groups.append({"label": "Other recent sessions", "options": distinct[len(rows) :]})
+    return groups
+
+
+def draw_menu(
+    path: Path,
+    roots: Mapping[str, Path],
+    registry: Path | None = None,
+    ledger: Path = closed_sessions.LEDGER,
+) -> list[str]:
+    """Write the checklist to `path`; the agents it lists, for the stage after it.
+
+    A session running now is left out, ticked or otherwise: resuming it opens a second
+    window on it. Only Claude is looked up, because only Claude is in the record.
+    """
+    running = closed_sessions.running_ids(registry)
+    batch = closed_sessions.closed_batch(closed_sessions.load_seen(ledger), running)
+    found = (find_session(roots["claude"], "claude", key) for key in sorted(batch))
+    live, gone = partition([session for session in found if session is not None])
+    skip = running | {session.session_id for session in (*live, *gone)}
+    recent = recent_sessions(roots, skip)
+    groups = menu_groups(live, recent, gone)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(groups, ensure_ascii=False, indent=1), encoding="utf-8")
+    listed = {session.agent for session in (*live, *gone, *recent)}
+    return [agent for agent in SUPPORTED_AGENTS if agent in listed] or ["claude"]
 
 
 # --- launching ---------------------------------------------------------------
@@ -434,6 +612,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="claude, codex, any, or a comma-separated checkbox selection (default claude)",
     )
     parser.add_argument(
+        "--sessions",
+        default=None,
+        metavar="PICKS",
+        help="the checklist's answer, `<agent>:<id>,...`; replaces the --count slice",
+    )
+    parser.add_argument(
+        "--write-menu",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="write the checklist to FILE, print the one row naming its agents, and stop",
+    )
+    parser.add_argument(
         "--list", action="store_true", help="print what would be reopened, launch nothing"
     )
     parser.add_argument(
@@ -447,6 +638,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_arguments(parser)
     return parser
+
+
+def write_menu(path: Path, sessions_dir: Path | None) -> int:
+    """The checklist's first stage. stdout is a quick-pick here, so one row and no report."""
+    roots = {agent: sessions_dir or sessions_root(agent) for agent in SUPPORTED_AGENTS}
+    agents = ",".join(draw_menu(path, roots))
+    picker_rows.emit([picker_rows.row(agents, "Sessions listed", agents)])
+    return 0
+
+
+def choose(
+    args: argparse.Namespace, roots: Mapping[str, Path]
+) -> tuple[list[Session], list[Session]]:
+    """(what to open, oldest first; what could not be, and is worth naming)."""
+    if args.sessions is not None:
+        pairs = picked_ids(args.sessions)
+        found = (find_session(roots[a], a, key) for a, key in pairs if a in roots)
+        live, orphaned = partition([session for session in found if session is not None])
+        return select(live, len(live)), orphaned
+    sessions = [session for agent, root in roots.items() for session in collect(root, agent)]
+    live, orphaned = partition(sessions)
+    selected = select(live, args.count)
+    # Only the orphans recent enough to have been candidates. Every reaped box in the
+    # store's history would otherwise be listed, and that is most of it.
+    cutoff = selected[0].mtime if selected else 0.0
+    return selected, [session for session in orphaned if session.mtime >= cutoff]
+
+
+def report(
+    selected: list[Session], stale: list[Session], agents: Sequence[str], launch: Launch
+) -> None:
+    """What is about to open and what could not, for the terminal the task leaves behind."""
+    owners = "/".join(agent.title() for agent in agents)
+    print(f"Resuming {len(selected)} {owners} session(s), oldest tab first:")
+    print(launch.notes(agents), end="")
+    for index, session in enumerate(selected, start=1):
+        print(f"  {index}. {describe(session)}")
+    if stale:
+        print("\nSkipped — the directory is gone (reaped box, moved checkout):")
+        for session in sorted(stale, key=lambda s: s.mtime):
+            print(f"  {describe(session)} in {session.cwd}")
 
 
 def main(argv: list[str] | None = None, agent_pass: AgentPass | None = None) -> int:
@@ -469,33 +701,26 @@ def main(argv: list[str] | None = None, agent_pass: AgentPass | None = None) -> 
     args = parser.parse_args(argv)
     launch = Launch.parse("", args.model, args.effort)
 
+    if args.write_menu:
+        return write_menu(args.write_menu, args.sessions_dir)
     if args.count < 1:
         print("resume-sessions: --count must be at least 1", file=sys.stderr)
         return 2
+    if args.sessions is not None and not picked_ids(args.sessions):
+        print("resume-sessions: nothing was ticked, so nothing was opened")
+        return 0
 
     roots = {agent: args.sessions_dir or sessions_root(agent) for agent in args.agents}
-    sessions = [session for agent, root in roots.items() for session in collect(root, agent)]
-    live, orphaned = partition(sessions)
-    if not live:
+    selected, stale = choose(args, roots)
+    if not selected:
         locations = ", ".join(str(root) for root in roots.values())
         print(f"resume-sessions: no resumable sessions found under {locations}", file=sys.stderr)
         return 1
 
-    selected = select(live, args.count)
-    owners = "/".join(agent.title() for agent in args.agents)
-    print(f"Resuming {len(selected)} {owners} session(s), oldest tab first:")
-    print(launch.notes(args.agents), end="")
-    for index, session in enumerate(selected, start=1):
-        print(f"  {index}. {describe(session)}")
-
-    # Only the orphans recent enough to have been candidates. Every reaped box in the
-    # store's history would otherwise be listed, and that is most of it.
-    cutoff = selected[0].mtime
-    stale = [s for s in orphaned if s.mtime >= cutoff]
-    if stale:
-        print("\nSkipped — the directory is gone (reaped box, moved checkout):")
-        for session in sorted(stale, key=lambda s: s.mtime):
-            print(f"  {describe(session)} in {session.cwd}")
+    # The agents actually being opened, whatever was asked: the update below moves only
+    # the CLIs about to run, and a tick can leave one out of a list that named both.
+    agents = tuple(a for a in SUPPORTED_AGENTS if any(s.agent == a for s in selected))
+    report(selected, stale, agents, launch)
 
     if args.list:
         return 0
@@ -512,7 +737,7 @@ def main(argv: list[str] | None = None, agent_pass: AgentPass | None = None) -> 
         print("\nwt.exe " + subprocess.list2cmdline(command))
         return 0
     if args.update:
-        update_clis(args.agents, agent_pass)
+        update_clis(agents, agent_pass)
     print(f"\nOpening {len(selected)} tab(s) in the current window{wt_profile.launch_note()}")
     return subprocess.run([terminal, *command], check=False).returncode
 

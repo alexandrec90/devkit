@@ -1719,7 +1719,7 @@
 				// on the harness-events ledger. Nothing here reads stdin, and the
 				// reopened sessions run in Windows Terminal's own tabs, not in this pipe.
 				"label": "Agents: Resume Recent Sessions",
-				"detail": "Check Claude, Codex, or both, optionally pick a model and a reasoning effort for the reopened sessions — the first row of each leaves the CLI's own setting alone — and choose how many sessions, then reopen the globally most recent matching sessions as tabs in the Windows Terminal window you already have open (a new one only if there is none), one tab each, OLDEST TAB FIRST. Scope-blind: no project picker, so it reaches sessions run in an ephemeral box too. Claude subagent transcripts and fix-pass fixer sessions are skipped, and sessions whose directory has been reaped are skipped and named. Resuming a session that is still open elsewhere gives you a second window on it. A model picked for one CLI applies to that CLI's tabs and leaves the other's on their own default. The checked CLIs are updated first, which takes a few seconds and is the one moment they can be — an update cannot replace a binary a running agent is executing, so any agent already up is skipped.",
+				"detail": "Reopen what you last closed: optionally pick a model and a reasoning effort for the reopened sessions — the first row of each leaves the CLI's own setting alone — then a checklist opens with every Claude session you had open when you last closed already ticked, recent sessions listed beneath to add, and enter reopens the ticked ones as tabs in the Windows Terminal window you already have open (a new one only if there is none), one tab each, OLDEST TAB FIRST. The tray records what is open, so a crash counts as a close; with no record yet, the four most recent are ticked instead. Codex sessions are listed but never ticked, because Codex records no open sessions. Scope-blind: no project picker, so it reaches sessions run in an ephemeral box too. Sessions still running are left out, Claude subagent transcripts and fix-pass fixer sessions are skipped, and a session whose directory has been reaped says so on its row. A model picked for one CLI applies to that CLI's tabs and leaves the other's on their own default. The CLIs being reopened are updated first, which takes a few seconds and is the one moment they can be — an update cannot replace a binary a running agent is executing, so any agent already up is skipped.",
 				"type": "process",
 				"command": "python",
 				"args": [
@@ -1738,8 +1738,11 @@
 					// next one. Every branch of both pickers returns a real token anyway.
 					"--model=${input:resumeModel}",
 					"--effort=${input:resumeEffort}",
-					"--count",
-					"${input:resumeSessionCount}"
+					// Last, and `=`-joined for the reason above: nothing ticked is an empty
+					// value here. Escaping a `command` input does not stop VS Code resolving
+					// the ones after it, so a checklist ahead of the model questions would go
+					// on asking them after being cancelled.
+					"--sessions=${input:resumeSessions}"
 				],
 				"options": {
 					"cwd": "${workspaceFolder:devkit}"
@@ -2555,35 +2558,27 @@
 				"default": "patch"
 			},
 			{
-				// Selecting both agents means one global recency slice, not `count` from
-				// each store. The extension joins the checked values into the one token
-				// accepted by resume-sessions.py's `--agent` option.
-				//
-				// A `shellCommand.execute` list rather than the `pickStringRemember` it was
-				// until the model pickers arrived, and the swap is forced rather than
-				// preferred: `agentModel` reads THIS input's answer inside its own command,
-				// and that extension records an answer for its own inputs and for nothing
-				// else. A `pickStringRemember` in this position substitutes empty, which
-				// would draw both catalogues however few agents were ticked. The rows are
-				// `agent-options.py`'s, shared with the two tasks below, which is what stops
-				// three agent lists drifting apart again.
+				// Not a question: one row, which `useSingleResult` takes without drawing
+				// anything. Running it is the point. `--write-menu` writes the checklist that
+				// `resumeSessions` draws, and its row's value is the agents on that list, so
+				// the two model stages below keep their chain and offer only what is there.
+				// Ticking agents stopped being a question when each session became a row.
 				"id": "resumeAgents",
 				"type": "command",
 				"command": "shellCommand.execute",
 				"args": {
-					"command": "python \"${workspaceFolder:devkit}/scripts/agent-options.py\" agents --agent=resume",
+					"command": "python \"${workspaceFolder:devkit}/scripts/resume-sessions.py\" --write-menu logs/resume-menu.json",
 					"cwd": "${workspaceFolder:devkit}",
-					"description": "Which agents' sessions should be considered? Check both for last X across either agent.",
+					"description": "Reading which sessions you last closed",
 					"fieldSeparator": "|",
-					"multiselect": true,
-					"multiselectSeparator": ",",
+					"useSingleResult": true,
 					"rememberPrevious": false
 				}
 			},
 			// The model-and-effort chain, three times over, and the repetition is the
 			// extension's rather than a choice. Each of the three session-spending tasks
 			// asks its OWN agent question -- one offers a background mode, one must not,
-			// one is a checkbox list -- and `shellCommand.execute` substitutes
+			// one answers from the session list without asking -- and `shellCommand.execute` substitutes
 			// `${input:<id>}` by id, so a stage that reads "whichever agent this task
 			// picked" has to name that task's input. What is shared is everything with a
 			// decision in it: one script, `scripts/agent-options.py`, draws all nine lists,
@@ -2592,8 +2587,8 @@
 			// Read `resumeModel` and `resumeEffort` below for what each stage is doing; the
 			// other four say only what differs.
 			{
-				// Stage two for the resume task, and the one with both agents in play at
-				// once: the list is grouped `Claude -- Opus 5`, `Codex -- GPT-6-Astra`, and
+				// Stage two for the resume task, and the one that can have both agents in
+				// play at once: the list is grouped `Claude -- Opus 5`, `Codex -- GPT-6-Astra`, and
 				// the value carries its agent so a Claude pick opens the Claude tabs and
 				// leaves the Codex tabs on their own default rather than failing the batch.
 				//
@@ -2603,7 +2598,7 @@
 				// with no edit to this file, and one that was withdrawn stops being offered.
 				//
 				// `useSingleResult` is what keeps this from being one more question on a
-				// task that already asks two. With no catalogue cached -- a fresh machine,
+				// task that already asks one. With no catalogue cached -- a fresh machine,
 				// or a CLI that has never been run -- the command returns the default row
 				// alone and the extension takes it without drawing anything at all.
 				"id": "resumeModel",
@@ -2644,10 +2639,29 @@
 				}
 			},
 			{
-				"id": "resumeSessionCount",
-				"type": "promptString",
-				"description": "How many of the most recently active sessions to reopen",
-				"default": "4"
+				// The one live list here that opens ticked, which is why it is not a
+				// `shellCommand.execute` one: that extension has no `picked` field. This
+				// extension does, read from a file `resumeAgents` wrote moments earlier, but
+				// a remembered selection replaces `picked` from the second click on.
+				// `clearStorage` forgets it first, so the ticks are always this file's: what
+				// you last closed, rather than what you ticked last time.
+				//
+				// Escape leaves the literal, which `resume-sessions.py` reads as a cancel.
+				"id": "resumeSessions",
+				"type": "command",
+				"command": "extension.commandvariable.pickStringRemember",
+				"args": {
+					"description": "Which sessions? Ticked: open when you last closed. Space toggles a row, enter reopens.",
+					"key": "resumeSessions",
+					"multiPick": true,
+					"multiPickStorage": "workspace",
+					"clearStorage": true,
+					"separator": ",",
+					"optionGroups": {
+						"fileName": "${workspaceFolder:devkit}/logs/resume-menu.json",
+						"fileFormat": "load"
+					}
+				}
 			},
 			{
 				// MAINTAINED BY new-project.py, like `project` — but from the RAW

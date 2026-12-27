@@ -1295,6 +1295,14 @@ worktree.
 Windows only, and stdlib only — Shell_NotifyIcon through `ctypes`. `tray.py --once`
 prints the same verdict anywhere, which is also how the read path is tested.
 
+Each poll also records which Claude sessions are open. That is how *Agents: Resume Recent Sessions* reopens a desk like a browser reopens its
+tabs: close the terminal, reboot, and the task's checklist opens with everything that was
+open already ticked and recent sessions listed beneath it to add. A close leaves no trace,
+so the record is taken while sessions are alive, which also means a crash or a power cut
+counts as a close; `scripts/closed_sessions.py` owns how a group is told from a tab
+closed on Tuesday. With no record yet, or no tray, the four most recent are ticked, and
+Codex sessions are listed but never ticked because Codex keeps no list of what is open.
+
 The global-tools pass is the machine-wide counterpart to the project upgrade. Some of
 this workspace's MCP servers are launched from a **globally installed** npm bin rather
 than through `npx`, so the global install is the pin and nothing was moving it; the same

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import closed_sessions
 import tray_icon
 import tray_state
 
@@ -326,7 +327,11 @@ class Tray:
 
         A tray that died on one bad `schtasks` answer would vanish from the notification
         area, which reads as "nothing is wrong" -- the opposite of what had happened.
+
+        The session record rides here because this is the one thing that is always up and
+        already on a timer; `closed_sessions.py` says why it is worth having.
         """
+        closed_sessions.note_open_sessions()
         try:
             self.states = tray_state.refresh()
         except (OSError, ValueError, KeyError):

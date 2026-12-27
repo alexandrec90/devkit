@@ -89,6 +89,9 @@ TRAY_MODULES = (
     "tray",
     "tray_icon",
     "tray_state",
+    # Each poll records which agent sessions are open, reading the process table.
+    "closed_sessions",
+    "win_process_table",
     "schedule_health",
     "devkit_schtasks",
     "harness_state",

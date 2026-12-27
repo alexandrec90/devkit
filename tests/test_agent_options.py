@@ -37,15 +37,16 @@ def values(rows):
 # --- the agent question --------------------------------------------------------------
 
 
-def test_the_three_tasks_share_one_agent_list_and_still_differ_where_they_must():
-    """One script draws all three, which is the point: the lists were spelled three times
-    in the workspace file and had already drifted. What may differ is what is genuinely
+def test_the_tasks_that_ask_share_one_agent_list_and_still_differ_where_they_must():
+    """One script draws them, which is the point: the lists were spelled three times in
+    the workspace file and had already drifted. What may differ is what is genuinely
     different -- only the fix pass can send work nobody is watching, so only it offers a
     background mode, and `codex-bg` is not a row at all because Codex has no such thing.
+    The resume task asks no agent question: `resume-sessions.py --write-menu` answers it.
     """
     assert values(options.agent_rows("fix")) == ["claude", "claude-bg", "codex"]
     assert values(options.agent_rows("worktree")) == ["claude", "codex"]
-    assert values(options.agent_rows("resume")) == ["claude", "codex"]
+    assert "resume" not in options.AGENT_ROWS
     assert "claude-bg" not in values(options.agent_rows("worktree"))
 
 
@@ -166,7 +167,7 @@ def test_every_stage_runs_this_script_rather_than_listing_models_in_the_workspac
     reviewer for the week it stays wrong."""
     inputs = {spec["id"]: spec for spec in canonical()["inputs"]}
     for chain in CHAINS.values():
-        for input_id in chain:
+        for input_id in chain[1:]:  # the first names agents, and the resume task's lists them
             assert "agent-options.py" in inputs[input_id]["args"]["command"]
     spelled = re.findall(r"claude-(?:opus|sonnet|haiku|fable)-\d|gpt-\d", json.dumps(canonical()))
     assert not spelled, f"the workspace file names models: {sorted(set(spelled))}"
