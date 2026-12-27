@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from support import load_script
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import acceptance as ac
@@ -598,6 +599,43 @@ def test_adoption_only_reads_the_paths_against_the_receipt(
     monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
     assert ac.adoption_only(tmp_path, TIP, LATER_TIP) is expected
     assert not ac.adoption_only(tmp_path, "", LATER_TIP)
+
+
+ADOPTS_TWO = "Adopt devkit v0.11.172 (2 vendored file(s)) (#1)"
+
+
+@pytest.mark.parametrize(
+    ("merged", "expected"),
+    [
+        # d2-trader #147: an adoption also refreshes files the project owns.
+        ([(ADOPTS_TWO, "DEVKIT_VERSION", "ruff.toml")], True),
+        # More files than it says it wrote: a fixer's work was merged with it.
+        ([(ADOPTS_TWO, "DEVKIT_VERSION", "ruff.toml", "app/filter.py")], False),
+        # The same file, changed by somebody too.
+        ([("Fix the lint", "ruff.toml"), (ADOPTS_TWO, "DEVKIT_VERSION", "ruff.toml")], False),
+        ([("Fix the filter", "app/a.py"), (ADOPTS_TWO, "DEVKIT_VERSION", "ruff.toml")], False),
+        ([("Refresh the runner", "ruff.toml")], False),
+    ],
+)
+def test_a_file_the_project_owns_is_an_adoptions_only_where_no_other_merge_changed_it(
+    monkeypatch, tmp_path, merged, expected
+):
+    def git(*args):
+        said = {
+            "show": '{"files": {}}',
+            "diff": "\n".join(sorted({path for _s, *paths in merged for path in paths})),
+            "log": "".join(f"\0{subject}\n\n" + "\n".join(p) + "\n" for subject, *p in merged),
+        }
+        return subprocess.CompletedProcess(args, 0, said[args[0]], "")
+
+    monkeypatch.setattr(ac.sweep, "git_for", lambda _checkout: git)
+    assert ac.adoption_only(tmp_path, TIP, LATER_TIP) is expected
+
+
+def test_the_subject_an_adoption_is_known_by_is_the_one_it_commits_with():
+    upgrade = load_script("scripts/upgrade-project.py")
+    said = ac.ADOPTED.match(upgrade.commit_message("v0.11.172", 7) + " (#162)")
+    assert said and said[1] == "7"
 
 
 def test_a_diff_git_cannot_make_is_not_an_empty_one(monkeypatch, tmp_path):
