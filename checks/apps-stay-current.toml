@@ -29,6 +29,12 @@ case = "pcs_measured"
 [measure.nights_behind]
 max = 2
 
+# Docker, on its own: "upgrade docker first night". The most nightly runs any PC's Docker sat
+# behind through, on a PC that was up for the run. One is a first night that did not upgrade it,
+# whatever held it, running containers included.
+[measure.docker_nights]
+max = 0
+
 # The PCs watched through at least three nights, so an app left alone there would show.
 # Every PC of the fleet.
 [measure.pcs_measured]

@@ -52,6 +52,9 @@ def answer(listing: str = NOTHING, **changed: str) -> str:
         "uv": "uv 0.14.0 (9f9286029 2026-12-01)",
         "uv newest": "Version: 0.14.0",
         "pythons": "[]",
+        "docker": "4.103.0",
+        "docker newest": "Version: 4.103.0",
+        "up": "99999",
         **{name.replace("_", " "): text for name, text in changed.items()},
         "end": "",
     }
@@ -86,8 +89,18 @@ def test_wsl_and_uv_are_behind_winget_newest_though_no_listing_says_so():
     }
 
 
-def test_a_pc_without_wsl_or_uv_owes_neither():
-    assert check.read(answer(wsl="", uv="", pythons="")).behind == {}
+def test_a_pc_without_wsl_uv_or_docker_owes_none():
+    reading = check.read(answer(wsl="", uv="", pythons="", docker=""))
+    assert (reading.behind, reading.docker) == ({}, "")
+
+
+def test_docker_is_read_by_itself_though_no_listing_names_it():
+    reading = check.read(answer(docker="4.98.0"))
+    assert reading.behind == {check.DOCKER: ("4.98", "4.103")}
+    assert reading.docker == "Docker is 4.98, winget's newest 4.103"
+    # One spelling whether the listing names it or not, or its nights would start over.
+    listed = table(("Docker Desktop", check.DOCKER, "4.98.0", "4.103.0"))
+    assert check.read(answer(listed, docker="4.98.0")).behind == reading.behind
 
 
 def test_a_uv_python_is_behind_only_a_newer_final_patch_of_its_own_minor():
@@ -124,6 +137,8 @@ def test_an_unknown_version_is_excused_only_by_a_newer_program(program, counted)
         (answer(installed="1"), "no installed apps"),
         (answer(wsl_newest=""), "newest wsl"),
         (answer(uv_newest=""), "newest uv"),
+        (answer(docker_newest=""), "newest docker"),
+        (answer(up=""), "been up"),
         (answer(pythons="error: no"), "not JSON"),
     ],
 )
@@ -231,6 +246,7 @@ def test_an_app_left_behind_on_another_pc_is_counted_there_by_the_night(pcs):
     assert pcs.run(NOON)["nights_behind"] == 0
     assert pcs.nights(3) == {
         "nights_behind": 3,
+        "docker_nights": 0,
         "apps_behind": 1,
         "pcs_measured": 3,
         "pcs_unreadable": 0,
@@ -243,6 +259,34 @@ def test_a_day_counts_once_and_turns_after_the_nightly_job(pcs):
     for hours in (0, 6, 11.5, 19.5):
         assert pcs.run(NOON + _dt.timedelta(hours=hours))["nights_behind"] == 0
     assert pcs.run(NOON + _dt.timedelta(hours=21))["nights_behind"] == 1
+
+
+def test_docker_left_behind_by_one_nightly_run_is_counted_until_it_moves(pcs):
+    pcs.said["pc-one"] = answer(docker="4.98.0")
+    # Before the run, and while it may still be at work, nothing was missed.
+    for hours in (0, 16, 19.5):
+        assert pcs.run(NOON + _dt.timedelta(hours=hours))["docker_nights"] == 0
+    assert pcs.run(NOON + _dt.timedelta(hours=21))["docker_nights"] == 1
+    assert "4.98 -> 4.103: 1 night(s), not moved by the nightly run of ['2026-12-28']" in pcs.out
+    # Neither a restart nor a newer release forgives it; an upgrade does.
+    pcs.said["pc-one"] = answer(docker="4.98.0", docker_newest="Version: 4.104.0", up="5")
+    assert pcs.run(NOON + _dt.timedelta(hours=24))["docker_nights"] == 1
+    pcs.said["pc-one"] = answer(docker="4.103.0", docker_newest="Version: 4.104.0")
+    assert pcs.run(NOON + _dt.timedelta(hours=25))["docker_nights"] == 0
+
+
+def test_a_docker_release_out_after_the_nightly_run_missed_none(pcs):
+    pcs.said[""] = answer(docker="4.98.0")
+    pcs.run(NOON - _dt.timedelta(hours=6))
+    assert pcs.run(NOON)["docker_nights"] == 0
+    # Every run since counts, read or not.
+    assert pcs.run(NOON + _dt.timedelta(days=2))["docker_nights"] == 2
+
+
+def test_a_pc_off_for_the_nightly_run_owes_docker_like_any_other_app(pcs):
+    pcs.said["pc-one"] = answer(docker="4.98.0", up="60")
+    said = pcs.nights(3)
+    assert (said["docker_nights"], said["nights_behind"]) == (0, 3)
 
 
 def test_a_newer_release_does_not_restart_the_nights_and_an_update_does(pcs):
@@ -298,21 +342,23 @@ def test_a_broken_record_starts_over_and_a_pc_out_of_the_fleet_leaves_it(pcs):
 
 
 @pytest.mark.parametrize(
-    ("nights", "measured", "unreadable", "outcome"),
+    ("nights", "docker", "measured", "unreadable", "outcome"),
     [
-        (2, 4, 0, "passed"),
-        (0, 3, 0, "waiting"),
-        (3, 1, 0, "failed"),
-        (0, 4, 1, "failed"),
+        (2, 0, 4, 0, "passed"),
+        (0, 0, 3, 0, "waiting"),
+        (3, 0, 1, 0, "failed"),
+        (1, 1, 1, 0, "failed"),
+        (0, 0, 4, 1, "failed"),
     ],
 )
 def test_the_check_waits_for_every_pc_and_never_for_an_app_left_behind(
-    nights, measured, unreadable, outcome
+    nights, docker, measured, unreadable, outcome
 ):
     parsed = ac.parse(CHECK.stem, CHECK.read_text(encoding="utf-8"))
     assert (parsed.problems, parsed.case) == ((), "pcs_measured")
     values = {
         "nights_behind": nights,
+        "docker_nights": docker,
         "apps_behind": 9,
         "pcs_measured": measured,
         "pcs_unreadable": unreadable,
