@@ -155,7 +155,7 @@ def test_the_local_prompt_says_it_ran_here_and_how_to_run_it_again(tmp_path):
         "agent/fix-e2e",
     ):
         assert expected in text, expected
-    assert fix_prompts.LINUX not in text
+    assert fix_prompts.GATE_HOST not in text
     assert "Its output did not come down" in fix_prompts.local_prompt(local_red(), "b")
 
 
@@ -1132,8 +1132,11 @@ def test_a_red_gate_prompt_names_the_readable_failures_and_that_the_gate_is_linu
     check here and said nothing about it."""
     (tmp_path / "failures.txt").write_text("FAILED x\n", encoding="utf-8")
     with_evidence = fix_prompts.pr_prompt(failure(evidence=str(tmp_path)))
-    assert "failures.txt" in with_evidence and "ran on Linux" in with_evidence
-    assert "ran on Linux" in fix_prompts.pr_prompt(failure(evidence=""))
+    assert "failures.txt" in with_evidence and "runs on Linux" in with_evidence
+    assert "runs on Linux" in fix_prompts.pr_prompt(failure(evidence=""))
+    # b1e6d3da: the red job was tvshell's E2E, on Windows, whose tier run-tests.py leaves out.
+    assert "except a job whose runs-on" in with_evidence
+    assert "python scripts/e2e.py --ci" in with_evidence
     assert ".venv interpreter" in fix_prompts.FINISH
     # db3e57f7: the interpreter was named for the tests only, so a fixer ran roguelike's
     # lint-all.py under the PATH python, which skipped ruff and mypy and said clean.

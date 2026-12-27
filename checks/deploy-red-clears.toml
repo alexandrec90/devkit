@@ -13,10 +13,19 @@ real 5fe51bc and its real deploy failure, did what #1209 says.
 """
 asked = "2026-12-23"
 # Runs on devkit's owner and reads the PC that owns pathswitch over SSH: robo QA settles a
-# deferral on the state its own PC holds.
-run = ['{python} "{checkout}/checks/deploy_red_clears_span.py"']
+# deferral on the state its own PC holds. The bare ssh comes first because `acceptance.py`
+# tells a PC that is off from a miss only by a step that is itself an ssh: it then leaves
+# the check unmeasured, where the script alone would hand it zeros for evidence.
+run = [
+    'ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-ml5f3pj "exit 0"',
+    '{python} "{checkout}/checks/deploy_red_clears_span.py"',
+]
 # Only that PC being on and pathswitch merging brings it about: wait for it.
 case = "fixers_after_clean"
+
+# The PC answered and its three files were read: without that the zeros below say nothing.
+[measure.reached]
+min = 1
 
 # The case: pathswitch deployed cleanly there since #1209 merged (the `cleared` value, which
 # this one is 0 without), its deploy went red again, and that red got a fixer. Until then

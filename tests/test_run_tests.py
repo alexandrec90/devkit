@@ -1217,6 +1217,66 @@ def test_echo_in_ci_folds_the_file_only_under_github_actions(
     )
 
 
+def in_a_tree(runner, tmp_path, monkeypatch, returncode, marked="pytestmark = pytest.mark.local"):
+    """`runner` over a bare tree holding `tests/test_a.py`, its pytest ending `returncode`."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text(f"import pytest\n{marked}\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(runner, "ARTIFACT", tmp_path / "logs" / "test-failures.log")
+    monkeypatch.setattr(runner, "rerun_in_tree_venv", lambda *_: None, raising=False)
+
+    def fake_run(cmd, **_kwargs):
+        return subprocess.CompletedProcess(cmd, returncode, "no tests ran\n", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    return runner
+
+
+@pytest.mark.parametrize("named", ["tests/test_a.py", "tests/test_a.py::test_x"])
+def test_a_named_test_file_that_ran_nothing_is_not_a_pass(
+    named, either_runner, tmp_path, monkeypatch, capsys
+):
+    """b426d1f1: a file whose every test is `ci_e2e` read "passed, 1 test file(s)"."""
+    runner = in_a_tree(either_runner, tmp_path, monkeypatch, 5)
+    assert runner.main(["--only", named]) == 1
+    text = runner.ARTIFACT.read_text(encoding="utf-8")
+    assert f"NO TEST RAN in {named}" in text
+    for command in runner.TIERS.values():
+        assert f"{command} {named}" in text
+    out = capsys.readouterr().out
+    assert "passed" not in out and "python scripts/e2e.py tests/test_a.py runs them" in out
+
+
+def test_a_support_module_that_holds_no_test_stays_a_pass(either_runner):
+    assert either_runner.nothing_ran(["tests/support.py", "tests/conftest.py", "-q"]) == ""
+    assert either_runner.nothing_ran([]) == ""
+
+
+def test_a_mixed_file_passes_and_says_which_tests_it_left_out(
+    either_runner, tmp_path, monkeypatch, capsys
+):
+    marked = "@pytest.mark.local\ndef test_x(): pass\ndef test_y(): pass"
+    runner = in_a_tree(either_runner, tmp_path, monkeypatch, 0, marked)
+    assert runner.main(["--only", "tests/test_a.py"]) == 0
+    assert "holds tests marked local, which this run leaves out" in capsys.readouterr().out
+
+
+def test_tier_notes_read_marks_and_not_mentions_of_them(either_runner, tmp_path):
+    (tmp_path / "test_said.py").write_text('assert "@pytest.mark.local" in x\n', encoding="utf-8")
+    (tmp_path / "test_named.py").write_text("gui = pytest.mark.local\n", encoding="utf-8")
+    named = ["test_said.py", "test_named.py", "gone.py", "-q"]
+    assert [line.split()[1] for line in either_runner.tier_notes(named, tmp_path)] == [
+        "test_named.py"
+    ]
+    assert either_runner.tier_notes([*named, "-m", "local"], tmp_path) == []
+
+
+def test_the_template_names_the_ci_tier_with_its_flag(monkeypatch, tmp_path):
+    (tmp_path / "test_a.py").write_text("pytestmark = pytest.mark.ci_e2e\n", encoding="utf-8")
+    [note] = template_runner(monkeypatch).tier_notes(["test_a.py"], tmp_path)
+    assert "python scripts/e2e.py --ci test_a.py runs them" in note
+
+
 def test_a_pass_prints_no_artifact_into_a_ci_log(either_runner, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(either_runner, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(either_runner, "ARTIFACT", tmp_path / "test-failures.log")

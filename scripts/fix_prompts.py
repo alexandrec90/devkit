@@ -349,7 +349,7 @@ def _actions_logs(failure: Failure) -> str:
     if failure.evidence:
         return (
             f"The gate's own logs are in {EVIDENCE_DIR}/ in this worktree -- read "
-            f"{_first_read(Path(failure.evidence))} there first. {LINUX}"
+            f"{_first_read(Path(failure.evidence))} there first. {GATE_HOST}"
         )
     where = failure.url or "the run"
     if is_unstarted(failure.signature):
@@ -357,7 +357,7 @@ def _actions_logs(failure: Failure) -> str:
             "No job that failed ever started a step, so there is no log: a runner was "
             "never acquired, or the job's `runs-on` or `if:` never let it start. The pass "
             f"re-runs such a run once before sending anyone; read the run's annotations at "
-            f"{where} first, and fix the workflow if they name it. {LINUX}"
+            f"{where} first, and fix the workflow if they name it. {GATE_HOST}"
         )
     if is_runner_side(failure.signature):
         return (
@@ -365,9 +365,9 @@ def _actions_logs(failure: Failure) -> str:
             "`Initialize containers`), before any step of the workflow ran: an action or a "
             "service image it could not fetch. The pass re-runs such a run once before "
             f"sending anyone, so this one failed twice; read its log at {where} first, and "
-            f"fix the workflow if a reference in it is wrong. {LINUX}"
+            f"fix the workflow if a reference in it is wrong. {GATE_HOST}"
         )
-    return f"No artifact came down from the run; read it at {where} first. {LINUX}"
+    return f"No artifact came down from the run; read it at {where} first. {GATE_HOST}"
 
 
 def _first_read(evidence: Path) -> str:
@@ -385,7 +385,7 @@ def _first_read(evidence: Path) -> str:
 def _local_logs(failure: Failure) -> str:
     """Where a local end-to-end run's output is, and how to run it again.
 
-    The inverse of `LINUX`: this red was seen on this very machine, so a fixer can and
+    The inverse of `GATE_HOST`: this red was seen on this very machine, so a fixer can and
     must reproduce it -- and no PR gate will run these tests, so a green gate on the fix
     says nothing about them. The scheduled job re-tests once the fix merges.
     """
@@ -504,11 +504,16 @@ def health_rerun(signature: tuple[str, ...]) -> str:
     return ACCEPTANCE_RERUN if acceptance_only(signature) else HEALTH_RERUN
 
 
-# The gate runs on Linux and a fixer on this machine: one shipped a fix whose only real
-# check it could not run, and said nothing, because local green looked like proof.
-LINUX = (
-    "The gate ran on Linux: a failure that does not reproduce here is reasoned from the "
-    "log, and the intent says what was and was not verified on this machine."
+# The gate runs elsewhere, mostly on Linux, and a fixer on this machine: one shipped a fix
+# whose only real check it could not run, and said nothing, because local green looked like
+# proof. A job may also run on Windows, and tvshell's red E2E job did: its fixer was told
+# "ran on Linux", and to test with a runner that deselects that tier (b1e6d3da).
+GATE_HOST = (
+    "The gate runs on Linux, except a job whose runs-on in the workflow names another "
+    "system, as an E2E job's often does: a failure that does not reproduce here is "
+    "reasoned from the log, and the intent says what was and was not verified on this "
+    "machine. A failure of the E2E job is a test marked ci_e2e, which scripts/run-tests.py "
+    "leaves out: run it with python scripts/e2e.py --ci and its test file."
 )
 
 

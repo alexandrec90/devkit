@@ -122,8 +122,14 @@ MAX_LINES_PER_FAILURE = 25
 # because `stop.py` calls this script with explicit targets (the changed files under
 # tests/): editing a helper that holds no tests of its own — a conftest.py, a support
 # module — collects nothing, and reporting that as a failure blocks the stop with "no
-# tests ran", which no source edit can resolve.
+# tests ran", which no source edit can resolve. A named test file is another matter: see
+# `nothing_ran`.
 PYTEST_NO_TESTS_COLLECTED = 5
+
+# A test marked for the tier `scripts/e2e.py` runs, which `addopts` deselects here, and
+# the command that runs it.
+TIER_MARK = re.compile(r"^\s*(?:@|\w+\s*=.*?)?pytest\.mark\.(local)\b", re.M)
+TIERS = {"local": "python scripts/e2e.py"}
 
 # The tests that hold every module to a contract -- has a test module, is checked where
 # a scheduled job reaches it, registers what it installs, cites paths that exist -- so no
@@ -581,10 +587,14 @@ def main(argv: list[str] | None = None) -> int:
         if planned is not None:
             groups = by_test_root(planned)
 
+    for note in tier_notes(targets, REPO_ROOT):
+        print(note)
+
     def one(group: list[str]) -> str:
         # The workers are sized per run: the memory free now is not what was free then.
         cmd = [sys.executable, "-m", "pytest", DURATIONS_FLAG, "--tb=short", "-q"]
-        return run_pytest([*cmd, *_parallel_args(), *last_failed, *group])
+        named = group if targets else []
+        return run_pytest([*cmd, *_parallel_args(), *last_failed, *group], named)
 
     return _finish(_run_groups(groups, one, split=args.all and not args.changed))
 
@@ -653,15 +663,58 @@ SERIAL_NOTE = (
 )
 
 
-def run_pytest(cmd: list[str]) -> str:
-    """Run pytest; the artifact's text for a failure, empty for a pass.
+def tier_notes(named: list[str], root: Path = REPO_ROOT) -> list[str]:
+    """A line for each named file holding tests `addopts` deselects, saying what runs them.
+
+    None where the caller chose the marks itself with `-m`."""
+    notes = []
+    for path in dict.fromkeys(target_file(t) for t in named if "-m" not in named):
+        if not path.endswith(".py") or not (root / path).is_file():
+            continue
+        text = (root / path).read_text(encoding="utf-8", errors="replace")
+        for tier in sorted(set(TIER_MARK.findall(text))):
+            notes.append(
+                f"run-tests: {path} holds tests marked {tier}, which this run leaves out: "
+                f"{TIERS[tier]} {path} runs them"
+            )
+    return notes
+
+
+def nothing_ran(named: list[str]) -> str:
+    """The artifact's text when pytest ran no test of a run that named test files, else "".
+
+    Such a run read "passed": a tvshell fixer's reproduction, load test and mutation check
+    of a file whose every test is `ci_e2e` had each run nothing (b426d1f1). A named file
+    that holds no tests by its name, a `conftest.py` or `support.py`, stays a pass. Pure.
+    """
+    tests = [t for t in named if Path(target_file(t)).name.startswith("test_")]
+    if not tests:
+        return ""
+    return "\n".join(
+        [
+            "# source: scripts/run-tests.py",
+            f"NO TEST RAN in {' '.join(tests)}: nothing was tested, so this is no pass.",
+            "# every test there was deselected, by the marks `addopts` leaves out or by an option",
+            *(
+                f"# marked {tier}, they run with: {run} {' '.join(tests)}"
+                for tier, run in TIERS.items()
+            ),
+        ]
+    )
+
+
+def run_pytest(cmd: list[str], named: list[str] | None = None) -> str:
+    """Run pytest; the artifact's text for a failure, empty for a pass. `named` is what the
+    caller asked for by name, which must have run something (`nothing_ran`).
 
     A parallel run that dies before pytest summarises -- `[gw0] node down: Not properly
     terminated` and then nothing -- names no test, and the artifact was that one line
     (79bdb858). The same tests run serially then, so the artifact names what failed.
     """
     raw, code = _pytest(cmd)
-    if code in (0, PYTEST_NO_TESTS_COLLECTED):
+    if code == PYTEST_NO_TESTS_COLLECTED:
+        return nothing_ran(named or [])
+    if code == 0:
         return ""
     alone = None if _summarised(raw) else serial(cmd)
     if alone is not None:
