@@ -301,6 +301,24 @@ def test_every_background_session_is_handed_a_load_that_starves_nothing(monkeypa
     assert Path(named).is_file()
 
 
+def test_a_launch_the_deadline_overtook_is_not_made_nor_left_stamped(monkeypatch, tmp_path):
+    """84dad81f: provisioning ran the pass out of time. A launch refused there would be
+    recorded, and the next pass would file a session that never started."""
+    monkeypatch.setattr(tabs.shutil, "which", lambda _cli: "claude")
+    monkeypatch.setattr(tabs, "is_elevated", lambda: False)
+    monkeypatch.setattr(tabs.tree_provision, "provision", lambda *_a: False)
+    monkeypatch.setattr(tabs.sweep, "past_until", lambda: True)
+    tabs.fix_reports.stamp(tmp_path, "k", "w")
+
+    def runner(*_a, **_k):
+        pytest.fail("launched past the deadline")
+
+    assert tabs.launch_background(CLAUDE, tmp_path, "p", False, runner) == tabs.EXIT_FAILED
+    assert tabs.fix_reports.read_stamp(tmp_path) == {}
+    assert not (tmp_path / tabs.fix_reports.LAUNCH_FILE).exists()
+    tabs.fix_reports.unstamp(tmp_path)  # a tree with no stamp is left as it is
+
+
 def test_a_background_session_may_not_ask_and_the_flag_cannot_swallow_the_prompt():
     """Nobody watches it: a fixer that asked sat there. `--disallowedTools` is variadic
     and takes every argument after it -- ordering alone did not stop it: placed before

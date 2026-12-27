@@ -583,6 +583,28 @@ def test_a_rescue_cuts_a_fresh_tree_and_sends_one_background_session(tmp_path, m
     assert (tree / watchdog.ORIGIN_FILE).is_file(), "fixer work: its PR merges once green"
 
 
+@pytest.mark.parametrize(("code", "cleared"), [(watchdog.TIMED_OUT, True), (128, False)])
+def test_a_rescue_cut_ended_part_way_is_cleared(tmp_path, monkeypatch, code, cleared):
+    """2026-12-27 00:45: the cut was ended at 24% after two minutes and left a tree locked
+    `initializing`, which no reaper takes. One git itself refused made nothing to clear."""
+    monkeypatch.setattr(watchdog, "is_elevated", lambda: False)
+    monkeypatch.setattr(watchdog.shutil, "which", lambda _c: "claude")
+    gits = []
+
+    def git(_root, *args):
+        gits.append(args)
+        refused = args[:2] == ("worktree", "add")
+        return subprocess.CompletedProcess(args, code if refused else 0, "", "Updating files")
+
+    monkeypatch.setattr(watchdog, "git", git)
+    note = watchdog.rescue(tmp_path, "pass-hung", "x", "out", NOW)
+    assert note.startswith("no rescue: could not cut")
+    tree = tmp_path / ".claude" / "worktrees" / "fix-pass-rescue-0926-1200"
+    remove = ("worktree", "remove", "--force", "--force", str(tree))
+    drop = ("branch", "-D", "agent/fix-pass-rescue-0926-1200")
+    assert [call for call in gits if call in (remove, drop)] == ([remove, drop] if cleared else [])
+
+
 def test_a_rescue_behind_its_base_is_cut_off_that_base_and_says_how_far_behind(
     tmp_path, monkeypatch
 ):

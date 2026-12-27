@@ -86,6 +86,7 @@ import traceback
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
@@ -3042,6 +3043,34 @@ def step_node(
     return bound, node_toolchain.environ(provision, env), ""
 
 
+def _run_install(
+    step: ProvisionStep, path: Path, env: dict[str, str] | None, timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """One install step, `TimeoutExpired` when it runs past `timeout` -- or past
+    `sweep.until`'s deadline, which then ends its whole tree: a `uv sync` the fix pass
+    started in a fixer's tree could otherwise outlast the pass (84dad81f)."""
+    # `[python] install_command` is a shell string by contract, authored in the project's
+    # own .devkit.toml. Not agent input, and not user input.
+    shell = bool(step.shell_command)
+    argv: Any = step.shell_command if shell else list(step.argv)
+    if sweep.deadline() is not None:
+        done = sweep.run_bounded(argv, timeout, cwd=str(path), env=env, shell=shell)
+        if done.returncode == sweep.TIMED_OUT:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return done
+    return subprocess.run(
+        argv,
+        shell=shell,
+        cwd=str(path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        creationflags=sweep.NO_WINDOW,
+    )
+
+
 def run_provision(
     path: Path,
     steps: tuple[ProvisionStep, ...],
@@ -3068,31 +3097,7 @@ def run_provision(
             notes.append(f"FAILED provision: {step.label}: {problem}")
             return False, notes
         try:
-            if step.shell_command:
-                # `[python] install_command` is a shell string by contract, authored in
-                # the project's own .devkit.toml. Not agent input, and not user input.
-                completed = subprocess.run(  # noqa: S602 - manifest-authored install command
-                    step.shell_command,
-                    shell=True,
-                    cwd=str(path),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                    creationflags=sweep.NO_WINDOW,
-                )
-            else:
-                completed = subprocess.run(
-                    list(step.argv),
-                    cwd=str(path),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                    creationflags=sweep.NO_WINDOW,
-                )
+            completed = _run_install(step, path, env, timeout)
         except subprocess.TimeoutExpired:
             notes.append(f"FAILED provision: {step.label} timed out after {timeout:g}s")
             return False, notes
@@ -3847,6 +3852,11 @@ def retired_branch_probe(source: Path) -> Callable[[str], bool] | None:
     """
 
     def runner(argv, **kwargs):
+        if sweep.deadline() is not None:  # the fix pass's: `run_command` has no bound
+            try:
+                return sweep.run_bounded(list(argv), sweep.GH_TIMEOUT, cwd=str(source))
+            except OSError as exc:
+                return subprocess.CompletedProcess(argv, 127, "", str(exc))
         kwargs.setdefault("cwd", source)
         return git_policy.run_command(argv, **kwargs)
 

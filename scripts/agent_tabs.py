@@ -405,6 +405,11 @@ def launch_background(
     # own bounded runner, not `runner`: that one is unbounded, and no deadline of the
     # pass's reached it (565bf960).
     tree_provision.provision(tree)
+    if sweep.past_until():
+        # The pass's clock, not a launch that failed: the next pass sends this one again.
+        fix_reports.unstamp(tree)
+        print("agent-tabs: not launched; the caller's deadline passed", file=sys.stderr)
+        return EXIT_FAILED
     for _attempt in range(LAUNCH_ATTEMPTS):
         try:
             done = runner(

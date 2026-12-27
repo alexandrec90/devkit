@@ -17,8 +17,10 @@ import argparse
 import datetime as _dt
 import json
 import os
+import shlex
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -2353,6 +2355,35 @@ def test_a_step_whose_work_is_already_on_disk_is_not_run(tmp_path, monkeypatch):
     ok, notes = worktree.run_provision(tmp_path, (step,))
     assert ok is True and calls == []
     assert notes == ["already provisioned: npm ci (frontend)"]
+
+
+@pytest.mark.parametrize("shell", [True, False])
+def test_an_install_step_ends_by_the_callers_deadline(tmp_path, shell):
+    """84dad81f: the fix pass provisions a fixer's tree in its own process, where a step's
+    900 s could outlast the pass."""
+    argv = (sys.executable, "-c", "import time; time.sleep(60)")
+    command = subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+    step = worktree.ProvisionStep(
+        "stalled", () if shell else argv, shell_command=command if shell else ""
+    )
+    started = time.monotonic()
+    with worktree.sweep.until(time.monotonic() + 2):
+        ok, notes = worktree.run_provision(tmp_path, (step,))
+    assert ok is False and "timed out" in notes[-1]
+    assert time.monotonic() - started < 30
+
+
+def test_the_merged_pr_probe_ends_by_the_callers_deadline(tmp_path, monkeypatch):
+    """`git_policy.run_command` has no bound of its own; a name nobody could ask about is
+    free, as for any other failure to ask."""
+    monkeypatch.setattr(worktree.git_policy, "run_command", lambda *a, **k: pytest.fail("unbound"))
+    with worktree.sweep.until(time.monotonic() - 1):
+        assert worktree.retired_branch_probe(tmp_path) is None
+    with worktree.sweep.until(time.monotonic() + 60):
+        monkeypatch.setattr(
+            worktree.sweep, "run_bounded", lambda *a, **k: (_ for _ in ()).throw(OSError("no git"))
+        )
+        assert worktree.retired_branch_probe(tmp_path) is None
 
 
 def test_provisioning_stops_at_the_first_failure(tmp_path, monkeypatch):

@@ -147,6 +147,24 @@ def test_a_bounded_spawn_past_the_deadline_never_starts(tmp_path):
     assert not stopped.value.ended and not marker.exists()
 
 
+def test_a_spawn_inside_a_sweep_deadline_ends_by_it_and_says_timed_out(tmp_path):
+    """84dad81f: the fix pass hands `run_quiet` to the code that cuts a fixer's tree, and
+    `sweep.until`, the bound every other call of the pass ends by, did not reach it."""
+    child = ORPHAN_HOLDING_OUTPUT + "import time; time.sleep(60)\n"
+    started = time.monotonic()
+    with ship_intent.sweep.until(time.monotonic() + 3):
+        done = ship_intent.run_quiet([sys.executable, "-c", child], cwd=tmp_path, check=False)
+        late = ship_intent.run_quiet([sys.executable, "-c", "print('x')"])
+    assert time.monotonic() - started < 30
+    assert done.returncode == late.returncode == ship_intent.sweep.TIMED_OUT
+    assert "ended it" in done.stderr and "not started" in late.stderr
+    with ship_intent.sweep.until(time.monotonic() + 60):
+        quick = ship_intent.run_quiet([sys.executable, "-c", "print('x')"])
+        with pytest.raises(ship_intent.OutOfTime), ship_intent.bounded(time.monotonic() - 1):
+            ship_intent.run_quiet([sys.executable, "-c", "print('x')"])  # a ship's own bound
+    assert (quick.returncode, quick.stdout.strip()) == (0, "x")
+
+
 def test_a_bounded_spawn_in_time_answers_as_subprocess_run_does(tmp_path):
     script = "import sys; print(sys.stdin.read().upper()); sys.exit(3)"
     with ship_intent.bounded(time.monotonic() + 60):
