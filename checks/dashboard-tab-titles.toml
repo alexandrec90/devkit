@@ -11,18 +11,32 @@ not say which dashboard it was, or that it was offline.
 asked = "2026-12-25"
 # The PC the owner found the tabs on.
 on = "DESKTOP-ML5F3PJ"
-# Wakes nothing and keeps nothing awake: the script's docstring says which pages it reads.
+# Opens every dashboard the owner has, each at its own address through the running gateway,
+# and waits for it to wake. A title that was right is read again a day later, so that this
+# does not keep every dashboard awake; a wrong one is read again every time.
+# Then it opens each dashboard of another PC as the tab is with that PC off, now, rather than
+# when it next goes off: the gateway's own code serves the owner's own dashboards on spare
+# ports, told that their PC is off. A PC that really is off is read as it stands too.
 run = ['{python} "{checkout}/checks/dashboard_tab_titles.py" "{checkout}"']
+# A dashboard may take ten minutes to wake.
+timeout = 900
 
-# Pages whose title was read. This PC's own dashboards always serve one, so none means the
-# gateway is down.
+# Dashboards whose own title was read.
 [measure.tabs_checked]
 min = 1
 
-# Pages with no title, or one that does not name the project.
+# Dashboards whose title was not read, so that none is passed over in silence.
+[measure.dashboards_not_checked]
+max = 0
+
+# Tabs with no title, or one that does not name the project, offline ones included.
 [measure.tabs_not_naming_their_project]
 max = 0
 
-# Dashboards whose PC is off, whose tab does not say so.
+# Tabs opened with their PC off.
+[measure.offline_tabs_checked]
+min = 1
+
+# Those of them that do not say so.
 [measure.offline_tabs_not_saying_so]
 max = 0

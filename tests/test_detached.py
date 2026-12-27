@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import detached
 import fix_reports
@@ -89,6 +90,38 @@ def test_a_command_that_cannot_start_is_a_code_and_a_reason(root, tmp_path, caps
     assert detached.supervise(where, tmp_path, ["no-such-program-here"], "a") == 127
     assert detached.wait("x", 0, root) == 127
     assert "no-such-program-here" in capsys.readouterr().out
+
+
+def test_the_pc_is_kept_from_idle_sleep_only_while_the_command_runs(root, tmp_path, monkeypatch):
+    """ea817e79: a PC left alone goes to sleep under a command nobody is at the keyboard for."""
+    events: list[object] = []
+    monkeypatch.setattr(detached, "request_power", events.append)
+
+    def run(*_args, **_kwargs):
+        events.append("command")
+        raise OSError("no such program")  # let go of on a failed start too
+
+    monkeypatch.setattr(detached.subprocess, "run", run)
+    where = detached.job_dir("x", root)
+    where.mkdir(parents=True)
+    detached.supervise(where, tmp_path, ["cmd"], "a")
+    held = detached.ES_CONTINUOUS | detached.ES_SYSTEM_REQUIRED
+    assert events == [held, "command", detached.ES_CONTINUOUS]
+
+
+def test_a_power_request_asks_windows_and_no_other_system(monkeypatch):
+    asked: list[int] = []
+    kernel32 = SimpleNamespace(SetThreadExecutionState=lambda flags: asked.append(flags.value))
+    windll = SimpleNamespace(kernel32=kernel32)
+    monkeypatch.setattr(detached.ctypes, "windll", windll, raising=False)
+    held = detached.ES_CONTINUOUS | detached.ES_SYSTEM_REQUIRED
+    monkeypatch.setattr(detached.sys, "platform", "linux")
+    detached.request_power(held)
+    assert asked == []
+    monkeypatch.setattr(detached.sys, "platform", "win32")
+    with detached.keeping_awake():
+        assert asked == [held]
+    assert asked == [held, detached.ES_CONTINUOUS]
 
 
 def test_running_is_a_live_supervisor_that_recorded_no_end():
