@@ -183,3 +183,27 @@ def test_only_a_good_title_is_not_read_again_and_an_unread_one_is_counted(
         assert printed["dashboards_not_checked"] == unchecked
         assert printed["tabs_checked"] == 1 - unchecked
     assert len(opened) == loads
+
+
+def test_a_tree_measures_its_own_code_and_keeps_its_record_where_the_jobs_do(
+    monkeypatch, capsys, tmp_path
+):
+    """Kept in a fixer's worktree, the record was always empty and every run woke them all."""
+    asked: list[str] = []
+    rehearsed: list[Path] = []
+
+    def said_by(argv: list[str]) -> str:
+        if argv[0] == "tailscale":
+            return ""
+        asked.append(argv[1])
+        return f"p {URL} {verdict(host='pc-b')}\n"
+
+    monkeypatch.setattr(measure, "said_by", said_by)
+    monkeypatch.setattr(measure, "tab_title", lambda _url, _deadline: "P")
+    monkeypatch.setattr(measure, "offline_titles", lambda tree: rehearsed.append(tree) or {})
+    assert measure.main(["x", str(tmp_path)]) == 0
+    capsys.readouterr()
+    tree = Path(__file__).resolve().parents[1]
+    assert [Path(script) for script in asked] == [tree / "scripts" / "dashboards.py"]
+    assert rehearsed == [tree]
+    assert set(measure.remembered(tmp_path / measure.RECORD, measure.time.time())) == {"p"}

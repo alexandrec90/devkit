@@ -17,7 +17,7 @@ on = "DESKTOP-ML5F3PJ"
 # Then it opens each dashboard of another PC as the tab is with that PC off, now, rather than
 # when it next goes off: the gateway's own code serves the owner's own dashboards on spare
 # ports, told that their PC is off. A PC that really is off is read as it stands too.
-run = ['{python} "{checkout}/checks/dashboard_tab_titles.py" "{checkout}"']
+run = ['{python} "{checkout}/checks/dashboard_tab_titles.py" "{deployed}"']
 # A dashboard may take ten minutes to wake.
 timeout = 900
 

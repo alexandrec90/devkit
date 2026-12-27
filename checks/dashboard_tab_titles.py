@@ -1,11 +1,11 @@
 """Measure for checks/dashboard-tab-titles.toml: does each dashboard's tab say whose it is?
 
-    dashboard_tab_titles.py CHECKOUT
+    dashboard_tab_titles.py INSTALLED
 
-Asks `scripts/dashboards.py status` in CHECKOUT which dashboards there are, opens each one's
-own page as a browser would, waits for it to wake, and reads its `<title>`. Then it opens
-every dashboard of another PC with that PC off (`offline_titles`). Prints one line per tab,
-then:
+Asks `scripts/dashboards.py status`, of the tree this file is in, which dashboards there
+are, opens each one's own page as a browser would, waits for it to wake, and reads its
+`<title>`. Then it opens every dashboard of another PC with that PC off (`offline_titles`),
+with that tree's gateway code. Prints one line per tab, then:
 
 - `tabs_checked`: dashboards whose own title was read;
 - `dashboards_not_checked`: those whose title could not be, still starting at `WAIT`;
@@ -15,10 +15,11 @@ then:
 - `offline_tabs_not_saying_so`: those of them whose title does not say so.
 
 It runs every half hour, and opening a page wakes its dashboard for its whole idle time. So
-a good title is remembered for `REMEMBERED` in CHECKOUT's `logs/`, and only a dashboard
-someone is using, or whose PC is off, is read again sooner: neither wakes anything. A bad
-title is never remembered. An earlier version skipped what it would have had to wake, and
-passed having opened 1 of 9 dashboards (45f29789).
+a good title is remembered for `REMEMBERED` in the `logs/` of INSTALLED, the checkout the
+jobs run from, and only a dashboard someone is using, or whose PC is off, is read again
+sooner: neither wakes anything. A fixer's worktree has no such record, and one kept there
+would wake them all again. A bad title is never remembered. An earlier version skipped what
+it would have had to wake, and passed having opened 1 of 9 dashboards (45f29789).
 
 Reads titles with no code of the gateway it judges. Stdlib only: `acceptance.py` runs it
 with the machine's Python.
@@ -39,6 +40,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# The tree whose code is measured: a fixer's own worktree, or what is installed.
+CHECKOUT = Path(__file__).resolve().parents[1]
 TIMEOUT = 30
 IN_USE_MINUTES = 5
 # How long all the dashboards have to wake: the slowest is allowed ten minutes.
@@ -208,12 +211,12 @@ def offline_titles(checkout: Path) -> dict[str, str]:
 
 
 def main(argv: list[str]) -> int:
-    checkout = Path(argv[1])
+    record = Path(argv[1]) / RECORD
     rows = list(
-        ROW.finditer(said_by([sys.executable, str(checkout / "scripts/dashboards.py"), "status"]))
+        ROW.finditer(said_by([sys.executable, str(CHECKOUT / "scripts/dashboards.py"), "status"]))
     )
     off = hosts_off(said_by(["tailscale", "status", "--json"]))
-    record, now, deadline = checkout / RECORD, time.time(), time.monotonic() + WAIT
+    now, deadline = time.time(), time.monotonic() + WAIT
     kept = remembered(record, now)
     states = {row["project"]: state_of(row["said"], off) for row in rows}
     due = [r for r in rows if states[r["project"]][0] or r["project"] not in kept]
@@ -235,7 +238,7 @@ def main(argv: list[str]) -> int:
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(kept, indent=2), encoding="utf-8")
 
-    offline = offline_titles(checkout)
+    offline = offline_titles(CHECKOUT)
     for project, title in offline.items():
         print(f"{project}: with its PC off, is titled {title!r}")
     unread = [project for project, title in read.items() if title.endswith(STARTING)]
