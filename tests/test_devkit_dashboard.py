@@ -1365,8 +1365,58 @@ def test_the_fleet_asks_every_other_pc_online_and_lists_the_offline(monkeypatch,
     assert "error" in got["pc-c"] and "snapshot" not in got["pc-c"]
     assert got["pc-off"]["offline"]
     ssh = [argv for argv in run.asked if argv[0] == "ssh"]
-    assert len(ssh) == 2 and all("--machine" in argv for argv in ssh)
-    assert not any("pc-a" in argv for argv in ssh), "this PC is read, never asked"
+    assert {argv[1] for argv in ssh} == {"pc-b", "pc-c"}, "this PC is read, never asked"
+    assert all("--machine" in argv for argv in ssh)
+
+
+def test_a_peers_first_answer_does_not_wait_for_its_slow_sections(monkeypatch, tmp_path):
+    """2026-12-27: with pc-b busy its scheduler query took 38 s, and the page just opened
+    still had no login for it a minute later."""
+    quick = {**machine("pc-b"), "logins": {"state": "ok"}, "jobs": dict(dash.PENDING)}
+    peers, _run = fleet_here(monkeypatch, tmp_path, {})
+    seen = []
+
+    def run(argv, _timeout):
+        if argv[0] == "tailscale":
+            there = {"1": {"HostName": "pc-b", "OS": "windows", "Online": True}}
+            return 0, json.dumps({"Self": {"HostName": "pc-a", "OS": "windows"}, "Peer": there})
+        seen.append(("--quick" in argv, peers.get()["pc-b"].get("snapshot")))
+        return 0, json.dumps(quick if "--quick" in argv else machine("pc-b"))
+
+    heard = []
+    peers.run, peers.heard = run, lambda: heard.append(peers.get()["pc-b"]["snapshot"])
+    peers.read_once()
+    assert seen == [(True, None), (False, quick)], "shown before the full answer is asked for"
+    assert heard == [quick, machine("pc-b")], "the page rereads at each of a first round's answers"
+    peers.read_once()
+    assert [asked for asked, _ in seen[2:]] == [False], "a PC already read is asked once a round"
+    assert len(heard) == 2
+
+
+def test_a_peer_too_old_for_the_quick_ask_still_answers_in_full(monkeypatch, tmp_path):
+    peers, run = fleet_here(monkeypatch, tmp_path, {"pc-c": (0, "{}")})
+    refused = (2, "error: unrecognized arguments: --quick")
+
+    def ask(argv, timeout):
+        if "pc-b" in argv:
+            return refused if "--quick" in argv else (0, json.dumps(machine("pc-b")))
+        return run(argv, timeout)
+
+    peers.run = ask
+    peers.read_once()
+    assert peers.get()["pc-b"] == {"snapshot": machine("pc-b")}
+
+
+def test_the_quick_machine_answer_has_the_login_and_skips_the_other_slow_sections(
+    monkeypatch, capsys
+):
+    skipped = []
+    monkeypatch.setattr(
+        dash, "machine_snapshot", lambda skip=None: skipped.append(skip) or {"host": "pc-a"}
+    )
+    assert dash.main(["--machine", "--quick"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"host": "pc-a"}
+    assert skipped == [dash.SLOW - {"logins"}]
 
 
 def test_a_peer_that_stops_answering_keeps_its_last_answer(monkeypatch, tmp_path):

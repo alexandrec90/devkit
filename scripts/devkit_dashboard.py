@@ -10,7 +10,8 @@ line per job; a page can say what each one did.
 and robo QA run on whichever PC took them, so the page that reports one PC reports a
 fraction. Each PC answers for its own (`MACHINE_SECTIONS`, `--machine`). The serving PC
 asks every other one over ssh, on a thread of its own every `PEER_SECONDS` (`Fleet`, the
-same reach `fleet.py` has), and merges every row with the PC it came from. The ledger
+same reach `fleet.py` has), and merges every row with the PC it came from. A PC's first
+answer comes in two parts, the second with its slow sections (`Fleet.read_peer`). The ledger
 needs no asking: each PC's after-merge pass already mirrors its peers' shards here
 (`fleet_items`). A PC that stops answering keeps its last answer, marked amber with why,
 and one Tailscale shows off is grey, since a PC asleep at night is nothing wrong.
@@ -1229,10 +1230,31 @@ class Fleet:
         self.here = fleet.handoff.this_host()
         self.lock = threading.Lock()
         self.found: dict[str, dict] = {}
+        # Told of each answer of a PC's first round, so the page need not wait out its own
+        # `CACHE_SECONDS` to draw it.
+        self.heard: Callable[[], None] = lambda: None
 
-    def ask(self, host: str, facts: fleet.fleet_ssh.Known) -> dict:
+    def read_peer(self, host: str, facts: fleet.fleet_ssh.Known) -> None:
+        """Ask one PC. One that has not answered since the page opened is asked first for
+        what it can say at once: on 2026-12-27 a busy PC's scheduler query held its login
+        off a page for over a minute."""
+        with self.lock:
+            first = "snapshot" not in self.found.get(host, {})
+        if first:
+            quick = self.ask(host, facts, "--quick")
+            # A checkout too old for the flag refuses it, and the full answer follows.
+            if "snapshot" in quick:
+                self.record(host, quick)
+                self.heard()
+        self.record(host, self.ask(host, facts))
+        if first:
+            self.heard()
+
+    def ask(self, host: str, facts: fleet.fleet_ssh.Known, *flags: str) -> dict:
         """One PC's answer: `{"snapshot": ...}` or `{"error": why}`."""
-        argv = fleet.remote_for(host, self.root, "devkit_dashboard.py", "--machine", facts=facts)
+        argv = fleet.remote_for(
+            host, self.root, "devkit_dashboard.py", "--machine", *flags, facts=facts
+        )
         code, out = self.run(argv, PEER_TIMEOUT)
         if code != 0:
             if "--machine" in out or "can't open file" in out:
@@ -1266,7 +1288,7 @@ class Fleet:
             for host in asked:
                 self.found.setdefault(host, {})
         threads = [
-            threading.Thread(target=lambda h=host: self.record(h, self.ask(h, facts)), daemon=True)
+            threading.Thread(target=self.read_peer, args=(host, facts), daemon=True)
             for host in asked
         ]
         for thread in threads:
@@ -1384,6 +1406,9 @@ def _machine_levels(state: dict) -> list[Verdict]:
 # login. `State.prime` reads the rest
 # before the server listens, and the worker's full read brings these.
 SLOW = frozenset({"fixers", "jobs", "changes", "logins"})
+# What a peer's first answer skips (`Fleet.read_peer`). The login stays: it is two seconds
+# on a PC whose scheduler query takes half a minute.
+PEER_SLOW = SLOW - {"logins"}
 PENDING = {"pending": True}
 
 
@@ -1631,7 +1656,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--machine", action="store_true", help="print this PC's own sections as JSON and exit"
     )
+    parser.add_argument(
+        "--quick", action="store_true", help="with --machine, leave out the slow sections"
+    )
     args = parser.parse_args(argv)
+    if args.machine and args.quick:
+        print(json.dumps(machine_snapshot(skip=PEER_SLOW)))
+        return 0
     if args.machine:
         # The trail goes to the serving PC alone, never into the page's own state: packed,
         # it means nothing there.
@@ -1642,10 +1673,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     watch_parent()
     peers = Fleet()
-    peers.start()
     state = State(
         read=lambda: snapshot(peers=peers.get), quick=lambda: snapshot(skip=SLOW, peers=peers.get)
     )
+    peers.heard = state.refresh
+    peers.start()
     state.prime()
 
     def ended() -> None:
