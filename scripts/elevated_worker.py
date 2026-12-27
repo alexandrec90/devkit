@@ -111,6 +111,9 @@ asks for this verb by name.
   `machine-apps.log`, and a failed one reaches the pass through `RESULTS`.
 - **A package named for its major is followed out of it** (`SUCCESSORS`): winget calls
   `OpenJS.NodeJS.18` current at the last 18, so the literal id that follows it is installed.
+- **An app whose installer refuses to upgrade is taken off and installed again**
+  (`REPLACED`, `replace_app`), by literal id, never while it is open, and only early enough
+  in a run to be sure of putting it back: Android Studio failed every night instead.
 - **An app the upgrade listing leaves out is looked up by name** (`unlisted`): SYSTEM's
   winget lists some installs by registry key alone, and qBittorrent sat behind unnamed.
   The names are `HKLM`'s, and what may enter an argv as an id is still `ID_SHAPE`'s.
@@ -424,6 +427,24 @@ UNKNOWN_VERSION = "Unknown"
 # `--scope` at all, so Microsoft.XNARedist's machine install failed every night from
 # 2026-12-15: the upgrade is asked again unscoped, where winget keeps the installed scope.
 WINGET_NO_INSTALLER = 0x8A150010
+# The manifest says `UpgradeBehavior: deny`: this installer will not upgrade one already
+# there, and winget refuses, `--uninstall-previous` or not, after the whole download.
+WINGET_UPGRADE_DENIED = 0x8A150114
+# Such an app moves only by taking the old one off and installing the new (`replace_app`),
+# so each is listed by hand with the images that mean someone is using it. Belongs here only
+# if its uninstaller leaves the user's settings and projects: Android Studio's are in each
+# user's profile, which SYSTEM's uninstall does not open. An unlisted one fails and says so.
+REPLACED = {"Google.AndroidStudio": frozenset({"studio64.exe", "studio.exe"})}
+WINGET_NOT_INSTALLED = 0x8A150014
+# An NSIS uninstaller copies itself to a temp folder under one of these names and lets its
+# first process exit, so winget says it is done while files are still going.
+UNINSTALLERS = frozenset({"au_.exe", "un_a.exe"})
+REMOVE_TIMEOUT = 180
+GONE_READS = 12
+GONE_POLL = 10
+# A replacement started later than this into a run waits for the next one: past the
+# uninstall there must be time for two whole downloads, or the app is left missing.
+REPLACE_BEFORE = 30 * 60
 # winget's settings for the account this runs as, SYSTEM (`install-elevated-worker`), in a
 # profile only SYSTEM and administrators write. Its default archive extraction is the
 # shell's, which throws 0x80010105 under SYSTEM, so every zip-packaged app failed
@@ -1009,6 +1030,17 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
     )
 
 
+def replaced_argv(winget: str, act: str, app: str, version: str = "") -> tuple[str, ...]:
+    """`list`, `uninstall` or `install` of one `REPLACED` app's per-machine copy."""
+    if app not in REPLACED or act not in ("list", "uninstall", "install"):
+        raise ValueError(f"not a replacement this may run: {act!r} {app!r}")
+    if act == "install" and not VERSION_SHAPE.match(version):
+        raise ValueError(f"not a version: {version!r}")
+    named = (winget, act, "--id", app, "--exact", "--scope", MACHINE_SCOPE, *WINGET_SOURCE)
+    extra = {"uninstall": ("--silent",), "install": ("--version", version, *WINGET_INSTALL)}
+    return (*named, *extra.get(act, ()), *WINGET_QUIET)
+
+
 def show_argv(winget: str, app: str) -> tuple[str, ...]:
     """winget's description of WSL, or of one `PACKAGED_APPS` or `SUCCESSORS` id: the newest
     version it can install."""
@@ -1201,12 +1233,18 @@ def git_holder(machine: Machine) -> str:
     """The image of a process Git's installer would abort on, "" when none is up: one in
     `GIT_IMAGES`, whoever's it is (WSL's `bash.exe` too, which costs a night, not a
     failure). A `tasklist` that does not answer reads as held, and says so."""
+    return holder_among(machine, GIT_IMAGES)
+
+
+def holder_among(machine: Machine, images: frozenset[str]) -> str:
+    """The first of `images` running now, "" when none is, and a `tasklist` that does not
+    answer named as the holder."""
     listing = machine.query(PROCESSES, QUERY_TIMEOUT)
     if not listing.strip():
         return "the process list, which did not answer"
     for line in listing.splitlines():
         image = line.split(",", 1)[0].strip().strip('"').lower()
-        if image in GIT_IMAGES:
+        if image in images:
             return image
     return ""
 
@@ -1278,7 +1316,7 @@ def extract_by_tar(path: str) -> str:
 def apps_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
     """Upgrade each app the plan names, then WSL, inside `APPS_BUDGET`; `(none failed,
     lines)`. Held back is not failed: a busy Docker or Git and an exhausted budget are
-    each waiting for another night."""
+    each waiting for another night, and so is an app `in_use`."""
     started = machine.now()
     plan = apps_plan(machine)
     if plan.error:
@@ -1292,15 +1330,12 @@ def apps_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
     busy_apps = apps_busy(machine, plan)
     ok = True
     for app, old, new in plan.upgrades:
-        why = busy_apps.get(app) or out_of_time(machine, started)
-        if not why and app == GIT_APP:
-            # Asked only now, after every other app: see `GIT_SAMPLES`.
-            holder = git_stays_busy(machine)
-            why = f"{holder} ran for {GIT_SAMPLES * GIT_POLL // 60} minutes" if holder else ""
+        why = busy_apps.get(app) or out_of_time(machine, started) or in_use(machine, app, started)
         if why:
             lines.append(f"held {app} {old} -> {new}: {why}")
             continue
-        fine, line = upgrade_app(machine, plan.winget, app, old, new)
+        move = replace_app if app in REPLACED else upgrade_app
+        fine, line = move(machine, plan.winget, app, old, new)
         ok = ok and fine
         lines.append(line)
     if plan.wsl_behind:
@@ -1308,6 +1343,15 @@ def apps_recover(machine: Machine, layout: Layout) -> tuple[bool, list[str]]:
         ok = ok and fine
         lines.append(line)
     return ok, lines
+
+
+def in_use(machine: Machine, app: str, started: float) -> str:
+    """Why `app` must wait now that its turn has come, "" when it may go. Git is asked only
+    here, after every other app: see `GIT_SAMPLES`."""
+    if app == GIT_APP:
+        holder = git_stays_busy(machine)
+        return f"{holder} ran for {GIT_SAMPLES * GIT_POLL // 60} minutes" if holder else ""
+    return replace_waits(machine, app, started) if app in REPLACED else ""
 
 
 def apps_busy(machine: Machine, plan: AppsPlan) -> dict[str, str]:
@@ -1369,8 +1413,54 @@ def upgrade_app(machine: Machine, winget: str, app: str, old: str, new: str) -> 
     if exit_code == WINGET_NEEDS_FOLDER and old == UNKNOWN_VERSION:
         return True, f"skipped {app}: its installer must be told a folder, so it updates itself"
     fine = exit_code in WINGET_FINE
-    said = "upgraded" if fine else f"FAILED (exit {exit_code:#x})"
+    why = ", its installer refuses upgrades: see REPLACED" * (exit_code == WINGET_UPGRADE_DENIED)
+    said = "upgraded" if fine else f"FAILED (exit {exit_code:#x}{why})"
     return fine, f"{said} {app} {old} -> {new}"
+
+
+def replace_waits(machine: Machine, app: str, started: float) -> str:
+    """Why a `REPLACED` app is left alone this run, "" when it may go: someone has it open,
+    or too little of the run is left to be sure of putting it back."""
+    if machine.now() - started > REPLACE_BEFORE:
+        return "too late in this run to take it off and install it again"
+    holder = holder_among(machine, REPLACED[app])
+    return f"{holder} is running" if holder else ""
+
+
+def taken_off(machine: Machine, winget: str, app: str) -> bool:
+    """Whether winget no longer lists `app` and no uninstaller is still at work, read
+    `GONE_READS` times. An uninstaller that outlasts them does not count against an app
+    already off the list: putting it back is owed either way."""
+    gone = False
+    for read in range(GONE_READS):
+        code = machine.run(replaced_argv(winget, "list", app), LOOKUP_TIMEOUT)
+        gone = code & 0xFFFFFFFF == WINGET_NOT_INSTALLED
+        if gone and not holder_among(machine, UNINSTALLERS):
+            return True
+        if read < GONE_READS - 1:
+            machine.sleep(GONE_POLL)
+    return gone
+
+
+def replace_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
+    """Take a `REPLACED` app off and install `new`: `(it went fine, the line saying so)`.
+    The install is tried twice, and one that still fails says the app is gone, since
+    winget's listing, which names only what is installed, will never bring it up again."""
+    moved = f"{app} {old} -> {new}"
+    removed = machine.run(replaced_argv(winget, "uninstall", app), REMOVE_TIMEOUT) & 0xFFFFFFFF
+    if not taken_off(machine, winget, app):
+        return False, f"FAILED (exit {removed:#x} taking the old one off, still there) {moved}"
+    argv = replaced_argv(winget, "install", app, new)
+    code = 0
+    for _again in range(2):
+        code = run_upgrade(machine, argv) & 0xFFFFFFFF
+        if code == WINGET_NO_INSTALLER:  # no `Scope` in the manifest: see there
+            scope = argv.index("--scope")
+            argv = argv[:scope] + argv[scope + 2 :]
+            code = run_upgrade(machine, argv) & 0xFFFFFFFF
+        if code in WINGET_FINE:
+            return True, f"upgraded {moved}"
+    return False, f"FAILED (exit {code:#x}, the old one is off: install {app} again) {moved}"
 
 
 # --- the fourth verb: pytest roots an elevated run left -----------------------------

@@ -15,9 +15,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import acceptance
 import fix_plan
 import update_coverage as uc
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 NOW = _dt.datetime(2026, 12, 23, 12, 0, tzinfo=_dt.UTC)
 NODE_FEED = [
     {"cycle": "26", "releaseDate": "2026-05-05", "lts": "2026-10-28"},
@@ -373,7 +375,9 @@ def test_the_check_reads_this_pcs_node_and_the_longest_wait():
     lines = uc.measure(state, "18.20.8", NOW)
     assert "node_majors_behind = 8" in lines and "days_behind = 5.0" in lines
     assert "node_majors_behind = 0" in uc.measure(state, "26.15.1", NOW)
-    assert "days_behind = 0.0" in uc.measure({**state, "projects": {}}, "26.15.1", NOW)
+    assert "projects_all_current = 0" in lines
+    current = uc.measure({**state, "projects": {}}, "26.15.1", NOW)
+    assert "days_behind = 0.0" in current and "projects_all_current = 1" in current
     assert "images_unread = 0" in lines
     silent = {"asked": NOW.isoformat(), "read": (NOW - 8 * DAY).isoformat()}
     said = uc.measure({**state, "images": {"postgres:16": silent}}, "26.15.1", NOW)
@@ -386,13 +390,50 @@ def test_a_reading_that_cannot_be_taken_is_missing_not_zero(read):
     assert "days_behind" not in said and "node_majors_behind" not in said
 
 
+def github(argv) -> str:
+    """git and gh, for an owner with two updates merged and one open for nine days."""
+    if argv[0] == "git":
+        return "https://github.com/someone/devkit.git\n"
+    assert argv[argv.index("--owner") + 1] == "someone"
+    opened = _dt.datetime.now(_dt.UTC) - 9 * DAY
+    pulls = [{"url": "u/1", "createdAt": opened.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+    return json.dumps(pulls if "open" in argv else pulls * 2)
+
+
+def test_library_updates_are_read_as_landed_or_still_waiting():
+    """The owner asked for every library too, and an update that breaks a project stays
+    open until a fixer repairs it; the check read neither."""
+    lines = uc.landing(_dt.datetime.now(_dt.UTC), github)
+    assert lines == ["  u/1: open 9.0 day(s)", "updates_landed = 2", "updates_waiting_days = 9.0"]
+    none = uc.landing(NOW, lambda argv: github(argv) if argv[0] == "git" else "[]")
+    assert none == ["updates_landed = 0", "updates_waiting_days = 0.0"]
+
+
+def test_a_github_that_refuses_is_a_failed_step_in_its_own_words(tmp_path, capsys):
+    def refused(_argv):
+        raise RuntimeError("gh search prs: API rate limit exceeded")
+
+    path = tmp_path / "coverage.json"
+    assert uc.main(["--measure"], path, lambda: "26.15.1", feed, refused) == 1
+    assert acceptance.RATE_LIMITED.search(capsys.readouterr().out)
+    with pytest.raises(RuntimeError, match="git nonsense"):
+        uc.command_output(("git", "nonsense"))
+    assert uc.command_output(("git", "--version")).startswith("git version")
+
+
 def test_measure_prints_the_readings_and_leaves_the_record_alone(tmp_path, capsys):
     path = tmp_path / "logs" / "coverage.json"
-    uc.save(path, {"read": _dt.datetime.now(_dt.UTC).isoformat(), "projects": {}})
+    now = _dt.datetime.now(_dt.UTC).isoformat()
+    uc.save(path, {"read": now, "asked": now, "projects": {}})
     before = path.read_bytes()
-    assert uc.main(["--measure"], path, lambda: "26.15.1", feed) == 0
-    out = capsys.readouterr().out
-    assert "node_majors_behind = " in out and "days_behind = 0.0" in out
+    elsewhere = tmp_path / "absent.json"
+    argv = ["--measure", "--state", str(path)]
+    assert uc.main(argv, elsewhere, lambda: "26.15.1", feed, github) == 0
+    readings = acceptance.readings(capsys.readouterr().out)
+    check = REPO_ROOT / acceptance.CHECKS_DIR / "runtimes-stay-current.toml"
+    parsed = acceptance.parse(check.stem, check.read_text(encoding="utf-8"))
+    assert set(readings) == {bound.name for bound in parsed.bounds}
+    assert parsed.case in readings
     assert path.read_bytes() == before
     assert uc.load(tmp_path / "absent.json") == {}
     assert uc.main([], path, lambda: "", offline) == 0

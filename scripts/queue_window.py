@@ -31,6 +31,7 @@ OUTSIDE = "outside"
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 EVERY_DAY = frozenset(range(len(DAY_NAMES)))
 DAY_MINUTES = 24 * 60
+LOOK_BACK_DAYS = 8
 # The widest offset any zone uses, in hours (Kiribati's UTC+14).
 MAX_OFFSET_HOURS = 14
 
@@ -83,6 +84,14 @@ def holds(window: Window, now: float) -> bool:
     minute = local.hour * 60 + local.minute
     within = local.weekday() in window.days and window.start <= minute < window.end
     return within == window.inside
+
+
+def opened(window: Window, since: float, now: float) -> bool:
+    """Whether `window` was true at any minute from `since` to `now`: a task that waited
+    through it met nobody to run it, and one whose day has not come has only waited. Eight
+    days back is every shape a window has."""
+    start = int(max(since, now - LOOK_BACK_DAYS * DAY_MINUTES * 60))
+    return any(holds(window, moment) for moment in range(start, int(now), 60))
 
 
 def local_time(window: Window, now: float) -> str:

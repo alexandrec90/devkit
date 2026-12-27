@@ -93,6 +93,14 @@ def test_inside_and_outside_are_judged_on_the_windows_own_clock(utc, trading):
     assert qw.holds(qw.parse(f"outside:{MARKET}"), now) is not trading
 
 
+def test_a_window_was_open_only_if_it_was_at_some_minute_since():
+    nightly = qw.parse("inside:03:00-05:00 UTC")
+    noon = at(f"{FRIDAY} 12:00")
+    assert qw.opened(nightly, at(f"{FRIDAY} 04:59"), noon)
+    assert not qw.opened(nightly, at(f"{FRIDAY} 05:00"), noon)
+    assert qw.opened(nightly, 0.0, noon)
+
+
 def test_local_time_is_the_windows_clock_for_a_wait_reason():
     assert qw.local_time(qw.parse(f"outside:{MARKET}"), at(f"{FRIDAY} 15:00")) == "Fri 10:00"
     assert qw.local_time(qw.parse("inside:01:00-02:00 UTC"), at(f"{FRIDAY} 15:00")) == "Fri 15:00"

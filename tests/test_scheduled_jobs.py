@@ -388,6 +388,7 @@ UNATTENDED: dict[str, str] = {
     "scripts/disposable_tree.py": "the git worktree add and remove that pass makes per run",
     "scripts/collectors.py": "devkit-collectors runs it every 15 minutes; the dashboard asks it every read",
     "scripts/dashboards.py": "devkit-dashboards runs its gateway from logon; it spawns each dashboard",
+    "scripts/update_coverage.py": "fix-pass.py imports it; its check's `--measure` spawns git and gh",
     "scripts/node_toolchain.py": "dashboards.py and worktree.py import it; it spawns `node --version`",
     "scripts/script_runs.py": "dashboards.py's gateway runs each project script's button through it",
     "scripts/detached.py": "the sessions devkit-after-merge opens run long commands through it",

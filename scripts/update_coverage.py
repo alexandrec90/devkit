@@ -36,6 +36,7 @@ import argparse
 import datetime as _dt
 import json
 import re
+import subprocess
 import sys
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -52,6 +53,9 @@ import utf8_console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE = REPO_ROOT / "logs" / "update-coverage.json"
+NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# How far back `landing` counts merged updates: Dependabot's schedules are weekly.
+LANDED_WITHIN = _dt.timedelta(days=14)
 FEED = "https://endoflife.date/api/{}.json"
 FEED_TIMEOUT = 20
 NODE, PYTHON = "node", "python"
@@ -484,7 +488,56 @@ def measure(state: Mapping[str, object], node: str, now: _dt.datetime) -> list[s
     unread = service_majors.unread(state, now)
     lines += [f"  {ref}: its registry has not answered" for ref in unread]
     worst = max((days for days, _ in waits), default=0)
-    return [*lines, f"days_behind = {worst:.1f}", f"images_unread = {len(unread)}"]
+    return [
+        *lines,
+        f"projects_all_current = {int(not waits)}",
+        f"days_behind = {worst:.1f}",
+        f"images_unread = {len(unread)}",
+    ]
+
+
+def command_output(argv: Sequence[str]) -> str:
+    """`argv`'s output. A failure raises with what the program said, so `acceptance.py` can
+    tell GitHub's rate limit from a fault of the check's."""
+    done = subprocess.run(
+        list(argv),
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+        creationflags=NO_WINDOW,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"{' '.join(argv[:3])}: {done.stderr.strip() or done.returncode}")
+    return done.stdout
+
+
+def landing(now: _dt.datetime, ask: Callable[[Sequence[str]], str]) -> list[str]:
+    """Whether library updates land: how many of Dependabot's PRs merged in the last
+    `LANDED_WITHIN`, across every repository of this one's owner, and how long the oldest
+    still open has waited. One that broke its project stays open until a fixer repairs it,
+    so a long wait is also a repair nobody made."""
+    origin = ask(("git", "remote", "get-url", "origin")).strip()
+    owner = re.split(r"[:/]", origin.removesuffix(".git"))[-2]
+    search = (
+        *("gh", "search", "prs", "--author", "app/dependabot", "--owner", owner),
+        *("--archived=false", "--limit", "200", "--json", "url,createdAt"),
+    )
+    since = (now - LANDED_WITHIN).date().isoformat()
+    merged = json.loads(ask((*search, "--merged-at", f">={since}")))
+    waits = [
+        ((now - opened).total_seconds() / 86400, str(pull["url"]))
+        for pull in json.loads(ask((*search, "--state", "open")))
+        if (opened := _moment(pull["createdAt"])) is not None
+    ]
+    return [
+        *(f"  {url}: open {days:.1f} day(s)" for days, url in sorted(waits, reverse=True)),
+        f"updates_landed = {len(merged)}",
+        f"updates_waiting_days = {max((days for days, _ in waits), default=0):.1f}",
+    ]
 
 
 def main(
@@ -492,17 +545,25 @@ def main(
     path: Path = STATE,
     node: Callable[[], str] = node_toolchain.machine_version,
     opener: Opener = fetch,
+    ask: Callable[[Sequence[str]], str] = command_output,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--measure", action="store_true", help="print the owner's check's readings")
-    if not parser.parse_args(argv).measure:
+    parser.add_argument("--state", type=Path, default=path, help="the record the fix pass keeps")
+    args = parser.parse_args(argv)
+    if not args.measure:
         parser.print_help()
         return 0
     now = _dt.datetime.now(_dt.UTC)
-    state = load(path)
+    state = load(args.state)
     # Read-only: the fix pass owns the record, and both may run at once.
     releases(state, now, opener)
     print("\n".join(measure(state, node(), now)))
+    try:
+        print("\n".join(landing(now, ask)))
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"library updates could not be read: {error}")
+        return 1
     return 0
 
 

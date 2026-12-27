@@ -52,7 +52,8 @@ fired it early (ibkr_trader, 39940185 and 7cc17daf). `after:2026-11-12T16:05-05:
 names the first moment a task may run, once: the offset is required, since a bare clock
 time means a different moment on each PC that reads it, and a time not yet come is a
 wait and never "late", since nothing is overdue before its own time (`_unmet`). A window
-that recurs, `outside:09:30-16:00 UTC-05:00 mon-fri`, is `queue_window`'s.
+that recurs, `outside:09:30-16:00 UTC-05:00 mon-fri`, is `queue_window`'s, and is never
+late either; a PC that is off whenever it opens hands the task to a session (`_closed`).
 
 **`adopted:` waits for this project's vendored copy to hold a devkit commit.** Work that
 needs a vendored change is blocked until a release carries it and the project pulls that
@@ -133,6 +134,14 @@ LABELS = {DIRECT: "merge-now", GATED: "automerge"}
 UNCLAIMED_AFTER_DAYS = 3
 DAY_SECONDS = 86_400.0
 UNCLAIMED_SECONDS = UNCLAIMED_AFTER_DAYS * DAY_SECONDS
+# Why a task whose window this PC slept through goes to a session outside it (`_closed`).
+MISSED_WINDOW = (
+    "it waits for when = {when}, and in {days} days or more this PC was off or asleep every "
+    "time that was true, so it would never run here. Those hours protect something: read the "
+    "file for what, and do the task now only where that holds now too, as with nobody using "
+    "what it stops. Where it does not, queue it again under a new name with hours this PC is "
+    "on for, and say so"
+)
 # How many sessions a task gets before it is failed: the first, and two more for a session
 # that died of something other than the task.
 MAX_ATTEMPTS = 3
@@ -514,12 +523,28 @@ def judge(task: Task, marks: Marks, facts: Facts, since: float, now: float) -> V
             return Verdict(WAIT, f"handed to {held.host}")
     overdue = now - since >= UNCLAIMED_SECONDS
     if not met(task, facts, now):
+        if queue_window.is_window(task.when):
+            here = takes(task, facts.host, facts.docker)
+            return _closed(task, since if overdue and here else now, now)
         return _unmet(task, marks, overdue, now)
     if takes(task, facts.host, facts.docker):
         return Verdict(TAKE)
     if not overdue:
         return Verdict(WAIT, f"on = {task.on}")
     return Verdict(REROUTE, unreachable(task, facts.online))
+
+
+def _closed(task: Task, since: float, now: float) -> Verdict:
+    """A clock window that is closed: a wait, as it opens again by itself and no agent can
+    find anything to mend. One that was open since `since` and found this PC off or asleep
+    each time would never run the task here: a session was sent to ask why every three days
+    and could only answer that (friction-55c266d332). So the task itself goes to a session,
+    once, told what the hours were for."""
+    window = queue_window.parse(task.when)
+    if queue_window.opened(window, since, now):
+        return Verdict(REROUTE, MISSED_WINDOW.format(when=task.when, days=UNCLAIMED_AFTER_DAYS))
+    clock = queue_window.local_time(window, now)
+    return Verdict(WAIT, f"when = {task.when}, and it is {clock} there")
 
 
 def _unmet(task: Task, marks: Marks, overdue: bool, now: float) -> Verdict:
@@ -539,9 +564,6 @@ def _unmet(task: Task, marks: Marks, overdue: bool, now: float) -> Verdict:
                 "written for, or the word is misspelled and the file needs correcting",
             )
         return Verdict(NOTE, f"when = {task.when} has not come true")
-    if queue_window.is_window(task.when):
-        clock = queue_window.local_time(queue_window.parse(task.when), now)
-        return Verdict(WAIT, f"when = {task.when}, and it is {clock} there")
     return Verdict(WAIT, f"when = {task.when}")
 
 

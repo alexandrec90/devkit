@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
+import json
 import subprocess
 import sys
+import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import acceptance as ac
 import dashboards
@@ -12,6 +16,7 @@ import pytest
 from support import load_script
 
 measure = load_script("checks/app_worktree_refused.py")
+Page = measure.Page
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / ac.CHECKS_DIR / "app-worktree-refused.toml"
@@ -57,14 +62,58 @@ def test_an_app_that_always_had_a_page_leaves_nothing_to_try(tmp_path):
     assert measure.before_the_page(tmp_path) == ""
 
 
-def test_a_port_nothing_answers_on_has_no_title(capsys):
-    assert measure.title_of_missing("game", dashboards.free_port()) == ""
-    assert "did not answer" in capsys.readouterr().out
+def test_a_tab_is_judged_by_what_it_ends_up_showing():
+    """The old check read the gateway's wake status alone, so an untitled tab passed."""
+    starting = Page("game/old (starting)", "Waking it up")
+    assert not measure.settled(starting) and not measure.settled(Page("", ""))
+    ended = Page("game/old (offline)", "Could not start: it has\nno page to show\n\nTry again")
+    assert measure.settled(ended) and measure.titled(ended, "game")
+    assert not measure.titled(starting, "game") and not measure.titled(ended, "other")
+    assert measure.gives(ended, "it has no page to show")
+    assert not measure.gives(ended, "") and not measure.gives(starting, "no page to show")
 
 
-@pytest.mark.parametrize("title", ["game/no-such-worktree (offline)", ""])
+class Tab:
+    """A browser that shows what the gateway answers: its page, then how the wake ended."""
+
+    missing = Page("", "")
+
+    def __init__(self, _profile: Path) -> None: ...
+    def __enter__(self) -> Tab:
+        return self
+
+    def __exit__(self, *_exc: object) -> None: ...
+
+    def look(self, url: str, _settled, timeout: float) -> tuple[str, str]:
+        where = urlsplit(url)
+        if measure.MISSING in url:
+            return self.missing
+        first = self.get(where, "/")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            now = json.loads(self.get(where, dashboards.WAKE_PATH))
+            if not now["waking"]:
+                break
+            time.sleep(0.05)
+        title = first.split("<title>")[1].split("</title>")[0]
+        return Page(title.replace("(starting)", "(offline)"), f"Could not start: {now['error']}")
+
+    @staticmethod
+    def get(where, path: str) -> str:
+        asked = http.client.HTTPConnection("127.0.0.1", where.port, timeout=30)
+        try:
+            asked.request("GET", path, headers={"Host": where.netloc, "Accept": "text/html"})
+            return asked.getresponse().read().decode()
+        finally:
+            asked.close()
+
+
+GONE = "no worktree here is called 'no-such-worktree': it was landed or deleted."
+
+
+@pytest.mark.parametrize("missing", [Page("game/no-such-worktree (offline)", GONE), Page("", "")])
 def test_the_numbers_it_prints_are_the_ones_the_check_bounds(
-    monkeypatch, capsys, checkout, tmp_path, title
+    monkeypatch, capsys, checkout, tmp_path, missing
 ):
     """Through the gateway's own code, which refuses the tree with no page."""
     entry = dashboards.Dashboard(
@@ -73,14 +122,19 @@ def test_the_numbers_it_prints_are_the_ones_the_check_bounds(
     monkeypatch.setattr(dashboards, "declared", lambda _root: ([entry], []))
     monkeypatch.setattr(dashboards, "checkout_of", lambda _project, _root: checkout)
     monkeypatch.setattr(dashboards.resident, "die_with_me", lambda: "")
-    monkeypatch.setattr(measure, "title_of_missing", lambda _app, _port: title)
+    monkeypatch.setattr(measure, "Browser", Tab)
+    monkeypatch.setattr(Tab, "missing", missing)
+    trees = dashboards.app_views.trees
     assert measure.main(["x", str(ROOT), str(tmp_path / "work"), "game"]) == 0
+    assert dashboards.app_views.trees is trees
     printed = ac.readings(capsys.readouterr().out)
     assert printed == {
         "trees_tried": 1,
+        "old_worktree_tabs_untitled": 0,
         "trees_refused_without_a_reason": 0,
         "server_places_held": 0,
-        "missing_worktree_tabs_untitled": int(not title),
+        "missing_worktree_tabs_untitled": int(not missing.title),
+        "missing_worktree_pages_without_a_reason": int(not missing.text),
     }
     check = ac.parse(CHECK.stem, CHECK.read_text(encoding="utf-8"))
     assert {bound.name for bound in check.bounds} == set(printed)
