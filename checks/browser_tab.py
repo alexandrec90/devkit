@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOOPBACK = "127.0.0.1"
 FOLDERS = ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData")
-PROGRAMS = (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe")
+PROGRAMS = ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe")
 FLAGS = (
     "--headless=new",
     "--remote-debugging-port=0",

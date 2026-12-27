@@ -60,6 +60,8 @@ def test_an_answer_is_told_from_the_events_before_it():
 
 
 def test_the_browser_is_the_first_one_installed(tmp_path):
+    # POSIX reads a backslash path as one filename, so CI would look for no folder at all.
+    assert not [program for program in tab.PROGRAMS if "\\" in program]
     environ = {"ProgramFiles": str(tmp_path)}
     assert tab.find_browser(environ) == ""
     chrome = tmp_path / tab.PROGRAMS[1]
