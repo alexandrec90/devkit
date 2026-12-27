@@ -28,11 +28,15 @@ else is silence, not a finding: the database waits for the checkout to come home
 A database that is not up is silence as well. There is nothing to migrate until it is,
 and the next half-hourly pass after it starts does it.
 
+A check that runs out of time is filed only once `STALL_PASSES` passes in a row have met
+it (`count_stall`): one pass's stall is the machine's.
+
 Tested in `tests/test_fix_migrate.py`.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -53,6 +57,10 @@ CHECK_TIMEOUT = 120
 # An upgrade ended here is rolled back by Postgres -- Alembic runs each migration in a
 # transaction there -- so the bound costs a retry next pass, never a half-applied schema.
 UPGRADE_TIMEOUT = 300
+# How many passes in a row each project's check has stalled in, and how many of them make
+# it a defect: a lock still held then has outlasted any busy moment of the machine.
+STALLS = Path(__file__).resolve().parents[1] / "logs" / "db-check-stalls.json"
+STALL_PASSES = 3
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -116,11 +124,61 @@ def stalled_check(done: subprocess.CompletedProcess) -> bool:
     Such a stall is the machine's moment, not the database's state: ibkr_trader's check
     stalled before its first query reached Postgres, whose log shows nothing at that
     minute, and answered `at head` in 3 s when run again -- twice, a ledger group each
-    (657beb1f, ee85a24b). So it is asked once more, and only a stall that repeats is
-    filed: one the next attempt answers is a record line, not a defect."""
+    (657beb1f, ee85a24b). So it is asked once more, and a stall the next attempt answers
+    is a record line, not a defect. One that repeats is counted (`count_stall`)."""
     if done.returncode in (CURRENT, BEHIND, UNKNOWN):
         return False
     return bool(_STALLED.search(last_said(done)))
+
+
+def read_stalls() -> dict[str, int]:
+    """`{project: passes in a row its check stalled in}`. Unreadable is empty."""
+    try:
+        loaded = json.loads(STALLS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {str(name): n for name, n in loaded.items() if isinstance(n, int)}
+
+
+def _write_stalls(stalls: dict[str, int]) -> None:
+    STALLS.parent.mkdir(parents=True, exist_ok=True)
+    STALLS.write_text(json.dumps(stalls, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def count_stall(project: str) -> int:
+    """One more pass `project`'s check stalled in; how many in a row that makes.
+
+    Both asks of one pass fall in the same moment. On 2026-12-27 a PC starved for two
+    minutes stalled both, with Postgres idle, no lock held and a job that takes 2 s taking
+    19, and a ledger row was filed for it (bcc7a944)."""
+    stalls = read_stalls()
+    stalls[project] = stalls.get(project, 0) + 1
+    _write_stalls(stalls)
+    return stalls[project]
+
+
+def forget_stalls(project: str) -> None:
+    """`project`'s check answered, so its next stall is a first one again."""
+    stalls = read_stalls()
+    if stalls.pop(project, None) is not None:
+        _write_stalls(stalls)
+
+
+def stalled_line(project: str, said: str, mode: str) -> str:
+    """The record line for a check that stalled both times it was asked this pass: a
+    failure, which the pass files, from the `STALL_PASSES`th such pass in a row on. Only
+    a dispatching pass counts."""
+    if mode != fix_cycle.DISPATCH:
+        return f"{project} -- its database check stalled: {said}"
+    passes = count_stall(project)
+    if passes >= STALL_PASSES:
+        return f"{project} -- FAILED to check its database: {said}"
+    return (
+        f"{project} -- its database check stalled, pass {passes} of {STALL_PASSES}"
+        f" before it is filed: {said}"
+    )
 
 
 def tend_one(project: str, checkout: Path, mode: str, runner: Runner = sweep.run_windowless) -> str:
@@ -134,6 +192,9 @@ def tend_one(project: str, checkout: Path, mode: str, runner: Runner = sweep.run
     if stalled_check(checked):
         # Asked once more before anything is filed: see `stalled_check`.
         stalled, checked = last_said(checked), call(checkout, ["--check"], CHECK_TIMEOUT, runner)
+        if stalled_check(checked):
+            return stalled_line(project, last_said(checked), mode)
+    forget_stalls(project)
     if checked.returncode in (CURRENT, UNKNOWN):
         if stalled:
             return f"{project} -- its database check stalled once ({stalled}); answered when asked again"

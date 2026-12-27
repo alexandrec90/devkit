@@ -99,6 +99,12 @@ def test_a_check_that_answers_outside_its_contract_is_a_failure(checkout):
     assert script.calls == ["--check"]
 
 
+@pytest.fixture(autouse=True)
+def _own_stall_count(tmp_path, monkeypatch):
+    """Never this machine's: `logs/db-check-stalls.json` is the running pass's."""
+    monkeypatch.setattr(fm, "STALLS", tmp_path / "logs" / "db-check-stalls.json", raising=False)
+
+
 STALL = (
     "error: alembic current ran past 50s -- Postgres answered the probe and then did not"
     " -- details in artifacts\\tasks\\db-upgrade.log"
@@ -136,11 +142,62 @@ def test_a_check_that_stalls_then_says_behind_is_upgraded(checkout):
     assert script.calls == ["--check", "--check", ""]
 
 
-def test_a_check_that_stalls_twice_is_filed(checkout):
+def test_a_check_stalled_in_one_pass_is_reported_and_not_filed(checkout):
+    """bcc7a944: both asks of one pass fell in the same two minutes the whole PC was
+    starved, with Postgres idle and no lock held, and a ledger row was filed for it."""
     script = Stalls(times=2)
     line = fm.tend_one("carameli", checkout, fix_cycle.DISPATCH, script)
-    assert line == f"carameli -- FAILED to check its database: {STALL}"
+    assert "FAILED" not in line, "the pass files only lines that say FAILED"
+    assert line == (
+        f"carameli -- its database check stalled, pass 1 of {fm.STALL_PASSES} before it is"
+        f" filed: {STALL}"
+    )
     assert script.calls == ["--check", "--check"], "asked once more, never a third time"
+
+
+def test_a_check_stalled_in_pass_after_pass_is_filed(checkout):
+    """A lock held on `alembic_version` outlasts the machine's moment, and is a defect."""
+    script = Stalls(times=2 * (fm.STALL_PASSES + 1))
+    lines = [
+        fm.tend_one("carameli", checkout, fix_cycle.DISPATCH, script)
+        for _ in range(fm.STALL_PASSES + 1)
+    ]
+    filed = f"carameli -- FAILED to check its database: {STALL}"
+    assert [line == filed for line in lines] == [False] * (fm.STALL_PASSES - 1) + [True, True]
+
+
+@pytest.mark.parametrize("code", [fm.CURRENT, fm.BEHIND, fm.UNKNOWN, 3])
+def test_any_answer_ends_a_run_of_stalls(checkout, code):
+    fm.count_stall("carameli")
+    fm.count_stall("ibkr_trader")
+    fm.tend_one("carameli", checkout, fix_cycle.DISPATCH, Script(check=code, said="boom"))
+    assert fm.read_stalls() == {"ibkr_trader": 1}, "and only that project's"
+
+
+def test_forget_stalls_writes_nothing_when_there_is_nothing_to_forget():
+    fm.forget_stalls("carameli")
+    assert not fm.STALLS.exists()
+
+
+def test_stalled_line_says_failed_from_the_last_pass_it_waits_for():
+    lines = [
+        fm.stalled_line("carameli", "ran past 50s", fix_cycle.DISPATCH)
+        for _ in range(fm.STALL_PASSES)
+    ]
+    assert ["FAILED" in line for line in lines] == [False] * (fm.STALL_PASSES - 1) + [True]
+
+
+def test_a_pass_that_does_not_dispatch_counts_no_stall(checkout):
+    line = fm.tend_one("carameli", checkout, "report", Stalls(times=2))
+    assert "FAILED" not in line
+    assert fm.read_stalls() == {}
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"carameli": "x", "ibkr_trader": 2}'])
+def test_an_unreadable_stall_count_starts_again(text):
+    fm.STALLS.parent.mkdir(parents=True, exist_ok=True)
+    fm.STALLS.write_text(text, encoding="utf-8")
+    assert fm.count_stall("carameli") == 1
 
 
 def test_stalled_check_tells_a_timeout_from_an_answer():
