@@ -17,14 +17,23 @@ asked = "2026-12-14"
 # The PC whose QA deferred to this check, and so the one that has to read its verdict. What
 # it measures is on desktop-ml5f3pj, whose SSH shell is PowerShell.
 on = "DESKTOP-900MT6F"
-# The Python there is uv's, in a folder named after its version: ask the scheduled job.
-run = ["ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-ml5f3pj \"$p = (Get-ScheduledTask devkit-machine-apps).Actions[0].Execute -replace 'pythonw', 'python'; & $p $HOME/vs-code/devkit/checks/idle_retry_lands.py $HOME/vs-code/devkit; exit $LASTEXITCODE\""]
+# The Python there is uv's, in a folder named after its version: ask the scheduled job. The
+# script is this checkout's, on stdin: the checkout there takes a merge at its own pace, and
+# an older copy does not print what the bounds below name.
+run = ["ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-ml5f3pj \"$p = (Get-ScheduledTask devkit-machine-apps).Actions[0].Execute -replace 'pythonw', 'python'; & $p - $HOME/vs-code/devkit; exit $LASTEXITCODE\" < \"{checkout}/checks/idle_retry_lands.py\""]
 # Docker is stopped only once the owner has left the PC idle for half an hour: wait for it.
-case = "wsl_moved"
+case = "idle_passes"
 
-# The case: whether the WSL installed there is newer than the 2.6.3 it was stuck at.
-[measure.wsl_moved]
+# The case: passes that had their chance at WSL, past the window the old worker had open when
+# it was replaced. Every pass but one held because someone was using the PC, offline, or run
+# by hand to report only, and counted whatever came of it.
+[measure.idle_passes]
 min = 1
+
+# 1 when there was such a pass and the WSL installed there is still the 2.6.3 it was stuck
+# at, whatever the reason. With the bound above, a pass needs WSL to have moved.
+[measure.wsl_left_behind]
+max = 0
 
 # Passes that stopped Docker and its containers and had their request dropped, past the
 # window the old worker had open when it was replaced.
