@@ -21,7 +21,13 @@ asked = "2026-12-23"
 # The PC the owner asked about, and one that sends fixers, so it keeps the record of how
 # long each project has been behind.
 on = "DESKTOP-ML5F3PJ"
-run = ["{python} {checkout}/scripts/update_coverage.py --measure"]
+# Nothing is proved until every project is current at once: a gap's age counts from the day
+# it was recorded, so while one is open its age says only that it was noticed lately.
+case = "projects_all_current"
+# The record is the fix pass's, which runs from the installed checkout.
+run = [
+  '{python} "{checkout}/scripts/update_coverage.py" --measure --state "{deployed}/logs/update-coverage.json"',
+]
 
 # Major versions between the Node on this PC's PATH and the newest long-term release that
 # has been out a month.
@@ -30,10 +36,23 @@ max = 0
 
 # The longest any project has been known to pin an old runtime, to hold a manifest no
 # updater reads, or, once it has neither, to run a compose service a major behind. A fixer
-# is sent at each, two a day across all projects, so the backlog of some twenty projects on
-# Python 3.12 takes about two weeks to clear.
+# is sent at each, two a day across all projects. The first backlog, some twenty projects on
+# Python 3.12, is down to four, so a week is enough for whatever comes next.
 [measure.days_behind]
-max = 21
+max = 7
+
+# 1 once no project has such a gap open.
+[measure.projects_all_current]
+min = 1
+
+# Library and framework updates merged in the last two weeks, over every project.
+[measure.updates_landed]
+min = 1
+
+# The longest any of them has been open. One that breaks its project stays open until a
+# fixer has repaired what it broke.
+[measure.updates_waiting_days]
+max = 7
 
 # Compose images whose registry has not answered for a week, so a new major could be out
 # with nothing saying so.

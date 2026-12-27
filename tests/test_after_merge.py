@@ -349,6 +349,29 @@ def test_a_task_waiting_for_its_window_waits_in_the_queue_then_runs():
     )
 
 
+def test_a_window_this_pc_sleeps_through_sends_the_task_itself_never_a_note():
+    """agent-terminal's 03:00 task on a PC off every night: a session was sent at the clock
+    every three days, found nothing to fix, and the task never ran (friction-55c266d332)."""
+    nightly = task(when="inside:03:00-05:00 UTC-05:00", on=am.EVERY_MACHINE)
+    noon = NOW + 9 * 3600
+    early = am.judge(nightly, am.Marks(), facts(), noon - 2 * DAYS, noon)
+    assert early.action == am.WAIT and "Fri 12:00" in early.why
+    missed = am.judge(nightly, am.Marks(), facts(), noon - 4 * DAYS, noon)
+    assert missed.action == am.REROUTE and "off or asleep" in missed.why
+    sent = am.rerouted(nightly, missed.why)
+    assert sent.on == am.EVERY_MACHINE and "Those hours protect something" in sent.agent
+    # Another PC's task is that PC's to give up on.
+    theirs = task(when=nightly.when, on="pc-b")
+    assert am.judge(theirs, am.Marks(), facts(), noon - 4 * DAYS, noon).action == am.WAIT
+
+
+def test_a_weekly_window_that_has_not_come_yet_is_no_miss():
+    sunday = task(when="inside:03:00-05:00 UTC-05:00 sun")
+    # Monday to Friday, then past a Sunday.
+    assert am.judge(sunday, am.Marks(), facts(), NOW - 4 * DAYS, NOW).action == am.WAIT
+    assert am.judge(sunday, am.Marks(), facts(), NOW - 6 * DAYS, NOW).action == am.REROUTE
+
+
 # --- which machine ----------------------------------------------------------------------------
 
 

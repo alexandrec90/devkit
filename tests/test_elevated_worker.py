@@ -1815,6 +1815,10 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     git_wait = worker.GIT_SAMPLES * worker.GIT_POLL
     busy = (worker.BUSY_TRIES - 1) * worker.BUSY_WAIT
     assert listings + worker.APPS_BUDGET + git_wait + busy + longest < int(minutes[1]) * 60
+    # A replacement is an uninstall, the wait for it, and two installs, but starts sooner.
+    gone = worker.GONE_READS * (worker.LOOKUP_TIMEOUT + worker.QUERY_TIMEOUT + worker.GONE_POLL)
+    replaced = worker.REMOVE_TIMEOUT + gone + 2 * (worker.UPGRADE_TIMEOUT + busy)
+    assert listings + worker.REPLACE_BEFORE + replaced < int(minutes[1]) * 60
 
 
 def test_the_second_reading_is_on_the_budgets_clock(tmp_path):
@@ -1923,6 +1927,110 @@ def test_a_packaged_app_no_installer_fits_is_not_asked_again_unscoped(tmp_path):
     fine, _line = worker.upgrade_app(rig.machine, WINGET, CLAUDE, "1.0", "2.0")
     assert not fine
     assert rig.ran == [worker.upgrade_argv(WINGET, CLAUDE, "2.0", worker.MACHINE_SCOPE)]
+
+
+# --- an app whose installer refuses to upgrade --------------------------------------
+
+STUDIO = "Google.AndroidStudio"
+STUDIO_MOVED = f"{STUDIO} 2025.2 -> 2026.2.3.7"
+
+
+class StudioRig(AppsRig):
+    """winget answering for an installed Android Studio, by verb: `answers` are each verb's
+    next codes, and a `list` with none left says it is gone once `uninstall` has run."""
+
+    def __init__(self, tmp_path: Path, **answers: list[int]):
+        super().__init__(tmp_path)
+        self.answers = answers
+
+    def run(self, argv, timeout):
+        if STUDIO not in argv:
+            return super().run(argv, timeout)
+        act = argv[1]
+        self.ran.append(tuple(argv))
+        if self.answers.get(act):
+            return self.answers[act].pop(0)
+        if act == "upgrade":
+            return worker.WINGET_UPGRADE_DENIED
+        gone = act == "list" and "uninstall" in self.acts
+        return worker.WINGET_NOT_INSTALLED - (1 << 32) if gone else 0
+
+    @property
+    def acts(self) -> list[str]:
+        return [argv[1] for argv in self.ran if STUDIO in argv]
+
+    def replace(self) -> tuple[bool, str]:
+        return worker.replace_app(self.machine, WINGET, STUDIO, "2025.2", "2026.2.3.7")
+
+
+def test_an_app_that_refuses_upgrades_is_taken_off_and_installed(tmp_path):
+    """desktop-ml5f3pj, five nights to 2026-12-27: `FAILED (exit 0x8a150114)
+    Google.AndroidStudio 2025.2 -> 2026.2.3.7`, its manifest saying `UpgradeBehavior: deny`."""
+    rig = StudioRig(tmp_path)
+    rig.listing = MACHINE_LISTING.rstrip() + f"\r\nAndroid Studio {STUDIO} 2025.2 2026.2.3.7\r\n"
+    rig.ask(APPS)
+    assert rig.fire() == 0
+    assert rig.acts == ["uninstall", "list", "install"]
+    assert f"upgraded {STUDIO_MOVED}" in rig.log
+
+
+def test_an_unlisted_app_that_refuses_upgrades_says_where_to_list_it(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.codes["GitHub.cli"] = worker.WINGET_UPGRADE_DENIED
+    fine, line = worker.upgrade_app(rig.machine, WINGET, "GitHub.cli", "1.0", "2.0")
+    assert not fine and "0x8a150114" in line and "REPLACED" in line
+
+
+def test_the_uninstaller_is_waited_for_before_the_install(tmp_path):
+    rig = StudioRig(tmp_path, list=[0, 0])
+    assert rig.replace() == (True, f"upgraded {STUDIO_MOVED}")
+    assert rig.slept == [worker.GONE_POLL] * 2
+    rig.processes = '"Un_A.exe","1","Services","0","1 K"\r\n'
+    rig.slept.clear()
+    # Already off the list, so it is owed back whatever still runs.
+    assert worker.taken_off(rig.machine, WINGET, STUDIO)
+    assert len(rig.slept) == worker.GONE_READS - 1
+    assert worker.holder_among(rig.machine, worker.UNINSTALLERS) == "un_a.exe"
+
+
+def test_an_app_that_would_not_come_off_is_not_installed_over(tmp_path):
+    rig = StudioRig(tmp_path, uninstall=[5], list=[0] * worker.GONE_READS)
+    fine, line = rig.replace()
+    assert not fine and "still there" in line and "0x5" in line
+    assert "install" not in rig.acts
+
+
+def test_an_install_that_fails_is_tried_again_and_then_says_the_app_is_gone(tmp_path):
+    rig = StudioRig(tmp_path, install=[1])
+    assert rig.replace() == (True, f"upgraded {STUDIO_MOVED}")
+    rig.answers = {"install": [1, worker.TIMED_OUT]}
+    fine, line = rig.replace()
+    assert not fine and "the old one is off" in line and f"install {STUDIO} again" in line
+    rig.answers = {"install": [worker.WINGET_NO_INSTALLER]}
+    assert rig.replace()[0]
+    assert "--scope" in rig.ran[-2] and "--scope" not in rig.ran[-1]
+
+
+def test_an_app_in_use_or_late_in_the_run_is_left_alone(tmp_path):
+    rig = StudioRig(tmp_path)
+    assert worker.replace_waits(rig.machine, STUDIO, rig.clock) == ""
+    late = rig.clock - worker.REPLACE_BEFORE - 1
+    assert "too late in this run" in worker.replace_waits(rig.machine, STUDIO, late)
+    rig.processes = '"studio64.exe","1","Console","1","1 K"\r\n'
+    assert worker.replace_waits(rig.machine, STUDIO, rig.clock) == "studio64.exe is running"
+    assert worker.in_use(rig.machine, STUDIO, rig.clock) == "studio64.exe is running"
+    assert worker.in_use(rig.machine, "GitHub.cli", rig.clock) == ""
+    rig.processes = ""
+    assert "did not answer" in worker.replace_waits(rig.machine, STUDIO, rig.clock)
+
+
+@pytest.mark.parametrize(
+    ("act", "app", "version"),
+    [("install", STUDIO, "--force"), ("uninstall", "GitHub.cli", ""), ("purge", STUDIO, "1.0")],
+)
+def test_nothing_else_can_be_taken_off(act, app, version):
+    with pytest.raises(ValueError, match="not a"):
+        worker.replaced_argv(WINGET, act, app, version)
 
 
 # --- winget's settings under SYSTEM ------------------------------------------------

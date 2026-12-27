@@ -14,14 +14,19 @@ asked = "2026-12-26"
 # The PC the owner makes the game on, and the one its entry names as `host`.
 on = "DESKTOP-ML5F3PJ"
 # Serves the game's own older files from {work}, on a port of its own, and asks the running
-# gateway for a worktree that does not exist, which starts nothing.
+# gateway for a worktree that does not exist, which starts nothing. Both addresses are opened
+# in this PC's own browser, with no window, and what its tab ends up showing is measured.
 run = ['{python} "{checkout}/checks/app_worktree_refused.py" "{checkout}" "{work}" sprite-arena']
 
 # Trees without the web version that were asked for: none means nothing was measured.
 [measure.trees_tried]
 min = 1
 
-# Those the gateway gave no reason for.
+# Those whose tab does not end up naming the game and saying it is offline.
+[measure.old_worktree_tabs_untitled]
+max = 0
+
+# Those whose page does not show the reason the gateway refused them for.
 [measure.trees_refused_without_a_reason]
 max = 0
 
@@ -31,4 +36,8 @@ max = 0
 
 # The deleted worktree's page, when its title does not name the game and say it is offline.
 [measure.missing_worktree_tabs_untitled]
+max = 0
+
+# And when it does not say that the worktree was landed or deleted.
+[measure.missing_worktree_pages_without_a_reason]
 max = 0

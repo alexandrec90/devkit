@@ -95,6 +95,9 @@ _UNSEARCHED = frozenset(
         ".pytest_cache",
         ".hypothesis",
         ".agents",
+        # What a run left behind: an acceptance check that serves another project's older
+        # files keeps them in its work folder here, `CLAUDE.md` and all.
+        "logs",
         # `.claude/worktrees/<name>`, where `claude --worktree` and a Remote Control
         # server started with `--spawn worktree` cut theirs. Unlike the `.worktrees/`
         # box tier -- which lives beside every checkout and so was never in reach --

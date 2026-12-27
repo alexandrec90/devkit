@@ -1,0 +1,44 @@
+# The elevated worker runs a copy in C:\ProgramData\devkit\elevated, which a merge never
+# reaches, so taking off and reinstalling an app whose installer refuses upgrades
+# (`elevated_worker.REPLACED`) reaches a PC only once the worker is reinstalled there. And
+# no session has watched it move a real Android Studio yet.
+when = "merged"
+on = "every-machine"
+agent = """
+Two steps on this PC, each finished only when its own check says so.
+
+1. Reinstall devkit's elevated worker from devkit's merged default branch, so
+`C:\\ProgramData\\devkit\\elevated\\elevated_worker.py` matches `scripts/elevated_worker.py`.
+
+In devkit's static checkout on this PC (the one the worktrees hang off, never a worktree:
+the installer refuses any other as "a temporary checkout"), fetch and fast-forward the
+default branch, then run
+`python scripts/install-elevated-worker.py --check` there. Exit 0 means it is current:
+nothing to do. Exit 1 means it is outdated or missing: run the installer as an
+administrator, `python -I -S scripts/install-elevated-worker.py --yes`, from that same
+static checkout. Every PC's SSH
+login is an administrator's at High integrity, so run it over `ssh` to this PC through a
+fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Over SSH,
+`python` may be uv's shim in `~\\.local\\bin`, which fails there with "uv trampoline failed
+to spawn Python child process": name a real `python.exe`, such as one under
+`%APPDATA%\\uv\\python\\cpython-3.14.*`.
+
+Finished is `python scripts/install-elevated-worker.py --check` exiting 0 on this PC. Leave
+Docker and WSL to `devkit-machine-apps`, which stops Docker for them once the PC is idle.
+
+2. Only where `winget list --id Google.AndroidStudio --exact --scope machine --source winget`
+shows an older version than its Available column: see the worker replace it. Never close
+Android Studio (`studio64.exe`) yourself; the worker leaves it alone while it is open.
+The worker takes one request per twelve hours, so if the last one in
+`C:\\ProgramData\\devkit\\elevated\\worker.log` is newer, there is nothing to run now: say so
+in the intent, and queue a check of the log for tomorrow with `when = "after:<that time>"`,
+`on` naming this PC. Otherwise make the request as `devkit-machine-apps` does and read the
+log once it has run, half an hour at most.
+
+Finished is the log saying `upgraded Google.AndroidStudio` and the same `winget list` showing
+the new version. If the log says the old one is off and the install failed, install it again
+over that same SSH login (`winget install --id Google.AndroidStudio --exact --silent
+--accept-package-agreements --accept-source-agreements --source winget`), and fix
+`elevated_worker.replace_app` for whatever made it fail. The user's settings, projects and
+SDK are under their profile and must still be there after.
+"""
