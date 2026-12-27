@@ -143,6 +143,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app_views
 import collector_handoff
 import devkit_ports
+import machine_path
 import node_toolchain
 import project_registry
 import resident
@@ -1786,11 +1787,14 @@ class Gateway:
         return replaced and free
 
     def run(self, tick_seconds: float = TICK_SECONDS) -> bool:
-        """Serve until closed, False, or until merged code replaces this gateway's, True."""
+        """Serve until closed, False, or until merged code replaces this gateway's, True.
+        PATH is reread on every tick: a dashboard starts under this process's."""
+        machine_path.refresh()
         for backend in self.backends:
             backend.adopt()
         self.tick()
         while not self.closing.wait(tick_seconds):
+            machine_path.refresh()
             self.tick()
             if self.retiring():
                 self.log(HANDOVER_LINE)

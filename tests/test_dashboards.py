@@ -1218,6 +1218,28 @@ def test_the_gateway_run_ticks_until_closed(tmp_path):
     assert state.is_file()
 
 
+def test_the_gateway_rereads_path_before_it_starts_anything_and_on_every_tick(
+    tmp_path, monkeypatch
+):
+    # 09c9f29e: pip's uv was removed and winget's added while a gateway ran, so every
+    # `uv run` dashboard it started from then on found no uv.
+    calls: list[str] = []
+    monkeypatch.setattr(dashboards.machine_path, "refresh", lambda: calls.append("path"))
+    gateway = quiet_gateway(Machine().backend(HOST_DASHBOARD, tmp_path), lambda: False)
+
+    def tick():
+        calls.append("tick")
+        if calls.count("tick") == 2:
+            gateway.closing.set()
+
+    monkeypatch.setattr(gateway, "tick", tick)
+    try:
+        gateway.run(tick_seconds=0)
+    finally:
+        gateway.close()
+    assert calls == ["path", "tick", "path", "tick"]
+
+
 # --- the gateway redeploying itself -----------------------------------------------------
 
 

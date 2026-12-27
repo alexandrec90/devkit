@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """This PC's machine PATH, and whether a quote left open in it hides a tool from `cmd.exe`;
-`with_registry`, which puts back on a process's PATH what the registry holds now; and
-`linked_folder`, for a tool PATH reaches only through a link an SSH login cannot follow.
+`with_registry`, which puts back on a process's PATH what the registry holds now, and
+`refresh`, which does it to this process; and `linked_folder`, for a tool PATH reaches only
+through a link an SSH login cannot follow.
 
 With a double quote open, `cmd.exe` finds no program on PATH at all and `gh` finds no git
 listed after it, while Python, Git Bash and PowerShell go on finding every one.
@@ -83,6 +84,18 @@ def with_registry(
                 seen.add(entry.rstrip("\\").lower())
                 entries.append(entry)
     return ";".join(entries)
+
+
+def refresh(windows: bool = os.name == "nt") -> None:
+    """This process's own PATH, and so every later child's, with `with_registry` applied;
+    a no-op off Windows. For a job that runs for days: a uv moved from pip to winget while
+    the dashboard gateway ran left it with no uv to start a dashboard by (09c9f29e)."""
+    if not windows:
+        return
+    held = os.environ.get("PATH", "")
+    merged = with_registry(held, (machine_path, user_path))
+    if merged != held:
+        os.environ["PATH"] = merged
 
 
 def linked_folder(

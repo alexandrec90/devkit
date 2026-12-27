@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -106,6 +107,17 @@ def test_holds_reads_an_entry_however_it_is_spelled(monkeypatch):
     assert machine_path.holds(path, "c:\\users\\A\\bin")
     assert not machine_path.holds(path, "C:\\Users\\a")
     assert not machine_path.holds("", "C:\\a")
+
+
+def test_refresh_puts_a_folder_added_since_the_start_on_this_process_path(monkeypatch):
+    monkeypatch.setenv("PATH", "C:\\old")
+    monkeypatch.setattr(machine_path, "machine_path", lambda: "C:\\Windows")
+    monkeypatch.setattr(machine_path, "user_path", lambda: "C:\\WinGet\\uv")
+    machine_path.refresh(windows=False)
+    assert os.environ["PATH"] == "C:\\old"
+    for _again in range(2):  # a second read adds nothing
+        machine_path.refresh(windows=True)
+        assert os.environ["PATH"] == "C:\\old;C:\\Windows;C:\\WinGet\\uv"
 
 
 def test_with_registry_keeps_the_path_when_nothing_can_be_read():
