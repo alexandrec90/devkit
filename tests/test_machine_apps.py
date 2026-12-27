@@ -459,13 +459,26 @@ def test_a_request_that_moved_nothing_names_every_app_it_left_behind(said, why):
     assert {"Docker.DockerDesktop", "Microsoft.WSL"} <= apps.behind_in("\n".join(report.lines))
 
 
-def test_a_worker_blind_to_an_old_wsl_leaves_wsl_named_and_an_answer_adds_nothing():
+def test_every_planned_app_the_worker_says_nothing_of_is_named():
+    """desktop-b9fc8vp, 2026-12: qBittorrent was in the job's listing and not in the
+    worker's, so night after night neither upgraded it nor wrote a line about it."""
     plan = machine_plan(WSL_BEHIND)
+    assert len(plan.upgrades) > 1
     assert apps.left_behind(plan, True, [worker.LEFT_ALONE]) == [
-        "held Microsoft.WSL: the worker found nothing behind"
+        *(
+            f"held {app} {old} -> {new}: the worker found nothing behind"
+            for app, old, new in plan.upgrades
+        ),
+        "held Microsoft.WSL: the worker found nothing behind",
     ]
-    assert apps.left_behind(machine_plan(), True, [worker.LEFT_ALONE]) == []
-    assert apps.left_behind(plan, True, ["upgraded GitHub.cli 2.101.0 -> 2.106.0"]) == []
+    said = [f"upgraded {app} {old} -> {new}" for app, old, new in plan.upgrades[1:]]
+    said.append("held Microsoft.WSL: Docker is running")
+    app, old, new = plan.upgrades[0]
+    assert apps.left_behind(plan, True, said) == [
+        f"held {app} {old} -> {new}: the worker did not name it"
+    ]
+    everything = [*said, f"FAILED (exit 0x1) {app} {old} -> {new}"]
+    assert apps.left_behind(plan, True, everything) == []
 
 
 def test_a_docker_that_will_not_stop_holds_and_is_not_started():
@@ -760,6 +773,10 @@ def test_worker_lines_are_this_verbs_since_the_request():
     ("line", "found"),
     [
         ("upgraded GitHub.cli 2.101.0 -> 2.106.0", ("GitHub.cli", "2.101.0")),
+        (
+            "upgraded Zoom.Zoom.EXE 7.1.9 (48550) -> 7.3.0 (55624)",
+            ("Zoom.Zoom.EXE", "7.1.9 (48550)"),
+        ),
         ("held GitHub.cli 2.101.0 -> 2.106.0: Docker is running", None),
         ("FAILED (exit 0x1) GitHub.cli 2.101.0 -> 2.106.0", None),
     ],
@@ -803,6 +820,7 @@ def test_the_small_pieces_answer_directly(tmp_path):
     assert apps.rollback("GitHub.cli", "2.1") == (
         "winget install --id GitHub.cli --exact --version 2.1 --force"
     )
+    assert '--version "7.1.9 (48550)" --force' in apps.rollback("Zoom.Zoom.EXE", "7.1.9 (48550)")
     done = subprocess.CompletedProcess([], 3, "", "")
     assert apps.last_line(done) == "exit 3"
     plan = worker.plan_apps(USER_LISTING)

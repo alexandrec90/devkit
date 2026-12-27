@@ -111,6 +111,9 @@ asks for this verb by name.
   `machine-apps.log`, and a failed one reaches the pass through `RESULTS`.
 - **A package named for its major is followed out of it** (`SUCCESSORS`): winget calls
   `OpenJS.NodeJS.18` current at the last 18, so the literal id that follows it is installed.
+- **An app the upgrade listing leaves out is looked up by name** (`unlisted`): SYSTEM's
+  winget lists some installs by registry key alone, and qBittorrent sat behind unnamed.
+  The names are `HKLM`'s, and what may enter an argv as an id is still `ID_SHAPE`'s.
 - **An app that cuts the network goes last** (`NETWORK_APPS`): Tailscale's or WARP's
   installer drops the tunnel, and every download after it would fail.
 - **`winget.exe` is found in `C:\\Program Files\\WindowsApps`** (`find_winget`), which only
@@ -364,12 +367,23 @@ WINGET_QUIET = ("--disable-interactivity", "--accept-source-agreements")
 WINGET_INSTALL = ("--silent", "--accept-package-agreements")
 # Lists an app whose installed version winget cannot read (`Unknown`) as behind too.
 WINGET_UNKNOWN = ("--include-unknown",)
-# The source column of an unscoped listing, after the available version.
-WINGET_SOURCES = frozenset({"winget", "msstore"})
 # What winget's own listing may put in an argv: a version and nothing shaped like a flag,
 # and a package id: dotted words, never a leading `-`, nothing a shell or winget parses.
-VERSION_SHAPE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,63}$")
-ID_SHAPE = re.compile(r"^(?=.{3,128}$)[A-Za-z0-9][A-Za-z0-9+_-]*(?:\.[A-Za-z0-9+_-]+)+$")
+# A version may carry one note in parentheses: Zoom's `7.3.0 (55624)`.
+VERSION_WORDS = r"[0-9][0-9A-Za-z.+-]{0,63}(?: \([0-9A-Za-z .+-]{1,32}\))?"
+ID_WORD = r"(?=\S{3,128}(?:\s|$))[A-Za-z0-9][A-Za-z0-9+_-]*(?:\.[A-Za-z0-9+_-]+)+"
+VERSION_SHAPE = re.compile(rf"^{VERSION_WORDS}$")
+ID_SHAPE = re.compile(rf"^{ID_WORD}$")
+# A row of winget's table, its cells found from the right (`parse_listing`).
+LISTED_ROW = re.compile(
+    rf"^(?:.*\s)?(?P<app>{ID_WORD})"
+    r"\s+(?P<installed>(?:[<>]\s)?[^\s(<>]\S*(?: \([^()]*\))?)"
+    rf"\s+(?P<available>{VERSION_WORDS})(?:\s+(?:winget|msstore))?\s*$"
+)
+# The name cell and id of a per-machine install winget matches to no package.
+UNIDENTIFIED_ROW = re.compile(r"^(?P<name>\S.*?)\s+ARP\\Machine\\\S")
+# Where a name's own version starts, which a lookup of the name has to leave out.
+NAMED_VERSION = re.compile(r"\s+(?=[v(]?\d+\.|\()")
 # The process Docker Desktop's engine runs as. Not Desktop's own image: this file never
 # names a Docker program it could start (`tests/test_elevated_worker.py`).
 DOCKER_BACKEND = "com.docker.backend.exe"
@@ -446,6 +460,10 @@ LISTINGS = 2
 # Each of the two questions a `SUCCESSORS` app costs in both. Short, because the worst run
 # has only minutes to spare under the time limit; one that times out waits for a night.
 SUCCESSOR_TIMEOUT = 45
+# The lookups of installs winget gave no id (`unlisted`): together, and each. One takes
+# about a second, and this PC has 13. In both listings, `recover`'s on `APPS_BUDGET`.
+LOOKUPS_BUDGET = 60
+LOOKUP_TIMEOUT = 20
 # Apps Windows installs per user and lets only an administrator update: an MSIX package
 # with a service in it. The job's own upgrade is refused (0x80073d28), and winget's machine
 # listing names one only once it has been provisioned, so on desktop-b9fc8vp Claude sat at
@@ -1052,24 +1070,62 @@ def packaged_behind(
 
 def parse_listing(listing: str) -> dict[str, tuple[str, str]]:
     """`{app: (installed, available)}` for every row of `winget upgrade`'s table, in its
-    order. Read from the right, since a name may be any width and hold spaces: the source
-    when there is one, the available version, the installed one -- a range (`< 3.14.7`)
-    kept whole -- then the id. A row whose id or available version is not shaped like one
-    (a header, a footer, a cell winget cut short with an ellipsis) is no row."""
+    order. Read from the right (`LISTED_ROW`), since a name may be any width and hold
+    spaces: the source when there is one, the available version, the installed one -- a
+    range (`< 3.14.7`) or a note (`7.1.9 (48550)`) kept whole -- then the id. A row whose
+    id or available version is not shaped like one (a header, a footer, a cell winget cut
+    short with an ellipsis) is no row."""
     found: dict[str, tuple[str, str]] = {}
     for line in re.split(r"[\r\n]+", listing or ""):
-        words = line.split()
-        if words and words[-1] in WINGET_SOURCES:
-            words = words[:-1]
-        if len(words) < 3:
-            continue
-        available, installed, at = words[-1], words[-2], -3
-        if len(words) >= 4 and words[-3] in ("<", ">"):
-            installed, at = words[-3] + words[-2], -4
-        app = words[at]
-        if app not in found and ID_SHAPE.match(app) and VERSION_SHAPE.match(available):
-            found[app] = (installed, available)
+        row = LISTED_ROW.match(line)
+        if row and row["app"] not in found:
+            installed = re.sub(r"^([<>])\s", r"\1", row["installed"])
+            found[row["app"]] = (installed, row["available"])
     return found
+
+
+def inventory_argv(winget: str) -> tuple[str, ...]:
+    """Everything installed per machine, the installs winget matches to no package too."""
+    return (winget, "list", "--scope", MACHINE_SCOPE, *WINGET_QUIET)
+
+
+def named_argv(winget: str, name: str) -> tuple[str, ...]:
+    """What winget's catalogue has for the per-machine install called `name`, a name read
+    from `HKLM` by `unidentified`, which refuses one that could read as a flag."""
+    scope = ("--scope", MACHINE_SCOPE)
+    return (winget, "list", "--name", name, *scope, *WINGET_SOURCE, *WINGET_QUIET)
+
+
+def unidentified(inventory: str) -> list[str]:
+    """The names, each without its version, of the installs in `inventory_argv`'s table that
+    winget matched to no package. One it cut short with an ellipsis finds nothing."""
+    names = []
+    for line in re.split(r"[\r\n]+", inventory or ""):
+        row = UNIDENTIFIED_ROW.match(line)
+        name = NAMED_VERSION.split(row["name"], maxsplit=1)[0] if row else ""
+        if name and name[0].isalnum() and "\N{HORIZONTAL ELLIPSIS}" not in name:
+            names.append(name)
+    return list(dict.fromkeys(names))
+
+
+def unlisted(machine: Machine, winget: str) -> str:
+    """Rows, as `parse_listing` reads them, for the apps behind that the upgrade listing
+    leaves out: under SYSTEM winget listed an old qBittorrent by its registry key alone, so
+    each such install is looked up by name. No lookup starts past `LOOKUPS_BUDGET`."""
+    until = machine.now() + LOOKUPS_BUDGET
+    rows = []
+    for name in unidentified(machine.query(inventory_argv(winget), LOOKUP_TIMEOUT)):
+        if machine.now() >= until:
+            break
+        answer = machine.query(named_argv(winget, name), LOOKUP_TIMEOUT)
+        # Without that column every install found is current, and a row's cells are others.
+        if "Available" in answer:
+            rows += [
+                f"{app} {installed} {available}"
+                for app, (installed, available) in parse_listing(answer).items()
+                if VERSION_SHAPE.match(installed)
+            ]
+    return "\n".join(rows)
 
 
 def parse_upgrades(listing: str, apps: Sequence[str]) -> dict[str, tuple[str, str]]:
@@ -1123,15 +1179,17 @@ def plan_apps(listing: str, winget: str = "", leave: Sequence[str] = ()) -> Apps
 
 
 def apps_plan(machine: Machine) -> AppsPlan:
-    """Find winget and read its listing: `plan_apps` over the per-machine apps, WSL by its
-    own record (`wsl_outdated`), and `packaged_behind` first, ahead of what has to go last.
-    Writes nothing."""
+    """Find winget and read its listing: `plan_apps` over the per-machine apps, those the
+    listing leaves out among them (`unlisted`), WSL by its own record
+    (`wsl_outdated`), and `packaged_behind` first, ahead of what has to go last. Writes
+    nothing."""
     winget = machine.winget() if machine.winget is not None else ""
     if not winget:
         return AppsPlan(error="no winget under the system's WindowsApps folder")
     listing = machine.query(listing_argv(winget, MACHINE_SCOPE), LISTING_TIMEOUT)
     if not listing.strip():
         return AppsPlan(winget, error="winget's listing came back empty")
+    listing += "\n" + unlisted(machine, winget)
     plan = with_successors(plan_apps(listing, winget), machine.query)
     packaged = packaged_behind(machine, winget, [app for app, _old, _new in plan.upgrades])
     return replace(
