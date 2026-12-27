@@ -244,6 +244,33 @@ def test_tree_detail_leads_with_the_host_and_says_what_to_do(monkeypatch):
     assert triage.PERSON_STEP not in said, "a fixer's step, not the owner's"
 
 
+UNSAVED = f"session tree roguelike:orbiting: {session_trees.UNSAVED_SAID}: C:/a b/orbiting"
+
+
+def test_unsaved_work_is_filed_to_be_pushed_first_until_a_report_drops_it(tmp_path, monkeypatch):
+    """The fleet audit of 2026-12-27: `mutable-orbiting-thompson` had held a whole game skin
+    nobody committed since October."""
+    monkeypatch.setenv(fix_findings.harness_events.HOST_ENV, "some-pc")
+    log = tmp_path / fix_stranded.REAP_LOG
+    log.parent.mkdir()
+    log.write_text(f"# reap-stale\n{STRANDED}\n{UNSAVED}\n", encoding="utf-8")
+    assert fix_stranded.stranded_trees(UNSAVED) == [], "each line is one kind's"
+    [_stranded, found] = fix_stranded.findings(tmp_path)
+    assert (found.kind, found.project) == (fix_stranded.UNSAVED_KIND, "roguelike")
+    assert found.detail == fix_stranded.unsaved_detail("roguelike:orbiting", "C:/a b/orbiting")
+    assert found.detail.index("push its branch") < found.detail.index("git worktree remove C:/a b")
+    row = fix_findings.harness_events.event_line(
+        "2026-12-27T11:00:00+00:00", found.event, found.fields()
+    )
+    (tmp_path / "logs" / "harness-events.log").write_text(row + "\n", encoding="utf-8")
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "still there"
+    busy = "session tree roguelike:orbiting: it holds work saved nowhere else, but s1 -- kept"
+    log.write_text(f"# reap-stale\n{busy}\n", encoding="utf-8")
+    assert fix_stranded.retire_unstranded(tmp_path) == [], "a session in it settles nothing"
+    log.write_text("# reap-stale\nnothing left behind\n", encoding="utf-8")
+    assert len(fix_stranded.retire_unstranded(tmp_path)) == 1
+
+
 @pytest.mark.parametrize(
     ("line", "held"),
     [

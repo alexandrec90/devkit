@@ -889,6 +889,135 @@ def test_a_tree_whose_commits_no_pr_holds_is_named_and_kept(tmp_path):
     assert _unlanded_sweep(tmp_path, pulls()[0], long_quiet - 1) == ([], False), "too soon"
 
 
+def _one_tree(tmp_path, one, idle: float | None, status: str = "", own: str = "0", apply=True):
+    """What one pass says of `one`, whose `git status` prints `status`, and git's calls."""
+    said: list[str] = []
+    calls: list[list[str]] = []
+    git = on_main(own)
+
+    def run(argv):
+        calls.append(argv)
+        if "diff" in argv:
+            return done(1)  # a change of more than line endings
+        return done(out=status) if "status" in argv else git(argv)
+
+    checkout = tmp_path / "carameli"
+    st._Sweep(checkout, apply, said.append, run, {}, lambda: [], pulls()[0]).tree(one, idle, None)
+    return said, calls
+
+
+LONG_QUIET = st.STRANDED_HOURS * 3600
+
+
+def test_a_tree_of_uncommitted_work_nobody_is_in_is_named_and_kept(tmp_path):
+    """The fleet audit of 2026-12-27: eight stood on one PC for up to three months, and
+    the pass said nothing of any."""
+    one = tree(tmp_path)
+    said, calls = _one_tree(tmp_path, one, LONG_QUIET, " M app.py\n?? notes.txt\n")
+    assert said == [f"session tree carameli:{one.path.name}: {st.UNSAVED_SAID}: {one.path}"]
+    assert not any("remove" in argv for argv in calls)
+    for idle in (LONG_QUIET - 1, None):
+        assert _one_tree(tmp_path, one, idle, " M app.py\n")[0] == []
+
+
+def test_an_edit_made_by_hand_keeps_a_tree_from_being_called_unsaved(tmp_path):
+    one = tree(tmp_path)
+    one.path.mkdir(parents=True)
+    (one.path / "app.py").write_text("x", encoding="utf-8")
+    assert _one_tree(tmp_path, one, LONG_QUIET, " M app.py\n")[0] == []
+    assert st.touched_seconds(one.path, ["app.py"], now=0) < 0
+    assert st.touched_seconds(one.path, ["gone.py"]) == float("inf")
+
+
+def test_unsaved_work_a_session_stands_beside_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "occupied", lambda *_a, **_k: "interactive session s1 still in it")
+    [line], _calls = _one_tree(tmp_path, tree(tmp_path), LONG_QUIET, "?? notes.txt\n")
+    assert "interactive session s1" in line and line.endswith("-- kept")
+
+
+def test_a_generated_file_alone_in_its_folder_is_still_noise(tmp_path):
+    """`git status` folds a wholly untracked folder to `?? .codex/`, which kept six trees
+    with nothing in them for six weeks."""
+    repo = tmp_path / "repo"
+    (repo / ".codex").mkdir(parents=True)
+    (repo / ".codex" / "config.toml").write_text("x", encoding="utf-8")
+    assert st._run(["git", "init", "--quiet", str(repo)]).returncode == 0
+    assert st.changes(repo, st._run) == ([], [".codex/config.toml"])
+
+
+def half_cut(tmp_path):
+    return st.Tree(tree(tmp_path).path, "agent/x", "abc", True, st.INITIALIZING)
+
+
+def test_the_locks_reason_is_read():
+    text = "worktree C:/w/t\nHEAD 1\nbranch refs/heads/x\nlocked initializing\n"
+    [found] = st.parse_trees(text)
+    assert (found.locked, found.lock) == (True, st.INITIALIZING)
+
+
+def test_a_checkout_git_never_finished_is_removed_once_quiet(tmp_path, monkeypatch):
+    """fix-pass-rescue-1218-0450: the watchdog ended `git worktree add`, and the lock it
+    left read as a session's for good."""
+    monkeypatch.setattr(st, "spoken_in", lambda _path: False)
+    one, half = half_cut(tmp_path), "D  app.py\n?? app.py\n"
+    said, calls = _one_tree(tmp_path, one, QUIET, half)
+    assert said == [f"session tree carameli:{one.path.name}: {st.HALF_CUT_SAID} -- removed"]
+    [removed] = [argv for argv in calls if "remove" in argv]
+    assert removed[-3:] == ["--force", "--force", str(one.path)]
+    assert _one_tree(tmp_path, one, QUIET - 2, half)[0] == [], "it may be cutting it now"
+    assert _one_tree(tmp_path, one, None, half)[0] == []
+    [line], calls = _one_tree(tmp_path, one, QUIET, half, apply=False)
+    assert line.endswith("-- would remove") and not any("remove" in argv for argv in calls)
+
+
+def test_a_half_cut_tree_somebody_worked_in_is_unsaved_work(tmp_path, monkeypatch):
+    one = half_cut(tmp_path)
+    monkeypatch.setattr(st, "spoken_in", lambda _path: True)
+    for status, own in (("?? app.py\n", "0"), ("", "1")):
+        [line], calls = _one_tree(tmp_path, one, LONG_QUIET, status, own)
+        assert st.UNSAVED_SAID in line and not any("remove" in argv for argv in calls)
+    assert _one_tree(tmp_path, one, QUIET, "")[0][0].endswith("-- removed"), "nothing to keep"
+    monkeypatch.setattr(st, "occupied", lambda *_a, **_k: "a shell still in it")
+    [line], calls = _one_tree(tmp_path, one, QUIET, "")
+    assert line.endswith("-- kept") and not any("remove" in argv for argv in calls)
+
+
+def test_a_half_cut_tree_that_would_not_go_is_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "discard", lambda *_a: "git worktree remove refused, and more")
+    monkeypatch.setattr(st, "admin_only", lambda _path: "")
+    [line], _calls = _one_tree(tmp_path, half_cut(tmp_path), QUIET, "")
+    assert st.REAP_REFUSED in line
+
+
+def test_discard_finishes_what_git_refused_then_unlocks_and_prunes(tmp_path):
+    one, checkout = half_cut(tmp_path), tmp_path / "carameli"
+    one.path.mkdir(parents=True)
+    calls: list[str] = []
+
+    def run(argv):
+        calls.append(argv[4])
+        return done(1 if "remove" in argv else 0)
+
+    assert "in use" in st.discard(one, checkout, run, lambda _path: ("in use", []))
+    assert calls == ["remove"]
+    calls.clear()
+    assert st.discard(one, checkout, run, lambda path: (path.rmdir() or "", [])) == ""
+    assert calls == ["remove", "unlock", "prune"]
+
+
+def test_spoken_in_reads_the_transcript_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(st.rc_machine, "sessions_store", lambda: tmp_path)
+    assert not st.spoken_in(tmp_path / "never")
+    monkeypatch.setattr(st.rc_machine, "sessions_store", lambda: tmp_path / "gone")
+    assert st.spoken_in(tmp_path / "never"), "unknowable keeps the files"
+
+
+def test_on_origin_reads_only_a_clean_answer(tmp_path):
+    one = tree(tmp_path)
+    assert st.on_origin(one, on_main("0")) and not st.on_origin(one, on_main("2"))
+    assert not st.on_origin(one, lambda _argv: done(128))
+
+
 def test_a_tree_with_an_open_pr_or_no_commit_of_its_own_is_not_called_stranded(tmp_path):
     long_quiet = st.STRANDED_HOURS * 3600
     is_open = lambda *args: done(

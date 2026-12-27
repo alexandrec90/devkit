@@ -1302,6 +1302,16 @@ def test_record_files_once_and_empties_the_journal(ctx):
     assert fix_loop.backlog(ctx) == 1
 
 
+def test_close_files_and_retires_the_checks_no_fixer_is_sent_at(ctx, monkeypatch):
+    stuck = fix_findings.Finding(fix_loop.fix_checks.KIND, "carameli", "levels failed twice")
+    asked = []
+    monkeypatch.setattr(fix_loop.fix_checks, "findings", lambda *at: asked.append(at) or [stuck])
+    monkeypatch.setattr(fix_loop.fix_checks, "retire", lambda *at: asked.append(at) or ["gone"])
+    closed, journal = close(ctx)
+    assert stuck in journal.findings and "gone" in closed.verified
+    assert asked == [(ctx.devkit_dir, ctx.root)] * 2
+
+
 def test_verify_reopens_what_did_not_land(ctx, monkeypatch):
     monkeypatch.setattr(fix_loop.fix_reports, "read_trees", lambda root, projects: [])
     report = f"{NOW.isoformat()}\tevent=agent-report\tproject=devkit\tmessage=x"

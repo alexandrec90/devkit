@@ -30,6 +30,10 @@ stranded state in the other tier: `session_trees` names it, and whether its work
 wanted is a session's to judge. Its row stays open while the report leaves the tree
 unjudged (`unjudged`), or an hour of GitHub answering nothing would retire and refile it.
 
+**And one holding files nobody committed** (`UNSAVED_KIND`), which the reap used to keep
+without naming: eight stood on desktop-b9fc8vp at the fleet audit of 2026-12-27, for up to
+three months.
+
 **And so is a static checkout parked on unshipped work** (`stranded_checkouts`), which the
 same reconcile report marks (`worktree.mark_stranded_checkouts`) and only printed until the
 fleet audit of 2026-12-26: two checkouts held the only copy of their commits for days, and
@@ -85,6 +89,12 @@ TREE_KIND = "stranded-tree"
 # `session_trees.STRANDED_SAID`, then the tree's path.
 STRANDED_LINE = re.compile(
     r"^session tree (?P<tree>\S+): no PR holds its commits, and it has been quiet .* -- kept: "
+    r"(?P<path>.+)$"
+)
+UNSAVED_KIND = "unsaved-tree"
+# `session_trees.UNSAVED_SAID`, then the tree's path.
+UNSAVED_LINE = re.compile(
+    r"^session tree (?P<tree>\S+): it holds work saved nowhere else, untouched .* -- kept: "
     r"(?P<path>.+)$"
 )
 # What the reap says of a tree it could not settle, of a checkout whose PRs it could not
@@ -167,10 +177,10 @@ def still_there(said: str) -> bool:
     return named is not None and Path(named["path"]).exists()
 
 
-def stranded_trees(text: str) -> list[tuple[str, str]]:
+def stranded_trees(text: str, said: re.Pattern[str] = STRANDED_LINE) -> list[tuple[str, str]]:
     """`(<project>:<tree>, its path)` for each session tree the reap report `text` says
-    holds commits no PR does."""
-    found = (STRANDED_LINE.match(line) for line in text.splitlines())
+    holds commits no PR does, or with `UNSAVED_LINE` work nobody committed."""
+    found = (said.match(line) for line in text.splitlines())
     return [(named["tree"], named["path"].strip()) for named in found if named]
 
 
@@ -186,6 +196,17 @@ def tree_detail(tree: str, path: str) -> str:
         f"origin's default branch, land from a fresh tree what is missing there and still "
         f"wanted, then `git worktree remove {path}` from its checkout; push its branch first "
         "if origin lacks it"
+    )
+
+
+def unsaved_detail(tree: str, path: str) -> str:
+    """The finding's detail for a tree of uncommitted work. A person may have written it,
+    so all of it is pushed before the tree goes, whatever the session makes of it."""
+    return (
+        f"{_tree_lead(tree)}holds uncommitted work, untouched for days with nobody in it: "
+        f"commit all of it there and push its branch, so none is lost, then compare it with "
+        f"origin's default branch, land from a fresh tree what is missing there and still "
+        f"wanted, and `git worktree remove {path}` from its checkout"
     )
 
 
@@ -250,6 +271,10 @@ def findings(devkit_dir: Path) -> list[fix_findings.Finding]:
     trees = [
         (LOCKED_KIND, tree, locked_detail(tree, command)) for tree, command in locked_trees(reaped)
     ] + [(TREE_KIND, tree, tree_detail(tree, path)) for tree, path in stranded_trees(reaped)]
+    trees += [
+        (UNSAVED_KIND, tree, unsaved_detail(tree, path))
+        for tree, path in stranded_trees(reaped, UNSAVED_LINE)
+    ]
     return unanswered(devkit_dir, RECONCILE_LOG, held) + unanswered(
         devkit_dir,
         REAP_LOG,
@@ -297,4 +322,7 @@ def retire_unstranded(devkit_dir: Path) -> list[str]:
         note = "the last reap no longer calls the tree stranded: landed, reaped or in use"
         now = {tree_detail(tree, path) for tree, path in stranded_trees(text)}
         lines += _retire(devkit_dir, TREE_KIND, now, note, lambda said: unjudged(text, said))
+        note = "the last reap no longer calls the tree's work unsaved: committed, gone or in use"
+        now = {unsaved_detail(tree, path) for tree, path in stranded_trees(text, UNSAVED_LINE)}
+        lines += _retire(devkit_dir, UNSAVED_KIND, now, note, lambda said: unjudged(text, said))
     return lines

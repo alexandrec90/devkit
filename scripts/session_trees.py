@@ -57,6 +57,17 @@ other commits and one not, and no log said either (8da0f9a2). Such a tree is nev
 here, since whether its work is wanted is a judgement; after `STRANDED_HOURS` the artifact
 names it and `fix_stranded.py` files it for a session to land or drop.
 
+**So is a tree holding files nobody committed** (`_Sweep.unsaved`), once neither a session
+nor an edit has touched it for `STRANDED_HOURS`. Such a tree was kept without a word: at
+the fleet audit of 2026-12-27 eight stood on desktop-b9fc8vp with
+up to 1,700 changed lines each, the oldest since September.
+
+**A checkout git never finished is nobody's** (`_Sweep.half_cut`). `git worktree add` locks
+a tree `initializing` while it works, and one ended by force leaves that lock, which read
+as a session's: two rescue trees and an after-merge one stood so for up to 45 days. It
+goes once quiet, unless a commit is only there, or files are and a session has spoken in
+it, which make it an unsaved tree like any other.
+
 Anything else keeps the tree, with the reason. The compose project goes first, scoped
 with `-p` to the tree's own name; a name equal to the checkout's would be the static
 checkout's stack and is refused. The worktree is removed without `--force`, so git's
@@ -176,6 +187,13 @@ UNKNOWN_COMMIT = "No commit found for SHA"
 STRANDED_HOURS = 72
 # The line `fix_stranded.STRANDED_LINE` reads.
 STRANDED_SAID = f"no PR holds its commits, and it has been quiet over {STRANDED_HOURS}h -- kept"
+# The line `fix_stranded.UNSAVED_LINE` reads.
+UNSAVED_SAID = f"it holds work saved nowhere else, untouched for over {STRANDED_HOURS}h -- kept"
+# `_held`'s reason for a tree with work in it.
+DIRTY = "holds uncommitted or untracked files"
+# Git's own reason on the lock it takes while `git worktree add` works.
+INITIALIZING = "initializing"
+HALF_CUT_SAID = "git never finished cutting it"
 
 # `reap`'s answer when `compose down` could not reach Docker's engine. The tree is kept
 # whole rather than removed: its stack's containers and volumes would outlive it with
@@ -222,6 +240,7 @@ class Tree:
     branch: str
     head: str
     locked: bool
+    lock: str = ""  # the lock's reason, when git or whoever took it gave one
 
 
 def parse_trees(porcelain: str) -> list[Tree]:
@@ -240,6 +259,7 @@ def parse_trees(porcelain: str) -> list[Tree]:
                     branch=fields.get("branch", "").removeprefix("refs/heads/"),
                     head=fields.get("HEAD", ""),
                     locked="locked" in fields,
+                    lock=fields.get("locked", ""),
                 )
             )
         fields = {}
@@ -301,9 +321,11 @@ def changes(tree: Path, run: Run) -> tuple[list[str], list[str]] | None:
 
     Noise is what holds no work: an untracked `GENERATED` file, and a tracked file whose
     only change is its line endings -- `git diff` shows nothing for it, but `status`
-    lists it (carameli's `.secrets.baseline` rewritten CRLF, in six trees).
+    lists it (carameli's `.secrets.baseline` rewritten CRLF, in six trees). Every file is
+    asked for: a folder git tracks nothing in is otherwise one line, `?? .codex/`, which is
+    no `GENERATED` name, and kept six empty trees for six weeks (2026-12-27).
     """
-    status = run(["git", "-C", str(tree), "status", "--porcelain"])
+    status = run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=all"])
     if status.returncode != 0:
         return None
     work: list[str] = []
@@ -361,10 +383,32 @@ def stillborn(tree: Tree, run: Run, now: _dt.datetime | None = None) -> bool:
         return False
     if age < _dt.timedelta(hours=QUIET_HOURS):
         return False
+    return on_origin(tree, run)
+
+
+def on_origin(tree: Tree, run: Run) -> bool:
+    """Whether every commit of `tree`'s `HEAD` is on some branch of origin."""
     only_here = run(
         ["git", "-C", str(tree.path), "rev-list", "--count", tree.head, "--not", "--remotes=origin"]
     )
     return only_here.returncode == 0 and only_here.stdout.strip() == "0"
+
+
+def spoken_in(tree: Path) -> bool:
+    """Whether a session ever wrote a transcript in `tree`; True when that is unknowable."""
+    return rc_machine.last_activity(tree, rc_machine.sessions_store()) != 0.0
+
+
+def touched_seconds(tree: Path, files: Sequence[str], now: float | None = None) -> float:
+    """Seconds since the newest of `files` in `tree` was written: an edit made by hand
+    leaves no transcript. Infinite when none can be read, as deletions cannot."""
+    newest = 0.0
+    for name in files:
+        try:
+            newest = max(newest, (tree / name).stat().st_mtime)
+        except OSError:
+            continue
+    return (time.time() if now is None else now) - newest if newest else float("inf")
 
 
 def holds_nothing(tree: Tree, run: Run) -> bool:
@@ -451,7 +495,7 @@ def _held(tree: Tree, checkout: Path, seen: Seen) -> str:
     if seen.dirty is None:
         return "its status could not be read"
     if seen.dirty:
-        return "holds uncommitted or untracked files"
+        return DIRTY
     if not tree.branch:
         return "detached HEAD"
     return ""
@@ -551,6 +595,23 @@ def reap(
         if finished
         else ""
     )
+
+
+def discard(
+    tree: Tree, checkout: Path, run: Run, remove: Remove = box_teardown.force_remove_box
+) -> str:
+    """Remove a tree git never finished cutting: `""` on success, else the error. `--force`
+    twice, for its lock. What git could not delete is finished with `remove`, and unlocked
+    then, since a prune passes over a locked record."""
+    git = ["git", "-C", str(checkout), "worktree"]
+    if run([*git, "remove", "--force", "--force", str(tree.path)]).returncode == 0:
+        return ""
+    error = remove(tree.path)[0] if tree.path.exists() else ""
+    if error:
+        return f"git worktree remove refused, and finishing it failed: {error}"
+    run([*git, "unlock", str(tree.path)])
+    run([*git, "prune"])
+    return ""
 
 
 def admin_only(path: Path) -> str:
@@ -762,21 +823,16 @@ class _Sweep:
         """Assess (and with `apply`, reap) `tree`. 1 for a failed reap, else 0."""
         found = changes(tree.path, self.run)
         work, noise = found if found is not None else ([], [])
+        label = f"session tree {self.checkout.name}:{wt.label(tree.path)}"
+        if tree.lock == INITIALIZING:
+            return self.half_cut(tree, label, idle, work)
         unborn = self.allowance > 0 and stillborn(tree, self.run)
-        # A branch a merged PR names at another head is no reason to skip the question:
-        # a session that landed its PR and moved back onto origin's commit holds nothing,
-        # and no PR will ever name that HEAD (six such trees on desktop-900mt6f, the
-        # oldest 462 hours quiet, at #1192's QA). Only a tree the merged path already
-        # lets go is spared the question and the allowance.
-        empty = (
-            not unborn
-            and self.allowance > 0
-            and self.merged.get(tree.branch) != tree.head
-            and holds_nothing(tree, self.run)
-        )
+        empty = not unborn and self.empty(tree)
         seen = Seen(None if found is None else bool(work), idle, unborn, empty)
         kept = verdict(tree, self.checkout, seen, self.merged, given_up)
-        label = f"session tree {self.checkout.name}:{wt.label(tree.path)}"
+        if kept == DIRTY:
+            self.unsaved(tree, label, idle, work)
+            return 0
         if kept and not self.landed(tree, label, seen):
             return 0
         reason = LANDED_SAID if kept else EMPTY_SAID if empty else self.reason(tree, unborn)
@@ -794,6 +850,53 @@ class _Sweep:
         line, failed = reap_outcome(tree.path, error, reason)
         self.say(f"{label}: {line}")
         return int(failed)
+
+    def empty(self, tree: Tree) -> bool:
+        """Whether `tree` holds no commit of its own, asked while the allowance lasts.
+
+        A branch a merged PR names at another head is no reason to skip the question:
+        a session that landed its PR and moved back onto origin's commit holds nothing,
+        and no PR will ever name that HEAD (six such trees on desktop-900mt6f, the
+        oldest 462 hours quiet, at #1192's QA). Only a tree the merged path already
+        lets go is spared the question and the allowance."""
+        return (
+            self.allowance > 0
+            and self.merged.get(tree.branch) != tree.head
+            and holds_nothing(tree, self.run)
+        )
+
+    def half_cut(self, tree: Tree, label: str, idle: float | None, work: list[str]) -> int:
+        """Assess (and with `apply`, remove) a tree git left locked `initializing`. The
+        files of one no session ever spoke in are git's own unfinished checkout, not work."""
+        if idle is None or idle < QUIET_HOURS * 3600:
+            return 0
+        if not on_origin(tree, self.run) or (work and spoken_in(tree.path)):
+            self.unsaved(tree, label, idle, work)
+            return 0
+        if standing := occupied(tree.path, self.sessions(), self.apply):
+            self.say(f"{label}: {HALF_CUT_SAID}, but {standing} -- kept")
+            return 0
+        if not self.apply:
+            self.say(f"{label}: {HALF_CUT_SAID} -- would remove")
+            return 0
+        error = discard(tree, self.checkout, self.run)
+        if not error:
+            self.say(f"{label}: {HALF_CUT_SAID} -- removed")
+            return 0
+        line, failed = reap_outcome(tree.path, error)
+        self.say(f"{label}: {line}")
+        return int(failed)
+
+    def unsaved(self, tree: Tree, label: str, idle: float | None, work: list[str]) -> None:
+        """Name a kept tree with work in it that neither a session nor an edit has touched
+        for `STRANDED_HOURS`, for `fix_stranded.py` to file."""
+        quiet = 0.0 if idle is None else min(idle, touched_seconds(tree.path, work))
+        if quiet < STRANDED_HOURS * 3600:
+            return
+        if standing := occupied(tree.path, self.sessions(), apply=False):
+            self.say(f"{label}: it holds work saved nowhere else, but {standing} -- kept")
+        else:
+            self.say(f"{label}: {UNSAVED_SAID}: {tree.path}")
 
     def landed(self, tree: Tree, label: str, seen: Seen) -> bool:
         """Whether a tree the listings keep landed after all. GitHub is asked only of one

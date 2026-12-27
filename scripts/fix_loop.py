@@ -53,6 +53,7 @@ import bg_sessions
 import collector_tasks
 import collectors
 import elevated_request
+import fix_checks
 import fix_cycle
 import fix_findings
 import fix_ledger
@@ -61,6 +62,7 @@ import fix_stall
 import fix_stranded
 import fix_tripwires
 import fix_verify
+import fixer_login
 import friction_pending
 import job_claims
 import ship_intent
@@ -166,6 +168,7 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
     journal.add(*journal.step("jobs", job_findings, ctx, default=[]))
     journal.add(*journal.step("collectors", collector_findings, ctx, default=[]))
     journal.add(*journal.step("stranded", fix_stranded.findings, ctx.devkit_dir, default=[]))
+    journal.add(*journal.step("checks", fix_checks.findings, ctx.devkit_dir, ctx.root, default=[]))
     if ctx.writes:
         closed.verified += journal.step("verify", _verify, ctx, default=[])
         closed.verified += journal.step("recheck", _recheck, ctx, default=[])
@@ -181,6 +184,9 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
         closed.verified += journal.step("path-cleared", retire_cleared_paths, ctx, default=[])
         closed.verified += journal.step(
             "unstranded", fix_stranded.retire_unstranded, ctx.devkit_dir, default=[]
+        )
+        closed.verified += journal.step(
+            "unreported", fix_checks.retire, ctx.devkit_dir, ctx.root, default=[]
         )
         runner = ship_intent.run_quiet
         closed.stopped = journal.step(
@@ -442,14 +448,11 @@ def _note_signed_in(closed: Closed, transcript: str) -> None:
     closed.signed_in = max(closed.signed_in, fix_findings.stamp_of(began and began.isoformat()))
 
 
-# Stable across every tree it hits, and naming the step no fixer can take, so its group
-# awaits a person (`triage.awaiting_person`) instead of being sent a fixer that dies too;
-# every re-send until then dies free (`mark_interrupted`).
-LOGIN_KIND = "fixer-login-refused"
-LOGIN_DETAIL = (
-    "dispatched sessions end at their first reply, Claude Code's stored login refused "
-    f"-- {triage.PERSON_STEP} run `claude auth login` on this machine"
-)
+# `fixer_login.py`'s, kept under the names this module's callers read.
+LOGIN_KIND = fixer_login.LOGIN_KIND
+LOGIN_DETAIL = fixer_login.LOGIN_DETAIL
+login_refused = fixer_login.login_refused
+login_refused_here = fixer_login.login_refused_here
 # A checkout Claude Code refuses to launch in (`fix_reports.UNTRUSTED`): one group per
 # project, filed alike by the dispatch the launcher refused (`fix_send`) and by the dead
 # session it leaves, which were two groups for one refusal (10a9810d, 18e737b9).
@@ -1326,27 +1329,6 @@ def retire_login(ctx: Context, signed_in: str) -> list[str]:
     note = f"the login works again: a fixer session begun at {signed_in} reached an outcome"
     triage.resolve([item.id for item in stale], note, root=ctx.devkit_dir)
     return [f"retired [{item.id}] -- {note}" for item in stale]
-
-
-def login_refused(history: list[triage.Item] | None, host: str) -> bool:
-    """Whether `host` has an open `LOGIN_KIND` row in `history`, the ledger as
-    `triage.load` reads it (None reads as empty): its dispatched sessions die at their
-    first reply, so a send from it may not hold a claim another PC waits behind
-    (`fix_claims.Turn.held`)."""
-    marker = f"{LOGIN_KIND}: "
-    return any(
-        item.fields.get("detail", "").startswith(marker) and item.host == host
-        for item in triage.open_items(history or [], (fix_findings.FINDING,))
-    )
-
-
-def login_refused_here(devkit_dir: Path) -> bool:
-    """`login_refused` of this machine, off the ledger in `devkit_dir`; `retire_login`
-    clears it once a session reaches an outcome again. The host is the one the ledger
-    stamps a row with (`harness_events.host_name`). **Every job that starts a session asks
-    this before it claims, spends a round or counts an attempt**: the session dies at its
-    first reply, and what it was charged to reads as the work's own failure."""
-    return login_refused(triage.load(devkit_dir), triage.harness_events.host_name())
 
 
 def _open_untrusted(history: list[triage.Item]) -> list[triage.Item]:

@@ -9,9 +9,9 @@ dashboard instead. So each of those calls `record` here, which appends one line 
 `NOTICES` on the PC that ran it, and devkit's dashboard reads them back (`view`) as the
 Notices tab, every PC's merged.
 
-A notice that says the owner must act (`attention`) -- a check handed back, which no
-fixer will be sent at again until the owner reopens it -- colours the page amber while
-it is younger than `DAYS`. Everything else is shown and nothing more.
+A notice that says the owner must act (`attention`) colours the page amber while it is
+younger than `DAYS`. Everything else is shown and nothing more, a check that failed twice
+included: a devkit session takes that one (`fix_checks.py`).
 
 **Never raises.** A notice that cannot be written must not turn the job reporting it into
 a failed one, so `record` says why on stderr and returns False.

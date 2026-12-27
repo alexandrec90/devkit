@@ -586,7 +586,7 @@ def test_check_outcome_reads_each_state_of_one_check(tmp_path):
     check_is(tmp_path, "rows", acceptance.REPORTED, "still 5 LU apart")
     assert outcome() == (
         robo_qa.FAIL,
-        "checks/rows.toml was reported to the owner: still 5 LU apart",
+        "checks/rows.toml failed 2 times: still 5 LU apart",
     )
 
 
@@ -627,13 +627,13 @@ def test_every_check_must_pass_before_the_batch_does(tmp_path):
     assert state.reports == [] and harness.notified == []
 
 
-def test_a_check_reported_to_the_owner_fails_the_batch_and_reports_it(tmp_path):
+def test_a_check_that_failed_twice_fails_the_batch_and_reports_it(tmp_path):
     harness = Harness(tmp_path, Repo())
     check_is(tmp_path, "rows", acceptance.PASSED)
     check_is(tmp_path, "latency", acceptance.REPORTED, "still 4.1 s")
     state, [line] = robo_qa.settle("tv", deferred(["rows", "latency"]), harness.seams())
     assert state.deferred == [] and "failed; reported" in line
-    assert "reported to the owner: still 4.1 s" in state.reports[0]["why"]
+    assert "latency.toml failed 2 times: still 4.1 s" in state.reports[0]["why"]
     assert state.history[-1]["result"] == "fail"
 
 

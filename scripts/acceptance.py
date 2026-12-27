@@ -33,9 +33,13 @@ work was also the one judging it. So the judging moves out of that session:
    (`_hold_unreached`). So is one that missed while a container it `needs` was down, which
    is another project's to bring back (`needs_down`). A fail goes back to the project's fixer as a runtime health red, with the
    numbers and the commit judged in its output. Once origin's tip moves (the fixer's fix
-   merged and deployed), the checker runs again. The `MAX_FAILS`th fail is reported to the owner on the
-   dashboard's Notices tab (`notices.py`, amber), not retried: the check then stays
-   `reported` until the owner runs `reopen`.
+   merged and deployed), the checker runs again. The `MAX_FAILS`th fail leaves the check
+   `reported`: no more of the project's fixers are sent, and `fix_checks.py` files it on
+   the harness ledger, so a devkit session finds out what they could not. An edit to the
+   check sends it back to a checker with a fresh count, and so do numbers that pass when
+   it is measured again, once a day (`_reported`); `reopen` does it by hand. It used to
+   wait there for the owner to run `reopen`, edited or not: fifteen checks did on two
+   PCs at the fleet audit of 2026-12-27, three of them because `gh` had not answered.
 4. **A passed check keeps running.** Every health run measures it again, with no agent,
    and a later change that breaks it is red as `health::check::<project>::<id>`
    (`finding_id`). That is one end-to-end test per fix, and it also reaches machine
@@ -86,7 +90,7 @@ import agent_tabs
 import bg_sessions
 import collector_tasks
 import deploy_merged
-import fix_loop
+import fixer_login
 import notices
 import projects_root
 import sweep
@@ -109,8 +113,10 @@ TREE_WORK_DIR = "work-tree"
 
 # A check id is its file's stem: a slug, so it is a path segment and a finding id at once.
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-# The fail that is reported to the owner rather than sent to another fixer.
+# The fail that is reported rather than sent to another of the project's fixers.
 MAX_FAILS = 2
+# How long a reported check stands before it is measured again.
+REPORTED_RETRY = _dt.timedelta(days=1)
 # How long a checker has to record its verdict before its silence is read as a fail.
 CHECKER_DEADLINE = _dt.timedelta(hours=2)
 # How long a check may wait for the owner's case before its absence is read as a fail.
@@ -121,6 +127,9 @@ UNREACHED_DEADLINE = _dt.timedelta(days=1)
 # Both are asked for: a refused key or host key is 255 too, and waiting mends neither.
 SSH_FAILED = 255
 NEVER_CONNECTED = re.compile(r"^ssh: (?:connect to host|Could not resolve hostname) ", re.MULTILINE)
+# GitHub's own refusal of a step that asked it: this account's hour is spent, whatever the
+# check is about, and the same step answers once the hour is over.
+RATE_LIMITED = re.compile(r"API rate limit (?:already )?exceeded")
 # Each command's bound when the check names none, and the most it may name.
 DEFAULT_TIMEOUT = 300.0
 MAX_TIMEOUT = 1800.0
@@ -134,7 +143,7 @@ PENDING = "pending"  # on origin, never checked, or edited since
 CHECKING = "checking"  # a checker was started and has not yet said
 FAILED = "failed"  # the checker failed it; a fixer has it
 PASSED = "passed"  # closed; re-measured on every health run
-REPORTED = "reported"  # failed `MAX_FAILS` times; the owner has it
+REPORTED = "reported"  # failed `MAX_FAILS` times; a devkit session has it (`fix_checks.py`)
 WAITING = "waiting"  # the checker said yes; the owner's case has not happened yet
 STATUSES = (PENDING, CHECKING, FAILED, PASSED, REPORTED, WAITING)
 
@@ -545,7 +554,8 @@ def _steps(
     since: str = "",
 ) -> tuple[str, str, bool]:
     """Run `commands` in order in a fresh `work` folder: `(what they printed, why they
-    stopped, whether that was a PC ssh could not reach)`, the second empty when every one
+    stopped, whether that was out of reach: a PC ssh could not connect to, or GitHub
+    refusing this account for its rate limit)`, the second empty when every one
     exited 0."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
@@ -568,7 +578,7 @@ def _steps(
         if code != 0:
             last = [s for s in out.splitlines() if s.strip()]
             error = f"step {step} exited {code}: {last[-1].strip() if last else 'no output'}"
-            unreached = never_connected(line, code, out)
+            unreached = never_connected(line, code, out) or bool(RATE_LIMITED.search(out))
             break
     return "\n".join(output), error, unreached
 
@@ -604,6 +614,8 @@ class State:
     why: str = ""
     # When the PC the check reads was first found unreachable, until it answers again.
     unreached: str = ""
+    # When a `REPORTED` check was last looked at again (`_reported`), "" before the first.
+    retried: str = ""
 
 
 def check_dir(project: str, ident: str, root: Path = REPO_ROOT) -> Path:
@@ -809,13 +821,13 @@ class Seams:
     now: Callable[[], _dt.datetime] = _dt.datetime.now
     host: str = field(default_factory=socket.gethostname)
     # Read off the devkit checkout's ledger, so a test's is never the live one.
-    login_refused: Callable[[Path], bool] = fix_loop.login_refused_here
+    login_refused: Callable[[Path], bool] = fixer_login.login_refused_here
     # `(checkout, tip)`: why no checker could measure that tip there, "" when one could.
     behind: Callable[[Path, str], str] = behind_tip
 
 
 def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
-    """`(title, message)` the owner gets when a check closes or is handed back to them:
+    """`(title, message)` the owner gets when a check closes or is reported:
     the checker's verdict and the numbers, never a fixer's account."""
     numbers = "; ".join(state.measured.get("lines", [])) or "nothing measured"
     error = state.measured.get("error", "")
@@ -828,7 +840,7 @@ def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
         head = "Not proven yet: it is measured by itself until this has happened."
     else:
         title = f"{project}: fix failed its check {state.fails} times ({check.id})"
-        head = f"Failed {state.fails} times; no more fixers will be sent until you reopen it."
+        head = f"Failed {state.fails} times; a devkit session takes it from here."
     message = (
         f"{head} Asked: {check.request}\nMeasured: {numbers}"
         f"{f' ({error})' if error else ''}\nChecker: {checker}\n{state.why}"
@@ -873,7 +885,7 @@ def _dispatch(
     """Start a checker for `check` at `tip`: its folder cleared, its brief written. None
     is started while this machine's login is refused, or while `checkout` is off the tip
     and `measure` would refuse it: its silence would count as a fail of the fix, and
-    `MAX_FAILS` of those hand the check to the owner. The sync job moves the checkout."""
+    `MAX_FAILS` of those leave it `REPORTED`. The sync job moves the checkout."""
     held = seams.behind(checkout, tip)
     if seams.login_refused(seams.root):
         held = "this machine's Claude Code login is refused"
@@ -908,7 +920,7 @@ def _conclude(
     unchanged while it is still within time and has not said. A checker that measured
     nothing before origin moved past its tip is started again at `tip`, no fail counted:
     from the moment origin moved, `measure` refused it. At one tip its silence is a fail,
-    so a checker that never speaks still ends at the owner."""
+    so a checker that never speaks still ends `REPORTED`."""
     where = check_dir(project, check.id, seams.root)
     measured = _since(_read_json(where / MEASURED_FILE), state.dispatched)
     verdict = _since(_read_json(where / VERDICT_FILE), state.dispatched)
@@ -966,12 +978,13 @@ def _close(
 def _fail(
     project: str, check: Check, state: State, why: str, seams: Seams
 ) -> tuple[State, list[str]]:
-    """One more fail of `check`: a red for its fixer, or the owner's at `MAX_FAILS`."""
+    """One more fail of `check`: a red for its fixer, or `REPORTED` at `MAX_FAILS`."""
     state = replace(state, fails=state.fails + 1, why=why)
     if state.fails >= MAX_FAILS:
-        state = replace(state, status=REPORTED)
-        seams.notify(*owner_message(project, check, state), attention=True)
-        print(f"acceptance {project}/{check.id}: reported to the owner -- {why}", flush=True)
+        # Stamped here too: a wait that ends in a fail began at the `concluded` it carries.
+        state = replace(state, status=REPORTED, concluded=now_stamp(seams.now()), retried="")
+        seams.notify(*owner_message(project, check, state))
+        print(f"acceptance {project}/{check.id}: reported -- {why}", flush=True)
         return state, []
     state = replace(state, status=FAILED)
     return state, failed_lines(project, check, state, why)
@@ -1031,6 +1044,20 @@ def now_passes(project: str, check: Check, checkout: Path, state: State, seams: 
     return True
 
 
+def _reported(project: str, checkout: Path, check: Check, state: State, seams: Seams) -> State:
+    """A reported check, looked at again once every `REPORTED_RETRY`: back to a checker with
+    a fresh count when its numbers pass now, else as it was, stamped `retried`, which is what
+    has `fix_checks.py` file it again after a fix that did not hold."""
+    now = seams.now()
+    since = _time(state.retried or state.concluded)
+    if since is not None and now - since < REPORTED_RETRY:
+        return state
+    state = replace(state, retried=now_stamp(now))
+    if not now_passes(project, check, checkout, state, seams):
+        return state
+    return replace(state, status=PENDING, fails=0)
+
+
 def tend(
     project: str, checkout: Path, check: Check, tip: str, seams: Seams
 ) -> tuple[State, list[str]]:
@@ -1042,7 +1069,9 @@ def tend(
         return load_state(project, check.id, seams.root), [line, *rest]
     state = load_state(project, check.id, seams.root)
     if state.status == REPORTED:
-        return state, []
+        if state.digest == check.digest:
+            return _reported(project, checkout, check, state, seams), []
+        state = replace(state, fails=0)  # its fix, so it is judged as `reopen` would have it
     if state.digest != check.digest:
         # New, or edited since it was judged: an edit may have loosened it, so a pass
         # under the old text does not carry over. The fail count does.
@@ -1220,7 +1249,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
 
 def cmd_reopen(args: argparse.Namespace) -> int:
-    """The owner's step after a report: back to the checker, with a fresh count."""
+    """Back to the checker by hand after a report, with a fresh count."""
     state = load_state(args.project, args.id)
     save_state(args.project, args.id, replace(state, status=PENDING, fails=0, digest=""))
     print(f"{args.project}/{args.id}: reopened; the next health run starts a checker")
