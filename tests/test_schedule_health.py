@@ -571,6 +571,23 @@ def test_a_resident_job_whose_console_closed_is_not_a_failure():
         assert health.problems([logger], NOW) == []
 
 
+@pytest.mark.parametrize("result", ["-1", "-2147020576"])
+def test_a_task_with_no_trigger_was_stopped_or_already_up_and_neither_is_a_failure(result):
+    """4388d792, ff2fd380: pathswitch's two tasks have no trigger; its app starts them. A
+    `Stop-Process` on the tray was filed as "last run failed (exit -1)", and a start of
+    the watcher while it was up as a skipped scheduled fire. Its own exit code still is
+    a failure."""
+    header = '"TaskName","Scheduled Task State","Last Result","Last Run Time","Next Run Time","Task To Run","Schedule Type"\n'
+    row = (
+        '"\\devkit-x","Enabled","{}","8/12/2026 8:35:01 AM","N/A","pythonw x.py","On demand only"\n'
+    )
+    (task,) = health.parse_tasks(header + row.format(result))
+    assert task.last_run is not None
+    assert health.problems([task], NOW) == []
+    (task,) = health.parse_tasks(header + row.format("1"))
+    assert "failed (exit 1)" in health.problems([task], NOW)[0]
+
+
 @pytest.mark.parametrize("name", sorted(health.RESIDENT_JOBS))
 def test_a_resident_job_with_a_restart_clock_may_be_stopped_but_not_fail(name):
     """e8599657: `devkit-dashboards` runs until something ends it, and its clock only
