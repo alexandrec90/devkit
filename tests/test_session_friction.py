@@ -978,6 +978,44 @@ def test_driven_pauses_is_a_different_step_on_one_program_after_each_sleep():
         assert sf.driven_pauses(command) is None, why
 
 
+SAMPLED = (
+    "I=timescale/timescaledb:2.17.2-pg16\n"
+    "MSYS_NO_PATHCONV=1 docker run --rm --network host --entrypoint sh $I -c "
+    "'cat /proc/net/dev | sort -k2 -n | tail -3; sleep 10; "
+    "cat /proc/net/dev | sort -k2 -n| tail -3'\n"
+    "MSYS_NO_PATHCONV=1 docker run --rm --privileged --pid host --entrypoint sh $I -c "
+    "'D=$(ls -d /proc/1/root/var/lib/docker/ingest 2>/dev/null); echo $D; du -sk $D/*; "
+    "sleep 8; echo; du -sk $D/*'"
+)
+
+
+def test_a_counter_read_on_both_sides_of_a_sleep_is_a_rate_not_a_poll():
+    """610aab77: a session whose image pull showed no progress read the network counters
+    and the pull's folder 10 s apart. The difference of the two readings was the answer
+    (0.5 MB/s, slow and not stuck), and no notice gives a rate."""
+    assert classes([call(SAMPLED, "1")]) == []
+    assert classes([call(SAMPLED, "1"), call(SAMPLED, "2")]) == ["poll"], "sampled again"
+
+
+def test_sampled_rate_is_one_counter_read_either_side_of_each_sleep():
+    assert sf.sampled_rate("du -sk d; sleep 30; du -sk d") is not None
+    assert sf.sampled_rate('ssh h "cat /proc/diskstats; sleep 9; cat /proc/diskstats"') is not None
+    for command, why in (
+        ("du -sk d; du -sk d", "no sleep"),
+        ("sleep 30; du -sk d", "one reading"),
+        ("du -sk d; sleep 30", "one reading"),
+        ("du -sk d; sleep 30; du -sk e", "two things"),
+        ("du -sk d; sleep 130; du -sk d", "too long"),
+        ("du -sk d; sleep 70; du -sk d; sleep 70; du -sk d", "the sleeps add up"),
+        ("tail -5 a.log; sleep 30; tail -5 a.log", "a file: its writer is noticed"),
+        ("gh pr checks 9; sleep 30; gh pr checks 9", "a gate, which has a notice"),
+        ("qa tabs; sleep 12; qa tabs", "a state, not an amount"),
+        ("du -sk d; sleep 9; du -sk d; sleep 30; tail a.log", "a second wait"),
+        ("while true; do du -sk d; sleep 30; du -sk d; done", "a loop"),
+    ):
+        assert sf.sampled_rate(command) is None, why
+
+
 def test_a_backgrounded_wait_is_one_call_and_its_notice_not_a_poll():
     """The supervisor's `until [ -f done ]; do sleep 60; done` on a detached run, and a
     fixer's one `sleep 25; claude agents` probe, both run in the background: one call and

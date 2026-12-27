@@ -235,6 +235,13 @@ PAUSE = re.compile(r"\s*sleep\s+\d+(?:\.\d+)?\s*\Z")
 NOT_DRIVEN = re.compile(
     r"(?:gh|cat|tail|head|grep|sed|awk|ls|wc|test|\[|echo|printf|cd|git|for|while|until|do|done)\Z"
 )
+# The same reading on both sides of a sleep is a poll of a state, and the only way to get
+# the rate of an amount that grows: the session that read the network counters 10 s apart
+# learnt its image pull was slow and not stuck (610aab77). The kernel's counters and a
+# folder's size are such amounts; a log, a gate or a program's status is a state.
+COUNTER = re.compile(
+    r"\bdu\s|/proc/(?:net/dev|diskstats|stat|vmstat|\d+/io)\b|/statistics/\w+_bytes"
+)
 FOR_HEADER = re.compile(r"for\s+(?P<var>\w+)\s+in\s+(?P<words>.*?)[\s;]*$", re.S)
 GENERATED_WORDS = re.compile(r"\$\(|`|\{[^}]*\.\.[^}]*\}|\$\w")
 COUNTS_BELOW = 1000
@@ -1300,6 +1307,29 @@ def driven_pauses(command: str) -> str | None:
     return repr(legs)
 
 
+def sampled_rate(command: str) -> str | None:
+    """The counters `command` reads on both sides of each of its sleeps, or None when it is
+    not that shape -- see `COUNTER`. What it hands another shell in quotes, sleep and all,
+    is read as its own statements; the sleeps add up to at most `READ_ONCE_MAX`."""
+    command = QUOTED_RUN.sub(lambda m: f";{m[0][1:-1]};" if "sleep" in m[0] else m[0], command)
+    sleeps = SLEEP_FOR.findall(command)
+    if not sleeps or sum(map(int, sleeps)) > READ_ONCE_MAX or _loops(command):
+        return None
+    read = _read_around_pauses(statements(command))
+    return "; ".join(read) if len(read) == len(sleeps) else None
+
+
+def _read_around_pauses(steps: list[str]) -> list[str]:
+    """The `COUNTER` reading before each pause of `steps` that the step after it repeats,
+    steps that ask nothing aside."""
+    steps = [re.sub(r"\s*\|\s*", " | ", step) for step in steps if not ASKS_NOTHING.match(step)]
+    return [
+        before
+        for before, pause, after in zip(steps, steps[1:], steps[2:], strict=False)
+        if PAUSE.match(pause) and before == after and COUNTER.search(before)
+    ]
+
+
 def _masked(command: str) -> str:
     """`command` with its quoted text blanked, length kept."""
     return QUOTED_RUN.sub(lambda m: m[0][0] + "_" * (len(m[0]) - 2) + m[0][-1], command)
@@ -1832,9 +1862,9 @@ class _Session:
 
     def _first_ask(self, command: str) -> bool:
         """The one wait a session is excused per thing it asks after: a `SETTLE`, a
-        `settle_read`, or a `ready_wait` or `driven_pauses` on what it started. The same
-        one again is a poll."""
-        read = settle_read(command)
+        `settle_read`, a `sampled_rate`, or a `ready_wait` or `driven_pauses` on what it
+        started. The same one again is a poll."""
+        read = settle_read(command) or sampled_rate(command)
         if read is None and self.moved:
             read = ready_wait(command) or driven_pauses(command)
         elif read is None and (self.serving or STARTS_HERE.search(_masked(command))):
