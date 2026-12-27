@@ -1424,7 +1424,8 @@ def test_a_pr_closed_since_the_plan_is_neither_sent_nor_filed(monkeypatch, tmp_p
     journal = fix_pass.Journal(tmp_path)
     decision = fix_plan.Decision(action, "merge conflict", (failure(number=512),))
     line, code = fix_pass.fix_send._send_one(decision, ctx, "claude", "", journal)
-    assert (line, code) == ("closed since the plan read it; nothing to send", fix_pass.EXIT_OK)
+    nothing = fix_pass.fix_send.NOTHING_SENT
+    assert (line, code) == ("closed since the plan read it; nothing to send", nothing)
     assert journal.findings == []
     assert fix_ledger.read_ledger(ledger) == {}, "the ledger is written only for what opened"
     assert asked == [("carameli", ("pr", "view", "512", "--json", "state"))]
@@ -1505,7 +1506,7 @@ def test_a_deploy_that_passes_when_asked_again_is_sent_no_fixer(monkeypatch, tmp
         monkeypatch, tmp_path, lambda dm, red: replace(red, status=dm.PASSED)
     )
     assert "deployed cleanly at 5fe51bc" in line
-    assert (code, sent) == (fix_pass.EXIT_OK, [])
+    assert (code, sent) == (fix_pass.fix_send.NOTHING_SENT, [])
 
 
 @pytest.mark.parametrize(
@@ -1568,8 +1569,19 @@ def test_a_tiers_red_that_passed_since_the_plan_is_sent_no_fixer(
     line, code = fix_pass.fix_send._send_one(
         _tier_reds(tmp_path, *statuses), _ctx(tmp_path), launch, "", fix_pass.Journal(tmp_path)
     )
-    assert code == fix_pass.EXIT_OK and bool(went) is sent
+    assert code == (fix_pass.EXIT_OK if sent else fix_pass.fix_send.NOTHING_SENT)
+    assert bool(went) is sent
     assert ("passed at dd051c5 since" in line) is not sent
+
+
+def test_only_a_red_that_is_over_counts_as_nothing_sent(tmp_path, monkeypatch):
+    send = fix_pass.fix_send
+    assert send._over_since(_tier_reds(tmp_path, "failed"), tmp_path) is None
+    over = send._over_since(_tier_reds(tmp_path, "passed"), tmp_path)
+    assert over is not None and over[1] == send.NOTHING_SENT
+    waits = (send.HELD_FOR_DEPLOY, send.DEFERRED)
+    monkeypatch.setattr(send, "deployed_since", lambda *_a: waits)
+    assert send._over_since(_tier_reds(tmp_path, "failed"), tmp_path) == waits
 
 
 def test_a_tiers_red_that_passed_since_is_not_escalated(tmp_path):
@@ -1816,6 +1828,24 @@ def test_a_send_that_failed_gives_its_claim_back(world, tmp_path, monkeypatch):
     monkeypatch.setattr(fix_pass.fix_send, "dispatch", lambda *a: 1)
     go = [fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=1),))]
     fix_pass.fix_send.send_all(go, _ctx(tmp_path), "claude")
+    assert turns[0].given_back == go
+
+
+def test_a_send_with_nothing_left_to_send_gives_its_claim_back(world, tmp_path, monkeypatch):
+    """The claim is won before the last look at the red. One that had passed by then opened
+    no session and kept its claim, so a red back at that commit was nobody else's to send at."""
+    turns: list[NoOtherPC] = []
+
+    def record(*args, **kwargs):
+        turns.append(NoOtherPC())
+        return turns[-1]
+
+    monkeypatch.setattr(fix_pass.fix_send.fix_claims, "Turn", record)
+    monkeypatch.setattr(fix_pass.fix_send, "dispatch", lambda *a: pytest.fail("nothing to send"))
+    go = [_tier_reds(tmp_path, "passed")]
+    sent, capped, worst = fix_pass.fix_send.send_all(go, _ctx(tmp_path), "claude")
+    assert "nothing to send" in sent[0]
+    assert (capped, worst) == ([], fix_pass.EXIT_OK)
     assert turns[0].given_back == go
 
 

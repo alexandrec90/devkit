@@ -201,6 +201,9 @@ HELD_FOR_DEPLOY = "held: the deploy is running again now; the next pass reads wh
 HELD_FOR_NEW_RED = "held: the deploy fails differently now; the next pass plans from that"
 # `_send_one`'s code for these, never the pass's own.
 DEFERRED = -1
+# ...and for a red that was over by the time it was sent at: no failure, so it is below
+# `EXIT_OK` in the pass's worst code, but nothing opened, so the send's claim goes back.
+NOTHING_SENT = -2
 
 
 def update_branch(failure: fix_plan.Failure, root: Path) -> int:
@@ -648,6 +651,21 @@ def named_by(decision: fix_plan.Decision, fixes: tuple[tuple[int, str], ...]) ->
     return "devkit " + ", ".join(f"#{n}" for n in sorted(found))
 
 
+def _over_since(decision: fix_plan.Decision, root: Path) -> tuple[str, int] | None:
+    """`_send_one`'s answer for a red that is over, or not to be sent at yet, since the plan
+    read it; None to send.
+
+    `NOTHING_SENT` where it is over. That was `EXIT_OK`, which reads as a session at work, so
+    the claim just won for it stayed on origin and held every other PC off for its TTL."""
+    first = decision.failures[0]
+    if gone := closed_since(first, root) or passed_since(decision, root):
+        return gone, NOTHING_SENT
+    line, code = deployed_since(first, root) or ("", EXIT_OK)
+    if not line:
+        return None
+    return line, NOTHING_SENT if code == EXIT_OK else code
+
+
 def _send_one(
     decision: fix_plan.Decision,
     ctx: fix_loop.Context,
@@ -658,8 +676,8 @@ def _send_one(
     """Dispatch one decision the budget let through; `(record line, exit code)`.
 
     The ledger is written only for a dispatch that opened; one that did not is filed. A
-    PR that closed since the plan is neither: nothing went wrong and nothing is owed. Nor
-    is a deploy that passes now (`deployed_since`), nor an update or a rerun that GitHub
+    PR that closed since the plan is neither: nothing went wrong and nothing is owed
+    (`_over_since`). Nor is a deploy that passes now, nor an update or a rerun that GitHub
     failed on its own side, nor a send the pass's own clock ended (`DEFERRED`). Any other
     that opens a session is still filed: what it says covers provisioning a tree too,
     where "timed out" is as likely this machine's.
@@ -667,10 +685,7 @@ def _send_one(
     if not ctx.writes:
         would = {fix_plan.UPDATE: "update the branch", fix_plan.RERUN: "re-run the workflow"}
         return f"would {would.get(decision.action, f'send ({decision.action})')}", EXIT_OK
-    first = decision.failures[0]
-    if gone := closed_since(first, ctx.root) or passed_since(decision, ctx.root):
-        return gone, EXIT_OK
-    if settled := deployed_since(first, ctx.root):
+    if settled := _over_since(decision, ctx.root):
         return settled
     how = agent_models.Launch(launch.agent, launch.model, effort) if effort else launch
     problem = fix_ledger.problem_key(decision)

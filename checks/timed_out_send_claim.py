@@ -61,12 +61,18 @@ def probe(checkout: Path, projects: Path) -> tuple[int, int, int]:
     def unread(path: Path) -> int | None:
         return None
 
+    def still_red(decision, root) -> str:
+        return ""
+
     claims.claim = claim
     # What this machine has free, or its turn among the PCs, is not what is measured.
     claims.wait_turn = lambda *_args, **_kwargs: 0.0
     claims.free_disk_mb = unread
     fix_send.host_memory.available_mb = lambda: None
     fix_send.dispatch = stalled
+    # The made-up red has no run on record: read off this machine's last health run, which
+    # is another red's, it was "passed since the plan" and never sent after each green one.
+    fix_send.passed_since = still_red
     fix_send.SEND_GRACE_SECONDS = GRACE
 
     red = fix_plan.Failure(
