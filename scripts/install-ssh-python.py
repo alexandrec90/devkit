@@ -34,18 +34,15 @@ No `TASK_NAME`/`GROUP`: this registers no scheduled job. Stdlib only, tested in
 from __future__ import annotations
 
 import argparse
-import ctypes
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import collector_handoff as handoff
 import elevated_request
-import fleet
-import fleet_ssh
+import ssh_hop
 import worktree_env
 
 NAME = "install-ssh-python"
@@ -53,11 +50,9 @@ SCRIPT = Path(__file__).resolve()
 WINDOWS = sys.platform == "win32"
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROBE_TIMEOUT = 30
-# Two logins and two interpreter starts.
-HOP_TIMEOUT = 90
-# ssh's own exit code for a connection it could not make, and `fleet_ssh.spawn`'s for a
-# command that hung or never started.
-UNREACHABLE = (255, 124)
+
+is_elevated = ssh_hop.is_elevated
+peers = ssh_hop.peers
 
 # A junction on its way in, and one on its way out: named so a run cut short is tidied.
 FRESH = ".devkit-new"
@@ -77,8 +72,6 @@ if ctypes.WinDLL("kernel32").SetProcessMitigationPolicy(16, ctypes.byref(flags),
             if error.winerror == 448:
                 print(link)
 """
-
-Spawn = Callable[[Sequence[str], int], tuple[int, str]]
 
 
 def python_root() -> Path | None:
@@ -162,48 +155,6 @@ def relink(link: Path) -> None:
         drop(fresh)
         raise
     drop(spent)
-
-
-def is_elevated() -> bool:
-    return sys.platform == "win32" and bool(ctypes.windll.shell32.IsUserAnAdmin())
-
-
-def peers() -> list[str]:
-    """The PCs devkit's block in `~/.ssh/config` names: the ones it set SSH up both ways with."""
-    try:
-        text = (Path.home() / ".ssh" / "config").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return []
-    return sorted(fleet_ssh.configured_hosts(text))
-
-
-def here_command() -> list[str]:
-    """This script on this PC as a peer's ssh spells it: under the login's home where it
-    can be, since the login starts there. The interpreter is the real one, `python` on PATH
-    being one of the things this mends."""
-    home = Path.home()
-    inside = fleet_ssh.interpreter_under_home(home)
-    python = fleet.remote_program(inside) if inside else elevated_request.real_interpreter()
-    try:
-        script = SCRIPT.relative_to(home.resolve()).as_posix()
-    except ValueError:
-        script = SCRIPT.as_posix()
-    return [python, script, "--yes", "--here"]
-
-
-def through_a_peer(hosts: Sequence[str], run: Spawn = fleet_ssh.spawn) -> tuple[int, str]:
-    """Have the first peer that answers run this back here: its exit code and last line. 0
-    when none could be reached, saying so."""
-    command = here_command()
-    if any(" " in word for word in command):  # two shells deep, no quoting survives
-        return 2, f"a path with a space cannot be sent through a peer: {' '.join(command)}"
-    for host in hosts:
-        code, out = run([*fleet.SSH, host, *fleet.SSH, handoff.this_host(), *command], HOP_TIMEOUT)
-        if code in UNREACHABLE:
-            continue
-        said = out.strip().splitlines()
-        return code, f"through {host}: {said[-1] if said else f'exit {code}'}"
-    return 0, f"not done yet: none of {', '.join(hosts)} answered; the next pass tries again"
 
 
 def replace_all(links: Sequence[Path]) -> tuple[int, str]:
@@ -297,7 +248,10 @@ def settle(held: Sequence[Path], args: argparse.Namespace) -> int:
         print(f"Would make again, {'here' if direct else 'through a peer'}: {named(held)}")
         print("\nDry run -- nothing changed. Re-run with --yes.")
         return 0
-    code, said = replace_all(held) if direct else through_a_peer(hosts)
+    if direct:
+        code, said = replace_all(held)
+    else:
+        code, said = ssh_hop.through_a_peer(ssh_hop.here_command(SCRIPT), hosts)
     print(f"{NAME}: {said}", file=sys.stderr if code else sys.stdout)
     return code
 

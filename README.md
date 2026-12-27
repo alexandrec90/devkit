@@ -1081,6 +1081,9 @@ nvm for Windows installed, whose PATH entry is a junction `nvm use` makes again 
 `install-ssh-python.py` does the same for the Pythons uv manages, which uv reaches through
 junctions that login is refused too: an administrator's process makes each one again, so
 from an ordinary login it goes out to a peer over SSH and back.
+`install-ssh-user-path.py` goes the same way round to undo an OpenSSH 10.4 bug, which drops
+the whole user PATH from an SSH login while the machine PATH holds a `%VAR%`: it writes
+those entries out as the folders they name.
 `install-agent-env.py` puts `project_settings.AGENT_ENV` in the user-level
 `~/.claude/settings.json`, adding only the keys missing there: a project's own settings
 carry it, but a session started at the workspace root loads no project's settings, and
