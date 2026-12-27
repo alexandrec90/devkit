@@ -245,15 +245,18 @@ def rollback(app: str, version: str) -> str:
         # The old major is another package, and its installer refuses to go under a newer one.
         old = f"{worker.SUCCESSORS[app]}{version.split('.')[0]}"
         return f"uninstall it, then winget install --id {old} --exact --version {version}"
-    return f"winget install --id {app} --exact --version {version} --force"
+    pinned = f'"{version}"' if " " in version else version
+    return f"winget install --id {app} --exact --version {pinned} --force"
+
+
+# `upgraded <app> <old> -> <new>`, where a version may be `7.1.9 (48550)`.
+UPGRADED_LINE = re.compile(r"^\s*upgraded (\S+) (\S+(?: \([^()]*\))?) -> \S+(?: \([^()]*\))?\s*$")
 
 
 def moved(line: str) -> tuple[str, str] | None:
     """`(app, previous version)` of an `upgraded <app> <old> -> <new>` line, else None."""
-    words = line.split()
-    if len(words) == 5 and words[0] == "upgraded" and words[3] == "->":
-        return words[1], words[2]
-    return None
+    match = UPGRADED_LINE.match(line)
+    return (match[1], match[2]) if match else None
 
 
 def describe_plan(plan: worker.AppsPlan, verb: str = "would upgrade") -> list[str]:
@@ -384,8 +387,9 @@ def still_down(docker: str, ids: list[str], host: Host) -> list[str]:
 
 def left_behind(plan: worker.AppsPlan, was_asked: bool, answer: Sequence[str]) -> list[str]:
     """A `held` line for each app of `plan` a request moved nothing for, so `nights_behind`
-    counts it: the worker's own lines name an app only when it ran. A worker that found
-    nothing behind is believed except on WSL, which it once could not see."""
+    counts it: the worker's own lines name an app only when its own listing did, and that
+    listing, read as SYSTEM, once had neither WSL nor qBittorrent."""
+    named: set[str] = set()
     if not was_asked:
         why = "the worker was not asked"
     elif not answer:
@@ -394,11 +398,15 @@ def left_behind(plan: worker.AppsPlan, was_asked: bool, answer: Sequence[str]) -
         why = "the worker's rate limit dropped the request"
     elif worker.LEFT_ALONE in answer:
         why = "the worker found nothing behind"
-        return [f"held {worker.WSL_APP}: {why}"] if plan.wsl_behind else []
     else:
-        return []
-    wsl = [f"held {worker.WSL_APP}: {why}"] if plan.wsl_behind else []
-    return [f"held {app} {old} -> {new}: {why}" for app, old, new in plan.upgrades] + wsl
+        why = "the worker did not name it"
+        named = {word.rstrip(":") for line in answer for word in line.split()}
+    lines = [
+        f"held {app} {old} -> {new}: {why}" for app, old, new in plan.upgrades if app not in named
+    ]
+    if plan.wsl_behind and worker.WSL_APP not in named:
+        lines.append(f"held {worker.WSL_APP}: {why}")
+    return lines
 
 
 def elevated_stage(plan: worker.AppsPlan, report: Report, host: Host) -> None:
@@ -742,7 +750,7 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
     return report
 
 
-# --- what the owner's check measures ----------------------------------------------
+# --- how long the job left an app behind ----------------------------------------------
 
 # Who a held or failed line is about: `held <app> ...` or `FAILED [(why)] <app> ...`.
 BEHIND_LINE = re.compile(r"^\s*(?:held|FAILED(?: \([^)]*\))?) ([A-Za-z0-9][^\s:]*)")
@@ -788,8 +796,8 @@ def nights_behind(previous: str) -> dict[str, int]:
 
 
 def measure(previous: str) -> list[str]:
-    """`checks/apps-stay-current.toml`'s readings: the longest run of nights any app was
-    left behind, and how many apps the newest run left."""
+    """This PC's job by its own log: the longest run of nights any app was left behind, and
+    how many apps the newest run left. The owner's check asks every PC's winget instead."""
     streak = nights_behind(previous)
     worst = max(streak.values(), default=0)
     lines = [f"  {app}: {nights} night(s)" for app, nights in sorted(streak.items())]

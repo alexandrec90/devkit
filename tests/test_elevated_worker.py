@@ -1490,6 +1490,11 @@ class AppsRig(Rig):
         self.shown = ""
         # The one-major Node installed here, as `winget list` prints it, and the newest LTS.
         self.node_listed = self.node_shown = ""
+        # Everything installed per machine, and what a lookup of one name there answers.
+        self.inventory = ""
+        self.named: dict[str, str] = {}
+        self.looked_up: list[str] = []
+        self.lookup_takes = 0.0
         self.slept: list[float] = []
         self.step = 0.0
         self.run_timeouts: list[int] = []
@@ -1523,6 +1528,14 @@ class AppsRig(Rig):
             return f"\r\n{worker.WSL_KEY}\r\n    Version    REG_SZ    {self.wsl}\r\n\r\n"
         if tuple(argv) == worker.show_argv(WINGET, worker.WSL_APP):
             return self.wsl_shown
+        if tuple(argv) == worker.inventory_argv(WINGET):
+            return self.inventory
+        if "--name" in argv:
+            name = argv[argv.index("--name") + 1]
+            assert tuple(argv) == worker.named_argv(WINGET, name)
+            self.looked_up.append(name)
+            self.clock += self.lookup_takes
+            return self.named.get(name, "No installed package found matching input criteria.\r\n")
         assert tuple(argv) == worker.listing_argv(WINGET, worker.MACHINE_SCOPE)
         return self.listing
 
@@ -1572,6 +1585,77 @@ def test_an_installed_range_and_an_unknown_version_are_kept_whole():
         "Python.Launcher": ("<3.14.7", "3.15.2"),
         "Blizzard.BattleNet": ("Unknown", "2.0.0.4232"),
     }
+
+
+def test_a_version_with_a_note_in_parentheses_is_read_whole():
+    """2026-12-27: Build Tools on desktop-900mt6f and Zoom on desktop-b9fc8vp were behind,
+    and neither row was read, so nothing upgraded them and no line named them."""
+    build_tools = "Microsoft.VisualStudio.2022.BuildTools"
+    found = worker.parse_listing(
+        "Name                           Id   Version  Available\r\n"
+        f"Visual Studio Build Tools 2022 {build_tools} 17.14.25 (January 2026) 17.14.47\r\n"
+        "Zoom Workplace Zoom.Zoom.EXE 7.1.9 (48550) 7.3.0 (55624)\r\n"
+        "TigerVNC 1.16.2 () TigerVNC.TigerVNC 1.16.2 1.17.0 winget\r\n"
+    )
+    assert found == {
+        build_tools: ("17.14.25 (January 2026)", "17.14.47"),
+        "Zoom.Zoom.EXE": ("7.1.9 (48550)", "7.3.0 (55624)"),
+        "TigerVNC.TigerVNC": ("1.16.2", "1.17.0"),
+    }
+    argv = worker.upgrade_argv(WINGET, "Zoom.Zoom.EXE", "7.3.0 (55624)", worker.USER_SCOPE)
+    assert argv[argv.index("--version") + 1] == "7.3.0 (55624)"
+
+
+@pytest.mark.parametrize(
+    "version", ["7.3.0 (5&calc)", "7.3.0 (5", "7.3.0 --override", '7.3.0 (5")', "7.3.0 (5) x"]
+)
+def test_a_note_is_no_way_into_the_argv(version):
+    assert worker.parse_listing(f"Zoom  Zoom.Zoom.EXE  7.1.9  {version}\r\n") == {}
+    with pytest.raises(ValueError, match="not an upgrade this may run"):
+        worker.upgrade_argv(WINGET, "Zoom.Zoom.EXE", version)
+
+
+INVENTORY = (
+    "Name                 Id                                 Version  Source\r\n"
+    "-----------------------------------------------------------------------\r\n"
+    "Git                  Git.Git                            2.56.1   winget\r\n"
+    "Microsoft.MSPaint    MSIX\\Microsoft.MSPaint_2020_x64    2020.1   \r\n"
+    "qBittorrent 5.2.4    ARP\\Machine\\X86\\qBittorrent        5.2.4    \r\n"
+    "RustDesk             ARP\\Machine\\X64\\{1954B9E4-C410}    1.5.5    \r\n"
+    "--override           ARP\\Machine\\X64\\evil               1.0      \r\n"
+    "NVIDIA Graphics Dri\N{HORIZONTAL ELLIPSIS}  ARP\\Machine\\X64\\nvidia  581.95  \r\n"
+)
+
+
+def test_the_machine_apps_winget_gives_no_id_are_named_without_their_versions():
+    assert worker.unidentified(INVENTORY) == ["qBittorrent", "RustDesk"]
+
+
+def test_an_app_the_upgrade_listing_leaves_out_is_looked_up_by_name_and_upgraded(tmp_path):
+    """desktop-b9fc8vp, 2026-12: SYSTEM's upgrade listing had no qBittorrent row while the
+    owner's did, so for nights the worker found nothing behind and nobody was told."""
+    rig = AppsRig(tmp_path, listing="No installed package found.\r\n")
+    rig.inventory = INVENTORY
+    rig.named["qBittorrent"] = (
+        "Name        Id                      Version Available\r\n"
+        "-----------------------------------------------------\r\n"
+        "qBittorrent qBittorrent.qBittorrent 5.2.4   5.3.2\r\n"
+    )
+    # Current, so there is no `Available` column, and the row must not be read as one.
+    rig.named["RustDesk"] = (
+        "Name Id Version\r\n---\r\nRustDesk.RustDesk RustDesk.RustDesk 1.5.5\r\n"
+    )
+    plan = worker.apps_plan(rig.machine)
+    assert plan.upgrades == (("qBittorrent.qBittorrent", "5.2.4", "5.3.2"),)
+    assert rig.looked_up == ["qBittorrent", "RustDesk"]
+
+
+def test_the_lookups_stop_at_their_budget(tmp_path):
+    rig = AppsRig(tmp_path)
+    rig.inventory = INVENTORY
+    rig.lookup_takes = worker.LOOKUPS_BUDGET
+    assert worker.unlisted(rig.machine, WINGET) == ""
+    assert rig.looked_up == ["qBittorrent"]
 
 
 def test_an_id_is_matched_whole_never_as_a_prefix():
@@ -1714,18 +1798,33 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     minutes = re.fullmatch(r"PT(\d+)M", installer.TIME_LIMIT)
     assert minutes is not None
     longest = max(worker.WSL_UPDATE_TIMEOUT, worker.UPGRADE_TIMEOUT)
+    # What `unhealthy` reads. `recover` reads it all again, but on `APPS_BUDGET`'s own clock,
+    # which `test_the_second_reading_is_on_the_budgets_clock` holds it to.
+    assert worker.LISTINGS == 2
     # WSL and each packaged app are described once for each time the listing is read.
-    shown = 2 * (1 + len(worker.PACKAGED_APPS))
-    listings = (worker.LISTINGS + shown) * worker.LISTING_TIMEOUT
-    # WSL's installed version: once for each of those, and on either side of its update.
-    listings += 4 * worker.QUERY_TIMEOUT
-    # And each app followed out of its major is asked about twice for each.
-    listings += 4 * len(worker.SUCCESSORS) * worker.SUCCESSOR_TIMEOUT
+    shown = 1 + len(worker.PACKAGED_APPS)
+    listings = (1 + shown) * worker.LISTING_TIMEOUT
+    # WSL's installed version: once there, and on either side of its update.
+    listings += 3 * worker.QUERY_TIMEOUT
+    # Each app followed out of its major is asked about twice.
+    listings += 2 * len(worker.SUCCESSORS) * worker.SUCCESSOR_TIMEOUT
+    # And the machine's apps winget gives no id, the last lookup starting inside the budget.
+    listings += worker.LOOKUPS_BUDGET + worker.LOOKUP_TIMEOUT
     # Git's watch for a quiet moment starts inside the budget and may end past it, and so
     # may the waits for another install to finish, whose refused runs take seconds.
     git_wait = worker.GIT_SAMPLES * worker.GIT_POLL
     busy = (worker.BUSY_TRIES - 1) * worker.BUSY_WAIT
     assert listings + worker.APPS_BUDGET + git_wait + busy + longest < int(minutes[1]) * 60
+
+
+def test_the_second_reading_is_on_the_budgets_clock(tmp_path):
+    """A slow reading in `recover` leaves less of `APPS_BUDGET`, never a later end."""
+    rig = AppsRig(tmp_path)
+    rig.inventory = INVENTORY
+    rig.lookup_takes = worker.APPS_BUDGET + 1
+    fine, lines = worker.apps_recover(rig.machine, rig.layout)
+    assert fine and rig.upgraded == []
+    assert all("out of time" in line for line in lines if line.startswith("held"))
 
 
 def test_a_request_reads_the_listings_it_counts(tmp_path):
@@ -2110,7 +2209,7 @@ def test_wsl_is_outdated_only_when_both_versions_are_read(tmp_path, installed, s
     [(1, "wsl --update exited 1"), (0, "wsl --update exited 0, version unmoved")],
 )
 def test_a_wsl_update_that_moved_nothing_is_a_failure_the_check_counts(tmp_path, code, why):
-    """`checks/apps-stay-current.toml` counts only `held` and `FAILED <app>` lines."""
+    """`machine-apps.py --measure` counts only `held` and `FAILED <app>` lines."""
     rig = AppsRig(tmp_path)
     rig.wsl_code, rig.wsl_after = code, "2.6.3.0"
     fine, line = worker.update_wsl(rig.machine, "")

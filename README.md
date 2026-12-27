@@ -1196,11 +1196,13 @@ what Tailscale says; `elevated_worker.py`'s docstring has the trade-off.
 per-machine app its own `--scope machine` listing names as behind, new majors included,
 and `wsl --update`. It holds Docker Desktop and WSL while Docker's engine runs, and runs
 at most once in twelve hours, and once more inside them when Docker held something and
-has since been stopped. Git goes after every other app, watched ten minutes for a
+has since been stopped. An installed app that winget's listing matches to no package is
+looked up by name. Git goes after every other app, watched ten minutes for a
 moment nothing of Git's runs. `machine-apps.py` stops an idle PC's Docker, containers and
 all, on the first night a release is out, upgrades the per-user apps and uv's Pythons
 (`uv python upgrade`) itself, and
-`machine-apps.py --measure` says how many nights in a row any app was left behind.
+`machine-apps.py --measure` says how many nights in a row its own log left any app behind.
+`checks/apps_stay_current.py` trusts no log: it asks every PC's winget what is behind.
 
 Or `elevated_request.request(verb)` from Python. Either way the only thing crossing to the
 elevated side is the name of an empty file in `C:\ProgramData\devkit\requests\`: the worker

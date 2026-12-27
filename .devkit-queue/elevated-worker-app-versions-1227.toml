@@ -1,0 +1,46 @@
+# The elevated worker runs a copy in C:\ProgramData\devkit\elevated, which a merge never
+# reaches, so reading a version such as `7.1.9 (48550)` and looking up by name the apps
+# winget's listing leaves out (`elevated_worker.unlisted`) reach a PC only once the worker
+# is reinstalled there. And a uv that pip installed is one no job updates: winget, which
+# keeps every other app current, does not list it.
+when = "merged"
+on = "every-machine"
+agent = """
+Two steps on this PC, each finished only when its own check says so.
+
+1. Reinstall devkit's elevated worker from devkit's merged default branch, so
+`C:\\ProgramData\\devkit\\elevated\\elevated_worker.py` matches `scripts/elevated_worker.py`.
+
+In devkit's static checkout on this PC (the one the worktrees hang off, never a worktree:
+the installer refuses any other as "a temporary checkout"), fetch and fast-forward the
+default branch, then run
+`python scripts/install-elevated-worker.py --check` there. Exit 0 means it is current:
+nothing to do. Exit 1 means it is outdated or missing: run the installer as an
+administrator, `python -I -S scripts/install-elevated-worker.py --yes`, from that same
+static checkout. Every PC's SSH
+login is an administrator's at High integrity, so run it over `ssh` to this PC through a
+fleet peer (`ssh <peer>`, then `ssh` back here), never by asking a person. Over SSH,
+`python` may be uv's shim in `~\\.local\\bin`, which fails there with "uv trampoline failed
+to spawn Python child process": name a real `python.exe`, such as one under
+`%APPDATA%\\uv\\python\\cpython-3.14.*`.
+
+Finished is `python scripts/install-elevated-worker.py --check` exiting 0 on this PC. Leave
+Docker and WSL to `devkit-machine-apps`, which stops Docker for them once the PC is idle.
+
+2. Make winget own uv, so `devkit-machine-apps` keeps it current. `where.exe uv` names the
+uv in use. With no uv, or when `winget list --id astral-sh.uv --exact --source winget` lists
+it and no other uv comes before it, there is nothing to do. When pip installed it (its
+folder is a Python's `Scripts`, and `<that python.exe> -m pip show uv` finds it; on
+desktop-900mt6f `C:\\Python314\\Scripts`, on desktop-b9fc8vp
+`%APPDATA%\\Python\\Python314\\Scripts`):
+
+- first `winget install --id astral-sh.uv --exact --source winget --scope user`, and see the
+  installed `uv.exe` answer `--version`;
+- only then `<that python.exe> -m pip uninstall --yes uv`, as an administrator (over ssh as
+  above) where that Python is under `C:\\Python314`, while no uv process runs;
+- then `python scripts/install-ssh-path.py --check` in the static checkout, and `--yes` when
+  it exits 1, so an SSH login finds the new one too.
+
+Finished is a new login's `where.exe uv` naming winget's uv first, over SSH as well, and
+`uv --version` giving winget's newest version.
+"""
