@@ -851,20 +851,25 @@ def adoption_only(checkout: Path, judged: str, tip: str) -> bool:
     Such a merge is nobody's attempt at a failed check. d2-trader's own-offers-left-out was
     reported as failed twice on 2026-12-27 with no fixer ever sent: an adoption merged
     between, its new tip started a second checker, and that was the second fail (82be234e).
-    Anything unreadable is a no, so the check goes to a checker as it always did."""
+    Nor is a tip that moved and changed nothing, as a second adoption of one release leaves
+    it (d2-trader #160). Anything unreadable is a no, so the check goes to a checker as it
+    always did."""
     if not judged:
         return False
     git = sweep.git_for(checkout)
     changed = git("diff", "--name-only", "--no-renames", judged, tip)
+    if changed.returncode:
+        return False
+    if not changed.stdout.strip():
+        return True
     receipt = git("show", f"{tip}:{RECEIPT}")
-    if changed.returncode or receipt.returncode:
+    if receipt.returncode:
         return False
     try:
         vendored = set(json.loads(receipt.stdout)["files"])
     except (ValueError, KeyError, TypeError):
         return False
-    paths = set(changed.stdout.splitlines())
-    return bool(paths) and paths <= vendored | ADOPTION_PATHS
+    return set(changed.stdout.splitlines()) <= vendored | ADOPTION_PATHS
 
 
 @dataclass(frozen=True)

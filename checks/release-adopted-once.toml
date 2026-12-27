@@ -1,0 +1,36 @@
+request = """
+(Robo QA, failing devkit #1360, "Let only one PC adopt a release in a project at a time".)
+A devkit release gets one adoption PR in each project, however many runs of the adoption
+overlap. The change said that two runs on the same PC, which share the claim it added, are
+still stopped by the checks at the commit and the push.
+"""
+symptom = """
+On 2026-12-27, five hours after that merged, v0.11.173 was adopted twice in six projects,
+each pair opened within three seconds and merged: data-lake #231 and #232, sports_betting
+#204 and #205, and one pair each in pathswitch, offline-ai, sprite-bench and sprite-arena.
+The second branch of each pair is the first's name with -2, so nothing refused its commit
+or its push and the checks there never ran.
+"""
+asked = "2026-12-27"
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/release_adopted_once.py" "{checkout}"']
+
+# Real history: adoption PRs opened in any of the owner's projects while another for the same
+# release was open there. Releases that carry this check count, so none from before the fix;
+# until the check is committed, every release of the last day does.
+[measure.releases_adopted_twice]
+max = 0
+
+# And at once, without waiting for a release: two runs of the adoption started on this PC,
+# the second while the first is at work, over a real claim on devkit's origin.
+[measure.runs_overlapped]
+min = 1
+
+# How many of the two went on to adopt.
+[measure.runs_that_adopted]
+min = 1
+max = 1
+
+# Runs that failed: the one that stands back is a success.
+[measure.runs_failed]
+max = 0

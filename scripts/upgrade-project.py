@@ -1174,8 +1174,33 @@ def adopt_claimed(
     root: Path | None = None,
     tags: list[str] | None = None,
 ) -> Outcome:
-    """`upgrade_one`, run only where this PC holds `name`'s claim for `tag`; a clean
-    outcome when another PC holds it or has already adopted the release.
+    """`upgrade_one`, run only where no other run on this PC is adopting `tag` in `name` and
+    this PC holds its claim; a clean outcome when another run or PC is, or already has.
+
+    The claim cannot tell two runs on one PC apart: `job_claims.claim` hands a holder its
+    own back, and its second box is cut as `<branch>-2`, which nothing refuses at the
+    commit or the push. v0.11.173 was adopted twice in six projects that way, hours after
+    the claim shipped. So a lock on this PC comes first. One that cannot be made at all is
+    no evidence of another run, as in `deploy_merged.deploy_lock`.
+    """
+    lock = f"adopt-{name}-{tag}.lock"
+    stale = job_claims.ttl_of(job_claims.ADOPT).total_seconds()
+    with worktree.named_lock(project.parent, lock, 0, stale) as held:
+        if not held and (worktree.boxes_root(project.parent) / lock).is_dir():
+            print(f"upgrade: {name} -- another run on this PC is already adopting devkit {tag}.")
+            return Outcome(name, 0)
+        return _adopt_as_this_pc(name, project, tag, source, root, tags)
+
+
+def _adopt_as_this_pc(
+    name: str,
+    project: Path,
+    tag: str,
+    source: Path | None,
+    root: Path | None,
+    tags: list[str] | None,
+) -> Outcome:
+    """`adopt_claimed`'s half between PCs, its lock on this one held.
 
     `pending_adoption` sees an adoption only once its PR is open, and a run asks it of
     every project before it adopts the first. Two PCs starting `--all` minutes apart on
@@ -1185,9 +1210,7 @@ def adopt_claimed(
 
     The claim goes back however the adoption ends: a PR or the merged stamp answers for a
     success, and a failure is the next run's to retry, on any PC. A claim that cannot be
-    made fails open, as `release-pipeline.claimed` does. Two runs on one PC share a claim
-    (`job_claims.claim` hands a holder its own back), so `landed_meanwhile` at the commit
-    and the push still stands behind this.
+    made fails open, as `release-pipeline.claimed` does.
     """
     git, host = sweep.git_for(project), harness_events.host_name()
     claim_id = f"adopt-{tag}"
