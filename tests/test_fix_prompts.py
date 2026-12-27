@@ -1239,6 +1239,13 @@ def test_the_finish_says_a_long_check_is_waited_for_by_ending_the_turn():
     assert not set("\"'`") & set(fix_prompts.WAIT_SENTENCE), "it crosses a wt command line"
 
 
+def test_the_wait_sentence_rules_out_one_sleep_before_a_look():
+    """f477f78b: told never to wait in a sleep or until loop, a fixer slept 45 s once, in no
+    loop, before reading its own image build's output, 107 s ahead of that build's notice."""
+    assert "until loop" in fix_prompts.WAIT_SENTENCE
+    assert "not even one sleep before a look at its output" in fix_prompts.WAIT_SENTENCE
+
+
 def test_a_prompt_names_the_log_that_came_down_when_no_junit_report_failed(tmp_path):
     """8f622cc6: devkit's suite reports only in `test-failures.log`, and a fixer told to
     read `failures.txt` first went looking for a file nothing had written."""
