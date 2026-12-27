@@ -1,0 +1,42 @@
+# The second half of `elevated-worker-replaced-apps-1227` on desktop-ml5f3pj. The worker
+# there was reinstalled on 2026-12-27, but the old copy had already spent the twelve-hour
+# window, so nobody has yet watched the new one replace a real Android Studio.
+when = "after:2026-12-28T12:00-05:00"
+on = "desktop-ml5f3pj"
+agent = """
+See devkit's elevated worker replace Android Studio on this PC (desktop-ml5f3pj), which is
+`replace_app` in `scripts/elevated_worker.py`: its installer refuses upgrades, so the worker
+takes the old one off and installs the new. The worker was reinstalled with that code on
+2026-12-27; no run of it had been seen by then.
+
+Finished is `C:\\ProgramData\\devkit\\elevated\\worker.log` saying `upgraded
+Google.AndroidStudio`, and `winget list --id Google.AndroidStudio --exact --scope machine
+--source winget` showing the new version. On 2026-12-27 that listed 2025.2 with 2026.2.3.7
+available. Read both first: `devkit-machine-apps` asks for the run every morning at 05:00,
+or when the PC next wakes, so it may be done already.
+
+If it is not done, act on the newest `upgrade-machine-apps` lines in that log. Its times are
+UTC, and lines before 2026-12-27T22:30Z are the old worker's.
+
+- No run by the new worker yet, and the last real run (not a `request dropped` line) is over
+  twelve hours old: ask for one with
+  `python scripts/elevated_request.py upgrade-machine-apps` in devkit's static checkout, and
+  read the log once it has run. The worker looks every five minutes and logs only at the end
+  of a run, which other apps' upgrades can make longer than half an hour.
+- `held Google.AndroidStudio ... studio64.exe is running`, or too late in the run, or the
+  window is still closed: nothing to fix. Never close Android Studio yourself. Queue this
+  check again under a new name, with `when = "after:<a time past the window>"` and the same
+  `on`.
+- `the old one is off` and the install failed: install it again as an administrator, with
+  `winget install --id Google.AndroidStudio --exact --silent --accept-package-agreements
+  --accept-source-agreements --source winget` over `ssh` to this PC through a fleet peer
+  (`ssh desktop-b9fc8vp`, then `ssh desktop-ml5f3pj`). Then fix `replace_app` for whatever
+  made it fail, with a test.
+- Any other `FAILED` line for it: fix `replace_app` for the cause, with a test. winget's own
+  logs, in `C:\\Windows\\SystemTemp\\WinGet\\defaultState`, say why.
+
+The user's settings and SDK must still be there after. On 2026-12-27 they were
+`%APPDATA%\\Google\\AndroidStudio2025.2.3`, `%LOCALAPPDATA%\\Google\\AndroidStudio2025.2.3`,
+`%LOCALAPPDATA%\\Android\\Sdk` and `%USERPROFILE%\\.android`; there was no
+`%USERPROFILE%\\AndroidStudioProjects`.
+"""
