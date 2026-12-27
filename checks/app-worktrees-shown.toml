@@ -23,7 +23,7 @@ while their sessions ran (2026-12-23 18:00 and 2026-12-24 12:45).
 asked = "2026-12-25"
 # The PC the owner makes the game on, and the one its entry names as `host`.
 on = "DESKTOP-ML5F3PJ"
-run = ["{python} {checkout}/checks/app_worktrees_shown.py {checkout} sprite-arena"]
+run = ["{python} {checkout}/checks/app_worktrees_shown.py {deployed} sprite-arena"]
 # Only a session changing the game shows a worktree: wait for one.
 case = "worktrees_shown"
 

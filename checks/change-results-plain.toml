@@ -15,7 +15,7 @@ robo QA's state for one project; desktop-900mt6f held robo QA's state for eighte
 asked = "2026-12-25"
 # The PC that runs robo QA and most deploys, whose results the page did not show.
 on = "DESKTOP-900MT6F"
-run = ['{python} "{checkout}/checks/change_results_plain.py" "{checkout}"']
+run = ['{python} "{checkout}/checks/change_results_plain.py" "{deployed}"']
 
 # Changes the page listed: none means nothing below was measured.
 [measure.changes_listed]

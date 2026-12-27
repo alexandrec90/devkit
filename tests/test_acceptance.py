@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -320,6 +322,36 @@ def test_placeholders_are_filled_and_other_braces_left_alone():
     places = {"checkout": "C:/tvshell", "work": "W", "python": "py", "home": "C:/Users/me"}
     line = ac.expand('{python} ~/TvShell/x.py "{work}/in.wav" --guid {077ff41c} {checkout}', places)
     assert line == 'py C:/Users/me/TvShell/x.py "W/in.wav" --guid {077ff41c} C:/tvshell'
+
+
+def test_a_tree_runs_its_own_code_on_the_log_the_installed_program_keeps(tmp_path):
+    """1c5032c4: data-lake's check read `{checkout}/logs/lake-dashboard-rounds.log`, which
+    a fixer's worktree has not got, so the log was copied in by hand to measure the tree."""
+    text = SPEAKER.replace('"{checkout}/checks/levels.py" make', '"{checkout}/c.py" "{deployed}/l"')
+    check = ac.parse("speaker-levels", text)
+    tree, installed = tmp_path / "tree", tmp_path / "tvshell"
+    runner = Runner()
+    ac.measure(ac.reading_installed(check, installed), tree, tmp_path / "work", runner, Clock())
+    assert f'"{tree}/c.py" "{installed}/l"' in runner.calls[0][0]
+    runner = Runner()
+    ac.measure(check, installed, tmp_path / "work", runner, Clock())
+    assert f'"{installed}/c.py" "{installed}/l"' in runner.calls[0][0]
+
+
+def test_devkits_own_checks_read_logs_where_the_jobs_write_them():
+    """A script that reads `logs/` is handed `{deployed}`: as `{checkout}`, a fixer's
+    worktree, it finds none (1c5032c4)."""
+    folder = Path(__file__).resolve().parents[1] / "checks"
+    handed = [
+        (path.name, script, command)
+        for path in sorted(folder.glob("*.toml"))
+        for command in ac.parse(path.stem, path.read_text(encoding="utf-8")).run
+        for script in re.findall(r"\{checkout\}/checks/(\w+\.py)", command)
+        if re.search(r"\blogs(/|\"\))|\"logs\"", (folder / script).read_text(encoding="utf-8"))
+    ]
+    assert [name for name, _, command in handed if "{deployed}" in command]
+    # `{checkout}` with nothing after it is the folder itself, handed over as an argument.
+    assert [name for name, _, command in handed if re.search(r"\{checkout\}(?!/)", command)] == []
 
 
 def test_measure_runs_every_step_through_the_shell_in_a_fresh_work_folder(tmp_path):
@@ -854,16 +886,19 @@ def test_cmd_measure_of_a_tree_runs_its_own_check_there_and_records_nothing(
     project's main checkout, and ran its edited check's command by hand instead."""
     tree = tmp_path / "tree"
     (tree / "checks").mkdir(parents=True)
-    (tree / "checks" / "speaker-levels.toml").write_text(SPEAKER, encoding="utf-8")
+    text = SPEAKER.replace('levels.py" make', 'levels.py" "{deployed}/x.log" make')
+    (tree / "checks" / "speaker-levels.toml").write_text(text, encoding="utf-8")
     monkeypatch.setattr(ac, "check_on_origin", lambda *_a: pytest.fail("read origin"))
     monkeypatch.setattr(ac, "record_measured", lambda *_a: pytest.fail("recorded"))
     ran: list[tuple] = []
 
     def measured(check, checkout, work, since):
         ran.append((check.id, checkout, work.name))
+        assert str(tmp_path / "tvshell" / "x.log") in check.run[0].replace("/", os.sep)
         return ac.Measurement(True, lines=("a=1 ok",))
 
     monkeypatch.setattr(ac, "measure", measured)
+    monkeypatch.setattr(ac, "_checkout", lambda project, _root: tmp_path / project)
     command = ["measure", "tvshell", "speaker-levels", "--checkout", str(tree)]
     assert ac.cmd_measure(ac.build_parser().parse_args(command)) == 0
     assert ran == [("speaker-levels", tree.resolve(), ac.TREE_WORK_DIR)]

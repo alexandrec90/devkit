@@ -17,7 +17,7 @@ on = "DESKTOP-B9FC8VP"
 # Its checker failed the first version on 2026-12-26: it compared the gateway's start time
 # with the reflog and never read the page a waking dashboard shows, nor whether the gateway
 # had taken a merge while dashboards were awake, and a git that failed read as 0 hours.
-run = ['{python} "{checkout}/checks/dashboard_gateway_current.py" "{checkout}"']
+run = ['{python} "{checkout}/checks/dashboard_gateway_current.py" "{deployed}"']
 # Only a merge to the gateway's own code while a dashboard is in use shows it taking one.
 case = "awake_handovers"
 
