@@ -39,7 +39,9 @@ def judge(starts: dict[str, float], down: Callable[[str, float], str]) -> tuple[
 
 
 def report(read: int, missed: int, blamed: int) -> str:
-    return f"containers_read = {read}\nlate_starts_missed = {missed}\nearly_starts_blamed = {blamed}"
+    return (
+        f"containers_read = {read}\nlate_starts_missed = {missed}\nearly_starts_blamed = {blamed}"
+    )
 
 
 def main(argv: list[str]) -> int:
