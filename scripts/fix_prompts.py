@@ -87,12 +87,14 @@ SHIP_INTENT_DOC = ".claude/ship-intent.md"
 # still sat in an until loop on a run moved out at its 600 s timeout (fbf4aebc, the rule's
 # own fix having failed before it): this prompt tells it that ending with no intent reads
 # as dying, so it must also say that ending on a pending task does not
-# (`fix_reports.awaiting_task`).
+# (`fix_reports.awaiting_task`). "Never wait in a sleep or until loop" read as a ban on
+# loops alone: a fixer slept 45 s once before reading a build it had backgrounded (f477f78b).
 WAIT_SENTENCE = (
     "Start a run that may take minutes with run_in_background, do what else is left, and "
     "then end your turn: its notice wakes you, as it does for a call Claude Code moves to "
     "the background itself, and the pass reads a session with a background task out as "
-    "still working, not as dead. Never wait in a sleep or until loop. "
+    "still working, not as dead. Never hold your turn to wait for it: no until loop, and "
+    "not even one sleep before a look at its output. "
 )
 
 # Ledger fixers averaged 45 turns at up to 240k of context (2026-11-21..26): devkit's

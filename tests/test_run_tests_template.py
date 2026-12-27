@@ -309,6 +309,44 @@ def test_an_instruction_file_change_runs_the_vendored_contract_tests(run_in, tmp
     assert "no test named for CLAUDE.md" in out and "the contract tests" in out
 
 
+def test_a_data_file_runs_the_tests_that_say_they_read_it(run_in, tmp_path, capsys):
+    """a806f1b9: homelab's `tests/test_stack.py` checks every stack file, and a change to
+    `stacks/cloud/compose.yaml` alone named no test."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    reads = '"""Rules."""\n\n# run-tests: reads stacks/ .env.example\n'
+    (tests / "test_stack.py").write_text(reads, encoding="utf-8")
+    (tests / "test_other.py").write_text("STACKS = 'stacks/'\n", encoding="utf-8")
+    assert run_in("stacks/cloud/compose.yaml") == 0
+    (cmd,) = run_in.seen
+    assert "tests/test_stack.py" in cmd and "tests/test_other.py" not in cmd
+    assert "no test named" not in capsys.readouterr().out
+
+
+def test_a_file_no_test_reads_says_how_a_test_claims_it(run_in, tmp_path, capsys):
+    assert run_in("stacks/cloud/compose.yaml", "README.md") == 0
+    out = capsys.readouterr().out
+    assert "no test named for stacks/cloud/compose.yaml" in out
+    assert out.count("# run-tests: reads <path>") == 1
+
+
+def test_a_read_path_is_a_file_or_a_directory_ending_in_a_slash(runner):
+    text = "# run-tests: reads stacks/ .env.example\n#  run-tests: reads no\n"
+    assert runner.declared_reads(text) == ["stacks/", ".env.example"]
+    assert runner.is_read("stacks/a/compose.yaml", ["stacks/"])
+    assert runner.is_read(".env.example", [".env.example"])
+    assert not runner.is_read("stacks-old/compose.yaml", ["stacks/"])
+    assert not runner.is_read(".env.example.bak", [".env.example"])
+
+
+def test_a_module_runs_its_own_test_and_the_tests_that_read_it_once(runner, tmp_path):
+    (tmp_path / "tests").mkdir()
+    for name in ("test_fleet.py", "test_layout.py"):
+        (tmp_path / "tests" / name).write_text("# run-tests: reads app/\n", encoding="utf-8")
+    tests, unnamed = runner.tests_for(["app/fleet.py", "app/x.toml"], tmp_path)
+    assert tests == ["tests/test_fleet.py", "tests/test_layout.py"] and unnamed == []
+
+
 def test_the_projects_tests_and_the_vendored_tier_never_share_a_pytest(run_in, tmp_path):
     """659c4f62: both trees hold a top-level `conftest.py`, pytest imports each as the one
     module `conftest`, and social-scraper's every bare run errored with 0 tests on
