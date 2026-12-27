@@ -1299,6 +1299,45 @@ def test_githubs_rate_limit_measures_nothing(tmp_path, said, unreached):
     assert result.unreached is unreached and not result.passed
 
 
+# What agent-terminal's and d2r-tools' hook-bump checks printed on 2026-12-24 (cd4d9140,
+# 00da2bf9), in the minute host-scripts' printed the refusal itself (3e2c8078).
+SWALLOWED = (
+    "subprocess.CalledProcessError: Command '['gh', 'pr', 'list']' returned non-zero exit status 1."
+)
+
+
+@pytest.mark.parametrize(
+    ("said", "code", "left", "unreached", "asked"),
+    [
+        (SWALLOWED, 0, "4999\n0\n", True, 1),
+        (SWALLOWED, 0, "4999\n4100\n", False, 1),
+        (SWALLOWED, 1, "", False, 1),
+        (SWALLOWED.replace("'gh'", "'git'"), 0, "0\n0\n", False, 0),
+    ],
+)
+def test_a_swallowed_gh_refusal_is_asked_of_github(tmp_path, said, code, left, unreached, asked):
+    """A script that raised on `gh` without its stderr hid the rate limit, so a check whose
+    PRs were never listed was failed as one whose numbers missed."""
+    probes = []
+
+    def runner(command, _timeout, **_kwargs):
+        if isinstance(command, list):
+            probes.append(command)
+            return subprocess.CompletedProcess(command, code, left, "")
+        return subprocess.CompletedProcess(command, 1, "", f"{said}\n")
+
+    result = ac.measure(waits(), tmp_path, tmp_path / "work", runner, Clock())
+    assert result.unreached is unreached and not result.passed
+    assert len(probes) == asked
+
+
+def test_a_pc_that_cannot_run_gh_has_no_spent_rate_limit(tmp_path):
+    def runner(*_args, **_kwargs):
+        raise OSError("no gh")
+
+    assert not ac.rate_limited(SWALLOWED, tmp_path, runner)
+
+
 def test_a_checker_that_ran_while_the_peer_was_away_counts_no_fail(tmp_path):
     world = World(tmp_path, Peer())
     state, lines = _checked_while_away(world)

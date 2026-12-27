@@ -130,6 +130,13 @@ NEVER_CONNECTED = re.compile(r"^ssh: (?:connect to host|Could not resolve hostna
 # GitHub's own refusal of a step that asked it: this account's hour is spent, whatever the
 # check is about, and the same step answers once the hour is over.
 RATE_LIMITED = re.compile(r"API rate limit (?:already )?exceeded")
+# A Python step that raised on `gh` and left out what `gh` said (`rate_limited`), and the
+# question that tells: what is left of each hourly quota `gh` draws on. It costs none.
+SWALLOWED_GH = re.compile(r"Command '\['gh(?:\.exe)?', ")
+QUOTA_LEFT = (
+    *("gh", "api", "rate_limit"),
+    *("--jq", ".resources.core.remaining, .resources.graphql.remaining"),
+)
 # Each command's bound when the check names none, and the most it may name.
 DEFAULT_TIMEOUT = 300.0
 MAX_TIMEOUT = 1800.0
@@ -545,6 +552,24 @@ def never_connected(command: str, code: int, output: str) -> bool:
     return is_ssh and code == SSH_FAILED and bool(NEVER_CONNECTED.search(output))
 
 
+def rate_limited(output: str, cwd: Path, runner: Runner) -> bool:
+    """Whether a step that failed was refused by GitHub for this account's rate limit.
+
+    A script that runs `gh` with `check=True` and its output captured prints only that `gh`
+    exited 1. Two projects' hook-bump checks were failed for good that way (cd4d9140,
+    00da2bf9), so for such a step GitHub is asked whether a quota is spent."""
+    if RATE_LIMITED.search(output):
+        return True
+    if not SWALLOWED_GH.search(output):
+        return False
+    try:
+        done = runner(list(QUOTA_LEFT), 60.0, cwd=str(cwd))
+    except OSError:
+        return False
+    left = str(getattr(done, "stdout", "") or "").split()
+    return getattr(done, "returncode", 1) == 0 and "0" in left
+
+
 def _steps(
     commands: Iterable[str],
     timeout: float,
@@ -578,7 +603,7 @@ def _steps(
         if code != 0:
             last = [s for s in out.splitlines() if s.strip()]
             error = f"step {step} exited {code}: {last[-1].strip() if last else 'no output'}"
-            unreached = never_connected(line, code, out) or bool(RATE_LIMITED.search(out))
+            unreached = never_connected(line, code, out) or rate_limited(out, work, runner)
             break
     return "\n".join(output), error, unreached
 
