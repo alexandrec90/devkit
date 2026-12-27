@@ -117,6 +117,7 @@ E2E = "e2e"  # one local end-to-end run of one project at one commit (`e2e-pass.
 AUDIT = "audit"  # the day's fleet audit, on one PC (`fleet-audit.py`)
 REVERT = "revert"  # one commit's one revert off a red default branch (`fix_revert.py`)
 RELEASE = "release"  # one version's release, start to tag (`release-pipeline.py`)
+ADOPT = "adopt"  # one project's adoption of one release (`upgrade-project.py`)
 TTL: dict[str, _dt.timedelta] = {
     # Past `after-merge-pass.RUN_TIMEOUT` and its fast-forward, or a live run is broken.
     RUN: _dt.timedelta(hours=2),
@@ -143,6 +144,9 @@ TTL: dict[str, _dt.timedelta] = {
     # Past the prepare PR's gate and the tag run, minutes each. Once the tag lands the
     # next release is another version, so only a killed run's claim ever waits this out.
     RELEASE: _dt.timedelta(hours=1, minutes=30),
+    # A box cut, pulled into and pushed takes minutes, and a run gives its claim back
+    # however it ends, so only one killed midway waits this out.
+    ADOPT: _dt.timedelta(hours=1),
     # From the edit to its merge, a ship and a gate away. Once it merges the registry
     # answers, so only an edit whose PC died before shipping it waits this out.
     REGISTRY: _dt.timedelta(hours=2),

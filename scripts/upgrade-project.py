@@ -83,6 +83,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import dashboard_switch
 import harness_events
+import job_claims
 import policy_runtime
 import precommit_store
 import project_registry
@@ -1156,6 +1157,48 @@ def upgrade_one(
     return Outcome(name, 0)
 
 
+def adopt_claimed(
+    name: str,
+    project: Path,
+    tag: str,
+    source: Path | None = None,
+    root: Path | None = None,
+    tags: list[str] | None = None,
+) -> Outcome:
+    """`upgrade_one`, run only where this PC holds `name`'s claim for `tag`; a clean
+    outcome when another PC holds it or has already adopted the release.
+
+    `pending_adoption` sees an adoption only once its PR is open, and a run asks it of
+    every project before it adopts the first. Two PCs starting `--all` minutes apart on
+    v0.11.170 each opened a PR in five projects (f6062add). The claim is a ref on the
+    project's own origin, so one PC adopts at a time. A PC that wins it after the other
+    finished asks again what has landed, since its run's first answer is that much older.
+
+    The claim goes back however the adoption ends: a PR or the merged stamp answers for a
+    success, and a failure is the next run's to retry, on any PC. A claim that cannot be
+    made fails open, as `release-pipeline.claimed` does. Two runs on one PC share a claim
+    (`job_claims.claim` hands a holder its own back), so `landed_meanwhile` at the commit
+    and the push still stands behind this.
+    """
+    git, host = sweep.git_for(project), harness_events.host_name()
+    claim_id = f"adopt-{tag}"
+    attempt = job_claims.claim(git, claim_id, job_claims.ADOPT, host)
+    if attempt.outcome == job_claims.LOST:
+        holder = attempt.holder or "another PC"
+        print(f"upgrade: {name} -- {holder} is already adopting devkit {tag}.")
+        return Outcome(name, 0)
+    if not attempt.won:
+        print(f"upgrade: {name} -- could not claim devkit {tag} ({attempt.said}); going on")
+    try:
+        if landed := landed_meanwhile(project, tag, source):
+            print(f"upgrade: {name} -- {landed}: another run did it.")
+            return Outcome(name, 0)
+        return upgrade_one(name, project, tag, source, root, tags)
+    finally:
+        if attempt.won:
+            job_claims.release(git, claim_id, host)
+
+
 def run_scoped(name: str) -> bool:
     """Is `name` a run-level pseudo-name rather than a checkout?
 
@@ -1450,7 +1493,7 @@ def main(argv: list[str] | None = None) -> int:
     # it is materialised only once something is actually going to be pulled.
     try:
         with source_at_tag(args.devkit, tag) as source:
-            outcomes = [upgrade_one(name, root / name, tag, source, root, tags) for name in todo]
+            outcomes = [adopt_claimed(name, root / name, tag, source, root, tags) for name in todo]
     except RuntimeError as exc:
         return stopped(2, f"upgrade: could not check devkit out at {tag}: {exc}", tag)
     return _finish(tag, args.dry_run, preflight + outcomes, args.every)
