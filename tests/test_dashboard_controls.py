@@ -10,7 +10,9 @@ recorded, logged and followed by a fresh read. The served half, over real HTTP, 
 from __future__ import annotations
 
 import http.client
+import io
 import json
+import socket
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -533,6 +535,44 @@ def test_the_server_takes_a_control_only_with_its_token(tmp_path, ssh):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("path", "with_controls", "status"),
+    [(ctl.CONTROL_PATH, True, 403), (ctl.CONTROL_PATH, False, 503), ("/elsewhere", True, 404)],
+)
+def test_a_refusal_waits_for_the_body_it_refuses(tmp_path, ssh, path, with_controls, status):
+    # Answered before the body is read, the socket closes on unread bytes, and Windows
+    # resets it: the client then gets WinError 10053 in place of the refusal.
+    state = dash.State(lambda: {"ok": 1})
+    state.prime()
+    made = controls(tmp_path, Runner())[0] if with_controls else None
+    server = serve(dash.handler(state, tmp_path / "page.html", made))
+    try:
+        with socket.create_connection(server.server_address, timeout=5) as client:
+            client.sendall(f"POST {path} HTTP/1.1\r\nContent-Length: 2\r\n\r\n".encode())
+            client.settimeout(0.5)
+            with pytest.raises(TimeoutError):
+                client.recv(1)
+            client.settimeout(5)
+            client.sendall(b"{}")
+            assert client.recv(4096).split()[1] == str(status).encode()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_control_body_is_read_even_when_it_is_refused():
+    assert dash.control_body("2", io.BytesIO(b"{}more")) == b"{}"
+    assert dash.control_body("0", io.BytesIO(b"")) == b""
+    assert dash.control_body("nope", io.BytesIO(b"{}")) is None
+    assert dash.control_body("-1", io.BytesIO(b"{}")) is None
+    limit = dash.CONTROL_BODY_LIMIT
+    assert dash.control_body(str(limit), io.BytesIO(b"x" * limit)) == b"x" * limit
+    long = io.BytesIO(b"x" * (limit + 1))
+    assert dash.control_body(str(limit + 1), long) is None and long.read() == b""
+    endless = io.BytesIO(b"x" * (dash.CONTROL_DRAIN_LIMIT + 1))
+    assert dash.control_body(str(10**12), endless) is None and endless.read() == b"x"
 
 
 def test_a_server_started_without_controls_refuses_them(tmp_path):

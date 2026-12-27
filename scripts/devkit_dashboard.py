@@ -80,6 +80,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BufferedIOBase
 from pathlib import Path
 from typing import Any
 
@@ -1565,6 +1566,24 @@ class State:
 CONTROLS_OFF = "this dashboard was started without its controls"
 # The largest control request read: one is a few short strings.
 CONTROL_BODY_LIMIT = 4096
+# The most of a longer one read only to be thrown away, so its refusal still arrives.
+CONTROL_DRAIN_LIMIT = 1024 * 1024
+
+
+def control_body(length_said: str, stream: BufferedIOBase) -> bytes | None:
+    """A control request's body off `stream`; None when its length is no number or is
+    over `CONTROL_BODY_LIMIT`.
+
+    Read before any answer, a refusal included: a socket closed with a body still unread
+    is reset, and Windows then drops the answer the client had not read yet."""
+    try:
+        length = int(length_said)
+    except ValueError:
+        return None
+    if length < 0:
+        return None
+    body = stream.read(min(length, CONTROL_DRAIN_LIMIT))
+    return body if length <= CONTROL_BODY_LIMIT else None
 
 
 def handler(
@@ -1594,6 +1613,7 @@ def handler(
                 self._send(404, "text/plain", b"not found")
 
         def do_POST(self) -> None:  # the name http.server dispatches on
+            body = control_body(self.headers.get("content-length", "0"), self.rfile)
             if self.path.split("?", 1)[0] != dashboard_controls.CONTROL_PATH:
                 self._json(404, {"error": "not found"})
                 return
@@ -1604,14 +1624,10 @@ def handler(
             if why := dashboard_controls.refused(headers, token):
                 self._json(403, {"error": why})
                 return
-            try:
-                length = int(headers.get("content-length", "0"))
-            except ValueError:
-                length = -1
-            if not 0 <= length <= CONTROL_BODY_LIMIT:
+            if body is None:
                 self._json(400, {"error": "the request body is missing or too long"})
                 return
-            ask = dashboard_controls.parse(self.rfile.read(length))
+            ask = dashboard_controls.parse(body)
             if isinstance(ask, str):
                 self._json(400, {"error": ask})
                 return
