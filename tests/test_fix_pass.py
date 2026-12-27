@@ -2086,9 +2086,10 @@ def test_a_send_still_running_at_the_deadline_is_ended_and_held(world, tmp_path,
 
 def test_the_send_grace_leaves_the_record_its_time():
     """What runs past the deadline: the grace, then clearing the cut it ended, whose three
-    git calls are bounded each. The record needs what is left of the reserve."""
+    git calls are bounded each, and giving its claims back. The record needs what is left
+    of the reserve."""
     send = fix_pass.fix_send
-    clearing = 3 * fix_trees.DISCARD_TIMEOUT
+    clearing = 3 * fix_trees.DISCARD_TIMEOUT + send.fix_claims.GIVE_BACK_SECONDS
     assert send.SEND_GRACE_SECONDS + clearing + 60 <= fix_pass.SEND_RESERVE_SECONDS
 
 

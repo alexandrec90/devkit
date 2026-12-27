@@ -209,6 +209,43 @@ def test_a_send_that_failed_hands_its_claim_back(pcs):
     assert turn(b, "pc-b").held(session()) == ""
 
 
+def test_a_send_the_clock_ended_hands_its_claims_back_past_the_deadline(pcs):
+    """#1350's QA: the send was held for time and its give-back held to the deadline that
+    had just passed, so no git call started and origin kept the claim for its TTL."""
+    a, b, remotes = pcs
+    for decision in (session(), ledger_groups("ledger-abc")):
+        left = [60.0]
+        os.environ[HOST_ENV] = "pc-a"
+        sending = fix_claims.Turn(a, True, None, "tree", lambda left=left: left[0])
+        assert sending.held(decision) == ""
+        left[0] = -120.0
+        with fix_claims.sweep.until(time.monotonic() - 1):
+            sending.failed(decision)
+        assert turn(b, "pc-b").held(decision) == ""
+        repo = remotes / f"{fix_claims.repo_of(decision)}.git"
+        said = run_git(repo, "log", "--format=%s", "--glob=refs/devkit/claim/*").stdout
+        assert "pc-a" not in said
+
+
+def test_giving_claims_back_ends_by_its_own_bound(pcs, monkeypatch):
+    """It runs past the pass's deadline, so a stalled network must not reach the record."""
+    a, _, _ = pcs
+    asked: list[float] = []
+
+    def stalled(argv, timeout, **_kwargs):
+        asked.append(timeout)
+        clock[0] += timeout
+        return subprocess.CompletedProcess(argv, fix_claims.sweep.TIMED_OUT, "", "")
+
+    clock = [1000.0]
+    monkeypatch.setattr(fix_claims.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(fix_claims.sweep, "run_to_files", stalled)
+    os.environ[HOST_ENV] = "pc-a"
+    late = fix_claims.Turn(a, True, None, "tree", lambda: -5.0)
+    late.failed(ledger_groups("ledger-one", "ledger-two"))
+    assert asked and sum(asked) <= fix_claims.GIVE_BACK_SECONDS
+
+
 def test_a_plan_pass_claims_nothing(pcs):
     a, _, remotes = pcs
     planning = turn(a, "pc-a", writes=False)

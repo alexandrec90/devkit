@@ -187,7 +187,8 @@ HELD_FOR_MEMORY = "held for memory"
 HELD_FOR_TIME = "held for time"
 # How far past that deadline the send step's calls may run (`send_all`): most launches
 # begun just inside it, and no more, so that clearing a cut it ended
-# (`fix_trees.discard_cut`) and the record both fit in the five-minute reserve.
+# (`fix_trees.discard_cut`), giving its claim back (`fix_claims.GIVE_BACK_SECONDS`) and
+# the record all fit in the five-minute reserve.
 SEND_GRACE_SECONDS = 2 * 60.0
 # Why an update or a rerun GitHub could not take this minute (`sweep.transient`) is tried
 # again next pass, not filed: 50dd8937, d2-trader #115's update refused over a spent API
