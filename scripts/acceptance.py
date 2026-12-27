@@ -33,7 +33,8 @@ work was also the one judging it. So the judging moves out of that session:
    (`_hold_unreached`). So is one that missed while a container it `needs` was down, which
    is another project's to bring back (`needs_down`). A fail goes back to the project's fixer as a runtime health red, with the
    numbers and the commit judged in its output. Once origin's tip moves (the fixer's fix
-   merged and deployed), the checker runs again. The `MAX_FAILS`th fail leaves the check
+   merged and deployed), the checker runs again. A tip moved by a devkit adoption alone is
+   no fix, and starts none (`adoption_only`). The `MAX_FAILS`th fail leaves the check
    `reported`: no more of the project's fixers are sent, and `fix_checks.py` files it on
    the harness ledger, so a devkit session finds out what they could not. An edit to the
    check sends it back to a checker with a fresh count, and so do numbers that pass when
@@ -837,6 +838,35 @@ def behind_tip(checkout: Path, tip: str) -> str:
     return f"the checkout is at {head[:9] or 'an unreadable commit'}, not origin's tip {tip[:9]}"
 
 
+# What an adoption writes besides the files its receipt lists.
+RECEIPT = "DEVKIT_FILES.json"
+ADOPTION_PATHS = frozenset(
+    {RECEIPT, "DEVKIT_VERSION", ".pre-commit-config.yaml", ".github/workflows/pr-gate.yml"}
+)
+
+
+def adoption_only(checkout: Path, judged: str, tip: str) -> bool:
+    """Whether all that changed from `judged` to `tip` is what a devkit adoption writes.
+
+    Such a merge is nobody's attempt at a failed check. d2-trader's own-offers-left-out was
+    reported as failed twice on 2026-12-27 with no fixer ever sent: an adoption merged
+    between, its new tip started a second checker, and that was the second fail (82be234e).
+    Anything unreadable is a no, so the check goes to a checker as it always did."""
+    if not judged:
+        return False
+    git = sweep.git_for(checkout)
+    changed = git("diff", "--name-only", "--no-renames", judged, tip)
+    receipt = git("show", f"{tip}:{RECEIPT}")
+    if changed.returncode or receipt.returncode:
+        return False
+    try:
+        vendored = set(json.loads(receipt.stdout)["files"])
+    except (ValueError, KeyError, TypeError):
+        return False
+    paths = set(changed.stdout.splitlines())
+    return bool(paths) and paths <= vendored | ADOPTION_PATHS
+
+
 @dataclass(frozen=True)
 class Seams:
     """What one health run's acceptance step reaches outside itself."""
@@ -852,6 +882,8 @@ class Seams:
     login_refused: Callable[[Path], bool] = fixer_login.login_refused_here
     # `(checkout, tip)`: why no checker could measure that tip there, "" when one could.
     behind: Callable[[Path, str], str] = behind_tip
+    # `(checkout, judged, tip)`: whether only a devkit adoption lies between the two.
+    adopted: Callable[[Path, str, str], bool] = adoption_only
 
 
 def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
@@ -1112,7 +1144,8 @@ def tend(
         print(said, flush=True)
         return state, [said]
     if state.status == FAILED:
-        if tip == state.tip and not now_passes(project, check, checkout, state, seams):
+        untried = tip == state.tip or seams.adopted(checkout, state.tip, tip)
+        if untried and not now_passes(project, check, checkout, state, seams):
             return state, failed_lines(project, check, state, state.why)
         state = replace(state, status=PENDING)
     if state.status == PENDING and not state.unreached:
