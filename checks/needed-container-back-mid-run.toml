@@ -1,0 +1,29 @@
+request = """
+(Robo QA, failing one promise of devkit #1355.) A check may name the containers another
+project runs that it reads (`needs`). The change promised that a miss while one of them was
+down, or that started only during the run, counts as not measured: it is measured again on
+the next run and is red only after a day.
+"""
+symptom = """
+On DESKTOP-900MT6F on 2026-12-27 a check missed after a real container it needs came back
+half a second into the run, and it was judged a failed miss, which sends a fixer. Docker gave
+the start as 14:20:17.761; it was read as 14:20:17.0, 0.54 s before the run began. So a
+container that is back within the run's first second passed for one that was up all along.
+"""
+asked = "2026-12-27"
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/needed_container_back.py" "{checkout}"']
+# It reads the start times of this PC's running containers, this one among them.
+needs = ["ibkr_trader-db-1"]
+
+# Running containers whose real start time was put to the test.
+[measure.containers_read]
+min = 1
+
+# Of those, read as up all along by a run that began a millisecond before they started.
+[measure.late_starts_missed]
+max = 0
+
+# And read as started during a run that began a millisecond after they did.
+[measure.early_starts_blamed]
+max = 0

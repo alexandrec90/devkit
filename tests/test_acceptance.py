@@ -1477,6 +1477,15 @@ def test_a_pc_with_no_docker_measured_nothing_that_needs_a_container(tmp_path):
     assert "docker" in ac.needs_down(speaker(NEEDY), tmp_path, runner, 0.0)
 
 
+@pytest.mark.parametrize(("into_the_run", "noticed"), [(0.5, True), (-0.5, False)])
+def test_a_container_back_within_the_runs_first_second_is_noticed(tmp_path, into_the_run, noticed):
+    """Robo QA of #1355: started 0.54 s into a run, it was read as up all along."""
+    started = _dt.datetime(2026, 12, 27, 14, 20, 17, 761299, tzinfo=_dt.UTC).timestamp()
+    runner = Containers(up="/ibkr_trader-db-1 true 2026-12-27T14:20:17.761299348Z\n")
+    down = ac.needs_down(speaker(NEEDY), tmp_path, runner, started - into_the_run)
+    assert ("started only during the run" in down) is noticed
+
+
 def test_a_passed_check_is_held_while_what_it_needs_is_off_and_red_after_a_day(tmp_path):
     runner = Containers(out=GOOD, up=LONG_UP)
     world, check = World(tmp_path, runner), speaker(NEEDY)
