@@ -554,23 +554,70 @@ def test_a_fail_not_on_its_numbers_is_not_measured_again_at_the_same_tip(tmp_pat
     assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels - the checker judged")
 
 
-def test_the_second_fail_goes_to_the_owner_and_no_further_fixer(tmp_path):
-    world = World(tmp_path)
-    world.tend(speaker())
-    world.checker_says(speaker(), LOUDMAX, measures=True)
-    world.tend(speaker())
-    world.tend(speaker(), tip=LATER_TIP)
-    world.checker_says(speaker(), LOUDMAX, measures=True)
-    state, lines = world.tend(speaker(), tip=LATER_TIP)
-    assert (state.status, state.fails, lines) == (ac.REPORTED, 2, [])
+def _twice_failed(world: World, out: str = LOUDMAX, measures: bool = True) -> ac.State:
+    """`speaker()` failed by two checkers in a row, at two tips."""
+    for tip in (TIP, LATER_TIP):
+        if tip == LATER_TIP:
+            world.tend(speaker())
+        world.tend(speaker(), tip=tip)
+        world.checker_says(speaker(), out, measures=measures)
+    return world.tend(speaker(), tip=LATER_TIP)[0]
+
+
+def test_the_second_fail_is_reported_and_sends_no_further_fixer(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    state = _twice_failed(world)
+    assert (state.status, state.fails) == (ac.REPORTED, 2)
     [(title, message)] = world.told
-    assert world.attention == [True], "a check handed back waits on the owner's reopen"
+    assert world.attention == [False], "a devkit session takes it, not the owner"
     assert "failed its check 2 times" in title and "step_gap_db=28.5" in message
     state, lines = world.tend(speaker(), tip="f" * 24)
     assert (state.status, lines, len(world.launched)) == (ac.REPORTED, [], 2)
 
 
-def test_the_owner_reopens_a_reported_check_with_a_fresh_count(monkeypatch):
+def test_an_edited_reported_check_goes_back_to_a_checker_with_a_fresh_count(tmp_path):
+    """The fleet audit of 2026-12-27: seven checks were reported for not measuring the
+    request, and a rewrite of one would never have been read."""
+    world = World(tmp_path)
+    assert _twice_failed(world, GOOD, measures=False).status == ac.REPORTED
+    edited = speaker(SPEAKER.replace("max = 16", "max = 12"))
+    state, _ = world.tend(edited, tip="f" * 24)
+    assert (state.status, state.fails, state.digest) == (ac.CHECKING, 0, edited.digest)
+
+
+def test_a_reported_check_is_measured_again_once_a_day_and_a_pass_reopens_it(tmp_path):
+    """Three checks last failed because `gh` had not answered, one naming its rate limit,
+    and stood three days with nothing asking again."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    _twice_failed(world)
+    runs = len(world.runner.calls)
+    world.runner.out = GOOD
+    world.tend(speaker(), tip=LATER_TIP)
+    assert len(world.runner.calls) == runs, "not on every health run"
+    world.runner.out = LOUDMAX
+    world.clock.at += ac.REPORTED_RETRY
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.retried, lines) == (
+        ac.REPORTED,
+        ac.now_stamp(world.clock()),
+        [],
+    )
+    world.runner.out = GOOD
+    world.clock.at += ac.REPORTED_RETRY
+    state, _ = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.fails) == (ac.PENDING, 0)
+    assert world.tend(speaker(), tip=LATER_TIP)[0].status == ac.CHECKING
+
+
+def test_a_reported_check_at_fault_is_not_reopened_by_its_own_numbers(tmp_path):
+    world = World(tmp_path)
+    _twice_failed(world, GOOD, measures=False)
+    world.clock.at += ac.REPORTED_RETRY
+    state, _ = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, bool(state.retried)) == (ac.REPORTED, True)
+
+
+def test_reopen_sends_a_reported_check_back_with_a_fresh_count(monkeypatch):
     args = ac.build_parser().parse_args(["reopen", "tvshell", "speaker-levels"])
     monkeypatch.setattr(ac, "load_state", lambda _p, _i: ac.State(ac.REPORTED, fails=2))
     saved: list[ac.State] = []
@@ -1237,6 +1284,19 @@ def test_a_step_that_is_not_ssh_is_never_unreached(tmp_path):
     assert not result.unreached
     assert ac.never_connected("ssh.exe peer report", 255, AWAY)
     assert not ac.never_connected("", 255, AWAY)
+
+
+@pytest.mark.parametrize(
+    ("said", "unreached"),
+    [
+        ("GraphQL: API rate limit already exceeded for user ID 1.", True),
+        ("HTTP 403: API rate limit exceeded for user ID 1.", True),
+        ("HTTP 404: Not Found", False),
+    ],
+)
+def test_githubs_rate_limit_measures_nothing(tmp_path, said, unreached):
+    result = ac.measure(waits(), tmp_path, tmp_path / "work", Peer(said, 1), Clock())
+    assert result.unreached is unreached and not result.passed
 
 
 def test_a_checker_that_ran_while_the_peer_was_away_counts_no_fail(tmp_path):

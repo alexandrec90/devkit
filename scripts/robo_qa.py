@@ -47,7 +47,7 @@ see it (`checks/<id>.toml`, `.claude/rules/local-e2e.md`), ship it, and record
 `verdict defer --check <id>`. The batch is then QA'd through, so later merges are not
 held behind a wait of days, and it moves to `State.deferred`. Every fire reads each
 check's state off `acceptance.py` on this machine (`settle`): all passed is the batch's
-pass; one reported to the owner, which is acceptance's own `MAX_FAILS` with its fixer
+pass; one `reported`, which is acceptance's own `MAX_FAILS` with its fixer
 loop in between, is the batch's fail, reported. Two clocks keep the wait from being a
 silent forever: a check that has not reached this machine's health run within
 `DEFER_ARRIVAL` (its PR never merged, or `on` names another PC), and any batch still
@@ -362,7 +362,7 @@ machine, for real.
    body saying QA deferred to that check, then record:
    "{python}" "{tool}" verdict {project} defer --check <id> --why "<per PR: what you saw now, and what the check waits for>"
    (--check once per check). The health run measures each check from then on; all of
-   them passing passes the batch, and one reported to the owner fails it.
+   them passing passes the batch, and one that fails twice fails it.
 
 "Could not verify" and "should work" are fails. Defer only for evidence that does not
 exist yet: a change you could have exercised now, with nobody at the PC to disturb, and
@@ -505,7 +505,7 @@ def check_outcome(project: str, ident: str, since: _dt.datetime, seams: Seams) -
     if found.status == acceptance.PASSED:
         return PASS, f"{ident} passed"
     if found.status == acceptance.REPORTED:
-        return FAIL, f"checks/{ident}.toml was reported to the owner: {found.why}"
+        return FAIL, f"checks/{ident}.toml failed {acceptance.MAX_FAILS} times: {found.why}"
     return "", f"{ident} {found.status}"
 
 
