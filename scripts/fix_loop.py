@@ -276,6 +276,10 @@ def _file_friction(
             return
     evidence = _friction_evidence(ctx, tree)
     settled = _settlement(tree) if out else {}
+    # The session met the harness as it stood when it was sent: its prompt, its evidence,
+    # the tree cut for it. Dated by the filing, a report of an evidence bug fixed while
+    # the session worked read as that fix not holding (b0694bde).
+    sent = fix_findings.stamp_of(tree.stamp.get("when"))
     for line in tree.friction:
         reported = Finding(
             "reported",
@@ -283,6 +287,7 @@ def _file_friction(
             line,
             evidence=evidence,
             event=fix_findings.FRICTION,
+            started=sent,
         )
         # A line its session fixed here is settled by this branch, not a new job for a
         # fixer -- once the fix is on the branch, which the words alone do not show.
