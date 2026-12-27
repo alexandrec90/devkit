@@ -91,6 +91,20 @@ def no_policy_reinstall(monkeypatch):
     monkeypatch.setattr(up.policy_runtime, "refresh", lambda *_a, **_kw: [])
 
 
+REAL_CLAIM = up.job_claims.claim
+REAL_RELEASE = up.job_claims.release
+
+
+@pytest.fixture(autouse=True)
+def every_claim_is_won(monkeypatch):
+    """No test pushes a claim: a fixture project is no repository of its own, so git would
+    look for one above it and could reach a real origin. The tests about the claim put the
+    real calls back, over a bare origin they made."""
+    won = up.job_claims.Attempt(up.job_claims.WON)
+    monkeypatch.setattr(up.job_claims, "claim", lambda *_a, **_kw: won)
+    monkeypatch.setattr(up.job_claims, "release", lambda *_a, **_kw: True)
+
+
 def done(code: int = 0):
     """A stand-in `upgrade_one` result, for the tests that fake the per-project work."""
     return lambda *_a, **_kw: up.Outcome("stub", code)
@@ -2109,6 +2123,110 @@ def test_landed_meanwhile_asks_the_open_pr_first_and_the_merge_only_with_a_sourc
     )
     monkeypatch.setattr(up, "is_current_on_remote", lambda *_a: False)
     assert up.landed_meanwhile(tmp_path, "v1.0.0", tmp_path / "src") == ""
+
+
+@pytest.fixture
+def two_pcs(tmp_path, monkeypatch):
+    """Two checkouts of one bare origin, as one project on two machines, with real claims
+    and the adoption landed nowhere."""
+    origin = tmp_path / "origin.git"
+    made = [["git", "init", "-q", "--bare", str(origin)]]
+    for name in ("pc-a", "pc-b"):
+        made.append(["git", "init", "-q", str(tmp_path / name)])
+        made.append(["git", "-C", str(tmp_path / name), "remote", "add", "origin", str(origin)])
+    for command in made:
+        subprocess.run(command, capture_output=True, text=True, check=True)
+    monkeypatch.setattr(up.job_claims, "claim", REAL_CLAIM)
+    monkeypatch.setattr(up.job_claims, "release", REAL_RELEASE)
+    monkeypatch.setattr(up, "landed_meanwhile", lambda *_a: "")
+    return tmp_path / "pc-a", tmp_path / "pc-b"
+
+
+def adopting(monkeypatch, project, host, adopt, tag="v0.11.170"):
+    """`adopt_claimed` of `project` as `host` would run it, `adopt` being the adoption."""
+    monkeypatch.setattr(up.harness_events, "host_name", lambda: host)
+    monkeypatch.setattr(up, "upgrade_one", lambda *_a: adopt())
+    return up.adopt_claimed("photolab", project, tag)
+
+
+def test_only_one_pc_adopts_a_release_in_a_project(two_pcs, monkeypatch, capsys):
+    """f6062add: two PCs' `--all` runs overlapped on v0.11.170 and each opened an "Adopt
+    devkit" PR in five projects (photolab #132 and #133), because the second looked for a
+    PR while the first was still pulling. It now cuts no box, and does not fail."""
+    a, b = two_pcs
+    ran: list[str] = []
+
+    def on_b():
+        ran.append("b")
+        return up.Outcome("photolab", 0)
+
+    def on_a():
+        ran.append("a")
+        assert adopting(monkeypatch, b, "pc-b", on_b) == up.Outcome("photolab", 0)
+        assert ran == ["a"], "pc-b adopted beside pc-a"
+        adopting(monkeypatch, b, "pc-b", on_b, tag="v0.11.171")
+        assert ran == ["a", "b"], "another release is another claim"
+        monkeypatch.setattr(up.harness_events, "host_name", lambda: "pc-a")
+        return up.Outcome("photolab", 0)
+
+    assert adopting(monkeypatch, a, "pc-a", on_a).code == 0
+    assert "pc-a is already adopting devkit v0.11.170" in capsys.readouterr().out
+
+
+def test_an_adoption_gives_its_claim_back_however_it_ends(two_pcs, monkeypatch):
+    a, b = two_pcs
+
+    def dies():
+        raise OSError("boom")
+
+    failed = up.Outcome("photolab", 2, "the pull refused")
+    assert adopting(monkeypatch, a, "pc-a", lambda: failed) == failed
+    with pytest.raises(OSError, match="boom"):
+        adopting(monkeypatch, a, "pc-a", dies)
+    assert adopting(monkeypatch, b, "pc-b", done(1)).code == 1, "pc-b had its turn"
+
+
+def test_a_run_that_won_the_claim_after_the_other_finished_adopts_nothing(
+    two_pcs, monkeypatch, capsys
+):
+    """homelab #131 opened 27 seconds after #130 merged: by then the first run holds no
+    claim, so the winner asks what landed since its run judged the project stale."""
+    a, b = two_pcs
+    asked: list = []
+    said = "devkit v0.11.170 is already adopted on the default branch"
+    monkeypatch.setattr(up, "landed_meanwhile", lambda *args: asked.append(args) or said)
+
+    def refuse():
+        pytest.fail("adopted a release that had landed")
+
+    assert adopting(monkeypatch, a, "pc-a", refuse) == up.Outcome("photolab", 0)
+    assert asked == [(a, "v0.11.170", None)]
+    assert said in capsys.readouterr().out
+    monkeypatch.setattr(up, "landed_meanwhile", lambda *_a: "")
+    assert adopting(monkeypatch, b, "pc-b", done(1)).code == 1, "the claim was given back"
+
+
+def test_a_claim_that_cannot_be_made_does_not_hold_the_adoption(two_pcs, monkeypatch, capsys):
+    a, _ = two_pcs
+    gone = str(a.parent / "gone.git")
+    subprocess.run(["git", "-C", str(a), "remote", "set-url", "origin", gone], check=True)
+    assert adopting(monkeypatch, a, "pc-a", done(1)).code == 1
+    assert "could not claim" in capsys.readouterr().out
+
+
+def test_the_run_adopts_only_through_the_claim(tmp_path, monkeypatch, capsys):
+    """`main` with the claim held elsewhere: the project is judged stale and left alone."""
+    monkeypatch.setattr(up, "latest_tag", lambda _devkit: "v0.5.3")
+    stamps_on_main(monkeypatch)
+    monkeypatch.setattr(up, "source_at_tag", _no_worktree)
+    monkeypatch.setattr(up, "upgrade_one", lambda *_a, **_kw: pytest.fail("adopted unclaimed"))
+    lost = up.job_claims.Attempt(up.job_claims.LOST, holder="pc-a")
+    monkeypatch.setattr(up.job_claims, "claim", lambda *_a, **_kw: lost)
+    (tmp_path / "carameli").mkdir()
+    (tmp_path / "carameli" / "DEVKIT_VERSION").write_text("v0.5.2\n", encoding="utf-8")
+    ws = checkouts_root(tmp_path, "carameli")
+    assert up.main(["--all", "--yes", "--root", str(ws), "--devkit", str(tmp_path)]) == 0
+    assert "pc-a is already adopting devkit v0.5.3" in capsys.readouterr().out
 
 
 def test_push_adoption_is_silent_once_the_branch_is_pushed(tmp_path, monkeypatch):
