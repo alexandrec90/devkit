@@ -218,6 +218,8 @@ def test_the_scope_rule_names_the_shell_an_ssh_login_can_start():
     PC whose SSH login cannot start it (ad6a9a89)."""
     hop = _flat(SCOPE).split("`ssh` to a peer and back", 1)[1]
     assert "`powershell -ExecutionPolicy Bypass -File`, never `pwsh`" in hop
+    # Which shell answers differs by PC: `$p = ...` sent bare met cmd.exe (93a18199).
+    assert "`cmd.exe` or PowerShell 5" in hop
 
 
 def test_a_hold_is_the_persons_call_alone():

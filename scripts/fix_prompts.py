@@ -221,16 +221,17 @@ def hop_back(host: str) -> str:
     return f"ssh to the peer, then ssh {host}, the name every peer gives this PC; {HOP_SHELL}"
 
 
-# What the hop back lands in. Windows OpenSSH on this fleet opens Windows PowerShell 5,
-# which refused a fixer's cmd-style line ("The token '&&' is not a valid statement
+# What a hop lands in. Windows OpenSSH opens cmd.exe on some PCs of this fleet, which has
+# no `$p` and no `;` (93a18199), and Windows PowerShell 5 on others, which refused a fixer's cmd-style line ("The token '&&' is not a valid statement
 # separator") and then its quoting nested through two hops (friction 3d613f98): a script
 # file is the one spelling that survives both. No quotes or backticks, as above.
 # `powershell`, never `pwsh` (ad6a9a89): desktop-900mt6f's OpenSSH 10.4 preview gives a login
 # the machine PATH alone (PowerShell/Win32-OpenSSH#2474), and is refused the Store's `pwsh`
 # ("Access is denied") by its full path too, so putting its folder on PATH mends nothing.
 HOP_SHELL = (
-    "the shell there may be Windows PowerShell 5, which refuses && and mangles quoting "
-    "nested through two ssh hops, so put the commands in a .ps1 file on that PC and run "
+    "the shell there is cmd.exe or Windows PowerShell 5, by PC: the first runs no PowerShell, "
+    "the second refuses &&, and quoting nested through two ssh hops is mangled, so put "
+    "the commands in a .ps1 file on that PC and run "
     "powershell -NoProfile -ExecutionPolicy Bypass -File with its path, never pwsh, which "
     "an SSH login may be unable to start"
 )

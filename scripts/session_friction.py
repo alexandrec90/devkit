@@ -273,7 +273,7 @@ IMPORT_STATEMENT = re.compile(
 # missing tool groups as itself: the snippet from the match on dropped it, and one
 # session's empty PATH was four groups of "command not found" plus whatever followed.
 # Not zsh's `zsh: command not found: uv`, which names the shell first and the tool after.
-SHELL_MISSING = re.compile(r"(?:^|: )([\w.+-]+|[%?]): command not found(?!:)", re.M)
+SHELL_MISSING = re.compile(r"(?:^|: )([\w.+-]+|[%?]|\$\S+): command not found(?!:)", re.M)
 # What the Bash tool's own shell carries: Git Bash's `/usr/bin`, and the git it ships
 # with. One of these missing is that shell started without its PATH -- Claude Code's
 # shell, which nothing in devkit sets (no settings `env` names PATH) -- not a toolchain
@@ -1431,10 +1431,12 @@ def _cmd_missing(text: str, found: re.Match[str]) -> str:
 
 def not_owed(named: str, command: str) -> bool:
     """A missing `named` that no tree is owed: the shell's own builtin, a host probe, a
-    cmdlet or its alias sent to the wrong shell, a regex split at its `|`, or a lookup's
-    answer."""
+    cmdlet, its alias or a `$variable` sent to the wrong shell, a regex split at its `|`,
+    or a lookup's answer. `ssh pc '$p = ...; & $p x.py'` met cmd.exe, which called `$p` a
+    missing program (93a18199)."""
     return bool(
-        named in SHELL_OWN
+        named.startswith("$")
+        or named in SHELL_OWN
         or named in HOST_PROBES
         or named.lower() in POWERSHELL_ALIASES
         or POWERSHELL_CMDLET.fullmatch(named)
