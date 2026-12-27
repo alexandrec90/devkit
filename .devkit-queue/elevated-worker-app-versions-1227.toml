@@ -38,6 +38,12 @@ desktop-900mt6f `C:\\Python314\\Scripts`, on desktop-b9fc8vp
   installed `uv.exe` answer `--version`;
 - only then `<that python.exe> -m pip uninstall --yes uv`, as an administrator (over ssh as
   above) where that Python is under `C:\\Python314`, while no uv process runs;
+- a process keeps the PATH it started with, so Claude's daemon and the sessions open now
+  still look for uv in that `Scripts` folder. Right after the uninstall, put symbolic links
+  there (create the folder again if pip removed it) named `uv.exe`, `uvx.exe` and
+  `uvw.exe`, to winget's copies, and queue their removal in four days as
+  `.devkit-queue/uv-handover-links-b9fc8vp-1227.toml` does, `on` naming this PC. The
+  dashboard gateway rereads PATH itself and needs no restart;
 - then `python scripts/install-ssh-path.py --check` in the static checkout, and `--yes` when
   it exits 1, so an SSH login finds the new one too.
 
