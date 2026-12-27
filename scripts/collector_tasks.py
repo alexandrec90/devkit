@@ -783,14 +783,12 @@ def first(text: str) -> str:
     return (text.strip().splitlines() or ["(nothing)"])[0]
 
 
-_FRACTION = re.compile(r"\.\d+")
-
-
 def parse_created(text: str) -> float | None:
     """Docker's `Created` (`2026-10-03T00:16:05.123456789Z`) as a POSIX time; None when it
-    is not one. The nanoseconds go: `fromisoformat` takes at most six digits."""
+    is not one. The fraction is kept, to the microsecond: without it a container started in
+    a command's first second reads as up since before the command."""
     try:
-        when = _dt.datetime.fromisoformat(_FRACTION.sub("", text.strip()).replace("Z", "+00:00"))
+        when = _dt.datetime.fromisoformat(text.strip())
     except ValueError:
         return None
     return when.timestamp() if when.tzinfo else None

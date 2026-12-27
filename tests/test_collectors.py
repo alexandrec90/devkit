@@ -555,7 +555,7 @@ def test_started_reads_the_engines_start_time(monkeypatch):
     monkeypatch.setattr(collectors.subprocess, "run", fake_run)
     when = collectors.Docker().started(box(cid="abc"))
     assert seen["argv"] == ["docker", "inspect", "--format", "{{.State.StartedAt}}", "abc"]
-    assert when == dt.datetime(2026, 10, 9, 22, 24, 1, tzinfo=dt.UTC).timestamp()
+    assert when == dt.datetime(2026, 10, 9, 22, 24, 1, 123456, tzinfo=dt.UTC).timestamp()
 
 
 def test_started_is_none_when_the_engine_cannot_say(monkeypatch):
@@ -1108,7 +1108,7 @@ def test_built_reads_the_containers_image_then_its_date(monkeypatch):
 
     monkeypatch.setattr(collectors.subprocess, "run", fake_run)
     when = collectors.Docker().built(box(cid="c9"))
-    assert when == dt.datetime(2026, 10, 3, 0, 16, 5, tzinfo=dt.UTC).timestamp()
+    assert when == dt.datetime(2026, 10, 3, 0, 16, 5, 500000, tzinfo=dt.UTC).timestamp()
     assert asked[0][-1] == "c9" and asked[1][-1] == "sha256:abc"
 
 

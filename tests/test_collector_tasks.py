@@ -459,13 +459,18 @@ def test_restarted_under_names_the_latest_start_of_several(tmp_path):
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("2026-10-03T00:16:05.123456789Z", dt.datetime(2026, 10, 3, 0, 16, 5, tzinfo=dt.UTC)),
+        (
+            "2026-10-03T00:16:05.123456789Z",
+            dt.datetime(2026, 10, 3, 0, 16, 5, 123456, tzinfo=dt.UTC),
+        ),
+        ("2026-10-03T00:16:05.75Z\n", dt.datetime(2026, 10, 3, 0, 16, 5, 750000, tzinfo=dt.UTC)),
         ("2026-10-03T00:16:05+02:00", dt.datetime(2026, 10, 2, 22, 16, 5, tzinfo=dt.UTC)),
         ("2026-10-03T00:16:05", None),
         ("<no value>", None),
     ],
 )
-def test_dockers_created_is_read_to_the_second(text, expected):
+def test_dockers_created_is_read_with_its_fraction(text, expected):
+    """Read to the second, a container back in a run's first second was up all along."""
     assert tasks.parse_created(text) == (expected.timestamp() if expected else None)
 
 
