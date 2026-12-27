@@ -1,0 +1,28 @@
+request = """
+(Robo QA, failing devkit #1350, "End the fix pass's send step by the pass's own deadline".)
+The change promised that a send the pass's clock ended "is held for time and its claim given
+back", so that any PC can send that fixer next.
+"""
+symptom = """
+On DESKTOP-900MT6F on 2026-12-27 a real send at data-lake took its claim on origin 2 seconds
+in and was ended by the clock at 17. The give-back took 0.0 s and did nothing: its git calls
+were held to the deadline that had just passed, so none was started. `git ls-remote` still
+showed the claim, which holds every other PC off that problem for six hours.
+"""
+asked = "2026-12-27"
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/timed_out_send_claim.py" "{checkout}"']
+# With GitHub out of reach no claim is taken, and there is nothing to give back.
+case = "claims_taken"
+
+# The probe's send took a real claim on devkit's origin.
+[measure.claims_taken]
+min = 1
+
+# The clock ended that send, rather than something else holding it.
+[measure.sends_ended_by_clock]
+min = 1
+
+# Claims origin still holds once the send step has returned.
+[measure.claims_left_held]
+max = 0

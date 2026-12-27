@@ -41,7 +41,10 @@ run twice is what they exist to avoid, and a task can wait for the next cycle.
 **Nothing here may hold up a send it does not stop.** A pass with nothing to send makes no
 call at all, and every call is bounded by the seconds named here and by the pass's own
 deadline (`Turn._within`): `send` runs past that deadline on purpose, to record what it
-held, so an unbounded fetch there is the watchdog's stop with nothing written.
+held, so an unbounded fetch there is the watchdog's stop with nothing written. The one call
+that runs past it is a claim's give-back (`Turn.failed`), by `GIVE_BACK_SECONDS`: held to
+the deadline that had just ended the send, it never started, and origin kept the claim for
+its TTL.
 
 What this does not solve is in `scripts/CLAUDE.md`: the claim stops two sends, but the
 ledgers behind it stay per machine.
@@ -52,6 +55,7 @@ Tested in `tests/test_fix_claims.py`.
 from __future__ import annotations
 
 import hashlib
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -71,6 +75,9 @@ CLAIMED_BY = "claimed by"  # how a held decision's reason starts, tracked by `fi
 HARNESS_CLAIM = "harness"
 # The fetch and push that give back a finished session's claim, on every pass with a send.
 RELEASE_SECONDS = 20
+# How far past the pass's deadline `Turn.failed` may run to give back every claim of one
+# send. It fits the reserve beside `fix_send.SEND_GRACE_SECONDS`, held by a test.
+GIVE_BACK_SECONDS = 20
 # The file a workstation keeps its first sight of each send in (`job_claims.Sightings`).
 SIGHTINGS = "fix"
 # Why a send from a machine whose login is refused went unclaimed (`Turn.held`).
@@ -134,6 +141,20 @@ def repo_of(decision: fix_plan.Decision) -> str:
     if decision.action == fix_plan.UPSTREAM:
         return fix_cycle.DEVKIT
     return decision.failures[0].project
+
+
+def _git_until(path: Path, stop: float) -> job_claims.Git:
+    """`sweep.git_for` ended at `stop` alone: `sweep.run_to_files`, which `sweep.until` does
+    not reach, since a send the clock ended has its claim to give back past that clock."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        argv = ["git", "-C", str(path), *args]
+        left = stop - time.monotonic()
+        if left <= 0:
+            return subprocess.CompletedProcess(argv, sweep.TIMED_OUT, "", "not started: no time")
+        return sweep.run_to_files(argv, left)
+
+    return git
 
 
 @dataclass
@@ -267,11 +288,10 @@ class Turn:
         """Hand back the claim of a send that did not open: nothing is on it."""
         if self.writes:
             claim_id, _ = claim_of(decision, self.host)
-            git = sweep.git_for(self.root / repo_of(decision))
-            with self._within(RELEASE_SECONDS):
-                job_claims.release(git, claim_id, self.host)
-            if groups := group_claims(decision):
-                devkit = sweep.git_for(self.root / fix_cycle.DEVKIT)
-                with self._within(RELEASE_SECONDS):
-                    for group in groups:
-                        job_claims.release(devkit, group, self.host)
+            spare = min(max(self._left(), 0.0), RELEASE_SECONDS)
+            stop = time.monotonic() + spare + GIVE_BACK_SECONDS
+            git = _git_until(self.root / repo_of(decision), stop)
+            job_claims.release(git, claim_id, self.host)
+            devkit = _git_until(self.root / fix_cycle.DEVKIT, stop)
+            for group in group_claims(decision):
+                job_claims.release(devkit, group, self.host)
