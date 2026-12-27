@@ -1666,6 +1666,34 @@ def test_a_refused_pull_is_not_retried(tmp_path):
     assert (len(runs), divergence) == (1, "")
 
 
+def misread_pull(refusals: int):
+    """A vendored puller that calls its tagged source untagged `refusals` times."""
+    calls: list[int] = []
+
+    def pull(_project, _source):
+        calls.append(1)
+        if len(calls) <= refusals:
+            said = "sync-harness: C:/tmp/v0.11.172 HEAD is not tagged. A consumer pins"
+            return subprocess.CompletedProcess(["pull"], 2, stdout="", stderr=said)
+        return subprocess.CompletedProcess(["pull"], 0, stdout="pulled", stderr="")
+
+    return pull
+
+
+def test_a_release_tree_called_untagged_is_pulled_again(tmp_path):
+    """73d0dec1: `source_at_tag` cut the tree at the tag, so that refusal is a git call
+    the project's own older puller lost, and it failed the whole release run."""
+    project = vendored(tmp_path, "MANIFEST = same")
+    runs, divergence = up.pull_to_fixpoint(project, tmp_path / "src", pull=misread_pull(1))
+    assert ([run.returncode for run in runs], divergence) == ([2, 0], "")
+
+
+def test_a_release_tree_always_called_untagged_is_reported(tmp_path):
+    project = vendored(tmp_path, "MANIFEST = same")
+    runs, divergence = up.pull_to_fixpoint(project, tmp_path / "src", pull=misread_pull(99))
+    assert ([run.returncode for run in runs], divergence) == ([2] * up.MAX_PULL_PASSES, "")
+
+
 def test_a_puller_that_never_settles_is_reported_rather_than_looped(tmp_path):
     """Two repos that disagree about the manifest would pull forever. Three passes is
     already one more than a real upgrade needs."""

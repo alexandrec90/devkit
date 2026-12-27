@@ -118,6 +118,9 @@ ARTIFACT = Path("logs") / "upgrade.log"
 # `pull_to_fixpoint`. Two is the honest ceiling; the third only ever proves it.
 MAX_PULL_PASSES = 3
 
+# What `sync-devkit.pull_refusal` says of a source with no tag at HEAD.
+MISREAD_TAG = "HEAD is not tagged"
+
 # The per-project files an upgrade moves besides the MANIFEST itself. Shown in the
 # dry run so the plan names them; the commit stages with `add -A`, which is exact
 # rather than lax because `refusal()` guarantees a clean tree beforehand.
@@ -751,10 +754,16 @@ def pull_to_fixpoint(
         before = puller_bytes(project)
         result = runner(project, source)
         runs.append(result)
-        # A refused pull is the caller's to report; re-running it would only refuse
-        # again, and the second refusal is not new information.
+        # `source_at_tag` cut the source at a tag, so this refusal is wrong: a project's
+        # older puller read a git call that timed out as "no tag" (73d0dec1).
+        if result.returncode != 0 and MISREAD_TAG in (result.stderr or ""):
+            continue
+        # Any other refused pull is the caller's to report; re-running it would only
+        # refuse again, and the second refusal is not new information.
         if result.returncode != 0 or puller_bytes(project) == before:
             return runs, ""
+    if runs[-1].returncode != 0:
+        return runs, ""
     return runs, (
         f"{SYNC_SCRIPT} still changed after {passes} pulls -- devkit and this "
         f"project do not agree on what the MANIFEST is. Adopt by hand and report it."
