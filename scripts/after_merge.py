@@ -90,6 +90,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import detached
 import elevated_request
 import harness_events
 import owner_presence
@@ -731,6 +732,7 @@ def task_prompt(task: Task) -> str:
         "you have no memory of, for a session to carry out once its condition held. "
         f"The task: {what_it_asks(task)} "
         f"{owner_presence.rule(sweep.console_python(), OWNER_THERE)}"
+        f"{detached.rule(sweep.console_python())}"
         f"{SHIPPING}"
         "If it turns out to need nothing changed, write the intent saying what you found: "
         "the task counts as finished only once you have. "
@@ -745,6 +747,7 @@ def failure_prompt(task: Task, output: str, artifact: str) -> str:
         f"you have no memory of. Its command failed on this machine: {task.run} -- "
         f"the last of its output, whole in {artifact}: {output} -- "
         "Find out why, make it work, and run it to completion. "
+        f"{detached.rule(sweep.console_python())}"
         f"{SHIPPING}"
         "If what was wrong was in this repository, that fix is what you ship. "
         "Leave the task file alone: the queue removes it once it is done."

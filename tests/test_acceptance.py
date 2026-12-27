@@ -1287,6 +1287,76 @@ def test_a_peer_away_past_the_deadline_is_red(tmp_path, status):
     assert state.unreached == began, "the outage is one outage until the peer answers"
 
 
+NEEDY = 'needs = ["ibkr_trader-db-1"]\n' + SPEAKER
+
+
+class Containers(Runner):
+    """`Runner`, with a Docker engine whose inspect prints `up`, at exit `code`."""
+
+    def __init__(self, out: str = LOUDMAX, up: str = "", code: int = 0):
+        super().__init__(out)
+        self.up, self.code, self.asked = up, code, 0
+
+    def __call__(self, command, timeout, **kwargs):
+        if command[0] != "docker":
+            return super().__call__(command, timeout, **kwargs)
+        self.asked += 1
+        return subprocess.CompletedProcess(command, self.code, self.up, "No such object\n")
+
+
+LONG_UP = "/ibkr_trader-db-1 true 2026-01-01T00:00:00.123456789Z\n"
+STOPPED = "/ibkr_trader-db-1 false 2026-01-01T00:00:00Z\n"
+JUST_BACK = "/ibkr_trader-db-1 true 2999-01-01T00:00:00Z\n"
+
+
+def test_needs_is_read_as_container_names_and_a_bad_one_says_so():
+    assert speaker(NEEDY).needs == ("ibkr_trader-db-1",)
+    assert speaker().needs == ()
+    assert ac.parse("x", "needs = 3\n" + SPEAKER).problems == ("needs is not a list of commands",)
+
+
+@pytest.mark.parametrize(
+    ("up", "code", "unreached"),
+    [(LONG_UP, 0, False), (STOPPED, 0, True), (JUST_BACK, 0, True), ("", 1, True)],
+)
+def test_a_miss_while_a_needed_container_was_down_measured_nothing(tmp_path, up, code, unreached):
+    """bbb44442: ibkr_trader's database was off for its move to PostgreSQL 18, and
+    data-lake's checks of a page that reads it were red for data-lake's fixer."""
+    runner = Containers(up=up, code=code)
+    result = ac.measure(speaker(NEEDY), tmp_path, tmp_path / "w", runner, Clock())
+    assert result.unreached is unreached and not result.passed
+    assert ("ibkr_trader-db-1" in result.error) is unreached
+
+
+def test_a_pass_never_asks_what_it_needed_and_no_needs_asks_nothing(tmp_path):
+    runner = Containers(out=GOOD, up=STOPPED)
+    assert ac.measure(speaker(NEEDY), tmp_path, tmp_path / "w", runner, Clock()).passed
+    runner.out = LOUDMAX
+    assert not ac.measure(speaker(), tmp_path, tmp_path / "w", runner, Clock()).unreached
+    assert runner.asked == 0
+
+
+def test_a_pc_with_no_docker_measured_nothing_that_needs_a_container(tmp_path):
+    def runner(command, _timeout, **_kwargs):
+        raise FileNotFoundError("docker")
+
+    assert "docker" in ac.needs_down(speaker(NEEDY), tmp_path, runner, 0.0)
+
+
+def test_a_passed_check_is_held_while_what_it_needs_is_off_and_red_after_a_day(tmp_path):
+    runner = Containers(out=GOOD, up=LONG_UP)
+    world, check = World(tmp_path, runner), speaker(NEEDY)
+    world.tend(check)
+    world.checker_says(check, GOOD, measures=True)
+    assert world.tend(check)[0].status == ac.PASSED
+    runner.out, runner.up = LOUDMAX, STOPPED
+    state, [line] = world.tend(check)
+    assert state.status == ac.PASSED and not line.startswith("FAILED")
+    assert "not measured" in line and "ibkr_trader-db-1" in line
+    world.clock.at += ac.UNREACHED_DEADLINE
+    assert world.tend(check)[1][0].startswith("FAILED")
+
+
 def test_every_check_devkit_commits_parses_clean():
     """A broken check file shows only at the next health run on its PC, as a red nobody
     asked for; parsing it here puts the mistake on the change that made it."""

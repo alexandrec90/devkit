@@ -30,7 +30,8 @@ work was also the one judging it. So the judging moves out of that session:
    that measured nothing before the tip moved past it is started again at the new tip
    (45dfce5f), and a check whose own `ssh` step could not connect to the PC it reads is
    measured again on the next run, a fail only after `UNREACHED_DEADLINE`
-   (`_hold_unreached`). A fail goes back to the project's fixer as a runtime health red, with the
+   (`_hold_unreached`). So is one that missed while a container it `needs` was down, which
+   is another project's to bring back (`needs_down`). A fail goes back to the project's fixer as a runtime health red, with the
    numbers and the commit judged in its output. Once origin's tip moves (the fixer's fix
    merged and deployed), the checker runs again. The `MAX_FAILS`th fail is reported to the owner on the
    dashboard's Notices tab (`notices.py`, amber), not retried: the check then stays
@@ -74,6 +75,7 @@ import re
 import shutil
 import socket
 import sys
+import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -82,6 +84,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_tabs
 import bg_sessions
+import collector_tasks
 import deploy_merged
 import fix_loop
 import notices
@@ -150,7 +153,10 @@ COMPARISONS = {
 # device GUID) are left alone, which `str.format` would not do.
 PLACES = ("checkout", "work", "python", "home")
 # The keys a check file says outside its `[measure.<name>]` tables.
-TOP_LEVEL = ("request", "symptom", "asked", "run", "on", "timeout", "owner_switch", "case")
+TOP_LEVEL = (
+    *("request", "symptom", "asked", "run", "on", "timeout", "owner_switch", "case"),
+    "needs",
+)
 # What an `owner_switch` command prints: `on = 1` while what the check measures is
 # switched on, `on = 0` when the owner turned it off on purpose (tvshell's tray leveller).
 SWITCH_READING = "on"
@@ -250,6 +256,7 @@ class Check:
     timeout: float = DEFAULT_TIMEOUT
     owner_switch: tuple[str, ...] = ()
     case: str = ""
+    needs: tuple[str, ...] = ()  # containers that must be up for a miss to say anything
     digest: str = ""
     text: str = ""
     problems: tuple[str, ...] = ()
@@ -352,6 +359,7 @@ def parse(ident: str, text: str) -> Check:
             if "owner_switch" in data
             else ()
         ),
+        needs=_commands(data["needs"], problems, "needs") if "needs" in data else (),
         digest=digest,
         text=text,
         problems=tuple(problems),
@@ -399,7 +407,8 @@ class Measurement:
     output: str = ""
     # Nothing missed but the count of the owner's case (`Check.case`). Never with `passed`.
     waiting: bool = False
-    # The run stopped where ssh could not connect to the PC it reads. Never with `passed`.
+    # The run stopped where ssh could not connect to the PC it reads, or missed while a
+    # container it needs was down (`needs_down`). Never with `passed`.
     unreached: bool = False
 
     def verdict(self) -> str:
@@ -475,9 +484,43 @@ def measure(
     command that fails stops the run and fails the check. `since` is handed to them as
     `SINCE_ENV` (`installed_at`).
     """
+    began = time.time()
     text, error, unreached = _steps(check.run, check.timeout, checkout, work, runner, since)
     result = judge(check, readings(text), error, now_stamp(now()))
+    if not result.passed and not unreached and (down := needs_down(check, checkout, runner, began)):
+        unreached = True
+        result = replace(result, waiting=False, error=f"{down}; {error}" if error else down)
     return replace(result, output=text[-OUTPUT_KEPT:], unreached=unreached)
+
+
+def needs_down(check: Check, cwd: Path, runner: Runner, began: float) -> str:
+    """Which container `check` needs was not up for the whole of a run that began at
+    `began` (a POSIX time), "" when every one was, or it names none.
+
+    bbb44442: ibkr_trader's database was stopped for its move to a new major, and the
+    data-lake checks that read it were red, for a data-lake fixer who could do nothing. An
+    engine that cannot say reads as down: `UNREACHED_DEADLINE` bounds every such hold, so
+    neither a database that stays off nor a name with a typo is quiet for good."""
+    if not check.needs:
+        return ""
+    names = ", ".join(check.needs)
+    form = "{{.Name}} {{.State.Running}} {{.State.StartedAt}}"
+    try:
+        done = runner(["docker", "inspect", "--format", form, *check.needs], 60.0, cwd=str(cwd))
+    except OSError as exc:
+        return f"cannot ask docker about {names}: {exc}"
+    if getattr(done, "returncode", 1) != 0:
+        said = str(getattr(done, "stderr", "") or "").strip().splitlines()
+        return f"docker cannot say that {names} runs: {said[-1] if said else 'no output'}"
+    for line in str(getattr(done, "stdout", "") or "").splitlines():
+        name, _, state = line.strip().lstrip("/").partition(" ")
+        up, _, since = state.partition(" ")
+        if up != "true":
+            return f"{name}, which this check needs, is not running"
+        started = collector_tasks.parse_created(since)
+        if started is not None and started > began:
+            return f"{name}, which this check needs, started only during the run"
+    return ""
 
 
 def installed_at(project: str, root: Path = REPO_ROOT) -> str:
@@ -902,7 +945,7 @@ def _hold_unreached(
     if since is None or now - since >= UNREACHED_DEADLINE:
         return state, []
     said = (
-        f"acceptance {project}/{check.id}: not measured, its PC unreachable since "
+        f"acceptance {project}/{check.id}: not measured, what it reads is out of reach since "
         f"{state.unreached} -- {error}"
     )
     print(said, flush=True)

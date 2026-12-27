@@ -623,6 +623,16 @@ def test_a_task_waits_for_the_owner_to_leave_and_never_asks_them():
     assert 'Never hold it "until you tell me you\'re done"' in said
 
 
+def test_a_task_is_told_to_run_a_long_command_outside_its_session():
+    """c42642d0: ibkr_trader's task said to run its migration "in the background", and
+    Claude Code stopped it half way with the database down."""
+    for prompt in (
+        am.task_prompt(task(run="", agent="Migrate it, in the background.")),
+        am.failure_prompt(task(run="python x.py"), "boom", "logs/x.log"),
+    ):
+        assert am.detached.rule(am.sweep.console_python()) in prompt
+
+
 def test_a_task_that_names_its_own_way_to_ship_is_told_which_one_wins():
     """offline-ai's said "two PRs, each landed with land.py" while the fixer prompt around
     it said to leave an intent and stop; its session had to guess (6ddfc47e)."""

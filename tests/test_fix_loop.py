@@ -169,6 +169,17 @@ def test_a_report_that_waits_on_a_pr_is_marked_waiting_and_files_no_finding(ctx,
     assert (path / "logs" / "fix-blocked.filed.md").exists()
 
 
+def test_a_friction_line_is_dated_by_the_dispatch_not_by_its_filing(ctx, monkeypatch):
+    """b0694bde: a fixer sent at 08:33 reported at 09:30 the empty evidence it was sent
+    with. The fix had been resolved at 09:17, so the row read as one that did not hold."""
+    sent = NOW - _dt.timedelta(hours=1)
+    tree(ctx, monkeypatch, sent=sent, friction="- output.log was 0 bytes\n")
+    _, journal = close(ctx)
+    [reported] = [f for f in journal.findings if f.kind == "reported"]
+    assert reported.started == fix_findings.stamp_of(sent.isoformat())
+    assert ("started", reported.started) in reported.fields()
+
+
 def test_each_friction_line_is_filed_and_the_file_read_once(ctx, monkeypatch):
     path = tree(
         ctx, monkeypatch, friction="- the prompt named logs/gate/ and it was empty\n\n- no .venv\n"
