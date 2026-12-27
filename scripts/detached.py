@@ -16,6 +16,10 @@ and exit code under `logs/detached/NAME/` in this checkout. `wait` only reads th
 so losing a wait loses nothing: give it again. `rule` is what a session is told about it
 (`after_merge.task_prompt`, `after_merge.failure_prompt`).
 
+The PC does not go to sleep by itself while a command runs (`keeping_awake`). Someone
+choosing Sleep still puts it to sleep, as on 2026-12-27, when that cut a download short
+(ea817e79): it is their PC, so a command has to survive the network going away.
+
 `wait` exits 75 when the command still runs after `--minutes`, 70 when its supervisor is
 gone and recorded no end, and 2 when no command has that name.
 
@@ -25,6 +29,8 @@ Stdlib only. Tested in `tests/test_detached.py`.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import ctypes
 import json
 import os
 import re
@@ -33,6 +39,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,6 +68,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Out of the job object Claude Code runs a session's commands in.
 BREAKAWAY: int = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+# `SetThreadExecutionState`'s flags.
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x1
 
 
 def rule(python: str) -> str:
@@ -104,11 +114,27 @@ def tail(name: str, root: Path = REPO_ROOT) -> str:
     return "\n".join(text.splitlines()[-TAIL_LINES:])
 
 
+def request_power(flags: int) -> None:
+    """Tell Windows what this thread needs, until it says otherwise or ends."""
+    if sys.platform == "win32":
+        ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(flags))
+
+
+@contextlib.contextmanager
+def keeping_awake() -> Iterator[None]:
+    """Hold off the PC's idle sleep, and leave the display to go dark as it would."""
+    request_power(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    try:
+        yield
+    finally:
+        request_power(ES_CONTINUOUS)
+
+
 def supervise(where: Path, cwd: Path, argv: list[str], run: str) -> int:
     """Run `argv` to its end, its output and its exit code recorded in `where`."""
     state = {"run": run, "argv": argv, "cwd": str(cwd), "pid": os.getpid(), "started": time.time()}
     record = where / STATE
-    with (where / OUTPUT).open("wb") as sink:
+    with keeping_awake(), (where / OUTPUT).open("wb") as sink:
         record.write_text(json.dumps(state, indent=2), encoding="utf-8")
         try:
             code = subprocess.run(
