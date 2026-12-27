@@ -14,7 +14,12 @@ there had been none.
 asked = "2026-12-26"
 # The PC that runs the owner's dashboards.
 on = "DESKTOP-B9FC8VP"
+# Its checker failed the first version on 2026-12-26: it compared the gateway's start time
+# with the reflog and never read the page a waking dashboard shows, nor whether the gateway
+# had taken a merge while dashboards were awake, and a git that failed read as 0 hours.
 run = ['{python} "{checkout}/checks/dashboard_gateway_current.py" "{checkout}"']
+# Only a merge to the gateway's own code while a dashboard is in use shows it taking one.
+case = "awake_handovers"
 
 # None means no gateway, and so no dashboard, runs there at all.
 [measure.gateways_running]
@@ -23,3 +28,17 @@ min = 1
 # How long the running gateway has served with code a merge replaced in its checkout.
 [measure.hours_on_replaced_code]
 max = 2
+
+# The page the running gateway shows while a dashboard wakes, photolab's where it is asleep,
+# is titled anything but "<project> (starting)".
+[measure.starting_tabs_mistitled]
+max = 0
+
+# The longest a merge waited on dashboards in use before the gateway took it.
+[measure.longest_awake_handover_hours]
+max = 2
+
+# The case: merges the gateway took although dashboards were in use when it saw them. None
+# is counted until the page above has been read, so 0 mistitled is never 0 looked at.
+[measure.awake_handovers]
+min = 1
