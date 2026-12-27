@@ -4,7 +4,9 @@ fixers sent since the last clean deploy counted?
 devkit #1209 promises both about pathswitch, whose records live only on DESKTOP-ML5F3PJ.
 So this reads that PC over SSH and prints five `name = value` lines:
 
-- `reached`: 1 when the PC answered and all three files could be read, else 0;
+- `reached`: 1 when the PC answered and all three files could be read, else 0, which fails
+  the check: the other zeros are no evidence then. A PC that is off never gets this far,
+  since the check's first step is an ssh that `acceptance.py` holds the check on;
 - `cleared`: 1 when its deploy record shows a clean deploy since #1209 merged: the record
   itself, or the `last_passed` a later red carries;
 - `fixers_after_clean`: fixers sent at a deploy that went red again after such a clean
@@ -42,8 +44,9 @@ MERGED = _dt.datetime(2026, 12, 23, 4, 31, 36, tzinfo=_dt.UTC)
 # Sessions a problem gets before it is escalated (`fix_ledger.ATTEMPTS`).
 ATTEMPTS = 2
 DEPLOY = "pathswitch origin/main (deploy)"
-DEPLOY_SENT = f"{DEPLOY} -- dispatch"
-HEALTH_SENT = "pathswitch origin/main (runtime health) -- dispatch"
+HEALTH = "pathswitch origin/main (runtime health)"
+# What a sent line says was done, first word: `fix_send` adds the effort and a note after it.
+DISPATCHED = "dispatch"
 # Every finding is read, not only the escalations: none at all is a file that was not read.
 FINDING = "event=fix-pass-finding"
 ESCALATED = f"detail=fixers-exhausted: {DEPLOY}"
@@ -68,6 +71,16 @@ class Pass:
     at: _dt.datetime
     deploy: str
     sent: tuple[str, ...]
+
+    def sent_at(self, name: str) -> bool:
+        """Whether this pass opened a session at `name`. A line is `<names> -- dispatch`,
+        then maybe ` at effort high` or ` (claim failed open: ...)`; one that says
+        `FAILED to dispatch` opened none."""
+        for line in self.sent:
+            names, _, done = str(line).partition(" -- ")
+            if name in names.split(", ") and done.split(" ", 1)[0] == DISPATCHED:
+                return True
+        return False
 
 
 def remote_command() -> str:
@@ -146,7 +159,7 @@ def is_early(seen: list[Pass], passed: _dt.datetime | None, at: _dt.datetime) ->
     clean = last_clean(seen, passed, at)
     if clean is None or clean < seen[0].at:
         return False
-    return sum(clean < p.at <= at and DEPLOY_SENT in p.sent for p in seen) < ATTEMPTS
+    return sum(clean < p.at <= at and p.sent_at(DEPLOY) for p in seen) < ATTEMPTS
 
 
 def was_red(seen: list[Pass], one: Pass, record: dict, passed: _dt.datetime | None) -> bool:
@@ -187,12 +200,10 @@ def readings(output: str) -> dict[str, int]:
     return {
         "reached": 1,
         "cleared": int(cleared),
-        "fixers_after_clean": sum(
-            cleared and DEPLOY_SENT in p.sent and after_clean(p) for p in since
-        ),
+        "fixers_after_clean": sum(cleared and p.sent_at(DEPLOY) and after_clean(p) for p in since),
         "early_escalations": sum(e > MERGED and is_early(seen, passed, e) for e in given_up),
         "health_sent_on_red": sum(
-            HEALTH_SENT in p.sent and was_red(seen, p, record, passed) for p in since
+            p.sent_at(HEALTH) and was_red(seen, p, record, passed) for p in since
         ),
     }
 
