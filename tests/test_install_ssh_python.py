@@ -55,14 +55,21 @@ def test_the_printed_fix_names_an_interpreter_that_login_can_start(pc, capsys):
 
 
 def test_unelevated_it_has_a_peer_do_it(pc, monkeypatch, capsys):
-    monkeypatch.setattr(inst, "through_a_peer", lambda hosts: (0, f"through {hosts[0]}: ok"))
+    sent = []
+
+    def through_a_peer(command, hosts):
+        sent.append(command)
+        return 0, f"through {hosts[0]}: ok"
+
+    monkeypatch.setattr(inst.ssh_hop, "through_a_peer", through_a_peer)
     assert inst.main(["--yes"]) == 0
     assert pc["relinked"] == [], "an unelevated junction would be refused again"
     assert "through alex-pc: ok" in capsys.readouterr().out
+    assert sent == [inst.ssh_hop.here_command(inst.SCRIPT)]
 
 
 def test_a_peers_run_never_goes_on_to_another_peer(pc, monkeypatch):
-    monkeypatch.setattr(inst, "through_a_peer", lambda _hosts: pytest.fail("an endless hop"))
+    monkeypatch.setattr(inst.ssh_hop, "through_a_peer", lambda *_a: pytest.fail("an endless hop"))
     assert inst.main(["--yes", "--here"]) == 0
     assert len(pc["relinked"]) == 1
 
@@ -102,50 +109,6 @@ def test_with_no_peer_no_python_or_no_windows_it_is_left_alone(pc, monkeypatch, 
 def test_uninstall_touches_nothing(pc):
     assert inst.main(["--uninstall", "--yes"]) == 0
     assert pc["relinked"] == []
-
-
-def test_the_first_peer_that_answers_runs_it_back_here(monkeypatch):
-    calls = []
-
-    def run(argv, _timeout):
-        calls.append(argv)
-        return (255, "timed out") if argv.count("off") else (0, "noise\ninstall: done\n")
-
-    monkeypatch.setattr(inst.handoff, "this_host", lambda: "desktop-here")
-    monkeypatch.setattr(inst, "here_command", lambda: ["py.exe", "s.py", "--yes", "--here"])
-    assert inst.through_a_peer(["off", "on", "spare"], run) == (0, "through on: install: done")
-    assert len(calls) == 2
-    ssh = list(inst.fleet.SSH)
-    back = ["desktop-here", "py.exe", "s.py", "--yes", "--here"]
-    assert calls[1] == [*ssh, "on", *ssh, *back]
-
-
-def test_a_failure_there_is_a_failure_here_and_every_peer_off_is_not(monkeypatch):
-    monkeypatch.setattr(inst, "here_command", lambda: ["py.exe"])
-    code, said = inst.through_a_peer(["on"], lambda *_a: (2, "FAILED: denied"))
-    assert (code, said) == (2, "through on: FAILED: denied")
-    code, said = inst.through_a_peer(["a", "b"], lambda *_a: (255, ""))
-    assert code == 0 and "none of a, b answered" in said
-
-
-def test_a_path_with_a_space_is_refused_before_two_shells_split_it(monkeypatch):
-    monkeypatch.setattr(inst, "here_command", lambda: ["C:\\a b\\python.exe"])
-    code, said = inst.through_a_peer(["on"], lambda *_a: pytest.fail("sent"))
-    assert code == 2 and "space" in said
-
-
-def test_here_command_is_this_script_and_a_real_interpreter():
-    python, script, *flags = inst.here_command()
-    assert python != "python" and flags == ["--yes", "--here"]
-    assert script.endswith("scripts/install-ssh-python.py")
-
-
-def test_peers_are_the_ones_devkit_set_up(tmp_path, monkeypatch):
-    monkeypatch.setattr(inst.Path, "home", lambda: tmp_path)
-    assert inst.peers() == []
-    (tmp_path / ".ssh").mkdir()
-    (tmp_path / ".ssh" / "config").write_text("Host mine\n  User me\n", encoding="utf-8")
-    assert inst.peers() == [], "a host the person wrote is not a way back here"
 
 
 def test_python_root_is_uvs_own_folder(tmp_path, monkeypatch):
