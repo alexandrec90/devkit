@@ -18,10 +18,22 @@ run = ['{python} "{checkout}/checks/old_node_retired.py" desktop-b9fc8vp']
 # the task to another PC, `after_merge.UNCLAIMED_AFTER_DAYS` on. Both fit in the two weeks.
 case = "old_node_retired"
 
-# nvm there has no Node out of support, one held for an app that needs it aside.
+# 1 once that PC has no Node out of support, in nvm's folder or anywhere else one is
+# installed, and nothing on it still asks for one: no checkout's pin, script, scheduled task,
+# service, login program, PATH entry or agent's settings. A Node held in
+# `scripts/fleet-holds.toml` is still installed, so it does not count as retired.
 [measure.old_node_retired]
 min = 1
 
-# The Node its shell runs is a supported one: retiring the old one broke nothing.
+# The Node its shell runs is a supported one.
 [measure.default_node_supported]
 min = 1
+
+# Unsupported Nodes outside nvm: the old one was to go, not to move.
+[measure.old_nodes_elsewhere]
+max = 0
+
+# What retiring it broke: `node`, `npm` or `npx` not running at any time, and, once nvm has no
+# unsupported Node, each thing that still asks for one.
+[measure.left_broken]
+max = 0
