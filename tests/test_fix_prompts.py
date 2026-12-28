@@ -644,9 +644,13 @@ def test_the_coverage_prompt_moves_libraries_and_dates_ignores():
     red = _dependabot(library, hold)
     assert fix_plan.is_coverage(red)
     text = fix_prompts.coverage_prompt(red, "agent/f")
-    assert "locked behind a release that has been out for weeks: lightgbm 4.6.0." in text
+    assert "behind a release that has been out for weeks: lightgbm 4.6.0." in text
     assert "Then find why Dependabot did not move them" in text
-    assert "no day to look again, or it has come: mariadb." in text
+    assert "no day to look again, or it has come, or they have been renewed" in text
+    assert "as the evidence says of each: mariadb." in text
+    # 2026-12-28: an action, a hook and a tool in a command are libraries here too.
+    assert "owner/repository is a workflow's action or a pre-commit hook" in text
+    assert "a tool whose version stands in a command moves there" in text
     assert not set('`"') & set(text), "the prompt crosses a wt command line"
     # What the prompt asks for is what the reader takes.
     (example,) = dependabot_holds.holds(
@@ -658,7 +662,8 @@ def test_the_coverage_prompt_moves_libraries_and_dates_ignores():
     service = fix_prompts.coverage_prompt(
         _dependabot(f"{fix_plan.SERVICE_ENTRY}postgres 16 -> 18"), "agent/f"
     )
-    assert fix_prompts.LOOK_AGAIN in service and "the only file named is a workflow" in service
+    assert fix_prompts.LOOK_AGAIN in service
+    assert "the only files named are workflows, Dockerfiles or devkit's templates" in service
 
 
 def test_a_services_major_is_backed_up_rehearsed_and_checked_for_good():

@@ -11,8 +11,8 @@ An image's tag is compared only with tags of its own shape (`2.17.2-pg16` with
 `2.25.0-pg18`, never with `latest-pg18-oss`), by the major of every version in it, so a
 Postgres major inside a TimescaleDB tag counts. **A major counts once it has had a release
 after its first**: `18` needs an `18.1`. What Dependabot already tracks another way -- a
-name the config ignores outright, as homelab does Immich's -- is left to that, and `node`
-and `python` are `update_coverage`'s runtimes.
+name the config ignores outright, as homelab does Immich's -- is left to that, and the
+runtimes' own images are `runtime_pins`'. Which images a file pulls is `pinned_files`'.
 
 Registries are asked anonymously, each image once a day and `LOOKUPS` per pass, since the
 fix pass runs every half hour. Tested in `tests/test_service_majors.py`.
@@ -23,14 +23,17 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path
 
-COMPOSE = re.compile(r"(?:docker-)?compose[\w.-]*\.ya?ml")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pinned_files import images, is_compose, rendered
+
 TIMEOUT = 20
 # Pages of a thousand tags read of one image; one with more is unknown, not current. Open
 # WebUI has 45 (2026-12-23), read in some twenty seconds.
@@ -40,11 +43,10 @@ UNREAD_AFTER = _dt.timedelta(days=7)
 # Images asked per pass, and how long an answer stands.
 LOOKUPS = 8
 ASK_EVERY = _dt.timedelta(hours=24)
-RUNTIMES = frozenset({"node", "python"})
+# Whose version `runtime_pins` reads.
+RUNTIMES = frozenset({"node", "python", "uv"})
 DOCKER_HUB = "registry-1.docker.io"
 HUB_MIRROR = "mirror.gcr.io"
-WORKFLOWS = ".github/workflows/"
-_IMAGE = re.compile(r"^\s*image:\s*['\"]?([^\s'\"#]+)", re.M)
 _IGNORED = re.compile(r"dependency-name:\s*['\"]?([^\s'\"#]+)")
 _RUN = re.compile(r"(\d+)(?:\.\d+)*")
 _PRERELEASE = re.compile(r"alpha|beta|rc|dev|nightly", re.I)
@@ -143,24 +145,20 @@ def ignored(config: str | None) -> list[str]:
     return [name for name in names if name]
 
 
-def is_compose(path: str) -> bool:
-    return COMPOSE.fullmatch(PurePosixPath(path).name) is not None
-
-
-def is_workflow(path: str) -> bool:
-    return path.startswith(WORKFLOWS) and path.endswith((".yml", ".yaml"))
+def _is_runtime(name: str) -> bool:
+    return name.rsplit("/", 1)[-1] in RUNTIMES or "/dotnet/" in name
 
 
 def services(files: Mapping[str, str], config: str | None = None) -> list[Service]:
-    """Every versioned image the compose files and the workflows' service containers pin,
-    less the runtimes and the ignored. One both pin is the compose file's: its data is what
+    """Every versioned image the compose files, the Dockerfiles and the workflows pull, less
+    the runtimes and the ignored. One several pin is the compose file's: its data is what
     makes the move hard."""
     skipped = ignored(config)
     found: dict[tuple[tuple[str, str], str], Service] = {}
-    for path in sorted(files, key=lambda path: (is_workflow(path), path)):
-        for ref in _IMAGE.findall(files[path]) if is_compose(path) or is_workflow(path) else ():
+    for path in sorted(files, key=lambda path: (not is_compose(rendered(path)), path)):
+        for ref in images(path, files[path]):
             name, tag = split_image(ref)
-            left = name.rsplit("/", 1)[-1] in RUNTIMES or any(s in name.lower() for s in skipped)
+            left = _is_runtime(name) or any(s in name.lower() for s in skipped)
             if "$" not in ref and majors(tag) and not left:
                 found.setdefault((repository(name), tag), Service(name, tag, path))
     return list(found.values())

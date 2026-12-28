@@ -1204,7 +1204,7 @@ def main(argv: list[str] | None = None) -> int:
         help="directory to create the project in (default: the projects root)",
     )
     parser.add_argument("--github-owner", default="alexandrec90")
-    parser.add_argument("--python-version", default="3.12")
+    parser.add_argument("--python-version", default="3.14")
     parser.add_argument("--default-branch", default="main")
     parser.add_argument(
         "--devkit-ref",

@@ -1124,8 +1124,9 @@ def service_prompt(failure: Failure, branch: str, move: str) -> str:
         "and also add an ignore for that image's name to .github/dependabot.yml, with the "
         f"reason in a comment above it that ends {LOOK_AGAIN}: without the ignore this session "
         "is sent again. "
-        "Where the only file named is a workflow, nothing holds data: move the image there, "
-        "run the job's tests on it, and skip steps 2 to 6. "
+        "Where the only files named are workflows, Dockerfiles or devkit's templates, nothing "
+        "holds data: move the image in each, test what is built or run on it, and skip steps "
+        "2 to 6. "
         "(2) Find every PC that holds this service's data: docker volume ls here and over ssh "
         "on each fleet PC, and scripts/collectors.py status in devkit's checkout for the one "
         "that runs it. A PC you cannot reach still gets its task in step 5. "
@@ -1173,29 +1174,35 @@ RUNTIME_TESTS = (
 
 
 def _library_moves(sig: tuple[str, ...]) -> str:
-    """The libraries a lock holds behind, and the ignores nobody dated."""
+    """The libraries a lock or a pin holds behind, and the ignores with no end."""
     libraries = [e.removeprefix(LIBRARY_ENTRY) for e in sig if e.startswith(LIBRARY_ENTRY)]
     holds = [e.removeprefix(HOLD_ENTRY) for e in sig if e.startswith(HOLD_ENTRY)]
     moves = (
-        f" These libraries are locked behind a release that has been out for weeks: "
+        f" These libraries are behind a release that has been out for weeks: "
         f"{'; '.join(libraries)}. Move each to its newest release, majors included, and fix "
         "what that breaks in the code or the tests. Widen a cap of the project's own that "
-        "stops one. Then find why Dependabot did not move them -- its runs in this "
-        "repository's Actions, an update PR somebody closed, its config -- and fix that too "
-        "where the cause is in this repository. One that cannot move yet, since it breaks "
-        "something with no answer upstream or another package holds it back, moves as far as "
-        "it can and gets an ignore by its name in .github/dependabot.yml, with the reason in "
+        "stops one. One named as owner/repository is a workflow's action or a pre-commit "
+        "hook, moved by its tag, and a tool whose version stands in a command moves there, in "
+        "every file the evidence names. Dependabot reads no version in a command, so where a "
+        "lock can hold the tool instead, take it from there. Then find why Dependabot did not "
+        "move them -- its runs in this repository's Actions, an update PR somebody closed, "
+        "its config -- and fix that too where the cause is in this repository. One that cannot "
+        "move yet, since it breaks something with no answer upstream or another package holds "
+        "it back, moves as far as it can and gets an ignore by its name in "
+        ".github/dependabot.yml, with the reason in "
         f"a comment above it that ends {LOOK_AGAIN}. Where a package has held it back for "
         "half a year, replace that package if another does its job."
         if libraries
         else ""
     )
     dated = (
-        f" These ignores in .github/dependabot.yml have no day to look again, or it has come: "
+        f" These ignores in .github/dependabot.yml have no day to look again, or it has come, "
+        "or they have been renewed for more than half a year, as the evidence says of each: "
         f"{'; '.join(holds)}. Look at each now: where the reason is gone, remove the ignore "
         "and make the move, except a compose service's major, which gets a session of its own "
         "once the ignore is gone. Where it still stands, keep the ignore, with the reason in "
-        f"a comment above it that ends {LOOK_AGAIN}."
+        f"a comment above it that ends {LOOK_AGAIN}. A new day does not close one renewed for "
+        "more than half a year: make that move now, replacing what stands in its way."
         if holds
         else ""
     )
@@ -1236,7 +1243,12 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
         "pre-commit entry ignores the dependency *devkit*, whose rev the adoption moves, and "
         "has one group whose one pattern is *, never by update-types: Dependabot cannot read "
         "the v a rev starts with as a version, so a hook's major arrives in the group too, no "
-        "setting stops it, and the intent and any check promise no major on its own there."
+        "setting stops it, and the intent and any check promise no major on its own there. A "
+        "github-actions entry names the directory / and reads every workflow. Where the files "
+        "the evidence names are libraries copied into the tree, no entry can read them: name "
+        "each in a package.json with its lock, give that an npm entry, move them to their "
+        "newest releases, copy the files from what it installs, and add a test that fails "
+        "when a copy differs from the locked version."
         if manifests
         else ""
     )

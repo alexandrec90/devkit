@@ -4,6 +4,12 @@ line-length = 100
 extend-exclude = [".agents"]
 force-exclude = true
 
+# `scripts/` is devkit's code, vendored byte-identical and formatted for its 3.12 floor.
+# At py314 the formatter drops the parentheses of `except (A, B):`, which is drift here
+# and a syntax error on the older Pythons those files still run under.
+[per-file-target-version]
+"scripts/**/*.py" = "py312"
+
 [lint]
 # Correctness and security only. `.claude/rules/engineering.md` is the policy: lint
 # catches the problems a reviewer reads past, and "anything a formatter can decide" is

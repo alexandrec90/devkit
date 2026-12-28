@@ -27,23 +27,36 @@ on = "DESKTOP-ML5F3PJ"
 # to in the last 90 days, archived ones aside, whether or not this PC has it checked out:
 # radio, which it has not, was two gaps behind and never named. The list is GitHub's, asked
 # at each measurement. One the record has not read in three days is read off GitHub then and
-# there, so its gap shows no age, and one that cannot be read counts as not current.
+# there, and one that cannot be read counts as not current. What only this measurement sees
+# (a project read that way, one it could not read, a PC) ages from the first measurement
+# that saw it, kept beside the record.
 #
 # What counts as a gap, whatever the updater said or failed at:
-# - a direct Python or npm dependency whose lock is behind a release that has been out three
-#   weeks, a cap of the project's own included;
-# - a Node, Python or .NET pinned below its newest settled release; any other runtime pinned
-#   leaves its project unread;
-# - a manifest no Dependabot entry reads, or whose entry may open no PR;
-# - a compose service, or a workflow's service container, a major behind;
+# - a direct Python or npm dependency behind a release that has been out three weeks, a cap
+#   of the project's own included. It is read from the lock, from a requirements file's
+#   exact pins, or from a version a command installs (uvx ruff@0.16.0);
+# - a GitHub Action or a pre-commit hook behind such a release, as precisely as its pin
+#   says: v7 is behind v8, not v7.1. One pinned to a bare commit is unread;
+# - a library copied into a vendor folder with no manifest to say its version;
+# - a Node, Python or .NET pinned below its newest settled release, wherever it is pinned:
+#   version files, images, build arguments, a workflow's matrix. Any other runtime pinned,
+#   or a spelling nothing here reads, leaves its project unread;
+# - a manifest or a workflow no Dependabot entry reads, or whose entry may open no PR, and
+#   one whose libraries no lock beside it or above it really holds;
+# - a compose service, a workflow's service container or a Dockerfile's base image a major
+#   behind;
 # - an ignore in dependabot.yml that names something and has no day to look again within
-#   half a year, or whose day has come.
+#   half a year, or whose day has come, or that has been renewed for longer than that.
+# devkit's templates are read for their pins too: a new project starts on them. A file
+# devkit vendors into every project is read in devkit alone, where it is changed.
 # What is held back is printed with the reason or the day: a dated ignore, or a library that
-# another package's own newest release refuses, which is a gap after half a year.
+# another package's own newest release refuses. Either is a gap after half a year.
 #
-# Nor is everything current while a PC runs an older Node, or an older major of a project's
-# compose service than the project's file says. Every PC Tailscale shows online is asked,
-# and one that is on and does not answer counts as behind. One that is off runs nothing: it
+# Nor is everything current while a PC runs an older Node, Python or .NET, or an older major
+# of a project's compose service than the project's file says. An older .NET beside the
+# current one is no gap, since programs built on it need it. Every PC Tailscale shows online
+# is asked, and one that is on and does not answer, whole or to one question, counts as
+# behind. What a PC does not have installed is said. One that is off runs nothing: it
 # is named, and read when it is on, since this check is measured for good.
 case = "projects_all_current"
 # Every project's libraries read off GitHub and the registries at once, when the record is
@@ -59,9 +72,11 @@ run = [
 [measure.node_majors_behind]
 max = 0
 
-# The longest any project has been known to have a gap of the kinds above. A fixer
-# is sent at each, two a day across all projects. The first backlog, some twenty projects on
-# Python 3.12, is down to four, so a week is enough for whatever comes next.
+# The longest any project has been known to have a gap of the kinds above, or to be unread,
+# or any PC to run something old. A fixer is sent at each project's gaps, two a day across
+# all of them, and at a PC or an unread project by this going red. The first backlog, some
+# twenty projects on Python 3.12, is down to four, so a week is enough for whatever comes
+# next.
 [measure.days_behind]
 max = 7
 

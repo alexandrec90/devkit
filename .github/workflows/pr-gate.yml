@@ -110,7 +110,7 @@ jobs:
         # was generated with, not with devkit's ruff. 0.17 accepts a frozen dataclass
         # in a default that 0.16 refuses (B008), so v0.11.100 was green here and red in
         # seven adoption PRs. `tests/test_gate_parity.py` holds this to the template's rev.
-        run: uvx ruff@0.16.0 check .
+        run: uvx ruff@0.17.8 check .
       - name: Lint + typecheck via the wrapper devkit ships
         if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         # Runs devkit's own `scripts/lint-all.py` — the entrypoint the pre-push gate

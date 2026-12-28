@@ -7,8 +7,10 @@ an open security alert, because its updater failed on a path dependency and said
 (2026-12-27). So this reads the result instead of the updater: the version the lock holds,
 against the releases its registry lists, whatever the reason nothing moved it.
 
-- **Direct dependencies only**, of `uv.lock` and `package-lock.json`: what the project
-  chose. The rest move with them, and an alert covers one that cannot wait.
+- **Direct dependencies only**, of `uv.lock` and `package-lock.json`, each workspace
+  member's included: what the project chose. The rest move with them, and an alert covers
+  one that cannot wait. What a project pins outside a lock (an action, a hook, a tool a
+  command installs) is `release_pins`' to find and read here the same way.
 - **A release counts once it has been out for `SETTLE`**: Dependabot runs weekly, and what
   a new version breaks is a fixer's to repair.
 - **A cap of the project's own is no excuse; one of somebody else's is, for `HELD_LIMIT`.**
@@ -38,7 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import node_toolchain
 import service_majors
 
-UV, NPM = "uv", "npm"
+# The last is a repository whose releases are the versions: an action's or a hook's.
+UV, NPM, GITHUB = "uv", "npm", "github"
 LOCKS = {"uv.lock": UV, "package-lock.json": NPM}
 SETTLE = _dt.timedelta(days=21)
 HELD_LIMIT = _dt.timedelta(days=180)
@@ -46,6 +49,8 @@ HELD_LIMIT = _dt.timedelta(days=180)
 LOOKUPS = 120
 FETCHES = 8
 ASK_EVERY = _dt.timedelta(hours=24)
+# An answer older than this no longer says that a library is current.
+UNREAD_AFTER = _dt.timedelta(days=7)
 # Releases kept of one package: a daily one has some two months in as many.
 KEPT = 40
 _STABLE = re.compile(r"v?(\d+(?:\.\d+)*)(?:\.post(\d+))?(?:\+[\w.]+)?")
@@ -60,13 +65,15 @@ Key = tuple[tuple[int, ...], int, int]
 @dataclass(frozen=True)
 class Library:
     """One direct dependency as a lock holds it. `holders` are the other locked packages
-    that depend on it, each with the extra that does, "" for none."""
+    that depend on it, each with the extra that does, "" for none. `partial` is one pinned
+    by hand, where `7` runs every 7.x and only an 8 is newer."""
 
     ecosystem: str
     name: str
     version: str
     path: str
     holders: tuple[tuple[str, str], ...] = ()
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,15 @@ def key(version: str) -> Key:
     while numbers and numbers[-1] == 0:
         numbers.pop()
     return tuple(numbers), int(stable is not None), int((stable and stable[2]) or 0)
+
+
+def newer(there: str, library: Library) -> bool:
+    """Whether the release `there` is one `library` does not run."""
+    if not library.partial:
+        return key(there) > key(library.version)
+    here = [int(n) for n in library.version.split(".")]
+    padded = [*key(there)[0], *[0] * len(here)][: len(here)]
+    return padded > here
 
 
 def _clause_allows(version: tuple[int, ...], clause: tuple[str, str, str]) -> bool:
@@ -157,9 +173,19 @@ def _uv_needs(package: Mapping) -> Iterator[tuple[str, str]]:
                 yield dep["name"], extra
 
 
+def uv_members(text: str) -> list[str]:
+    """The directories of the project's own packages a `uv.lock` holds, "." for the root.
+    One outside it (`../data-lake`) is another project's to move."""
+    sources = [package.get("source", {}) for package in tomllib.loads(text).get("package", [])]
+    kinds = ("editable", "virtual", "directory")
+    found = {source[kind] for source in sources for kind in kinds if kind in source}
+    return sorted(where for where in found if not where.startswith(("..", "/")) and ":" not in where)
+
+
 def uv_libraries(path: str, text: str) -> list[Library]:
     """The direct dependencies a `uv.lock` holds from a registry, each at its newest: a lock
     forked by Python version holds several."""
+    members = set(uv_members(text))
     packages = tomllib.loads(text).get("package", [])
     versions: dict[str, str] = {}
     holders: dict[str, set[tuple[str, str]]] = {}
@@ -170,7 +196,7 @@ def uv_libraries(path: str, text: str) -> list[Library]:
             versions[name] = max(versions.get(name, ""), package.get("version", ""), key=key)
             for needed, extra in _uv_needs(package):
                 holders.setdefault(needed, set()).add((name, extra))
-        elif "." in (source.get("editable"), source.get("virtual")):
+        elif members & {source.get(kind) for kind in ("editable", "virtual", "directory")}:
             direct |= {needed for needed, _ in _uv_needs(package)}
     return [
         Library(UV, name, versions[name], path, tuple(sorted(holders.get(name, ()))))
@@ -201,6 +227,15 @@ def npm_libraries(path: str, text: str) -> list[Library]:
             by = tuple(sorted(holders.get(name, ())))
             found.append(Library(NPM, held.get("name", name), held["version"], path, by))
     return found
+
+
+def members(path: str, text: str) -> list[str]:
+    """The directories whose manifests a lock answers for, relative to its own: a
+    `package.json` below a lock that does not list it is in no lock at all."""
+    if LOCKS[PurePosixPath(path).name] == UV:
+        return uv_members(text)
+    packages = json.loads(text).get("packages", {})
+    return sorted(where or "." for where in packages if "node_modules/" not in where)
 
 
 def is_lock(path: str) -> bool:
@@ -265,10 +300,26 @@ def _npm(document: Mapping) -> dict:
     return {"releases": releases, "requires": peers}
 
 
+def _github(document: Iterable[Mapping]) -> dict:
+    """A repository's releases, less drafts, prereleases and what else it publishes under
+    another kind of tag. ValueError for none: tags alone carry no day."""
+    releases = {
+        release["tag_name"]: release["published_at"][:10]
+        for release in document
+        if not (release.get("draft") or release.get("prerelease"))
+        and _STABLE.fullmatch(release["tag_name"])
+    }
+    if not releases:
+        raise ValueError("no release with a version")
+    return {"releases": releases, "requires": []}
+
+
 def ask(ecosystem: str, name: str, python: str, get: service_majors.Get) -> dict | None:
     """A package's newest releases and what its latest requires; None with no answer."""
     if ecosystem == UV:
         url = f"https://pypi.org/pypi/{urllib.parse.quote(name)}/json"
+    elif ecosystem == GITHUB:
+        url = f"https://api.github.com/repos/{urllib.parse.quote(name)}/releases?per_page=100"
     else:
         url = f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}"
     try:
@@ -277,7 +328,8 @@ def ask(ecosystem: str, name: str, python: str, get: service_majors.Get) -> dict
         if status != 200:
             return None
         document = json.loads(gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body)
-        answer = _pypi(document, python) if ecosystem == UV else _npm(document)
+        readers = {UV: lambda said: _pypi(said, python), NPM: _npm, GITHUB: _github}
+        answer = readers[ecosystem](document)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     kept = sorted(answer["releases"], key=key, reverse=True)[:KEPT]
@@ -300,17 +352,19 @@ class Libraries:
         self.python = str((state.get("newest") or {}).get("python", ""))
         self.now, self.get, self.left = now, get, lookups
 
-    def _due(self, slot: str) -> bool:
+    def _older(self, slot: str, limit: _dt.timedelta) -> bool:
+        """Whether an answer is older than `limit`, or there is none."""
         try:
             asked = _dt.datetime.fromisoformat(self.known[slot]["asked"])
         except (KeyError, ValueError):
             return True
-        return self.now - asked >= ASK_EVERY
+        return self.now - asked >= limit
 
     def learn(self, packages: Iterable[tuple[str, str]]) -> None:
         """Ask about each `(ecosystem, name)` whose answer is a day old. One that does not
         answer keeps its last, and is asked again next pass."""
-        due = [p for p in dict.fromkeys(packages) if self._due(" ".join(p))][: self.left]
+        asked = dict.fromkeys(packages)
+        due = [p for p in asked if self._older(" ".join(p), ASK_EVERY)][: self.left]
         self.left -= len(due)
         with ThreadPoolExecutor(FETCHES) as pool:
             answers = pool.map(lambda p: ask(p[0], p[1], self.python, self.get), due)
@@ -322,14 +376,15 @@ class Libraries:
         """The releases newer than the locked one that have been out for `SETTLE`."""
         by = (self.now - SETTLE).date().isoformat()
         releases = self.known[f"{library.ecosystem} {library.name}"]["releases"]
-        here = key(library.version)
-        return {v: day for v, day in releases.items() if key(v) > here and day <= by}
+        return {v: day for v, day in releases.items() if newer(v, library) and day <= by}
 
     def standings(self, found: Iterable[Library]) -> list[tuple[Library, Standing | None]]:
-        """Each library with its `Standing`, None where a registry has not answered yet."""
+        """Each library with its `Standing`, None where a registry has not answered yet, or
+        not for `UNREAD_AFTER`."""
         listed = list(found)
         self.learn((library.ecosystem, library.name) for library in listed)
-        known = [lib for lib in listed if f"{lib.ecosystem} {lib.name}" in self.known]
+        slots = {lib: f"{lib.ecosystem} {lib.name}" for lib in listed}
+        known = [lib for lib in listed if not self._older(slots[lib], UNREAD_AFTER)]
         # Whoever could hold back one that is behind is asked too, and nobody else.
         behind = [library for library in known if self._settled(library)]
         self.learn((lib.ecosystem, holder) for lib in behind for holder, _ in lib.holders)

@@ -90,9 +90,11 @@ def test_the_services_are_the_versioned_images_nothing_else_moves():
     config = 'ignore:\n  - dependency-name: "*"\n  - dependency-name: "*immich-app/postgres"\n'
     files = {"docker-compose.yml": COMPOSE, "docs/notes.yml": COMPOSE}
     assert sm.services(files, config) == [
-        sm.Service(TIMESCALE, "2.17.2-pg16", "docker-compose.yml")
+        sm.Service(TIMESCALE, "2.17.2-pg16", "docker-compose.yml"),
+        # The default of its variable, which is what runs with nothing set.
+        sm.Service("app", "1", "docker-compose.yml"),
     ]
-    assert len(sm.services(files)) == 2, "Immich's is left out by the config alone"
+    assert len(sm.services(files)) == 3, "Immich's is left out by the config alone"
     assert sm.ignored(None) == [] and sm.ignored(config) == ["immich-app/postgres"]
 
 
@@ -100,7 +102,7 @@ def test_a_workflows_service_is_read_and_one_compose_pins_too_is_the_compose_fil
     """Six projects' workflows pinned database images nothing read (2026-12-27)."""
     job = "    services:\n      db:\n        image: mirror.gcr.io/library/postgres:16\n"
     workflow = ".github/workflows/pr-gate.yml"
-    assert sm.is_workflow(workflow) and not sm.is_workflow("docs/pr-gate.yml")
+    assert sm.services({"docs/pr-gate.yml": job}) == []
     (alone,) = sm.services({workflow: job})
     assert alone == sm.Service("mirror.gcr.io/library/postgres", "16", workflow)
     (shared,) = sm.services({workflow: job, "compose.yaml": "    image: postgres:16\n"})

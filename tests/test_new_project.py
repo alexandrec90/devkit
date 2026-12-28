@@ -38,6 +38,7 @@ from support import (
 )
 
 import project_registry  # on sys.path once `support` is imported
+import runtime_pins
 
 new_project = load_script("scripts/new-project.py")
 GeneratorError = new_project.GeneratorError
@@ -918,6 +919,18 @@ def test_generated_toml_parses(tmp_path, features):
     for name in (".devkit.toml", "pyproject.toml", "ruff.toml"):
         with (root / name).open("rb") as fh:
             tomllib.load(fh)
+
+
+def test_a_new_project_starts_on_the_newest_python_with_devkits_scripts_at_their_floor(tmp_path):
+    """The default stood at 3.12 a year after 3.14. At 3.14 ruff's formatter drops the
+    parentheses of `except (A, B):`, which in a vendored script is drift."""
+    generator = (REPO_ROOT / "scripts/new-project.py").read_text(encoding="utf-8")
+    default = make_args().python_version
+    assert runtime_pins.pins("scripts/new-project.py", generator) == [("python", default)]
+    root = generate(tmp_path, {})
+    with (root / "ruff.toml").open("rb") as fh:
+        targets = tomllib.load(fh)["per-file-target-version"]
+    assert targets == {"scripts/**/*.py": "py312"}
 
 
 # Rules a generated project must not enforce. None of them can report a defect -- each

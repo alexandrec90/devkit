@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""What each of the owner's PCs runs: its Node, and the compose services that are up.
+"""What each of the owner's PCs runs: its Node, Python and .NET, and the compose services up.
 
 A project's files say what it should run. `checks/runtimes-stay-current.toml` read only
 those and its own PC's Node, so another PC two majors behind, or a merged database major
-that no PC had carried its data to, passed (2026-12-27).
+that no PC had carried its data to, passed (2026-12-27). So did one whose only .NET was
+two majors old, with Node alone asked (2026-12-28).
+
+What a PC does not have installed is said and is no gap. Older .NET majors beside the
+current one are not either: programs built for them ask for them by number.
 
 Every PC Tailscale shows online is asked over SSH, with commands rather than a devkit
 script, so a peer whose checkout is behind answers too. One that is off is named and not
@@ -30,8 +34,18 @@ import service_majors
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = 30
-NODE = ("node", "--version")
+NODE, PYTHON, DOTNET = "node", "python", "dotnet"
+# Each runtime's command, and a version in what it prints.
+ASKED = {
+    NODE: ((NODE, "--version"), re.compile(r"^v(\d+\.\d+\.\d+)", re.M)),
+    PYTHON: ((PYTHON, "--version"), re.compile(r"^Python (\d+\.\d+)\.\d+", re.M)),
+    DOTNET: ((DOTNET, "--list-runtimes"), re.compile(r"^Microsoft\.NETCore\.App (\d+\.\d+)", re.M)),
+}
 CONTAINERS = ("docker", "ps", "--format", "json")
+# What a shell, or `fleet.spawn`, says of a program that is not there.
+_ABSENT = re.compile(r"not recognized|not found|FileNotFoundError|No such file", re.I)
+# What docker says when it is installed and its engine is stopped.
+_STOPPED = re.compile(r"daemon|error during connect|docker API", re.I)
 _LABEL = re.compile(r"com\.docker\.compose\.(project|project\.working_dir)=([^,]*)")
 
 Runner = Callable[[Sequence[str], int], tuple[int, str]]
@@ -39,13 +53,18 @@ Runner = Callable[[Sequence[str], int], tuple[int, str]]
 
 @dataclass(frozen=True)
 class Machine:
-    """One PC. `node` is "" where it has none, `running` holds `(project, image)` for each
-    compose service up, and `state` says why nothing was read: `off` or `unread`."""
+    """One PC. A runtime is its newest version there, `running` holds `(project, image)` for
+    each compose service up, and `state` says why something was not read: `off` or
+    `unread`. `absent` names what is not installed and `silent` what gave no answer."""
 
     host: str
     node: str = ""
     running: tuple[tuple[str, str], ...] = ()
     state: str = ""
+    python: str = ""
+    dotnet: str = ""
+    absent: tuple[str, ...] = ()
+    silent: tuple[str, ...] = ()
 
 
 def owner_project(labels: str, projects: Iterable[str]) -> str:
@@ -72,17 +91,48 @@ def running(listing: str, projects: Iterable[str]) -> tuple[tuple[str, str], ...
     return tuple(sorted(found))
 
 
+def number(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def _no_containers(code: int, said: str, absent: list[str], silent: list[str]) -> None:
+    """Put a failed `docker ps` where it belongs: ssh's own failure and a timeout are no
+    answer whatever was printed, and an engine that is stopped runs nothing."""
+    unanswered = code in (255, 124)
+    if not unanswered and _ABSENT.search(said):
+        absent.append("docker")
+    elif unanswered or not _STOPPED.search(said):
+        silent.append("docker")
+
+
 def read(prefix: Sequence[str], host: str, projects: Iterable[str], run: Runner) -> Machine:
     """One PC's versions, `prefix` being the ssh that reaches it. With no Docker running,
-    no service is."""
-    code, said = run([*prefix, *NODE], TIMEOUT)
-    if code in (255, 124):  # ssh's own failure, and a command that hung
-        return Machine(host, state="unread")
-    node = said.strip().removeprefix("v") if code == 0 else ""
+    no service is. Any other failure is no answer: read as nothing installed, it passed."""
+    found, absent, silent = {}, [], []
+    for runtime, (command, shape) in ASKED.items():
+        code, said = run([*prefix, *command], TIMEOUT)
+        if code == 255:  # ssh's own failure, which the next command would only repeat
+            return Machine(host, state="unread")
+        versions = shape.findall(said) if code == 0 else []
+        if versions:
+            found[runtime] = max(versions, key=number)
+        elif _ABSENT.search(said) or (runtime == DOTNET and code == 0):
+            absent.append(runtime)
+        else:
+            silent.append(runtime)
     code, listing = run([*prefix, *CONTAINERS], TIMEOUT)
-    if code in (255, 124):
-        return Machine(host, node, state="unread")
-    return Machine(host, node, running(listing, projects) if code == 0 else ())
+    if code != 0:
+        _no_containers(code, listing, absent, silent)
+    return Machine(
+        host,
+        found.get(NODE, ""),
+        running(listing, projects) if code == 0 else (),
+        "unread" if silent else "",
+        found.get(PYTHON, ""),
+        found.get(DOTNET, ""),
+        tuple(absent),
+        tuple(silent),
+    )
 
 
 def peers(
@@ -109,22 +159,36 @@ def peers(
     return found + [Machine(host, state="off") for host in offline if host != here]
 
 
+def _runtime(runtime: str, here: str, target: str) -> tuple[bool, str]:
+    """Whether a PC's newest `here` is older than `target`, and the line that says so."""
+    parts = len(number(target))
+    if not target or number(here)[:parts] >= number(target):
+        return False, f"{runtime} {here}"
+    beside = "; install it beside the old one" if runtime == DOTNET else ""
+    return True, f"{runtime} {here}, {target} is out{beside}"
+
+
 def behind(
-    machines: Iterable[Machine], node: str, pins: Mapping[str, Sequence[str]]
+    machines: Iterable[Machine], latest: Mapping[str, str], pins: Mapping[str, Sequence[str]]
 ) -> tuple[list[str], list[str]]:
-    """`(what is behind or unread, what is only worth saying)`, a line each. `node` is the
-    newest settled major, and `pins` each project's `image:tag` references."""
+    """`(what is behind or unread, what is only worth saying)`, a line each. `latest` has
+    each runtime's newest settled release, and `pins` each project's `image:tag`
+    references."""
     wrong, said = [], []
     for machine in machines:
         if machine.state == "off":
             said.append(f"{machine.host}: off, so not read")
             continue
         if machine.state:
-            wrong.append(f"{machine.host}: on, and did not answer")
-        if machine.node and node:
-            line = f"{machine.host}: node {machine.node}"
-            old = int(machine.node.partition(".")[0]) < int(node)
-            (wrong if old else said).append(f"{line}, {node} is out" if old else line)
+            about = f" about {', '.join(machine.silent)}" if machine.silent else ""
+            wrong.append(f"{machine.host}: on, and did not answer{about}")
+        if machine.absent:
+            said.append(f"{machine.host}: no {', '.join(machine.absent)} installed")
+        for runtime in ASKED:
+            here = getattr(machine, runtime)
+            if here:
+                old, line = _runtime(runtime, here, latest.get(runtime, ""))
+                (wrong if old else said).append(f"{machine.host}: {line}")
         for project, image in machine.running:
             newer = outdated(image, pins.get(project, ()))
             if newer:
