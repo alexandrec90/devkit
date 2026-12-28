@@ -824,6 +824,24 @@ def test_every_job_the_trigger_starts_on_demand_has_a_history():
     assert health.WRAPPED[installer.TASK_NAME] == installer.LABEL
 
 
+def test_the_fix_pass_the_trigger_started_is_no_overrun_when_the_clock_meets_it():
+    """2026-12-28: a pass begun at 11:26 met the 11:30 fire, and the fleet audit read "its
+    runs are overlapping" on both PCs. A pass that fails is still reported."""
+    name = load_script("scripts/fix_trigger.py").FIX_TASK
+    met = job(name=name, last_result=health.SCHED_REFUSED_ALREADY_RUNNING, last_run=NOW)
+    assert health.problems([met], NOW) == []
+    ended = job(name=name, last_result=267014, last_run=NOW)
+    assert name in "".join(health.problems([ended], NOW)), "ended at its time limit"
+
+
+def test_the_watchdog_ends_a_hung_pass_before_the_next_fire():
+    """What makes its overlap safe to expect: a hang is filed by the watchdog itself."""
+    watchdog = load_script("scripts/fix-pass-watchdog.py")
+    installer = load_script("scripts/install-fix-pass-task.py")
+    assert watchdog.TIMEOUT < dt.timedelta(minutes=installer.DEFAULT_INTERVAL_MINUTES)
+    assert watchdog.judge(None, "")[0] == "pass-hung"
+
+
 def test_awake_local_is_the_machines_own_answer_in_local_time(monkeypatch):
     monkeypatch.setattr(health.machine_clock, "awake_since", lambda now=None: 1_000_000.0)
     assert health.awake_local() == dt.datetime.fromtimestamp(1_000_000.0)

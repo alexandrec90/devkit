@@ -1468,8 +1468,8 @@ def test_a_failing_scheduled_job_is_filed_whatever_wraps_it(ctx):
 def test_a_fire_skipped_in_the_catch_up_after_a_boot_is_not_filed(ctx, monkeypatch):
     """061e40de and two more: one boot's catch-up, filed as three overlapping jobs.
 
-    Not `devkit-fix-pass`: a skip of the pass's own task inside its half hour is
-    `_covered_by_this_pass`, which on a UTC runner hid the long-uptime line too."""
+    Not `devkit-fix-pass`: its overlaps are expected (`OVERLAP_EXPECTED`), however long
+    the machine has been up."""
     overlap = fix_loop.schedule_health.SCHED_REFUSED_ALREADY_RUNNING
     ran = NOW - _dt.timedelta(minutes=5)
     skipped = _job("devkit-worktree-reconcile", overlap, ran)
@@ -1871,15 +1871,6 @@ def test_a_pass_does_not_report_the_fire_it_is_running_under(ctx):
 def test_a_pass_started_by_the_trigger_does_not_report_the_clock_fire_it_met(ctx):
     """Begun five minutes before the refused fire, which a triggered pass does any day."""
     assert fix_loop.job_findings(ctx, [_own_refused_fire(ctx, -5)], tasks={}) == []
-
-
-def test_a_pass_that_outlived_a_whole_half_hour_is_still_filed(ctx):
-    [found] = fix_loop.job_findings(ctx, [_own_refused_fire(ctx, -45)], tasks={})
-    assert found.kind == fix_loop.JOB_KIND
-
-
-def test_a_refused_fire_older_than_this_pass_s_half_hour_is_still_filed(ctx):
-    assert len(fix_loop.job_findings(ctx, [_own_refused_fire(ctx, 45)], tasks={})) == 1
 
 
 def test_a_job_failure_never_resolved_asks_git_nothing(ctx):
