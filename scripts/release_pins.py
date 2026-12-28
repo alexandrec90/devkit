@@ -10,7 +10,9 @@ older than the rest, and devkit's own gate ran a third version of it (the checke
 - a pre-commit hook, by its rev;
 - a version a command installs (`uvx ruff@0.16.0`, `pip install x==1`, `npx y@2`), and one
   a setup action is told to;
-- an exact pin in a `requirements.txt`, which has no lock.
+- an exact pin in a `requirements.txt`, which has no lock;
+- a NuGet package a `.csproj` references, and what the `package.json` of one of devkit's
+  templates allows: neither has a lock, and every new project starts on the second.
 
 What names no version follows the newest by itself. What names one this cannot read is
 returned as unread. `vendored` finds the libraries copied into the tree, whose version
@@ -26,7 +28,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pinned_files as pf
-from library_age import GITHUB, NPM, UV, Library
+from library_age import GITHUB, NPM, NUGET, UV, Library
 
 PRE_COMMIT = ".pre-commit-config.yaml"
 _USES = re.compile(r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*['\"]?([^\s'\"#]+)['\"]?[ \t]*(#.*)?$", re.M)
@@ -35,6 +37,15 @@ _REV = re.compile(r"^[ \t]*rev:[ \t]*['\"]?([^\s'\"#]+)['\"]?[ \t]*(#.*)?$", re.
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _TAG = re.compile(r"(?:.*/)?v?(\d+(?:\.\d+)*)")
 _REQUIREMENTS = re.compile(r"requirements[\w.-]*\.txt")
+_NUGET = re.compile(r".+\.csproj|Directory\.Packages\.props")
+_PACKAGE = re.compile(
+    r"<Package(?:Reference|Version)\s[^>]*?\b(?:Include|Update)=\"([^\"]+)\""
+    r"[^>]*?\bVersion=\"\[?([^\"\],]+)"
+)
+# An npm range: what it holds back is everything past its first number, or, before a 1.0,
+# past its second.
+_RANGE = re.compile(r"\"((?:@[\w.-]+/)?[\w.-]+)\":\s*\"[\^~]?(0\.\d+|\d+)[\w.-]*\"")
+_DEPENDENCIES = re.compile(r"\"(?:dev|optional)?[dD]ependencies\":\s*\{([^}]*)\}")
 _NAMED = r"(?<![\w./@-])([A-Za-z][\w.-]*)(?:\[[^\]]*\])?"
 _EXACT = re.compile(_NAMED + r"\s*==\s*['\"]?(\$(?!\{\{)|\d+(?:\.\d+)*)")
 _AT = re.compile(_NAMED + r"@['\"]?(\$(?!\{\{)|\d+(?:\.\d+)*)")
@@ -71,7 +82,25 @@ def holds(path: str) -> bool:
         or name == PRE_COMMIT
         or name.endswith(".sh")
         or _REQUIREMENTS.fullmatch(name) is not None
+        or _NUGET.fullmatch(name) is not None
+        or _is_template_package(path)
     )
+
+
+def _is_template_package(path: str) -> bool:
+    at = pf.rendered(path)
+    return at != path and PurePosixPath(at).name == "package.json"
+
+
+def _nuget(text: str) -> Iterator[Pin]:
+    for name, said in _PACKAGE.findall(text):
+        yield NUGET, name, said if re.fullmatch(r"\d+(?:\.\d+)*", said) else ""
+
+
+def _ranges(text: str) -> Iterator[Pin]:
+    for block in _DEPENDENCIES.findall(text):
+        for name, version in _RANGE.findall(block):
+            yield NPM, name, version
 
 
 def _tagged(ref: str, comment: str) -> str | None:
@@ -150,6 +179,10 @@ def pins(path: str, text: str) -> list[Pin]:
         return list(_hooks(text))
     if _REQUIREMENTS.fullmatch(name):
         return list(_requirements(text))
+    if _NUGET.fullmatch(name):
+        return list(_nuget(text))
+    if _is_template_package(path):
+        return list(_ranges(text))
     if pf.is_workflow(at) or pf.is_action(at) or pf.is_dockerfile(at) or name.endswith(".sh"):
         found += _commands(text)
     for ref in pf.images(path, text):

@@ -676,8 +676,11 @@ what the scheduled job does while the switch says `plan`. What each dispatch loo
   entry reads or a library copied into the tree (`scripts/update_coverage.py`), a library
   its lock holds behind a release three weeks old, whatever kept Dependabot from it
   (`scripts/library_age.py`), an action, hook or tool pinned as far behind outside a lock
-  (`scripts/release_pins.py`), and an ignore with no day to look again or renewed for half
-  a year (`scripts/dependabot_holds.py`). The fixer
+  (`scripts/release_pins.py`), an image left behind within its own major
+  (`scripts/service_majors.py`), and an ignore with no day to look again or renewed for half
+  a year (`scripts/dependabot_holds.py`). What each PC has installed is measured with it
+  (`scripts/fleet_versions.py`, `scripts/pc_packages.py`), and a package a vendor's app
+  still needs is held in `scripts/fleet-holds.toml`. The fixer
   moves the runtime everywhere it is pinned and fixes what that breaks. Part of the daily
   cap is kept from it for alerts (`fix_budget.COVERAGE_DAILY`). With none left, a compose service a major behind
   (`scripts/service_majors.py`) gets a session of its own, one at a time. It backs the data

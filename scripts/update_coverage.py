@@ -71,6 +71,7 @@ import fleet_versions
 import gate_evidence
 import library_age
 import node_toolchain
+import pc_packages
 import pinned_files
 import project_dependabot
 import project_registry
@@ -218,6 +219,18 @@ def newest(rows: object, runtime: str, today: _dt.date) -> str:
     return max(settled, key=version, default="")
 
 
+def ended(rows: object, today: _dt.date) -> list[str]:
+    """The cycles in a feed that are out of support."""
+    return [
+        str(row.get("cycle", ""))
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict)
+        and (
+            row.get("eol") is True or ((day := _date(row.get("eol"))) is not None and day <= today)
+        )
+    ]
+
+
 def fetch(url: str) -> bytes:
     """GET `url`, one of `FEED`'s."""
     request = urllib.request.Request(url, headers={"User-Agent": "devkit-update-coverage"})
@@ -227,18 +240,22 @@ def fetch(url: str) -> bytes:
 
 def releases(state: dict, now: _dt.datetime, opener: Opener = fetch) -> dict[str, str]:
     """`runtime -> its newest settled release`, asked at most every `FEED_EVERY` and kept
-    in `state`. A feed that does not answer leaves what was last read of it."""
+    in `state`, those out of support beside it. A feed that does not answer leaves what was
+    last read of it."""
     known = {k: v for k, v in (state.get("newest") or {}).items() if k in FEEDS and v}
     asked = _moment(state.get("asked"))
-    if len(known) == len(FEEDS) and asked is not None and now - asked < FEED_EVERY:
+    whole = len(known) == len(FEEDS) == len(state.get("ended") or {})
+    if whole and asked is not None and now - asked < FEED_EVERY:
         return known
     answered = 0
     for runtime, (product, _since) in FEEDS.items():
         try:
-            found = newest(json.loads(opener(FEED.format(product))), runtime, now.date())
+            rows = json.loads(opener(FEED.format(product)))
         except (OSError, ValueError):
             continue
+        found = newest(rows, runtime, now.date())
         if found:
+            state.setdefault("ended", {})[runtime] = ended(rows, now.date())
             known[runtime] = found
             answered += 1
     state["newest"] = known
@@ -255,8 +272,11 @@ def _ours(path: str) -> bool:
 
 
 def _pinned(path: str) -> bool:
-    """Whether a file's pins count: the project's own, and devkit's templates."""
-    return not (SKIPPED_PARTS - {"templates"}) & set(PurePosixPath(path).parts[:-1])
+    """Whether a file's pins count: the project's own, and devkit's templates. A .NET
+    solution keeps its test project, with packages of its own, under `tests/`."""
+    project = pinned_files.rendered(path).endswith(".csproj")
+    read = {"templates", "tests", "test"} if project else {"templates"}
+    return not (SKIPPED_PARTS - read) & set(PurePosixPath(path).parts[:-1])
 
 
 def _directory(path: str) -> str:
@@ -377,14 +397,31 @@ def service_gaps(files: Mapping[str, str], config: str | None, asked: Asks) -> l
     """The first service with a newer major, alone, or nothing: one migration at a time."""
     for service in service_majors.services({p: files[p] for p in files if _pinned(p)}, config):
         newer = asked.majors.newer(service)
-        if newer is None:
-            asked.unanswered.append(f"{service.name}:{service.tag}")
+        ref = f"{service.name}:{service.tag}"
+        if newer is None and ref not in asked.unanswered:
+            asked.unanswered.append(ref)
         if newer:
             old, new = service_majors.label(service.tag), service_majors.label(newer)
             entry = f"{fix_plan.SERVICE_ENTRY}{service.name} {old} -> {new}"
             where = f"{service.path}: {service.name}:{service.tag}, and {newer} is out"
             return [Gap(f"service {service.name}", entry, (where,))]
     return []
+
+
+def image_gaps(files: Mapping[str, str], config: str | None, asked: Asks) -> list[Gap]:
+    """The images behind within their major, which an updater that fails leaves in silence.
+    One the config holds by name `services` leaves out."""
+    found = []
+    for service in service_majors.services(files, config):
+        ref = f"{service.name}:{service.tag}"
+        release, since = asked.majors.late(service)
+        if asked.majors.newer(service) is None:
+            asked.unanswered.append(ref)
+        if release:
+            where = f"{service.path}: {ref}, and {release} is out; behind since {since}"
+            entry = f"{fix_plan.LIBRARY_ENTRY}{service.name} {service.tag}"
+            found.append(Gap(f"library {service.name}", entry, (where,)))
+    return found
 
 
 def hold_gaps(config: str | None, today: _dt.date) -> list[Gap]:
@@ -507,7 +544,7 @@ def _asked_gaps(
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         asked.unanswered.append(f"a lock that will not parse ({error})")
         locked = []
-    found = hold_gaps(config, today) + copied(paths, locked)
+    found = hold_gaps(config, today) + copied(paths, locked) + image_gaps(files, config, asked)
     return found + library_gaps([*locked, *released], config, asked)
 
 
@@ -979,11 +1016,15 @@ def main(
         registered = project_registry.all_projects(REPO_ROOT)
         asked = asks(state, now)
         # One measurement reads everything at once; only the pass spreads it over several.
-        asked.libraries.left = sys.maxsize
+        asked.libraries.left = asked.majors.left = sys.maxsize
         beside = args.state.with_name(SEEN)
         seen = load(beside)
         unread = every_project(state, Hub(owner(ask), ask), registered, asked, seen)
         machines = fleet(sorted({*registered, *(state.get("pins") or {})}))
+        gone = _per_project(state, "ended")
+        holds = tuple(pc_packages.load_holds())
+        judge = pc_packages.Judge(now.date(), gone, fleet_versions.index(), holds)
+        machines = fleet_versions.judged(machines, judge)
         print("\n".join(measure(state, node(), now, unread, machines, seen)))
         save(beside, seen)
         print("\n".join(landing(now, ask)))

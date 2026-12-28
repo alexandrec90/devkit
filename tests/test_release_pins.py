@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release_pins as rel
-from library_age import GITHUB, NPM, UV, Library
+from library_age import GITHUB, NPM, NUGET, UV, Library
 
 WORKFLOW = ".github/workflows/ci.yml"
 SHA = "a1" * 20
@@ -89,6 +89,28 @@ def test_requirements_have_no_lock_so_their_pins_are_the_versions():
         (UV, "flask", ""),
         (UV, "x", "1.2"),
     ]
+
+
+def test_a_dotnet_projects_packages_are_read_where_they_are_named():
+    text = (
+        '<PackageReference Include="xunit" Version="2.9.3" />\n'
+        '<PackageReference Include="Velopack" Version="[0.0.1298]" />\n'
+        '<PackageReference Include="Var" Version="$(V)" />\n'
+        '<PackageReference Include="Central" />\n'
+    )
+    assert rel.pins("src/App.csproj", text) == [
+        (NUGET, "xunit", "2.9.3"),
+        (NUGET, "Velopack", "0.0.1298"),
+        (NUGET, "Var", ""),
+    ]
+    assert rel.holds("Directory.Packages.props")
+
+
+def test_a_templates_package_json_has_no_lock_so_its_ranges_are_read():
+    text = '{"version": "1.2.3", "devDependencies": {"@types/node": "^24.0.0", "a": "~0.4.1"}}'
+    template = "templates/features/frontend/package.json"
+    assert rel.pins(template, text) == [(NPM, "@types/node", "24"), (NPM, "a", "0.4")]
+    assert rel.pins("package.json", text) == [], "a project's own has a lock"
 
 
 def test_every_pin_is_a_library_and_one_with_no_version_is_unread():

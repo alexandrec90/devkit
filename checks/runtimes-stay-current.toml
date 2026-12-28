@@ -34,7 +34,8 @@ on = "DESKTOP-ML5F3PJ"
 # What counts as a gap, whatever the updater said or failed at:
 # - a direct Python or npm dependency behind a release that has been out three weeks, a cap
 #   of the project's own included. It is read from the lock, from a requirements file's
-#   exact pins, or from a version a command installs (uvx ruff@0.16.0);
+#   exact pins, or from a version a command installs (uvx ruff@0.16.0). A .NET project's
+#   NuGet packages too, and what a devkit template's package.json allows;
 # - a GitHub Action or a pre-commit hook behind such a release, as precisely as its pin
 #   says: v7 is behind v8, not v7.1. One pinned to a bare commit is unread;
 # - a library copied into a vendor folder with no manifest to say its version;
@@ -44,7 +45,8 @@ on = "DESKTOP-ML5F3PJ"
 # - a manifest or a workflow no Dependabot entry reads, or whose entry may open no PR, and
 #   one whose libraries no lock beside it or above it really holds;
 # - a compose service, a workflow's service container or a Dockerfile's base image a major
-#   behind;
+#   behind, or one behind a release of its own major, or a digest its tag has left, that was
+#   first seen three weeks ago;
 # - an ignore in dependabot.yml that names something and has no day to look again within
 #   half a year, or whose day has come, or that has been renewed for longer than that.
 # devkit's templates are read for their pins too: a new project starts on them. A file
@@ -54,10 +56,14 @@ on = "DESKTOP-ML5F3PJ"
 #
 # Nor is everything current while a PC runs an older Node, Python or .NET, or an older major
 # of a project's compose service than the project's file says. An older .NET beside the
-# current one is no gap, since programs built on it need it. Every PC Tailscale shows online
-# is asked, and one that is on and does not answer, whole or to one question, counts as
-# behind. What a PC does not have installed is said. One that is off runs nothing: it
-# is named, and read when it is on, since this check is measured for good.
+# current one is no gap while it is supported, since programs built on it need it. Out of
+# support, any installed .NET, Node or Python is, uv's own included, and so is any other
+# winget package named for a major (Visual Studio 2019) that winget has a newer one of. One
+# a vendor's app still needs is held in scripts/fleet-holds.toml, half a year in all.
+# Every PC Tailscale shows online is asked, and one that is on and does not answer, whole
+# or to one question, counts as behind. What a PC does not have installed is said. One that
+# is off runs nothing: it is named, and read when it is on, since this check is measured
+# for good.
 case = "projects_all_current"
 # Every project's libraries read off GitHub and the registries at once, when the record is
 # not there to read, take some minutes.
