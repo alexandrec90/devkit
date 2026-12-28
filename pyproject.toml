@@ -77,7 +77,10 @@ python_version = "3.12"
 # only the changed files, so the same import became "Cannot find implementation or
 # library stub" -- a gate that failed on exactly the files that had been edited, which
 # is every time it matters.
-mypy_path = ["scripts", "scripts/hooks", "scripts/precommit"]
+#
+# `checks` is the mirror of that: a whole-repo run is `mypy scripts tests`, so a test that
+# imports a check passed `--changed` beside the edited check and failed the gate on `main`.
+mypy_path = ["scripts", "scripts/hooks", "scripts/precommit", "checks"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 # The one note mypy prints for every untyped function it skipped, on a clean run too:
