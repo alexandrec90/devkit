@@ -7,7 +7,8 @@ newest version, and that is not the same question: a PC with .NET 10 also had .N
 the 8 SDK, all out of support, and read as current (2026-12-28). So every installed id that
 carries a number is judged:
 
-- **.NET, Node and Python**, the Pythons uv installed too, by the feeds `update_coverage`
+- **.NET, Node and Python**, uv's Pythons and nvm's Nodes too, which winget lists under no id
+  that says so (a Node 20 of nvm's went unnamed, 2026-12-28), by the feeds `update_coverage`
   reads: one is behind once it is out of support, whatever stands beside it. Until then an
   older one is there for the programs that ask for it by number.
 - **Any other** by winget's own index: behind when the same id exists with a higher number, or
@@ -39,6 +40,8 @@ QUIET = ("--accept-source-agreements", "--disable-interactivity")
 LIST = ("winget", "list", *QUIET)
 PYTHONS = ("uv", "python", "list", "--only-installed")
 UV_PYTHON = "uv.Python."
+NODES = ("nvm", "list")
+NVM_NODE = "nvm.NodeJS."
 PARTS = (
     "Microsoft.DotNet.Native.",
     "Microsoft.UI.Xaml.",
@@ -49,12 +52,14 @@ PARTS = (
 )
 FAMILIES = (
     ("dotnet", re.compile(r"Microsoft\.DotNet\.\w+\.(\d+)(?:\.\w+)?")),
-    ("node", re.compile(r"OpenJS\.NodeJS\.(\d+)")),
+    ("node", re.compile(r"(?:OpenJS|nvm)\.NodeJS\.(\d+)")),
     ("python", re.compile(r"(?:Python\.Python|uv\.Python)\.(\d+\.\d+)")),
 )
 _ID = re.compile(r"(?<!\S)([A-Za-z][\w+-]{2,}(?:\.[\w+-]+)+)(?!\S)")
 _NUMBER = re.compile(r"(?<=\.)\d+(?=\.|$)")
 _CPYTHON = re.compile(r"^cpython-(\d+\.\d+)\.", re.M)
+# A line of `nvm list`; the default's opens with a star.
+_NVM_NODE = re.compile(r"^[ \t]*(?:\*[ \t]*)?v?(\d+)\.\d+\.\d+\b", re.M)
 
 # The ids winget lists under a prefix; None when it cannot say.
 Index = Callable[[str], list[str] | None]
@@ -69,6 +74,11 @@ def ids(listing: str) -> list[str]:
 def pythons(listing: str) -> list[str]:
     """uv's own Pythons, spelled as ids: `uv.Python.3.12`."""
     return sorted({f"{UV_PYTHON}{version}" for version in _CPYTHON.findall(listing)})
+
+
+def nodes(listing: str) -> list[str]:
+    """nvm's own Nodes, spelled as ids: `nvm.NodeJS.20`."""
+    return sorted({f"{NVM_NODE}{major}" for major in _NVM_NODE.findall(listing)})
 
 
 def _numbers(one: str) -> tuple[int, ...]:

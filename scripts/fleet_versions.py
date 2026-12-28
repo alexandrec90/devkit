@@ -48,6 +48,7 @@ CONTAINERS = ("docker", "ps", "--format", "json")
 INSTALLED = {
     "winget": (pc_packages.LIST, pc_packages.ids),
     "uv": (pc_packages.PYTHONS, pc_packages.pythons),
+    "nvm": (pc_packages.NODES, pc_packages.nodes),
 }
 # What a shell, or `fleet.spawn`, says of a program that is not there.
 _ABSENT = re.compile(r"not recognized|not found|FileNotFoundError|No such file", re.I)
