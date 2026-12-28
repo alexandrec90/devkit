@@ -68,20 +68,22 @@ PEER_READ_SECONDS = 20
 SAID_WIDTH = 300
 
 
-# The rows a session is sent for, since 2026-12-28: work that could be lost, and delivery
-# that has stopped. Before, every row sent one, and the ledger filed as fast as sessions
+# The rows a session is sent for, since 2026-12-28: work that could be lost, delivery that
+# has stopped, and a project's problem its own fixers could not move, which is held until
+# its row here is resolved (`fix_budget._escalate`). Before, every row sent one, and the ledger filed as fast as sessions
 # closed it: 221 fixes in two weeks, 59% of them to code under a week old, 42 of them to
 # the detector that files friction. devkit's own red gate is no row and sends as ever.
 LOSES_WORK = ("unsaved-tree", "stranded-tree", "stranded-box", "stranded-checkout")
 STOPS_DELIVERY = ("pass-step-crashed", "ship-refused")
+HOLDS_A_PROJECT = ("fixers-exhausted", "blind-evidence", "fixer-blocked", "after-merge-failed")
+SENDING_KINDS = frozenset(LOSES_WORK + STOPS_DELIVERY + HOLDS_A_PROJECT)
 DELIVERY_JOBS = re.compile(r"Scheduled: (Ship|Devkit Release|Upgrade Projects|After Merge)\b")
 
 
 def sends(item: triage.Item) -> bool:
     """Whether a session is sent at this row."""
     if item.event == fix_findings.FINDING:
-        kind = item.fields.get("detail", "").partition(":")[0]
-        return kind in LOSES_WORK or kind in STOPS_DELIVERY
+        return item.fields.get("detail", "").partition(":")[0] in SENDING_KINDS
     if item.event == "scheduled-job-failed":
         return any(DELIVERY_JOBS.search(value) for value in item.fields.values())
     return False

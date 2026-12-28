@@ -499,7 +499,18 @@ def devkit(tmp_path, monkeypatch):
         lambda d, root: table["started"].append((d, root)) or "",
     )
     table["root"] = tmp_path
+    table["wait"] = ""
+    monkeypatch.setattr(
+        fix_release.release_pipeline, "not_due", lambda d, tag, base, now: table["wait"]
+    )
     return table
+
+
+def test_an_owed_release_waits_for_the_week_and_says_until_when(devkit):
+    devkit["wait"] = "releases are weekly; the next is due 2027-01-04 02:00 UTC"
+    line = fix_release.cut_release(devkit["root"], "v0.11.25", True, True, NOW)
+    assert line.startswith("not started -- 2 change(s) wait") and "2027-01-04" in line
+    assert devkit["started"] == []
 
 
 def test_the_step_starts_an_owed_release_when_dispatching(devkit):
@@ -607,6 +618,13 @@ def test_a_release_a_project_never_got_a_pr_for_is_adopted_again(behind):
     soon = stamped + _dt.timedelta(hours=1)
     assert fix_release.retry_adoptions(behind["root"], "v0.11.25", True, soon) == ""
     assert len(behind["spawned"]) == 1, "asked again only after the cooldown"
+
+
+def test_a_waiting_release_still_sees_to_the_last_ones_adoptions(behind):
+    behind["owed"], behind["wait"] = list(OWED), "releases are weekly"
+    line = fix_release.cut_release(behind["root"], "v0.11.25", True, True, NOW)
+    assert line.startswith("opening the adoptions -- v0.11.25 has no adoption PR in radio")
+    assert behind["started"] == []
 
 
 @pytest.mark.parametrize("stamped", ["v0.11.24", ""])

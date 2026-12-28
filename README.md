@@ -709,7 +709,8 @@ retry policy is per *problem* — the same failures on the same PR, at any commi
 a finding (`scripts/fix_budget.py`), and gets fresh fixers once that finding is resolved;
 one whose failures changed is progress and goes again. The devkit session has nothing
 above it, so its own exhaustion backs off by days (`fix_budget.BACKOFF`). It is sent at a
-ledger row only where work could be lost or delivery has stopped (`fix_backlog.sends`);
+ledger row only where work could be lost, delivery has stopped or a project's own fixers
+could not move its problem (`fix_backlog.sends`);
 every other row stays open on the ledger and sends nobody.
 A problem with no evidence gets one session
 — except a conflict whose head has moved since every earlier resolver was sent
@@ -993,7 +994,7 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min | `logs/reconcile.log` |
 | `devkit-local-e2e` | `scripts/install-e2e-schedule.py` | every 30 min: deploys and the runtime health check whatever the person is doing, then what moved, only while the PC is idle | `logs/scheduled-local-e2e.log`, results under `logs/e2e/` and `logs/health/` |
 | `devkit-medium-tier` | `scripts/install-tier-schedule.py` | every 15 min, whatever the person is doing, behind `devkit.fixPass` being `dispatch` | `logs/scheduled-medium-tier.log`, results under `logs/medium-tier/` |
-| `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release from `green`, the newest commit whose gate passed, whatever main's tip is doing (`scripts/fix_release.py`, `RELEASING.md`) | `logs/scheduled-devkit-release.log` |
+| `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release, at most one a week, from `green`, the newest commit whose gate passed, whatever main's tip is doing (`scripts/fix_release.py`, `RELEASING.md`) | `logs/scheduled-devkit-release.log` |
 | `devkit-upgrade-projects` | `scripts/install-upgrade-schedule.py` | daily 03:00 | `logs/upgrade.log` |
 | `devkit-docker-stop-idle` | `scripts/install-docker-stop-idle.py` | daily 03:30 | `logs/scheduled-docker-stop-idle.log` |
 | `devkit-docker-prune` | `scripts/install-docker-prune.py` | daily 04:00 | `logs/scheduled-docker-prune.log` |
