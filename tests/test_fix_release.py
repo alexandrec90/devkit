@@ -30,6 +30,23 @@ def gh_returning(rows):
     return lambda _d: lambda *a: subprocess.CompletedProcess(a, 0, stdout=json.dumps(rows))
 
 
+def test_the_release_predicates_modules_are_loaded_with_this_one():
+    """Loaded late, after the checkout moved, they were new files over old modules."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); import fix_release; "
+            "sys.exit('_upgrade_project' not in sys.modules)",
+            str(REPO_ROOT / "scripts"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 # --- adoptions ----------------------------------------------------------------------------
 
 

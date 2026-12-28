@@ -74,9 +74,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance
+import agent_models
+import agent_tabs
 import deploy_merged
 import e2e_results
 import fix_loop
+import fix_reports
+
+# Here and not in `open_session`: the checkout moves under a running job, and new modules
+# imported late over old ones crash it (7e6d7173, `tests/test_job_imports.py`).
+import fix_send
+import fix_trees
 import gate_evidence
 import notices
 import owner_presence
@@ -375,12 +383,6 @@ verdict before anything else ends the session.
 def open_session(project: str, checkout: Path, base: str, prompt: str) -> tuple[int, str, str]:
     """A background session in a tree cut for it off `origin/<base>`: `(code, tree, said)`.
     A refused launch leaves no tree and no branch behind, as `after-merge-pass` does."""
-    import agent_models
-    import agent_tabs
-    import fix_reports
-    import fix_send
-    import fix_trees
-
     if agent_tabs.is_elevated():
         return 1, "", agent_tabs.ELEVATED
     # Answered as the fix pass answers it for a fixer (`fix_loop.judge_machine_death`): on

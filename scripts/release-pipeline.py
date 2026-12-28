@@ -71,6 +71,7 @@ Pure and stdlib-only; every decision is an importable function tested in
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -537,8 +538,11 @@ def regate_default_branch(devkit: Path, branch: str = "") -> str:
     return f"re-ran {gate_evidence.GATE_WORKFLOW} on {branch}, so its last verdict is on the tag"
 
 
+@functools.cache
 def upgrade_module():
-    """`scripts/upgrade-project.py`, loaded by path.
+    """`scripts/upgrade-project.py`, loaded by path, once: `main` asks first as it starts,
+    and the gate waits after that are long enough for the checkout to move, when a second
+    load would put a new file over the old modules in memory (7e6d7173).
 
     Hyphenated filename, hence the loader. Two questions are answered from there rather
     than reimplemented here -- what the `MANIFEST` vendors, and how a comma-delimited
