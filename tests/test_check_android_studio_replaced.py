@@ -17,18 +17,26 @@ CHECK = Path(__file__).resolve().parents[1] / ac.CHECKS_DIR / "android-studio-re
 VERB = "upgrade-machine-apps:"
 MOVED = "Google.AndroidStudio 2025.2 -> 2026.2.3.7"
 OLD_WORKER = f"2026-12-27T17:36:46Z {VERB} FAILED (exit 0x8a150114) {MOVED}"
-UPGRADED = f"2026-12-28T10:05:11Z {VERB} upgraded {MOVED}"
+# The line that worker left on 2026-12-28, 80 minutes before its fixed code moved the app.
+WINDOW_NOBODY_SAW = (
+    f"2026-12-28T16:10:08Z {VERB} FAILED (exit 0x0 taking the old one off, still there) {MOVED}"
+)
+UPGRADED = f"2026-12-29T10:05:11Z {VERB} upgraded {MOVED}"
 LEFT_OFF = (
-    f"2026-12-28T10:05:11Z {VERB} FAILED (exit 0x1, the old one is off: install "
+    f"2026-12-29T10:05:11Z {VERB} FAILED (exit 0x1, the old one is off: install "
     f"Google.AndroidStudio again) {MOVED}"
 )
 STILL_THERE = (
-    f"2026-12-28T10:05:11Z {VERB} FAILED (exit 0x1 taking the old one off, still there) {MOVED}"
+    f"2026-12-29T10:05:11Z {VERB} FAILED (exit 0x1 taking the old one off, still there) {MOVED}"
 )
-IN_USE = f"2026-12-28T10:05:11Z {VERB} held {MOVED}: studio64.exe is running"
-TOO_LATE = f"2026-12-28T10:05:11Z {VERB} held {MOVED}: too late in this run to take it off"
-UNNAMED = f"2026-12-29T10:05:11Z {VERB} upgraded Microsoft.Edge 159.0 -> 160.0"
-DROPPED = f"2026-12-29T11:05:11Z {VERB} behind; inside its rate limit; request dropped"
+IN_USE = f"2026-12-29T10:05:11Z {VERB} held {MOVED}: studio64.exe is running"
+TOO_LATE = f"2026-12-29T10:05:11Z {VERB} held {MOVED}: too late in this run to take it off"
+UNNAMED = f"2026-12-30T10:05:11Z {VERB} upgraded Microsoft.Edge 159.0 -> 160.0"
+DROPPED = f"2026-12-30T11:05:11Z {VERB} behind; inside its rate limit; request dropped"
+NEXT = "Google.AndroidStudio 2026.2.3.7 -> 2026.3.1.4"
+NEXT_FAILED = STILL_THERE.replace(MOVED, NEXT)
+NEXT_TOO_LATE = TOO_LATE.replace(MOVED, NEXT)
+NEXT_UPGRADED = UPGRADED.replace(MOVED, NEXT)
 AFTER_LAST_RUN = dt.datetime(2026, 12, 28, 6, tzinfo=dt.UTC)
 FILES = check.BASELINE
 WAITING = dict.fromkeys(check.READINGS, 0)
@@ -76,9 +84,16 @@ def read(said, record, now=AFTER_LAST_RUN):
         (answer(OLD_WORKER, STILL_THERE), {"failed": 1}),
         # A later run put it right.
         (
-            answer(LEFT_OFF, UPGRADED.replace("12-28", "12-29"), installed="2026.2"),
+            answer(LEFT_OFF, UPGRADED.replace("12-29", "12-30"), installed="2026.2"),
             {"replaced": 1},
         ),
+        # The fixed code moved it, and logged nothing. The failure before that is history, and
+        # the worker itself has yet to be seen to replace one: that waits for the next release.
+        (answer(OLD_WORKER, WINDOW_NOBODY_SAW, installed="2026.2.3.7"), {}),
+        (answer(WINDOW_NOBODY_SAW, NEXT_UPGRADED, installed="2026.3.1.4"), {"replaced": 1}),
+        (answer(WINDOW_NOBODY_SAW, NEXT_FAILED, installed="2026.2.3.7"), {"failed": 1}),
+        # A release newer than the one first waited for is one to replace too.
+        (answer(NEXT_TOO_LATE, UNNAMED, installed="2026.2.3.7"), {"passed_over": 2}),
         # Between the two steps nothing is logged yet; a run cut short there never logs.
         (answer(OLD_WORKER, installed="", task="Running"), {}),
         (answer(OLD_WORKER, installed="", started="2026-12-28T05:40:00Z"), {"gone": 1}),
