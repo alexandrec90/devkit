@@ -163,6 +163,8 @@ def test_a_file_pinning_two_versions_is_read_by_its_oldest():
             "FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build\n",
             "runtime dotnet 9 -> 10",
         ),
+        # devkit's templates are what the next project starts on (2026-12-28).
+        ("templates/core/dot-python-version", "3.12\n", "runtime python 3.12 -> 3.14"),
     ],
 )
 def test_a_pin_behind_is_found_wherever_it_is(path, text, entry):
@@ -178,7 +180,6 @@ def test_a_pin_behind_is_found_wherever_it_is(path, text, entry):
         (".python-version", "3.15\n"),
         (".devkit.toml", '[desktop]\nversion = "3.1"\n'),
         ("tests/fixtures/.nvmrc", "18\n"),
-        ("templates/core/.python-version", "3.12\n"),
     ],
 )
 def test_a_current_pin_or_one_not_ours_is_no_gap(path, text):
@@ -380,7 +381,7 @@ def test_a_library_another_package_holds_back_is_said_until_it_is_overdue():
     for day, overdue in (("2026-07-18", False), ("2026-01-18", True)):
         asked = known({**releases, "uv lightgbm": {"4.7.0": day}})
         asked.libraries.known["uv mlflow"]["requires"] = ["lightgbm<4.7"]
-        gaps = uc.library_gaps({"uv.lock": lock}, None, asked)
+        gaps = uc.library_gaps(uc.library_age.libraries({"uv.lock": lock}), None, asked)
         assert bool(gaps) is overdue
         said = gaps[0].where if overdue else asked.held
         assert "held back by mlflow" in said[0]
@@ -436,8 +437,13 @@ def test_a_pr_answers_a_service_by_its_image_and_target():
     assert not uc.names(gap, {"title": "Move timescale/timescaledb to 2-pg17", "body": ""})
 
 
-def test_a_manifest_is_unlocked_only_where_no_lock_stands_at_or_above_it():
+def test_a_manifest_is_unlocked_only_where_no_lock_answers_for_it():
     files = {"package-lock.json": "{}", "web/package.json": PACKAGE, "pyproject.toml": PROJECT}
+    assert uc.unlocked(files) == [
+        "pyproject.toml has no lock to read",
+        "web/package.json has no lock to read",
+    ], "a lock above that does not list it holds none of its libraries"
+    files["package-lock.json"] = '{"packages": {"": {}, "web": {}}}'
     assert uc.unlocked(files) == ["pyproject.toml has no lock to read"]
     assert uc.unlocked({"pyproject.toml": "[tool.ruff]\n", "Dockerfile": "FROM a:1\n"}) == []
 
@@ -456,6 +462,77 @@ def test_an_ignore_is_a_gap_until_it_has_a_day_ahead_of_it():
     (gap,) = uc.hold_gaps(held, _dt.date(2027, 2, 1))
     assert gap.where == (".github/dependabot.yml: 2027-02-01",)
     assert uc.hold_gaps(None, NOW.date()) == []
+
+
+HOOK = "repos:\n  - repo: https://github.com/a/hook\n    rev: v1.0.0\n"
+STEP = "steps:\n  - uses: a/step@v1\n"
+
+
+def test_an_action_and_a_hook_behind_are_gaps_one_for_each_name():
+    """setup-uv v7 with v10 out in four projects, and nothing named it (2026-12-28)."""
+    asked = known(
+        {"github a/hook": {"v2.0.0": "2026-10-01"}, "github a/step": {"v3.0.0": "2026-10-01"}}
+    )
+    files = {
+        uc.PRE_COMMIT: HOOK,
+        ".github/workflows/a.yml": STEP,
+        ".github/workflows/b.yml": STEP.replace("v1", "v2"),
+        ".github/dependabot.yml": CONFIG,
+    }
+    gaps = uc.read_gaps(tree(files), "main", LATEST, asked) or []
+    assert entries(gaps) == ["library a/step 1", "library a/hook 1.0.0"]
+    assert len(gaps[0].where) == 2 and asked.unanswered == []
+    assert uc.names(gaps[0], {"title": "Move a/step to v3", "body": ""})
+
+
+def test_a_workflow_no_entry_reads_is_a_gap_on_the_root():
+    files = {".github/workflows/a.yml": STEP, ".github/workflows/b.yml": "on: push\n"}
+    (gap,) = uc.uncovered(files, CONFIG.replace("github-actions", "npm"))
+    assert gap.entry == "uncovered github-actions in /"
+    assert gap.where == (".github/workflows/a.yml",)
+    assert uc.uncovered(files, CONFIG) == []
+
+
+def test_a_file_devkit_vendored_is_devkits_to_move():
+    vendored = ".github/workflows/dependabot-automerge.yml"
+    assert vendored in uc.devkit_manifest.MANIFEST
+    asked = known({"github a/step": {"v3.0.0": "2026-10-01"}})
+    files = {vendored: STEP, ".github/dependabot.yml": CONFIG}
+    assert uc.read_gaps(tree(files), "main", LATEST, asked) == []
+    files[uc.DEVKIT_ONLY] = ""
+    assert entries(uc.read_gaps(tree(files), "main", LATEST, asked) or []) == ["library a/step 1"]
+
+
+def test_libraries_copied_into_the_tree_are_read_by_no_updater():
+    (gap,) = uc.copied(["app/vendor/xterm.js"], [])
+    assert gap.entry == "uncovered npm in /app/vendor" and gap.where == ("app/vendor/xterm.js",)
+
+
+def test_an_ignore_renewed_past_half_a_year_is_a_gap_ahead_of_a_services_move():
+    asked = known()
+    asked.ignored += ["pandas", "vite"]
+    stamps = {name: (NOW - days * DAY).isoformat() for name, days in (("pandas", 181), ("old", 9))}
+    state = {"holds": {"p": stamps}}
+    service = uc.Gap("service redis", "service redis 7 -> 8", ())
+    (gap,) = uc.with_old_holds(state, "p", [service], NOW, asked)
+    assert gap.entry == "hold pandas" and "however renewed" in gap.where[0]
+    assert state["holds"]["p"] == {"pandas": stamps["pandas"], "vite": NOW.isoformat()}
+    assert uc.with_old_holds(state, "p", [service], NOW, None) == [service]
+    asked.ignored.remove("pandas")
+    assert uc.with_old_holds(state, "p", [service], NOW, asked) == [service]
+
+
+def test_what_is_wrong_keeps_the_day_it_was_first_seen():
+    """A project unread for a month looked like one unread for a minute (2026-12-28)."""
+    seen: dict = {}
+    first = ["pc: node 24, 26 is out", "off: dotnet 8, 10 is out", "radio (uv x)"]
+    assert set(uc.first_seen(seen, first, [], NOW).values()) == {0.0}
+    later = ["pc: node 24, 28 is out", "radio (uv y)"]
+    ages = uc.first_seen(seen, later, ["off"], NOW + 4 * DAY)
+    assert ages == dict.fromkeys(later, 4.0), "whatever moved meanwhile"
+    assert "off: dotnet" in seen["lines"], "a PC that is off fixed nothing"
+    uc.first_seen(seen, [], [], NOW + 5 * DAY)
+    assert seen["lines"] == {}
 
 
 def test_this_pcs_node_is_read_against_the_newest_known():
@@ -588,6 +665,17 @@ def test_a_project_this_pc_has_no_checkout_of_is_read_off_github():
     assert any("radio: python" in line for line in lines)
 
 
+def test_a_gap_read_off_github_keeps_its_first_day_between_measurements():
+    """The record is the fix pass's to write, so each measurement saw such a gap as new."""
+    ask = hosted([repo("radio", NOW)], {"radio": {".python-version": "3.12\n"}})
+    seen: dict = {}
+    for days in (0, 9):
+        state: dict = {"newest": LATEST, "projects": {}}
+        asked = uc.asks(state, NOW + days * DAY, offline)
+        assert uc.every_project(state, uc.Hub("someone", ask), (), asked, seen) == []
+        assert state["projects"] == {"radio": {"python": NOW.isoformat()}}
+
+
 def test_a_project_read_lately_is_not_read_again_and_a_retired_one_is_dropped():
     recorded = {"python": (NOW - 5 * DAY).isoformat()}
     state = {
@@ -646,7 +734,10 @@ def test_a_project_that_could_not_be_read_is_never_current():
     assert unread == ["empty", "huge", "missing", "served (postgres:16)"]
     lines = uc.measure(state, "26.15.1", NOW, unread)
     assert "projects_all_current = 0" in lines
-    assert "  missing: could not be read" in lines
+    assert "  missing: could not be read, 0.0 day(s)" in lines
+    seen = {"lines": {"served": (NOW - 15 * DAY).isoformat()}}
+    aged = uc.measure(state, "26.15.1", NOW, unread, (), seen)
+    assert "days_behind = 15.0" in aged, "unread for two weeks fails the check"
 
 
 def test_the_fix_pass_records_a_project_with_no_gap_as_read(tmp_path):
@@ -673,7 +764,7 @@ def test_nothing_is_current_while_a_pc_runs_less_than_the_files_say():
     assert "projects_all_current = 1" in uc.measure(state, "26.15.1", NOW, (), [current])
     lines = uc.measure(state, "26.15.1", NOW, (), [current, behind])
     assert "projects_all_current = 0" in lines
-    assert "  b: p runs postgres:16, its file says postgres:18" in lines
+    assert "  b: p runs postgres:16, its file says postgres:18, 0.0 day(s)" in lines
 
 
 def github(argv) -> str:

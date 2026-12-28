@@ -359,7 +359,7 @@ def make_args(**overrides):
         "display_name": "",
         "parent": "",
         "github_owner": "alexandrec90",
-        "python_version": "3.12",
+        "python_version": "3.14",
         "default_branch": "main",
         "devkit_ref": "v0.1.0",
         "db_url_scheme": "postgresql+psycopg",

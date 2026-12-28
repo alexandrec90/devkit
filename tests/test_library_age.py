@@ -332,6 +332,56 @@ def test_a_pass_asks_about_a_bounded_number_of_packages():
     assert len(asked) == 2
 
 
+def test_an_answer_a_week_old_no_longer_says_a_library_is_current():
+    state: dict = {}
+    answers = {"lightgbm": pypi({"4.6.0": "2025-02-15"})}
+    assert standing(answers, LIGHTGBM, state=state) == [la.Standing()]
+    for days, expected in ((6, la.Standing()), (7, None)):
+        when = NOW + _dt.timedelta(days=days)
+        ((_, said),) = la.Libraries(state, when, registry({})).standings([LIGHTGBM])
+        assert said == expected
+
+
+def test_a_pin_by_hand_is_compared_as_precisely_as_it_is_written():
+    seven = la.Library(la.GITHUB, "a/b", "7", "ci.yml", partial=True)
+    assert not la.newer("v7.9.0", seven) and la.newer("v8.0.0", seven)
+    exact = la.Library(la.GITHUB, "a/b", "7.1", "ci.yml", partial=True)
+    assert not la.newer("v7", exact) and la.newer("v7.2.0", exact)
+    assert la.newer("7.9", la.Library(la.UV, "a", "7", "uv.lock"))
+
+
+def test_an_actions_releases_are_its_repositorys():
+    """setup-uv v7 with v10 out, in four projects (2026-12-28)."""
+
+    def release(tag: str, **over) -> dict:
+        return {"tag_name": tag, "published_at": "2026-10-01T00:00:00Z", **over}
+
+    said = [
+        release("v10.0.0"),
+        release("v11.0.0", prerelease=True),
+        release("v12.0.0", draft=True),
+        release("cli-v9"),
+    ]
+    urls = []
+
+    def get(url, _headers):
+        urls.append(url)
+        return 200, {}, json.dumps(said).encode()
+
+    pin = la.Library(la.GITHUB, "astral-sh/setup-uv", "7", "ci.yml", partial=True)
+    ((_, found),) = la.Libraries({}, NOW, get).standings([pin])
+    assert found == la.Standing("v10.0.0", "2026-10-01")
+    assert urls == ["https://api.github.com/repos/astral-sh/setup-uv/releases?per_page=100"]
+    said[:] = [release("nightly")]
+    assert la.ask(la.GITHUB, "a/b", "", get) is None, "tags with no version say nothing"
+
+
+def test_a_lock_answers_for_the_directories_it_lists():
+    assert la.uv_members(UV_LOCK) == ["."], "../data-lake is another project's"
+    assert la.members("uv.lock", UV_LOCK) == ["."]
+    assert la.members("web/package-lock.json", NPM_LOCK) == [".", "packages/web"]
+
+
 def test_only_so_many_releases_are_kept():
     releases = {f"1.{n}": "2026-01-01" for n in range(la.KEPT + 5)}
     answer = la.ask(la.UV, "a", "", registry({"a": pypi(releases)}))

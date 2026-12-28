@@ -36,7 +36,7 @@ services:
 {{/postgres}}
 {{#redis}}
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     restart: unless-stopped
     ports:
       - "${REDIS_HOST_PORT:-{{ redis_port }}}:6379"
@@ -76,7 +76,7 @@ services:
 {{/app_service}}
 {{#frontend}}
   frontend:
-    image: node:22-alpine
+    image: node:26-alpine
     working_dir: /app
     command: npm run dev -- --host 0.0.0.0
     ports:

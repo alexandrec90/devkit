@@ -673,9 +673,11 @@ what the scheduled job does while the switch says `plan`. What each dispatch loo
   entry has left the default branch's `dependabot.yml`, which never runs again.
 - **What no updater moves** goes the same way once a project has no alert waiting: a Node,
   Python or .NET pinned behind the newest release that has settled, a manifest no Dependabot
-  entry reads (`scripts/update_coverage.py`), a library its lock holds behind a release
-  three weeks old, whatever kept Dependabot from it (`scripts/library_age.py`), and an
-  ignore with no day to look again (`scripts/dependabot_holds.py`). The fixer
+  entry reads or a library copied into the tree (`scripts/update_coverage.py`), a library
+  its lock holds behind a release three weeks old, whatever kept Dependabot from it
+  (`scripts/library_age.py`), an action, hook or tool pinned as far behind outside a lock
+  (`scripts/release_pins.py`), and an ignore with no day to look again or renewed for half
+  a year (`scripts/dependabot_holds.py`). The fixer
   moves the runtime everywhere it is pinned and fixes what that breaks. Part of the daily
   cap is kept from it for alerts (`fix_budget.COVERAGE_DAILY`). With none left, a compose service a major behind
   (`scripts/service_majors.py`) gets a session of its own, one at a time. It backs the data
