@@ -423,7 +423,7 @@ def phase(
             held.append((d, reason))
         else:
             sent.append(d)
-    return go + sorted(sent, key=lambda d: RANK.get(d.action, 2)), held + planned_holds
+    return go + sorted(sent, key=send_rank), held + planned_holds
 
 
 def project_hold(
@@ -530,6 +530,16 @@ def is_devkit_pr(decision: fix_plan.Decision) -> bool:
 # The order within a phase: updates and re-runs first (free), then conflicts (nothing
 # else about the PR is knowable until it is resolved), then the rest.
 RANK = {fix_plan.UPDATE: 0, fix_plan.RERUN: 0, fix_plan.RESOLVE: 1}
+
+
+def send_rank(decision: fix_plan.Decision) -> int:
+    """`RANK`, with a session for an out-of-date dependency after everything that is broken:
+    the day has room for a few (`session_budget.DAILY`), and what goes first gets them."""
+    if decision.action not in fix_plan.NO_SESSION and all(
+        fix_plan.is_dependabot(f) for f in decision.failures
+    ):
+        return 3
+    return RANK.get(decision.action, 2)
 
 
 def _harness_first(harness_ones: list[fix_plan.Decision]) -> list[fix_plan.Decision]:

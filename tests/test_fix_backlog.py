@@ -40,6 +40,10 @@ def row(event: str, fields: str) -> fix_backlog.triage.Item:
     [
         ("fix-pass-finding", "detail=unsaved-tree: on h the session tree x holds edits", True),
         ("fix-pass-finding", "detail=pass-step-crashed: step 'send' raised OSError", True),
+        ("fix-pass-finding", "detail=fixers-exhausted: radio main: 2 sessions left it red", True),
+        ("fix-pass-finding", "detail=blind-evidence: radio main: names nothing", True),
+        ("fix-pass-finding", "detail=fixer-blocked: radio: the fix is in devkit", True),
+        ("fix-pass-finding", "detail=after-merge-failed: radio: task x failed", True),
         ("scheduled-job-failed", "message=unattended task 'Scheduled: Ship' failed", True),
         ("scheduled-job-failed", "message=unattended task 'Scheduled: Reap Stale' failed", False),
         ("fix-pass-finding", "detail=check-reported: on h the acceptance check x failed", False),
@@ -48,7 +52,9 @@ def row(event: str, fields: str) -> fix_backlog.triage.Item:
         ("agent-report", "message=lint cannot pass on the pinned Node", False),
     ],
 )
-def test_only_lost_work_and_stopped_delivery_send_a_session(event, fields, sent):
+def test_only_lost_work_stopped_delivery_and_a_held_project_send_a_session(event, fields, sent):
+    """The held projects were missed at first (#1422): a problem escalated to this session
+    is held until its row is resolved, so with nobody sent it was held for good."""
     assert REAL_SENDS(row(event, fields)) is sent
 
 

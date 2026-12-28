@@ -1,0 +1,6 @@
+# desktop-b9fc8vp is the one PC that sends fixers (devkit.fixPass, 2026-12-28), and a fixer
+# works in a checkout there. These seven had none. Cloning installs nothing: deploys follow
+# devkit.localE2e. Queued because gh is refused over SSH there and signed in at its desktop.
+when = "merged"
+on = "desktop-b9fc8vp"
+run = "python scripts/plug-projects.py --yes --plug tvshell --plug pathswitch --plug host-scripts --plug d2r-tools --plug offline-ai --plug sprite-arena --plug sprite-bench"

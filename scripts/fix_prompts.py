@@ -205,7 +205,9 @@ LEDGER_STEPS = (
     "with python scripts/agent-worktree.py new from this tree: it carries over this "
     "tree's logs/fix-origin, so that PR merges once green too. Leave its intent in that "
     "tree's logs/ship-intent.md exactly as here, and pass that tree's branch as --pr -- "
-    "any repository's branch is accepted."
+    "any repository's branch is accepted. "
+    "devkit releases weekly: where a project stays broken until it has your devkit fix, and "
+    "only there, end the intent's body with a line reading Release: now."
 )
 
 # Every prompt's one exit short of a fix. It used to read "if it cannot be fixed, stop

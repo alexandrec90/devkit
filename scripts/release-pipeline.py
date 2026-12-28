@@ -71,6 +71,7 @@ Pure and stdlib-only; every decision is an importable function tested in
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import functools
 import json
 import os
@@ -617,6 +618,33 @@ def release_needed(devkit: Path, tag: str, base: str = "") -> list[str]:
         return deliverable_changes(changed_since_tag(devkit, tag, base), vendored_paths())
     except Exception:
         return []
+
+
+# One release a week, since 2026-12-28: a month had 73, and each opens an adoption PR in
+# every project, 1,075 merged in that month.
+RELEASE_EVERY = _dt.timedelta(days=7)
+# The line in a commit's message that releases it now: a fix a broken project waits for.
+RELEASE_NOW = re.compile(r"^Release:\s*now\s*$", re.MULTILINE | re.IGNORECASE)
+
+
+def not_due(devkit: Path, tag: str, base: str, now: _dt.datetime) -> str:
+    """Why what `base` owes waits for the weekly release, or "". For the two unattended
+    callers alone, `--if-needed` and `fix_release.cut_release`; a person's click releases.
+
+    An unreadable tag date holds nothing: a release too many costs less than none. A
+    release whose run died part way is still due, since `tag` is the last one that landed.
+    """
+    made = _run(["git", "-C", str(devkit), "log", "-1", "--format=%ct", tag])
+    stamp = (made.stdout or "").strip()
+    if made.returncode != 0 or not stamp.isdigit():
+        return ""
+    due = _dt.datetime.fromtimestamp(int(stamp), _dt.UTC) + RELEASE_EVERY
+    if now >= due:
+        return ""
+    log = _run(["git", "-C", str(devkit), "log", "--format=%B", f"{tag}..{base}"])
+    if RELEASE_NOW.search(log.stdout or ""):
+        return ""
+    return f"releases are weekly; the next is due {due:%Y-%m-%d %H:%M} UTC"
 
 
 def main_fallback(devkit: Path) -> str:
@@ -1445,6 +1473,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"{current} is devkit's own (docs, tests, generator). A consumer can "
                 f"already reach everything {current} delivers."
             )
+            return 0
+        base = release_base(args.devkit)
+        now = _dt.datetime.now(_dt.UTC)
+        if current and (why := not_due(args.devkit, current, base, now)):
+            print(f"release-pipeline: nothing released -- {len(owed)} change(s) owed; {why}")
             return 0
         reason = (
             "no release tag exists yet, so nothing is deliverable"
