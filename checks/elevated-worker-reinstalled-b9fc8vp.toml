@@ -1,0 +1,31 @@
+request = """
+(Robo QA, deferring part of devkit #1409, "Take Android Studio off silently, and keep the
+user's SDK".) Its promise: "A merge does not reach the worker's installed copy, so
+`.devkit-queue/elevated-worker-silent-uninstall-1228.toml` reinstalls it on every PC."
+"""
+symptom = """
+On 2026-12-28 DESKTOP-900MT6F and desktop-ml5f3pj had the new worker, and desktop-b9fc8vp still
+ran the copy installed on 2026-12-27 at 08:59. The queued task had been read there but not
+started: "held: this machine's Claude Code login is refused".
+"""
+asked = "2026-12-28"
+# Read over SSH from the PC that holds the QA batch this settles.
+on = "DESKTOP-900MT6F"
+# The commit is #1409's. A later version of the worker holds the change too.
+run = ['{python} "{checkout}/checks/elevated_worker_reinstalled.py" desktop-b9fc8vp abc891ec0e54']
+# The agent starts once the owner signs Claude Code in again there, or once the queue hands
+# the task to another PC, `after_merge.UNCLAIMED_AFTER_DAYS` on. Both fit in the two weeks.
+case = "worker_has_change"
+
+# 1 once the installed copy is the version #1409 made, or a later one.
+[measure.worker_has_change]
+min = 1
+
+# The copy is there and its scheduled task is neither missing nor disabled, before the
+# reinstall and after it.
+[measure.worker_can_run]
+min = 1
+
+# The copy is no version devkit ever had: a reinstall that wrote something else.
+[measure.worker_unknown]
+max = 0
