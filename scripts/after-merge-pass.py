@@ -95,6 +95,7 @@ import ship_intent
 import sweep
 import tailnet_peers
 import task_branch as tb
+import task_trees
 from _loader import load_by_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -454,6 +455,11 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
         detail = f"{task.project}: task {task.name} refused: {why}"
         cycle.journal.add(Finding("after-merge-untrusted", task.project, detail))
         return why
+    if task.kind == after_merge.AGENT:
+        now = _dt.datetime.fromtimestamp(cycle.seams.now(), _dt.UTC)
+        git_for = cycle.seams.git_for
+        if tree := task_trees.removed_in(board.path, task.path, board.base, now, git_for):
+            return f"the session in {tree} has already removed its file"
     return ""
 
 

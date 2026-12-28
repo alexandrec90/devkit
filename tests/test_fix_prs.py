@@ -950,6 +950,18 @@ def test_open_session_is_the_one_place_a_mode_becomes_a_tab_or_a_background(monk
     assert opened == [("tab", "codex", "t"), ("bg", "claude", "p")]
 
 
+def test_open_session_names_the_other_sessions_at_work(monkeypatch, tmp_path):
+    """6e6db16e: two sessions worked one failure, and neither prompt named the other."""
+    sent = []
+    monkeypatch.setattr(
+        fix_prs.agent_tabs, "launch_background", lambda *a, **k: sent.append(a[2]) or 0
+    )
+    other = [(tmp_path / "fix-ledger-3", "agent/fix-ledger-3")]
+    monkeypatch.setattr(fix_prs.task_trees, "at_work", lambda *a: other)
+    fix_prs.open_session(agent_models.Launch("claude-bg"), tmp_path, "agent/x", "Go.", "t")
+    assert "fix-ledger-3 (agent/fix-ledger-3)" in sent[0]
+
+
 def test_open_session_tells_a_tree_whose_runner_runs_the_suite_bare_so(monkeypatch, tmp_path):
     """028caaaf: the conditional runner sentence reached carameli's fixer unchanged and it
     ran the whole suite; the one place every prompt passes says it as that tree's fact."""

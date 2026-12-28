@@ -15,8 +15,9 @@ each manifest its config names. Five things sat outside it and said nothing:
   Dependabot reads since 2026-03. A library copied into the tree is the same gap: no
   manifest names it at all.
 - **A library its lock holds behind** (`library_age.py`), or that is pinned outside one: an
-  action, a hook, a tool a command installs (`release_pins.py`). Whatever the updater said:
-  one that fails, or that a cap stops, opens no PR.
+  action, a hook, a tool a command installs (`release_pins.py`), a program downloaded by a
+  URL (`download_pins.py`). Whatever the updater said: one that fails, or that a cap stops,
+  opens no PR.
 - **An ignore with no end** (`dependabot_holds.py`), or renewed for longer than
   `library_age.HELD_LIMIT`.
 - **A compose service's major** (`service_majors.py`), whose data has to be carried across.
@@ -42,9 +43,10 @@ the code needs rather than what it runs on.
 `STATE` keeps when each gap was first seen and when each project was last read, which is
 what `--measure` reports for `checks/runtimes-stay-current.toml`. It holds the projects
 checked out on this PC; `--measure` reads the owner's others off GitHub (`every_project`),
-and asks each PC what it runs (`fleet_versions.py`). When it first saw those, and what it
-could not read, is kept beside the record (`SEEN`): with no age, a project unread for a
-month looked like one unread for a minute. `--node` measures this PC's Node alone.
+and asks each PC what it runs (`fleet_versions.py`, `fleet_age.py`). When it first saw
+those, and what it could not read, is kept beside the record (`SEEN`): with no age, a
+project unread for a month looked like one unread for a minute. `--node` measures this PC's
+Node alone.
 Tested in `tests/test_update_coverage.py`.
 """
 
@@ -66,7 +68,9 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dependabot_holds
 import devkit_manifest
+import download_pins
 import fix_plan
+import fleet_age
 import fleet_versions
 import gate_evidence
 import library_age
@@ -92,6 +96,14 @@ LANDED_WITHIN = _dt.timedelta(days=14)
 ACTIVE_WITHIN = _dt.timedelta(days=90)
 # How many of one project's files are asked of GitHub at once.
 FETCHES = 8
+# What of a project not checked out is searched for a download, how large a file, and how
+# many files are asked for at once. git searches every file of one that is.
+_SOURCE = re.compile(
+    r"Dockerfile.*|Makefile|justfile|.+\.(?:py|sh|bash|ps1|psm1|bat|cmd|toml|ya?ml|json|jsonc"
+    r"|cs|csproj|props|targets|iss|js|mjs|cjs|ts|tsx|html|go|rs|tmpl|cfg|ini)"
+)
+SEARCHED_BYTES = 200_000
+BATCH = 50
 FEED = "https://endoflife.date/api/{}.json"
 FEED_TIMEOUT = 20
 # Each runtime's feed, and which of a release's dates starts its `SETTLE` clock: Node's odd
@@ -523,18 +535,33 @@ def copied(paths: Iterable[str], locked: Iterable[library_age.Library]) -> list[
     ]
 
 
+def compose_pins(files: Mapping[str, str]) -> list[str]:
+    """Every image the compose files name, at the tag a PC should be running. One with no
+    version (`stable`) is as much a pin as another: only its build can be old."""
+    found = []
+    for path in sorted(path for path in files if pinned_files.is_compose(path)):
+        for ref in pinned_files.images(path, files[path]):
+            name, tag = service_majors.split_image(ref)
+            found += [f"{name}:{tag or 'latest'}"] if "$" not in ref else []
+    return list(dict.fromkeys(found))
+
+
 def _asked_gaps(
-    files: Mapping[str, str], paths: Iterable[str], config: str | None, asked: Asks
+    files: Mapping[str, str],
+    paths: Iterable[str],
+    config: str | None,
+    asked: Asks,
+    downloads: Mapping[str, str],
 ) -> list[Gap]:
     """The gaps that take a registry to see, and in `asked` what could not be read. `files`
     are the ones `wanted` names, so all are the project's own or devkit's templates, whose
     pins count and whose locks and manifests are the generated project's."""
     ours = {path: text for path, text in files.items() if _ours(path)}
     released, unread = release_pins.libraries(files)
-    asked.unanswered += [*other_runtimes(ours, paths), *unlocked(ours), *unread]
+    fetched, unknown = download_pins.libraries(downloads)
+    asked.unanswered += [*other_runtimes(ours, paths), *unlocked(ours), *unread, *unknown]
     asked.unanswered += [*runtime_pins.unread(files), *pinned_files.unfilled(files)]
-    services = service_majors.services(ours)
-    asked.pins += [f"{s.name}:{s.tag}" for s in services if pinned_files.is_compose(s.path)]
+    asked.pins += compose_pins(ours)
     today = asked.majors.now.date()
     holds = dependabot_holds.holds(config)
     asked.ignored += [hold.name for hold in holds]
@@ -545,7 +572,7 @@ def _asked_gaps(
         asked.unanswered.append(f"a lock that will not parse ({error})")
         locked = []
     found = hold_gaps(config, today) + copied(paths, locked) + image_gaps(files, config, asked)
-    return found + library_gaps([*locked, *released], config, asked)
+    return found + library_gaps([*locked, *released, *fetched], config, asked)
 
 
 def read_gaps(
@@ -577,7 +604,10 @@ def read_gaps(
     found = behind(files, latest) + uncovered(files, config)
     if asked is None:
         return found
-    found += _asked_gaps(files, paths, config, asked)
+    downloads = download_pins.found(git, base, paths)
+    if downloads is None:
+        return None
+    found += _asked_gaps(files, paths, config, asked, downloads)
     return found or service_gaps(files, config, asked)
 
 
@@ -760,12 +790,52 @@ class Hub:
         argv = ("gh", "repo", "list", self.owner, "--limit", "1000", "--json", fields)
         return json.loads(self.ask(argv))
 
+    def texts(self, project: str, base: str, paths: Sequence[str]) -> dict[str, str]:
+        """Many files of a project in one request, whose own limit is on what it returns.
+        One GitHub calls binary, or cuts short, is left out."""
+        asks = " ".join(
+            f"f{n}: object(expression: {json.dumps(f'{base}:{path}')})"
+            " { ... on Blob { isTruncated text } }"
+            for n, path in enumerate(paths)
+        )
+        where = f"owner: {json.dumps(self.owner)}, name: {json.dumps(project)}"
+        query = f"query={{ repository({where}) {{ {asks} }} }}"
+        said = json.loads(self.ask(("gh", "api", "graphql", "-f", query)))["data"]["repository"]
+        blobs = {path: said.get(f"f{n}") or {} for n, path in enumerate(paths)}
+        return {
+            path: blob["text"]
+            for path, blob in blobs.items()
+            if blob.get("text") and not blob["isTruncated"]
+        }
+
     def git(self, project: str, base: str) -> Git:
-        """The two `git` reads `read_gaps` makes, answered for a project not checked out.
+        """The three `git` reads `read_gaps` makes, answered for a project not checked out.
         Listing the tree fetches the files it will ask for, side by side: one after the
         other, twenty projects took longer than the check may."""
         root, ref = f"repos/{self.owner}/{project}", quote(base, safe="")
         held: dict[str, str] = {}
+        sizes: dict[str, int] = {}
+
+        def grep(pattern: str) -> str:
+            """The files that match, every small one a download could stand in read once."""
+            vendored = set() if DEVKIT_ONLY in sizes else set(devkit_manifest.MANIFEST)
+            left = [
+                path
+                for path, size in sizes.items()
+                if path not in held
+                and path not in vendored
+                and size <= SEARCHED_BYTES
+                and _SOURCE.fullmatch(PurePosixPath(path).name)
+                and download_pins.searchable(path)
+            ]
+            batches = [left[at : at + BATCH] for at in range(0, len(left), BATCH)]
+            with ThreadPoolExecutor(FETCHES) as pool:
+                for found in pool.map(lambda batch: self.texts(project, base, batch), batches):
+                    held.update(found)
+            for path in left:
+                sizes.pop(path)
+            hits = [path for path, text in held.items() if re.search(pattern, text, re.M)]
+            return "\n".join(f"origin/{base}:{path}" for path in hits)
 
         def text(path: str) -> str:
             raw = ("gh", "api", "-H", "Accept: application/vnd.github.raw+json")
@@ -775,8 +845,12 @@ class Hub:
             if args[0] == "show":
                 path = args[1].partition(":")[2]
                 return subprocess.CompletedProcess(args, 0, held.get(path) or text(path))
+            if args[0] == "grep":
+                return subprocess.CompletedProcess(args, 0, grep(args[-2]))
             tree = json.loads(self.ask(("gh", "api", f"{root}/git/trees/{ref}?recursive=1")))
-            paths = [entry["path"] for entry in tree["tree"] if entry["type"] == "blob"]
+            blobs = [entry for entry in tree["tree"] if entry["type"] == "blob"]
+            sizes.update({entry["path"]: entry.get("size", 0) for entry in blobs})
+            paths = [entry["path"] for entry in blobs]
             ahead = [path for path in paths if wanted(path)]
             with ThreadPoolExecutor(FETCHES) as pool:
                 held.update(zip(ahead, pool.map(text, ahead), strict=True))
@@ -1025,6 +1099,8 @@ def main(
         holds = tuple(pc_packages.load_holds())
         judge = pc_packages.Judge(now.date(), gone, fleet_versions.index(), holds)
         machines = fleet_versions.judged(machines, judge)
+        pins = _per_project(state, "pins")
+        machines = fleet_age.judged(machines, pins, fleet_age.registry(), seen, now)
         print("\n".join(measure(state, node(), now, unread, machines, seen)))
         save(beside, seen)
         print("\n".join(landing(now, ask)))

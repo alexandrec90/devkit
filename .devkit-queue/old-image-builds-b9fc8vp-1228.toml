@@ -1,0 +1,32 @@
+# `checks/runtimes-stay-current.toml` now compares the build each container runs with the one
+# its tag points at, and this PC runs `postgres:18` and `ib-gateway:stable` from September
+# (2026-12-28). Outside market hours, since the gateway restarts.
+when = "outside:09:30-16:00 UTC-05:00 mon-fri"
+on = "desktop-b9fc8vp"
+agent = """
+Containers on this PC run images pulled in September whose tags have been built again since:
+`postgres:18` (built 2026-09-18) in d2-trader, photolab and social-scraper, and
+`ghcr.io/gnzsnz/ib-gateway:stable` (built 2026-09-23) in ibkr_trader. Bring each to the build
+its tag points at now.
+
+One project at a time, from its static checkout on this PC and with the compose files and
+profiles its running containers' labels name:
+
+1. Give the old image a second tag first (`docker tag <id> <name>:before-1228`), so it can be
+   put back. For a Postgres, take a `pg_dumpall` to a file outside the repository too, and
+   note `SELECT version()` and a row count or two.
+2. `docker compose pull <service>`, then `docker compose up -d --no-deps <service>`. Never
+   `down`, and never `-v`: the volumes are the data.
+3. See the service healthy, the row counts the same, what depends on it answering, and no new
+   error in its log. A Postgres that warns of a collation version mismatch needs
+   `REINDEX DATABASE` and then `ALTER DATABASE ... REFRESH COLLATION VERSION`.
+
+Before the gateway, read how ibkr_trader restarts it and logs it in, and check that no order
+is working. Where the new one does not log in by itself, put the old image back and say in the
+intent what it asked for.
+
+Finished is `docker ps` on this PC showing none of them on the September images, and
+`python scripts/update_coverage.py --measure --state <a copy of logs/update-coverage.json>` in
+devkit's checkout on DESKTOP-ML5F3PJ naming none of them for desktop-b9fc8vp. Then remove the
+`before-1228` tags and the dumps.
+"""

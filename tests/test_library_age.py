@@ -395,6 +395,89 @@ def test_nugets_releases_are_read_a_page_at_a_time_less_the_unlisted():
     assert urls[0].endswith("/xunit.v3/index.json") and urls[1:] == [page]
 
 
+def serving(answers: dict[str, object], urls: list[str] | None = None):
+    """A `get` that answers each url in `answers`, and 404 for any other."""
+
+    def get(url, _headers):
+        if urls is not None:
+            urls.append(url)
+        said = answers.get(url)
+        return (200, {}, json.dumps(said).encode()) if said is not None else (404, {}, b"")
+
+    return get
+
+
+def test_a_download_is_compared_with_the_tags_of_its_own_shape():
+    """offline-ai's `v2.56.1.windows.2` and `b13269` are no version `_STABLE` reads."""
+    url = "https://api.github.com/repos/a/b/releases?per_page=100"
+
+    def release(tag: str, day: str, **over) -> dict:
+        return {"tag_name": tag, "published_at": f"{day}T00:00:00Z", **over}
+
+    said = [
+        release("v2.98.0-rc1.windows.1", "2026-10-09", prerelease=True),
+        release("v2.57.0.windows.1", "2026-10-03", prerelease=True),
+        release("v2.57.0.windows.2", "2026-10-03"),
+        release("v2.58.0.windows.1", "2026-10-04", draft=True),
+        release("v2.56.1.windows.2", "2026-10-01"),
+    ]
+    get = serving({url: said})
+    old = la.Library(la.DOWNLOAD, "a/b", "v2.56.1.windows.1", "supplies.toml")
+    odd = la.Library(la.DOWNLOAD, "a/b", "build-7", "supplies.toml")
+    found = dict(la.Libraries({}, NOW, get).standings([old, odd]))
+    assert found[old] == la.Standing("v2.57.0.windows.2", "2026-10-01")
+    assert found[odd] is None, "nothing it can be compared with is not current"
+
+
+def test_a_repository_that_releases_daily_is_read_past_its_first_page():
+    """llama.cpp fills a page in five days, all of it too new to count."""
+    url = "https://api.github.com/repos/a/b/releases?per_page=100"
+    day = NOW.date()
+
+    def page(n: int) -> list[dict]:
+        first = day - _dt.timedelta(days=5 * n)
+        tags = [f"b{9999 - 100 * n - i}" for i in range(100)]
+        return [{"tag_name": t, "published_at": f"{first}T00:00:00Z"} for t in tags]
+
+    urls: list[str] = []
+    pages = {url if n == 0 else f"{url}&page={n + 1}": page(n) for n in range(20)}
+    answer = la.ask(la.DOWNLOAD, "a/b", "", serving(dict(pages), urls))
+    assert answer is not None and len(urls) == 8, "until a page is DOWNLOADS_BACK old"
+    assert answer["releases"]["b9999"] == day.isoformat() and "b9998" not in answer["releases"]
+    ((_, found),) = la.Libraries({}, NOW, serving(dict(pages))).standings(
+        [la.Library(la.DOWNLOAD, "a/b", "b13", "models.toml")]
+    )
+    assert found is not None and found.target == "b9499"
+
+
+def test_a_runtimes_own_releases_and_a_crates_are_read():
+    node = [
+        {"version": "v27.0.0", "date": "2026-10-20", "lts": False},
+        {"version": "v26.15.1", "date": "2026-11-20", "lts": "K"},
+    ]
+    python = [{"cycle": "3.15", "latest": "3.15.3", "latestReleaseDate": "2026-12-08"}]
+    versions = [
+        {"num": "4.0.0", "created_at": "2025-10-18T00:00:00Z", "yanked": False},
+        {"num": "4.1.0", "created_at": "2025-11-18T00:00:00Z", "yanked": True},
+    ]
+    get = serving(
+        {
+            "https://nodejs.org/dist/index.json": node,
+            "https://endoflife.date/api/python.json": python,
+            "https://crates.io/api/v1/crates/x": {"versions": versions},
+        }
+    )
+
+    def releases(ecosystem: str, name: str) -> dict:
+        answer = la.ask(ecosystem, name, "", get)
+        assert answer is not None
+        return answer["releases"]
+
+    assert releases(la.RUNTIME, "node") == {"26.15.1": "2026-11-20"}
+    assert releases(la.RUNTIME, "python") == {"3.15.3": "2026-12-08"}
+    assert releases(la.CRATES, "x") == {"4.0.0": "2025-10-18"}
+
+
 def test_a_lock_answers_for_the_directories_it_lists():
     assert la.uv_members(UV_LOCK) == ["."], "../data-lake is another project's"
     assert la.members("uv.lock", UV_LOCK) == ["."]

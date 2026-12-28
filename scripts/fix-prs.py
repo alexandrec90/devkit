@@ -75,6 +75,7 @@ import job_claims
 import session_friction
 import sweep
 import task_branch as tb
+import task_trees
 import utf8_console
 import worktree
 
@@ -160,10 +161,12 @@ def open_session(
 ) -> int:
     """The one place a mode becomes a tab or a background session, and so the one place
     a prompt learns what `tree` itself holds: whether its own runner runs the whole suite
-    bare, which ship reference it has, and whether it has devkit's own ratchet."""
+    bare, which ship reference it has, whether it has devkit's own ratchet, and who else
+    is at work in the project."""
     prompt = fix_prompts.for_runner(prompt, session_friction.runs_suite_bare(tree))
     prompt = fix_prompts.for_ship_doc(prompt, tree)
     prompt = fix_prompts.for_ratchets(prompt, tree)
+    prompt = task_trees.naming(prompt, tree)
     if AGENT_MODES[launch.agent][1] == BACKGROUND:
         off = agent_tabs.harness_switch.hooks_are_off()
         return agent_tabs.launch_background(launch, tree, prompt, off, runner)

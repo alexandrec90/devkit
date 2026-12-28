@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release_pins as rel
-from library_age import GITHUB, NPM, NUGET, UV, Library
+from library_age import CRATES, GITHUB, NPM, NUGET, UV, Library
 
 WORKFLOW = ".github/workflows/ci.yml"
 SHA = "a1" * 20
@@ -104,6 +104,60 @@ def test_a_dotnet_projects_packages_are_read_where_they_are_named():
         (NUGET, "Var", ""),
     ]
     assert rel.holds("Directory.Packages.props")
+
+
+def test_a_package_is_read_however_its_version_is_written():
+    text = (
+        '<PackageReference Version="1.0" Include="First" />\n'
+        '<PackageReference Include="Child"><PrivateAssets>all</PrivateAssets>\n'
+        "  <Version>2.0</Version></PackageReference>\n"
+        '<PackageReference Include="None"><PrivateAssets>all</PrivateAssets></PackageReference>\n'
+    )
+    assert rel.pins("src/App.csproj", text) == [
+        (NUGET, "First", "1.0"),
+        (NUGET, "Child", "2.0"),
+    ]
+
+
+def test_a_tag_that_is_no_plain_version_is_unread_and_no_branch():
+    """`v4.1.0-rc1` passed for a branch that follows the newest (2026-12-28)."""
+    for ref in ("v4.1.0-rc1", "a1b2c3d"):
+        assert rel.pins(WORKFLOW, f"  - uses: o/a@{ref}\n") == [(GITHUB, "o/a", "")]
+        hook = f"repos:\n  - repo: https://github.com/o/h\n    rev: {ref}\n"
+        assert rel.pins(rel.PRE_COMMIT, hook) == [(GITHUB, "o/h", "")]
+    assert rel.pins(WORKFLOW, "  - uses: o/a@main\n") == []
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("npm@11.11.1", (NPM, "npm", "11.11.1")),
+        ("pnpm@10.0.0+sha512.ab", (NPM, "pnpm", "10.0.0")),
+        ("yarn@4.1.0", (NPM, "@yarnpkg/cli-dist", "4.1.0")),
+        ("yarn@1.22.0", (NPM, "yarn", "1.22.0")),
+    ],
+)
+def test_the_package_manager_a_manifest_names_is_a_pin(said, expected):
+    """roguelike's npm 11 with npm 12 out (2026-12-28)."""
+    assert rel.pins("web/package.json", f'{{"packageManager": "{said}"}}') == [expected]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            "cargo install dotenv-linter --version 4.0.0 --locked",
+            (CRATES, "dotenv-linter", "4.0.0"),
+        ),
+        ("cargo install --locked just@1.2.3", (CRATES, "just", "1.2.3")),
+        ("go install github.com/x/y/cmd/z@v1.7.0", ("", "github.com/x/y/cmd/z", "")),
+        ("winget install --id A.B --version 1.2", ("", "A.B", "")),
+        ("dotnet tool install -g vpk --version 1.2.0", (NUGET, "vpk", "1.2.0")),
+    ],
+)
+def test_a_tool_another_installer_pins_is_read_or_said_to_be_unread(command, expected):
+    assert rel.pins(WORKFLOW, f"  - run: {command}\n") == [expected]
+    assert rel.pins(WORKFLOW, "  - run: go install x/y@latest\n") == []
 
 
 def test_a_templates_package_json_has_no_lock_so_its_ranges_are_read():

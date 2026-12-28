@@ -13,7 +13,8 @@ by number. Each installed package named for a major is judged by `pc_packages.py
 Every PC Tailscale shows online is asked over SSH, with commands rather than a devkit
 script, so a peer whose checkout is behind answers too. One that is off is named and not
 counted: nothing runs there, its own elevated worker moves its Node once it is on, and the
-check, measured for good, reads it then. One that is on and does not answer is unread,
+check, measured for good, reads it then. How long it may stay unread, and how old the build
+of an image may be, is `fleet_age.py`'s. One that is on and does not answer is unread,
 never current. Tested in `tests/test_fleet_versions.py`.
 """
 
@@ -26,6 +27,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collector_handoff as handoff
@@ -44,6 +46,8 @@ ASKED = {
     DOTNET: ((DOTNET, "--list-runtimes"), re.compile(r"^Microsoft\.NETCore\.App (\d+\.\d+)", re.M)),
 }
 CONTAINERS = ("docker", "ps", "--format", "json")
+# `docker ps` names a tag, and only this says which build of it the PC holds.
+IMAGES = ("docker", "image", "ls", "--all", "--digests", "--format", "json")
 # Each list of installed packages, and what reads the ids that name a major out of it.
 INSTALLED = {
     "winget": (pc_packages.LIST, pc_packages.ids),
@@ -59,13 +63,25 @@ _LABEL = re.compile(r"com\.docker\.compose\.(project|project\.working_dir)=([^,]
 Runner = Callable[[Sequence[str], int], tuple[int, str]]
 
 
+class Build(NamedTuple):
+    """Which build of `image` a project's service runs. `digest` and `built`, the day it
+    was made, are "" where Docker does not say."""
+
+    project: str
+    image: str
+    tag: str
+    digest: str
+    built: str = ""
+
+
 @dataclass(frozen=True)
 class Machine:
     """One PC. A runtime is its newest version there, `running` holds `(project, image)` for
     each compose service up, and `state` says why something was not read: `off` or
     `unread`. `absent` names what is not installed and `silent` what gave no answer, and
     `packages` holds the installed ids that name a major: `left` and `held` are what
-    `judged` says of them."""
+    `judged` says of them. `builds` holds which build of its image each service up
+    runs, for `fleet_age.py` to compare with the registry."""
 
     host: str
     node: str = ""
@@ -78,6 +94,28 @@ class Machine:
     packages: tuple[str, ...] = ()
     left: tuple[str, ...] = ()
     held: tuple[str, ...] = ()
+    builds: tuple[Build, ...] = ()
+
+
+def builds(up: Iterable[tuple[str, str]], images: str) -> tuple[Build, ...]:
+    """A `Build` for each `(project, image)` running, from `docker image ls`. One named by
+    its id alone has lost its tag to a newer image: its tag is ""."""
+    rows = [json.loads(line) for line in images.splitlines() if line.startswith("{")]
+    tagged = {(row["Repository"], row["Tag"]): row for row in rows}
+    untagged = {row["ID"].removeprefix("sha256:")[:12]: row for row in rows}
+    found = []
+    for project, image in up:
+        name, tag = service_majors.split_image(image)
+        row = untagged.get(image.removeprefix("sha256:")[:12])
+        if row is not None and not tag:
+            name = row["Repository"]
+        else:
+            tag = tag or "latest"
+            row = tagged.get((name, tag), {})
+        digest = image.partition("@")[2] or row.get("Digest", "")
+        digest = digest if digest.startswith("sha256:") else ""
+        found.append(Build(project, name, tag, digest, row.get("CreatedAt", "")[:10]))
+    return tuple(sorted(found))
 
 
 def owner_project(labels: str, projects: Iterable[str]) -> str:
@@ -152,17 +190,22 @@ def read(prefix: Sequence[str], host: str, projects: Iterable[str], run: Runner)
     code, listing = run([*prefix, *CONTAINERS], TIMEOUT)
     if code != 0:
         _no_containers(code, listing, absent, silent)
+    up = running(listing, projects) if code == 0 else ()
+    code, images = run([*prefix, *IMAGES], TIMEOUT) if up else (0, "")
+    if code != 0:
+        silent.append("docker's images")
     packages = _packages(prefix, run, absent, silent)
     return Machine(
         host,
         found.get(NODE, ""),
-        running(listing, projects) if code == 0 else (),
+        up,
         "unread" if silent else "",
         found.get(PYTHON, ""),
         found.get(DOTNET, ""),
         tuple(absent),
         tuple(silent),
         packages,
+        builds=builds(up, images) if code == 0 else (),
     )
 
 
@@ -233,6 +276,7 @@ def behind(
     for machine in machines:
         if machine.state == "off":
             said.append(f"{machine.host}: off, so not read")
+            wrong += [f"{machine.host}: {line}" for line in machine.left]
             continue
         if machine.state:
             about = f" about {', '.join(machine.silent)}" if machine.silent else ""

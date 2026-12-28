@@ -43,6 +43,13 @@ import service_majors
 
 # The last is a repository whose releases are the versions: an action's or a hook's.
 UV, NPM, NUGET, GITHUB = "uv", "npm", "nuget", "github"
+# A repository whose release tags are no plain version (`v2.56.1.windows.2`, `b13269`), each
+# compared with the tags of its own shape; Rust's registry; and a runtime's own downloads.
+DOWNLOAD, CRATES, RUNTIME = "download", "crates", "runtime"
+# How far back a repository's releases are read, in pages of a hundred: past `SETTLE`, which
+# one that releases several times a day fills five pages before.
+DOWNLOADS_BACK = _dt.timedelta(days=35)
+DOWNLOAD_PAGES = 12
 LOCKS = {"uv.lock": UV, "package-lock.json": NPM}
 SETTLE = _dt.timedelta(days=21)
 HELD_LIMIT = _dt.timedelta(days=180)
@@ -101,8 +108,19 @@ def key(version: str) -> Key:
     return tuple(numbers), int(stable is not None), int((stable and stable[2]) or 0)
 
 
+def _alike(there: str, library: Library) -> bool:
+    return service_majors.skeleton(there) == service_majors.skeleton(library.version)
+
+
+def _rank(ecosystem: str, version: str) -> tuple:
+    return service_majors.numbers(version) if ecosystem == DOWNLOAD else key(version)
+
+
 def newer(there: str, library: Library) -> bool:
     """Whether the release `there` is one `library` does not run."""
+    if library.ecosystem == DOWNLOAD:
+        ahead = _rank(DOWNLOAD, there) > _rank(DOWNLOAD, library.version)
+        return ahead and _alike(there, library)
     if not library.partial:
         return key(there) > key(library.version)
     here = [int(n) for n in library.version.split(".")]
@@ -332,14 +350,66 @@ def _nuget(document: Mapping, fetch: Callable[[str], Any]) -> dict:
     return {"releases": releases, "requires": []}
 
 
+def _downloads(document: list[Mapping], url: str, fetch: Callable[[str], Any]) -> dict:
+    """A repository's releases whatever their tags look like, the newest of each shape and
+    day. One marked a prerelease counts where its tag does not say so: llama.cpp marks every
+    build one, and a tag that does say so has a shape of its own."""
+    days: dict[tuple[str, str], str] = {}
+    newest = document[0]["published_at"][:10] if document else ""
+    for page in range(2, DOWNLOAD_PAGES + 2):
+        for release in document:
+            tag = release["tag_name"]
+            if not release.get("draft"):
+                slot = service_majors.skeleton(tag), release["published_at"][:10]
+                days[slot] = max(days.get(slot, tag), tag, key=service_majors.numbers)
+        oldest = min((day for _, day in days), default=newest)
+        read = _dt.date.fromisoformat(newest) - _dt.date.fromisoformat(oldest) if days else None
+        if len(document) < 100 or (read is not None and read >= DOWNLOADS_BACK):
+            break
+        document = fetch(f"{url}&page={page}")
+    return {"releases": {tag: day for (_, day), tag in days.items()}, "requires": []}
+
+
+def _crates(document: Mapping) -> dict:
+    releases = {
+        one["num"]: one["created_at"][:10]
+        for one in document["versions"]
+        if not one.get("yanked") and _STABLE.fullmatch(one["num"])
+    }
+    return {"releases": releases, "requires": []}
+
+
+def _runtime(document: Iterable[Mapping]) -> dict:
+    """The long-term releases of nodejs.org's index, or each cycle's newest in
+    endoflife.date's list."""
+    releases = {
+        one["latest"]: one["latestReleaseDate"]
+        for one in document
+        if _STABLE.fullmatch(str(one.get("latest", "")))
+    } or {one["version"].removeprefix("v"): one["date"] for one in document if one.get("lts")}
+    if not releases:
+        raise ValueError("no release")
+    return {"releases": releases, "requires": []}
+
+
+RUNTIME_FEEDS = {
+    "node": "https://nodejs.org/dist/index.json",
+    "python": "https://endoflife.date/api/python.json",
+}
+
+
 def ask(ecosystem: str, name: str, python: str, get: service_majors.Get) -> dict | None:
     """A package's newest releases and what its latest requires; None with no answer."""
     quoted = urllib.parse.quote(name, safe="@" if ecosystem == NPM else "/")
+    released = f"https://api.github.com/repos/{quoted}/releases?per_page=100"
     urls = {
         UV: f"https://pypi.org/pypi/{quoted}/json",
         NPM: f"https://registry.npmjs.org/{quoted}",
         NUGET: f"https://api.nuget.org/v3/registration5-gz-semver2/{quoted.lower()}/index.json",
-        GITHUB: f"https://api.github.com/repos/{quoted}/releases?per_page=100",
+        GITHUB: released,
+        DOWNLOAD: released,
+        CRATES: f"https://crates.io/api/v1/crates/{quoted}",
+        RUNTIME: RUNTIME_FEEDS.get(name, ""),
     }
 
     def fetch(url: str) -> Any:
@@ -354,11 +424,16 @@ def ask(ecosystem: str, name: str, python: str, get: service_majors.Get) -> dict
         NPM: _npm,
         NUGET: lambda said: _nuget(said, fetch),
         GITHUB: _github,
+        DOWNLOAD: lambda said: _downloads(said, released, fetch),
+        CRATES: _crates,
+        RUNTIME: _runtime,
     }
     try:
         answer = readers[ecosystem](fetch(urls[ecosystem]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    if ecosystem == DOWNLOAD:  # one a day of each shape already, and no order across them
+        return answer
     kept = sorted(answer["releases"], key=key, reverse=True)[:KEPT]
     return {**answer, "releases": {version: answer["releases"][version] for version in kept}}
 
@@ -417,10 +492,17 @@ class Libraries:
         self.learn((lib.ecosystem, holder) for lib in behind for holder, _ in lib.holders)
         return [(lib, self._standing(lib) if lib in known else None) for lib in listed]
 
+    def _unsettled(self, library: Library) -> Standing | None:
+        """What nothing newer means: current, or unread for a download whose project has no
+        release named as this one is."""
+        releases = self.known[f"{library.ecosystem} {library.name}"]["releases"]
+        read = library.ecosystem != DOWNLOAD or any(_alike(tag, library) for tag in releases)
+        return Standing() if read else None
+
     def _standing(self, library: Library) -> Standing | None:
         settled = self._settled(library)
         if not settled:
-            return Standing()
+            return self._unsettled(library)
         free, held_by = dict(settled), ""
         for holder, extra in library.holders:
             answer = self.known.get(f"{library.ecosystem} {holder}")
@@ -440,7 +522,8 @@ class Libraries:
                 }
                 held_by = holder if len(free) < before else held_by
         left = free or settled
-        return Standing(max(left, key=key), min(left.values()), "" if free else held_by)
+        newest = max(left, key=lambda version: _rank(library.ecosystem, version))
+        return Standing(newest, min(left.values()), "" if free else held_by)
 
     def overdue(self, standing: Standing) -> bool:
         """Whether a held library has been held for longer than `HELD_LIMIT`."""

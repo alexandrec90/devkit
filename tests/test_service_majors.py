@@ -95,7 +95,7 @@ def test_the_services_are_the_versioned_images_nothing_else_moves():
         sm.Service("app", "1", "docker-compose.yml"),
     ]
     assert len(sm.services(files)) == 3, "Immich's is left out by the config alone"
-    assert sm.ignored(None) == [] and sm.ignored(config) == ["immich-app/postgres"]
+    assert sm.ignored(None) == [] and sm.ignored(config) == ["*immich-app/postgres"]
 
 
 def test_a_workflows_service_is_read_and_one_compose_pins_too_is_the_compose_files():
@@ -260,6 +260,93 @@ def test_a_digest_is_read_behind_a_token_and_an_outage_says_nothing():
 
     assert sm.current_digest(pin, get) == "sha256:a"
     assert sm.current_digest(pin, down) == ""
+
+
+def test_a_tag_ending_in_a_build_hash_is_compared_by_its_version():
+    """homelab's Plex read as current with 231 of its 237 tags (2026-12-28)."""
+    pin = "1.43.6.11212-fa660d0cd"
+    tags = ["1.3.3.3148-b38628e", pin, "1.43.7.11300-0a1b2c3d4", "1.44.0.1-aaaaaaaaa"]
+    assert sm.skeleton(pin) == "#-~" and sm.majors(pin) == (1,)
+    assert sm.newer_release(pin, tags) == "1.43.7.11300-0a1b2c3d4"
+    assert sm.newer_release(pin, tags[:2]) == ""
+    assert sm.skeleton("2.17.2-pg16") == "#-pg#", "a word is no hash"
+
+
+def test_a_tags_numbers_leave_a_builds_hash_out():
+    assert sm.numbers("1.43.6.11212-fa660d0cd") == (1, 43, 6, 11212)
+    assert sm.numbers("stable") == ()
+
+
+def test_a_tag_nothing_can_be_compared_with_is_unread_never_current():
+    assert sm.comparable("16", ["16", "17"]) and sm.comparable("stable", ["1", "2"])
+    assert sm.comparable("2.0-odd", ["1.0", "2.0-odd"]), "it is the newest of any shape"
+    assert not sm.comparable("2.0-odd", ["2.0-odd", "3.0"])
+    assert not sm.comparable("2.0-rc1", ["2.0-rc1", "2.0-rc2"]), "a prerelease gets no update"
+    assert sm.comparable("14-vectorchord0.4.3", ["14-vectorchord0.4.4"]), "`rc` inside a word"
+    odd = sm.Service("a/b", "2.0-odd", "compose.yaml")
+    assert sm.Majors({}, NOW, registry([["2.0-odd", "3.0"]])).newer(odd) is None
+
+
+def test_an_ignored_name_leaves_out_that_image_and_no_other():
+    files = {"compose.yaml": "    image: prom/node-exporter:1.2\n  b:\n    image: mariadb:12\n"}
+    config = '    - dependency-name: "node"\n    - dependency-name: "mariadb"\n'
+    assert [s.name for s in sm.services(files, config)] == ["prom/node-exporter"]
+    held = "    image: ghcr.io/immich-app/server:1\n"
+    config = '    - dependency-name: "immich-app/server"\n'
+    assert sm.services({"compose.yaml": held}, config) == [], "named without its registry"
+
+
+def test_a_tag_with_no_version_is_read_where_a_digest_holds_it():
+    text = "    image: a/b:stable@sha256:old\n  c:\n    image: a/c:stable\n"
+    assert sm.services({"compose.yaml": text}) == [
+        sm.Service("a/b", "stable", "compose.yaml", "sha256:old")
+    ]
+
+
+def test_an_older_release_of_the_same_major_is_older():
+    assert sm.older("2.32.3-pg18", "2.32.4-pg18")
+    assert not sm.older("2.32.4-pg18", "2.32.4-pg18")
+    assert not sm.older("2.32-pg18", "2.32.4-pg18"), "a floating tag is read by its build"
+    assert not sm.older("16.1", "18.1"), "a major is `outdated`'s"
+
+
+def test_the_day_a_tags_build_was_made_is_read_for_this_platform():
+    index = {
+        "manifests": [
+            {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64"}},
+            {"digest": "sha256:x64", "platform": {"os": "linux", "architecture": "amd64"}},
+        ]
+    }
+    bodies = {
+        "manifests/stable": index,
+        "manifests/sha256:x64": {"config": {"digest": "sha256:c"}},
+        "blobs/sha256:c": {"created": "2026-11-20T00:38:42Z"},
+    }
+
+    def get(url, _headers):
+        said = {"Docker-Content-Digest": "sha256:index"}
+        return 200, said, json.dumps(bodies[url.partition("/v2/a/b/")[2]]).encode()
+
+    pin = sm.Service("a/b", "stable", "compose.yaml")
+    assert sm.current_build(pin, get) == ("sha256:index", "2026-11-20")
+    del bodies["blobs/sha256:c"]["created"]
+    assert sm.current_build(pin, get) == ("sha256:index", "")
+    assert sm.current_build(pin, lambda *_: (500, {}, b"")) == ("", "")
+
+
+def test_a_registrys_token_does_not_follow_a_redirect(monkeypatch):
+    """A blob is served by a storage host, which refuses a request with two credentials."""
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append(request)
+        raise OSError("offline")
+
+    monkeypatch.setattr(sm.urllib.request, "urlopen", urlopen)
+    with pytest.raises(OSError, match="offline"):
+        sm.http_get("https://r.example/v2/", {"Authorization": "Bearer t", "Accept": "x"})
+    assert sent[0].unredirected_hdrs == {"Authorization": "Bearer t"}
+    assert "Authorization" not in sent[0].headers and sent[0].headers["Accept"] == "x"
 
 
 def test_a_pass_asks_about_a_bounded_number_of_images():

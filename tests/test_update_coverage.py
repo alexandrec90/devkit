@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -459,6 +460,72 @@ def test_a_workflows_service_container_is_read_and_a_pin_is_the_compose_files():
     assert asked.pins == ["postgres:16"]
 
 
+def test_a_floating_tag_is_a_pin_a_pc_is_held_to():
+    """ibkr_trader's `ib-gateway:stable` was neither compared nor called unread."""
+    text = "    image: g/ib:stable\n  b:\n    image: node:24\n  c:\n    image: x\n"
+    files = {"compose.yaml": text, ".github/workflows/ci.yml": "    image: y:1\n"}
+    assert uc.compose_pins(files) == ["g/ib:stable", "node:24", "x:latest"]
+    assert uc.compose_pins({"compose.yaml": "    image: ${X}\n"}) == []
+
+
+def searching(files: dict[str, str]):
+    """`tree`, whose `grep` answers as git's does."""
+    git = tree(files)
+
+    def searched(*args):
+        if args[0] != "grep":
+            return git(*args)
+        hits = [path for path in files if re.search(args[-2], files[path], re.M)]
+        listed = "\n".join(f"origin/main:{path}" for path in hits)
+        return subprocess.CompletedProcess(args, int(not hits), listed, "")
+
+    return searched
+
+
+def test_a_program_downloaded_at_an_old_version_is_a_gap():
+    """data-lake ran SeaweedFS 4.48 with nine releases since, and read as current."""
+    url = "https://github.com/seaweedfs/seaweedfs/releases/download"
+    files = {"scripts/node.py": f'VERSION = "4.48"\nURL = f"{url}/{{VERSION}}/x.tar.gz"\n'}
+    asked = known({"github seaweedfs/seaweedfs": {"4.49": "2026-10-05"}})
+    (gap,) = uc.read_gaps(searching(files), "main", LATEST, asked) or []
+    assert gap.entry == "library seaweedfs/seaweedfs 4.48"
+    assert "scripts/node.py" in gap.where[0] and "since 2026-10-05" in gap.where[0]
+    odd = {"setup.ps1": "irm https://example.com/tool-1.2.exe\n"}
+    assert uc.read_gaps(searching(odd), "main", LATEST, asked) == []
+    assert asked.unanswered == ["the download of https://example.com/tool-1.2.exe in setup.ps1"]
+
+
+def test_a_project_not_checked_out_is_searched_for_downloads_too():
+    asked: list[tuple[str, ...]] = []
+    manifest = uc.devkit_manifest.MANIFEST[0]
+    files = {
+        "a.py": "https://nodejs.org/dist/v1.0/x",
+        "cut.py": "https://nodejs.org/dist/v1.0/x",
+        "logo.png": "",
+        manifest: "https://nodejs.org/dist/",
+    }
+
+    def ask(argv) -> str:
+        asked.append(tuple(argv))
+        if "graphql" not in argv:
+            entries = [{"path": path, "type": "blob", "size": 9} for path in files]
+            entries.append({"path": "huge.py", "type": "blob", "size": uc.SEARCHED_BYTES + 1})
+            return json.dumps({"truncated": False, "tree": entries})
+        paths = re.findall(r'expression: "main:([^"]+)"', argv[-1])
+        blobs = {
+            f"f{n}": {"text": files[path], "isTruncated": path == "cut.py"}
+            for n, path in enumerate(paths)
+        }
+        return json.dumps({"data": {"repository": blobs}})
+
+    git = uc.Hub("someone", ask).git("p", "main")
+    listed = git("ls-tree", "-r", "--name-only", "origin/main").stdout.splitlines()
+    assert uc.download_pins.found(git, "main", listed) == {"a.py": files["a.py"]}
+    queries = [argv[-1] for argv in asked if "graphql" in argv]
+    assert len(queries) == 1 and "a.py" in queries[0], "each file once, in one request"
+    assert not any(name in queries[0] for name in ("huge.py", "logo.png", manifest))
+
+
 def test_a_compose_file_with_a_versioned_service_needs_an_entry():
     assert entries(uc.uncovered({"compose.yaml": DATABASES}, CONFIG)) == [
         "uncovered docker-compose in /"
@@ -673,6 +740,8 @@ def hosted(repos: list[dict], files: dict[str, dict[str, str]], asked: list | No
         if argv[:3] == ("gh", "repo", "list"):
             assert argv[3] == "someone"
             return json.dumps(repos)
+        if "graphql" in argv:
+            return json.dumps({"data": {"repository": {}}})
         name, _, rest = argv[-1].removeprefix("repos/someone/").partition("/")
         if asked is not None:
             asked.append(name)
