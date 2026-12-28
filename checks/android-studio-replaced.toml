@@ -20,8 +20,8 @@ run = [
 ]
 # The worker waits for the PC to be on and Android Studio to be closed, which only the owner
 # brings about. Where both were so and it still did not act, `passed_over` or `hours_unrun`
-# fails instead. The version that was waiting on 2026-12-27 was put on by a fixer running the
-# worker's code, so this also waits for Google's next release, which can be weeks away.
+# fails instead. On 2026-12-28 the fixed code moved it to 2026.2.3.7 by hand, outside the
+# worker, so the worker's own first replacement waits for Google's next release: weeks away.
 case = "replaced"
 case_days = 60
 

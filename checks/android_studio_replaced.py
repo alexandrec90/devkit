@@ -49,17 +49,17 @@ from apps_stay_current import Off, Unreadable, ask, numbers, sections
 
 APP = "Google.AndroidStudio"
 VERB = "upgrade-machine-apps"
-# When the code that takes it off silently (#1409) first ran on desktop-ml5f3pj; the worker's
-# log is in UTC. A line before this is an older worker's, whose uninstaller hung on a window
-# nobody could see. #1409's fixer ran that code itself, once, as SYSTEM: it moved 2025.2 to
-# 2026.2.3.7 and wrote no line in the worker's log, where the last failure stayed the newest
-# word. So what is waited for is the worker's own replacement of the release after it.
-SINCE = "2026-12-28T17:06:00Z"
+# When the code that can replace an app (#1409) was first seen to; the worker's log is in UTC.
+# It was run by hand as SYSTEM, which logs nothing there. A line before this is of a worker
+# that could only fail: its uninstall waited on a window nobody could see. The worker's own
+# first replacement is still to come, with the next release.
+SINCE = "2026-12-28T17:33:00Z"
 # The release that run installed: a version short of it is still the old one. What is newer
-# is winget's to say (`Seen.offered`).
+# is winget's to say (`Seen.offered`), or the log's where winget does not answer (`named`).
 WANTED = "2026.2.3.7"
 # Its row in winget's table: the version installed and, where there is one, the newer one.
 OFFER = re.compile(rf"\s{re.escape(APP)}\s+(?:[<>]\s*)?\S+(?:[ \t]+(?P<new>\d\S*))?")
+NAMED = re.compile(rf"^(?P<at>\S+Z) {VERB}: .*{re.escape(APP)} \S+ -> (?P<new>\d[\d.]*)")
 LINE = re.compile(
     rf"^(?P<at>\S+Z) {VERB}: (?P<verdict>upgraded|FAILED)\b.*?"
     rf"{re.escape(APP)} (?P<old>\S+) -> (?P<new>\S+)"
@@ -185,6 +185,7 @@ class Seen:
     taken: str  # the newest run that acted on it or found it in use, "" for none
     cut: bool  # the newest run started never finished, and is not running
     offered: str | None  # the newer version winget has, "" for none, None for no answer
+    named: str  # when the log first named a version newer than the installed, "" for never
 
     @property
     def ran(self) -> str:
@@ -198,9 +199,11 @@ class Seen:
 
     def passed_over(self, record: Mapping[str, Any]) -> int:
         """The finished runs since it was last taken up that left it behind. One that ended
-        before winget offered the version had nothing to take up."""
-        since = max(SINCE, self.taken, record.get("offered_since", ""))
-        return sum(at > since for at in self.runs) if self.behind(record) else 0
+        before the version was offered had nothing to take up; the one that named it did."""
+        if not self.behind(record):
+            return 0
+        since, offered = max(SINCE, self.taken), record.get("offered_since", "")
+        return sum(at > since and at >= offered for at in self.runs)
 
     @property
     def upgraded(self) -> bool:
@@ -235,24 +238,28 @@ def look(text: str) -> Seen:
     # The log's times are whole seconds, cut short.
     unfinished = started(said["started"]) > (moment(ran).timestamp() + 1 if ran else 0)
     installed = sorted(filter(None, map(str.strip, said["installed"].splitlines())), key=numbers)
+    oldest = installed[0] if installed else ""
     row = OFFER.search(said["offered"])
+    named = [m for line in log if (m := NAMED.match(line))] if oldest else []
     return Seen(
         busy=busy,
-        installed=installed[0] if installed else "",
+        installed=oldest,
         files=owner_files(said["files"]),
         last=verdicts[-1] if verdicts else None,
         runs=runs,
         taken=max(taken, default=""),
         cut=unfinished and not busy,
         offered=(row["new"] or "") if row else None,
+        named=min((m["at"] for m in named if not same_release(oldest, m["new"])), default=""),
     )
 
 
 def note_offer(seen: Seen, record: dict[str, Any], now: _dt.datetime) -> None:
-    """Keep in `record` since when winget has had a newer version than the one installed. No
-    answer from winget changes nothing."""
-    if seen.offered:
-        record.setdefault("offered_since", f"{now.astimezone(_dt.UTC):%Y-%m-%dT%H:%M:%SZ}")
+    """Keep in `record` since when there has been a newer version than the one installed, by
+    winget or, where it does not answer, by the worker's log. No answer forgets nothing."""
+    if seen.offered or (seen.offered is None and seen.named):
+        read_at = f"{now.astimezone(_dt.UTC):%Y-%m-%dT%H:%M:%SZ}"
+        record.setdefault("offered_since", seen.named or read_at)
     elif seen.offered is not None:
         record.pop("offered_since", None)
 
