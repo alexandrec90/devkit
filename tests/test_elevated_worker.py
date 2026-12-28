@@ -1817,6 +1817,7 @@ def test_the_worst_run_fits_inside_the_tasks_time_limit():
     assert listings + worker.APPS_BUDGET + git_wait + busy + longest < int(minutes[1]) * 60
     # A replacement is an uninstall, the wait for it, and two installs, but starts sooner.
     gone = worker.GONE_READS * (worker.LOOKUP_TIMEOUT + worker.QUERY_TIMEOUT + worker.GONE_POLL)
+    gone += 2 * worker.QUERY_TIMEOUT * max(len(paths) for paths in worker.USER_PATHS.values())
     replaced = worker.REMOVE_TIMEOUT + gone + 2 * (worker.UPGRADE_TIMEOUT + busy)
     assert listings + worker.REPLACE_BEFORE + replaced < int(minutes[1]) * 60
 
@@ -1935,15 +1936,40 @@ STUDIO = "Google.AndroidStudio"
 STUDIO_MOVED = f"{STUDIO} 2025.2 -> 2026.2.3.7"
 
 
+STUDIO_KEY = r"HKLM\SOFTWARE\Android Studio"
+
+
 class StudioRig(AppsRig):
-    """winget answering for an installed Android Studio, by verb: `answers` are each verb's
-    next codes, and a `list` with none left says it is gone once `uninstall` has run."""
+    """An installed Android Studio, answering by verb: `answers` are each verb's next codes,
+    and a `list` with none left says it is gone once its uninstaller has run. `registry` is
+    what its installer wrote, `kept` what will not be deleted there."""
 
     def __init__(self, tmp_path: Path, **answers: list[int]):
         super().__init__(tmp_path)
         self.answers = answers
+        self.registry = {
+            "Path": r"C:\Program Files\Android\Android Studio",
+            "SdkPath": r"C:\Users\x\AppData\Local\Android\Sdk",
+            "UserSettingsPath": r"C:\Users\x\.android",
+        }
+        self.kept: set[str] = set()
+
+    def query(self, argv, timeout):
+        if tuple(argv) != (worker.REG, "query", STUDIO_KEY):
+            return super().query(argv, timeout)
+        rows = [f"    {name}    REG_SZ    {held}\r\n" for name, held in self.registry.items()]
+        return f"\r\n{STUDIO_KEY}\r\n{''.join(rows)}\r\n" if rows else ""
 
     def run(self, argv, timeout):
+        if tuple(argv) == worker.UNINSTALL[STUDIO]:
+            self.left_to_uninstaller = dict(self.registry)
+            self.ran.append((argv[0], "uninstall", STUDIO))
+            return (self.answers.get("uninstall") or [0]).pop(0)
+        if argv[:3] == (worker.REG, "delete", STUDIO_KEY):
+            assert argv[3] == "/v" and argv[5] == "/f"
+            if argv[4] not in self.kept:
+                self.registry.pop(argv[4], None)
+            return 0
         if STUDIO not in argv:
             return super().run(argv, timeout)
         act = argv[1]
@@ -1972,6 +1998,38 @@ def test_an_app_that_refuses_upgrades_is_taken_off_and_installed(tmp_path):
     assert rig.fire() == 0
     assert rig.acts == ["uninstall", "list", "install"]
     assert f"upgraded {STUDIO_MOVED}" in rig.log
+
+
+def test_every_replaced_app_is_taken_off_silently_by_its_own_uninstaller():
+    """c5f4c1ee, 2026-12-28: `winget uninstall --silent` started Android Studio's with no
+    argument, as the app registers no quiet uninstall. It waited, as SYSTEM, on a window
+    nobody could see: `exit 0x0 taking the old one off, still there`."""
+    assert worker.UNINSTALL.keys() == worker.REPLACED.keys() == worker.USER_PATHS.keys()
+    for program, *flags in worker.UNINSTALL.values():
+        assert program.startswith(worker.PROGRAM_FILES + "\\") and flags == ["/S"]
+
+
+def test_the_uninstaller_is_never_told_of_the_users_folders(tmp_path):
+    """Silent, it deletes the SDK and settings folders the registry names."""
+    rig = StudioRig(tmp_path)
+    assert rig.replace()[0]
+    assert list(rig.left_to_uninstaller) == ["Path"]
+
+
+@pytest.mark.parametrize("value", ["SdkPath", "UserSettingsPath"])
+def test_an_app_whose_uninstaller_would_still_find_them_is_left_on(tmp_path, value):
+    rig = StudioRig(tmp_path)
+    rig.kept = {value}
+    fine, line = rig.replace()
+    assert not fine and value in line and rig.acts == []
+
+
+def test_a_registry_that_does_not_answer_is_not_a_folder_forgotten(tmp_path):
+    rig = StudioRig(tmp_path)
+    assert worker.forget_user_paths(rig.machine, STUDIO) == ""
+    rig.registry = {}
+    assert worker.forget_user_paths(rig.machine, STUDIO) == "SdkPath"
+    assert not rig.replace()[0] and rig.acts == []
 
 
 def test_an_unlisted_app_that_refuses_upgrades_says_where_to_list_it(tmp_path):
@@ -2026,7 +2084,7 @@ def test_an_app_in_use_or_late_in_the_run_is_left_alone(tmp_path):
 
 @pytest.mark.parametrize(
     ("act", "app", "version"),
-    [("install", STUDIO, "--force"), ("uninstall", "GitHub.cli", ""), ("purge", STUDIO, "1.0")],
+    [("install", STUDIO, "--force"), ("list", "GitHub.cli", ""), ("uninstall", STUDIO, "")],
 )
 def test_nothing_else_can_be_taken_off(act, app, version):
     with pytest.raises(ValueError, match="not a"):

@@ -432,12 +432,30 @@ WINGET_NO_INSTALLER = 0x8A150010
 WINGET_UPGRADE_DENIED = 0x8A150114
 # Such an app moves only by taking the old one off and installing the new (`replace_app`),
 # so each is listed by hand with the images that mean someone is using it. Belongs here only
-# if its uninstaller leaves the user's settings and projects: Android Studio's are in each
-# user's profile, which SYSTEM's uninstall does not open. An unlisted one fails and says so.
+# if its uninstaller, silent and as SYSTEM, leaves the user's settings and projects once it
+# has forgotten `USER_PATHS`. An unlisted one fails and says so.
 REPLACED = {"Google.AndroidStudio": frozenset({"studio64.exe", "studio.exe"})}
+# Each one's own uninstaller, asked to be silent. Never `winget uninstall --silent`: the app
+# registers no quiet uninstall, so winget starts it with no argument at all, and as SYSTEM it
+# waited for ever on a window nobody can see, the app untouched (2026-12-28). A literal under
+# `PROGRAM_FILES`, which only an administrator writes: an app in another folder fails.
+UNINSTALL = {
+    "Google.AndroidStudio": (PROGRAM_FILES + r"\Android\Android Studio\uninstall.exe", "/S"),
+}
+# The folders of the user's that its uninstaller finds in the registry and deletes, `(key,
+# value)`: the SDK its installer unpacked, and part of `.android`. Silent, it takes its
+# default, which is to delete them, and SYSTEM may. It leaves alone what is not named there,
+# so `forget_user_paths` deletes these first. Read out of the uninstaller of 2025.2.3, whose
+# one other such folder is `$PROFILE\.android`: SYSTEM's own, not the user's.
+USER_PATHS = {
+    "Google.AndroidStudio": (
+        (r"HKLM\SOFTWARE\Android Studio", "SdkPath"),
+        (r"HKLM\SOFTWARE\Android Studio", "UserSettingsPath"),
+    ),
+}
 WINGET_NOT_INSTALLED = 0x8A150014
 # An NSIS uninstaller copies itself to a temp folder under one of these names and lets its
-# first process exit, so winget says it is done while files are still going.
+# first process exit, so it reads as done while files are still going.
 UNINSTALLERS = frozenset({"au_.exe", "un_a.exe"})
 REMOVE_TIMEOUT = 180
 GONE_READS = 12
@@ -1031,14 +1049,15 @@ def upgrade_argv(winget: str, app: str, version: str, scope: str = "") -> tuple[
 
 
 def replaced_argv(winget: str, act: str, app: str, version: str = "") -> tuple[str, ...]:
-    """`list`, `uninstall` or `install` of one `REPLACED` app's per-machine copy."""
-    if app not in REPLACED or act not in ("list", "uninstall", "install"):
+    """`list` or `install` of one `REPLACED` app's per-machine copy. Taking it off is
+    `UNINSTALL`'s."""
+    if app not in REPLACED or act not in ("list", "install"):
         raise ValueError(f"not a replacement this may run: {act!r} {app!r}")
     if act == "install" and not VERSION_SHAPE.match(version):
         raise ValueError(f"not a version: {version!r}")
     named = (winget, act, "--id", app, "--exact", "--scope", MACHINE_SCOPE, *WINGET_SOURCE)
-    extra = {"uninstall": ("--silent",), "install": ("--version", version, *WINGET_INSTALL)}
-    return (*named, *extra.get(act, ()), *WINGET_QUIET)
+    pinned = ("--version", version, *WINGET_INSTALL) if act == "install" else ()
+    return (*named, *pinned, *WINGET_QUIET)
 
 
 def show_argv(winget: str, app: str) -> tuple[str, ...]:
@@ -1442,12 +1461,27 @@ def taken_off(machine: Machine, winget: str, app: str) -> bool:
     return gone
 
 
+def forget_user_paths(machine: Machine, app: str) -> str:
+    """Delete `app`'s `USER_PATHS`: the first value not seen to be gone, "" when all are. The
+    whole key is read back, since it holds more than these: no answer is not an absence."""
+    for key, value in USER_PATHS[app]:
+        machine.run((REG, "delete", key, "/v", value, "/f"), QUERY_TIMEOUT)
+        left = machine.query((REG, "query", key), QUERY_TIMEOUT)
+        if not left.strip() or value.lower() in left.lower().split():
+            return value
+    return ""
+
+
 def replace_app(machine: Machine, winget: str, app: str, old: str, new: str) -> tuple[bool, str]:
     """Take a `REPLACED` app off and install `new`: `(it went fine, the line saying so)`.
     The install is tried twice, and one that still fails says the app is gone, since
     winget's listing, which names only what is installed, will never bring it up again."""
     moved = f"{app} {old} -> {new}"
-    removed = machine.run(replaced_argv(winget, "uninstall", app), REMOVE_TIMEOUT) & 0xFFFFFFFF
+    kept = forget_user_paths(machine, app)
+    if kept:
+        why = f"its uninstaller may delete the user's files: {kept} is still in the registry"
+        return False, f"FAILED ({why}) {moved}"
+    removed = machine.run(UNINSTALL[app], REMOVE_TIMEOUT) & 0xFFFFFFFF
     if not taken_off(machine, winget, app):
         return False, f"FAILED (exit {removed:#x} taking the old one off, still there) {moved}"
     argv = replaced_argv(winget, "install", app, new)
