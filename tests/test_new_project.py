@@ -2189,7 +2189,12 @@ def test_lint_all_does_not_rewrite_the_vendored_harness(tmp_path):
     assert not changed, f"lint-all rewrote vendored harness files: {changed}"
 
 
-def test_a_generated_project_satisfies_the_vendored_ci_contract(tmp_path):
+@pytest.mark.parametrize(
+    "features",
+    [{}, {"postgres": True, "alembic": True, "redis": True, "archive": True}],
+    ids=["bare", "stores"],
+)
+def test_a_generated_project_satisfies_the_vendored_ci_contract(tmp_path, features):
     """The rendered CI surface must pass the check that is vendored alongside it.
 
     `test_ci_workflow_contract.py` requires five files, and only two of them arrive
@@ -2203,10 +2208,13 @@ def test_a_generated_project_satisfies_the_vendored_ci_contract(tmp_path):
     Run as a subprocess, in the generated tree: the module resolves everything off its
     own `conftest.REPO_ROOT`, so importing it here would test devkit against devkit and
     pass for the wrong reason.
+
+    With the stores on as well as bare: the bare render declares none of their
+    dependencies, so a `psycopg[binary]` Dependabot cannot update (8b43f613) passed.
     """
     import subprocess
 
-    args = make_args(parent=str(tmp_path))
+    args = make_args(parent=str(tmp_path), **features)
     the_plan = new_project.plan(args, registry())
     the_plan.root.mkdir(parents=True, exist_ok=True)
     new_project.render_tree(the_plan, dry_run=False)
