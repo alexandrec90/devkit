@@ -18,6 +18,7 @@ import datetime as _dt
 import json
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -66,7 +67,11 @@ def read_status(run: Callable[..., subprocess.CompletedProcess] = sweep.run_wind
 
 
 class Cached:
-    """`read` asked at most once every `every` seconds; in between, its last answer."""
+    """`read` asked at most once every `every` seconds; in between, its last answer.
+
+    An answer that is an error is not held: one CLI start that timed out on a busy PC would
+    leave its row "not known" for the whole interval. The dashboard's early and full reads
+    ask at the same time, so a second asker waits for the first one's answer."""
 
     def __init__(
         self,
@@ -77,12 +82,14 @@ class Cached:
         self.read, self.every, self.clock = read, every, clock
         self.said: dict | None = None
         self.at = 0.0
+        self.lock = threading.Lock()
 
     def __call__(self) -> dict:
-        now = self.clock()
-        if self.said is None or now - self.at >= self.every:
-            self.said, self.at = self.read(), now
-        return self.said
+        with self.lock:
+            now = self.clock()
+            if self.said is None or "error" in self.said or now - self.at >= self.every:
+                self.said, self.at = self.read(), now
+            return self.said
 
 
 cached_status = Cached()

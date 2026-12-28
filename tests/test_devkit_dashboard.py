@@ -662,6 +662,64 @@ def test_a_full_read_under_way_does_not_hold_a_request():
     assert state.get() == {"full": 1}
 
 
+def wait_for(state, expected):
+    deadline = time.monotonic() + 5
+    while state.get() != expected and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert state.get() == expected
+
+
+def test_early_answers_are_drawn_while_the_first_full_read_runs_and_never_after():
+    gate, asked = threading.Event(), []
+    state = dash.State(
+        lambda: gate.wait(10) and {"full": 1},
+        ttl=3600,
+        quick=lambda: {"q": 1},
+        early=lambda: asked.append(1) or {"early": len(asked)},
+    )
+    state.prime()
+    state.start()
+    wait_for(state, {"early": 1})
+    state.refresh()
+    wait_for(state, {"early": 2})
+    gate.set()
+    wait_for(state, {"full": 1})
+    state.read_early()
+    assert state.get() == {"full": 1}, "an early read that ends late replaces nothing"
+
+
+def test_the_served_page_shows_this_pcs_login_while_its_scheduler_is_slow(monkeypatch, tmp_path):
+    """2026-12-28: a page opened by a deploy still said "reading…" for the login of the PC
+    that served it over a minute on, behind that PC's own scheduler query."""
+    gate = threading.Event()
+    monkeypatch.setattr(dash.harness_triage, "load", lambda root: [])
+    monkeypatch.setattr(dash, "_jobs", lambda *_: gate.wait(10) and [])
+    monkeypatch.setattr(dash.change_fleet, "view", lambda *_: {})
+    monkeypatch.setattr(dash, "fixer_sessions", lambda *_: [])
+    monkeypatch.setattr(dash.claude_login, "view", lambda now: {"state": "ok", "logged_in": True})
+    peers = dash.Fleet(tmp_path)
+    state = dash.served_state(peers, tmp_path)
+    state.prime()
+    assert "logged_in" not in state.get()["logins"]["hosts"][0]
+    state.start()
+    try:
+        deadline = time.monotonic() + 5
+        rows: list[dict] = []
+        while not any(row.get("logged_in") for row in rows) and time.monotonic() < deadline:
+            time.sleep(0.01)
+            rows = state.get()["logins"]["hosts"]
+        assert [row["status"] for row in rows] == ["signed in"]
+        assert state.get()["jobs"] == dash.PENDING, "the scheduler had not answered yet"
+        # A peer's first answer is drawn then too, not behind this PC's scheduler.
+        peers.record("pc-b", {"snapshot": {**machine("pc-b"), "logins": {"state": "ok"}}})
+        peers.heard()
+        while len(state.get()["logins"]["hosts"]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(state.get()["logins"]["hosts"]) == 2
+    finally:
+        gate.set()
+
+
 def test_a_read_that_raises_keeps_the_last_state_and_says_why():
     answers = iter([{"n": 1}, RuntimeError("scheduler gone"), {"n": 3}])
 
