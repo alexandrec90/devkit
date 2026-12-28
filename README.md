@@ -1060,6 +1060,7 @@ so a new task cannot go unwatched just because nobody registered it. One that on
 program under Program Files, with no script or argument but flags, is a vendor's and is not;
 nor is one with no trigger, which the scheduler never starts by itself; nor, for a day after
 its session was last heard from, one running a script in a Claude Code job's own folder.
+A task is filed only once passes have seen it unowned for an hour, so a test's probe is not.
 `python scripts/project_tasks.py` prints every claimed task, its project, and what is
 unowned on this machine.
 

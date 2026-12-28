@@ -27,7 +27,8 @@ code it runs, or moves its script into one first. Four kinds are not asked about
 vendor's task registered with no author (`VENDOR_TASKS`, `runs_only_installed`), one the PC's machine file
 lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo,
 one with no trigger (`NO_TRIGGER`), which the scheduler never starts, and one a live agent
-session is running out of its own job folder (`runs_session_scratch`).
+session is running out of its own job folder (`runs_session_scratch`). And the pass files
+only one still there `UNOWNED_AFTER` its first sight (`standing`): a probe is gone by then.
 
     project_tasks.py            # every claimed task and its project, then the unowned
 
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import subprocess
 import sys
@@ -259,6 +261,40 @@ def personal(root: Path | None = None) -> frozenset[str]:
     if not isinstance(value, list):
         return frozenset()
     return frozenset(name for name in value if isinstance(name, str))
+
+
+# How many seconds a task stays listed as unowned before a pass files it. A session's or a
+# check's probe lives for minutes, wherever its script sits, and a pass that fired in
+# between filed each one. A job somebody means to keep is still there an hour later.
+UNOWNED_AFTER = 60 * 60
+
+# `{task: when a pass first saw it unowned}`, in Unix time, under devkit's checkout.
+UNOWNED_SEEN = Path("logs") / "unowned-tasks.json"
+
+
+def standing(names: list[str], devkit_dir: Path, now: float, write: bool = True) -> list[str]:
+    """The `names` that passes have seen unowned for `UNOWNED_AFTER` or longer by `now`.
+
+    A name missing from one pass is forgotten, so its clock starts again. A read-only pass
+    (`write=False`) records nothing. Anything unreadable is "first seen now", the side
+    that waits (7a8c24e5, d5f3dc33, bd0708bd)."""
+    path = devkit_dir / UNOWNED_SEEN
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        held = {}
+    before = held if isinstance(held, dict) else {}
+    seen = {}
+    for name in names:
+        first = before.get(name)
+        seen[name] = first if isinstance(first, (int, float)) and first <= now else now
+    if write and seen != held:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(seen, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except OSError:
+            pass  # unwritten, the next pass sees each first again
+    return [name for name in names if now - seen[name] >= UNOWNED_AFTER]
 
 
 def unowned(stdout: str, claimed: Iterable[str]) -> list[str]:

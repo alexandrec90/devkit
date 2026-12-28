@@ -244,6 +244,36 @@ def test_a_task_with_no_trigger_is_not_asked_about():
     assert project_tasks.unowned(stdout.getvalue(), []) == ["Mine", "Watcher"]
 
 
+def test_standing_names_a_task_only_once_it_has_been_unowned_long_enough(tmp_path):
+    wait = project_tasks.UNOWNED_AFTER
+    assert project_tasks.standing(["Probe", "Kept"], tmp_path, 1000.0) == []
+    assert project_tasks.standing(["Kept"], tmp_path, 1000.0 + wait - 1) == []
+    assert project_tasks.standing(["Probe", "Kept"], tmp_path, 1000.0 + wait) == ["Kept"], (
+        "one missing from a pass starts again"
+    )
+    held = json.loads((tmp_path / project_tasks.UNOWNED_SEEN).read_text(encoding="utf-8"))
+    assert held == {"Kept": 1000.0, "Probe": 1000.0 + wait}
+    assert project_tasks.standing([], tmp_path, 1000.0 + wait) == []
+    assert project_tasks.standing(["Kept"], tmp_path, 1000.0 + wait) == []
+
+
+@pytest.mark.parametrize("held", ["not json", "[]", '{"A": "soon"}', '{"A": 9e9}'])
+def test_standing_waits_on_a_record_it_cannot_use(tmp_path, held):
+    path = tmp_path / project_tasks.UNOWNED_SEEN
+    path.parent.mkdir()
+    path.write_text(held, encoding="utf-8")
+    wait = project_tasks.UNOWNED_AFTER
+    assert project_tasks.standing(["A"], tmp_path, 1000.0, write=False) == []
+    assert path.read_text(encoding="utf-8") == held, "a read-only pass writes nothing"
+    assert project_tasks.standing(["A"], tmp_path, 1000.0) == []
+    assert project_tasks.standing(["A"], tmp_path, 1000.0 + wait) == ["A"]
+
+
+def test_standing_survives_a_folder_it_cannot_write(tmp_path):
+    (tmp_path / "logs").write_text("a file where the folder goes", encoding="utf-8")
+    assert project_tasks.standing(["A"], tmp_path, 1000.0) == []
+
+
 JOBS = r"C:\Users\me\.claude\jobs"
 
 

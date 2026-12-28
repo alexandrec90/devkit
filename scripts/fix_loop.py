@@ -784,9 +784,15 @@ def unowned_here(ctx: Context, owners: dict[str, str]) -> tuple[list[str], dict[
     there is a task to name. A project with no checkout here is asked on GitHub
     (`project_tasks.declared_remotely`), and only once something looks unowned. When
     GitHub could not answer for one, nothing is called unowned: the next pass asks again
-    (830c2de3, e4b99995)."""
+    (830c2de3, e4b99995). One seen for less than `project_tasks.UNOWNED_AFTER` is not
+    named yet (`project_tasks.standing`)."""
     mine = project_tasks.personal(ctx.root)
-    unowned = project_tasks.unowned_on_machine([*owners, *mine])
+    unowned = project_tasks.standing(
+        project_tasks.unowned_on_machine([*owners, *mine]),
+        ctx.devkit_dir,
+        ctx.now.timestamp(),
+        ctx.writes,
+    )
     if unowned:
         remote = project_tasks.declared_remotely(fix_verify.elsewhere(ctx.devkit_dir))
         unowned = [] if remote is None else [name for name in unowned if name not in remote]
