@@ -237,6 +237,70 @@ def test_a_check_a_robo_qa_holds_sends_no_fixer(monkeypatch, tmp_path):
     assert fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=held) is None
 
 
+def test_a_session_is_told_what_another_pcs_fixer_is_at(monkeypatch, tmp_path):
+    """a5061f2f: one PC's fixer was at the elevated worker's failure and another's at the
+    check that measures it, under two claims, and neither was told of the other."""
+    triage = fix_backlog.triage
+    devkit = tmp_path / "devkit"
+    shard = triage.ledger_file(devkit)
+    shard.parent.mkdir(parents=True)
+    shard.write_text(check_row("android-studio-replaced") + "\n", encoding="utf-8")
+    failed = (
+        "2026-12-28T16:20:00+00:00\tevent=scheduled-job-failed\tagent=claude\thost=pc-b"
+        "\tproject=devkit\tmessage=upgrade-machine-apps failed"
+        "\tcause=FAILED (still there) Google.AndroidStudio"
+    )
+    idle = failed.replace("upgrade-machine-apps", "some-other-job")
+    peers = triage.peers_dir(devkit)
+    assert peers is not None
+    peers.mkdir(parents=True)
+    (peers / "drains.json").write_text('{"harness-events-pc-b.log": true}', encoding="utf-8")
+    mirror = peers / "harness-events-pc-b.log"
+    mirror.write_text(f"{failed}\n{idle}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        fix_backlog.tb, "detect_default_branch", lambda git, fallback="main": "main"
+    )
+    item = triage.parse_line(failed)
+    assert item is not None
+    reads: list[str] = []
+
+    def held() -> dict[str, str]:
+        reads.append("held")
+        return {fix_backlog.group_claim(item.signature): "pc-b"}
+
+    def log() -> str:
+        sent = fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=held)
+        assert sent is not None and len(sent.signature) == 1, "the peer's row is not sent at"
+        return (Path(sent.evidence) / "harness-triage.log").read_text(encoding="utf-8")
+
+    said = log()
+    assert reads == ["held"], "one fetch a pass"
+    assert f"[{item.id}] pc-b: upgrade-machine-apps failed" in said
+    assert "said: FAILED (still there) Google.AndroidStudio" in said
+    assert "some-other-job" not in said, "nobody holds that one"
+    assert "    resolved" not in said
+    mirror.write_text(
+        f"{failed}\n2026-12-28T17:32:42+00:00\tevent=triage-resolved\tagent=claude\thost=pc-b"
+        f"\tref={item.id}\tpr=agent/fix-b\tnote=runs the uninstaller silently\n",
+        encoding="utf-8",
+    )
+    assert "resolved, PR or branch agent/fix-b: runs the uninstaller silently" in log()
+
+
+def test_nothing_held_elsewhere_reads_no_ledger():
+    def rows() -> list[fix_backlog.triage.Item]:
+        raise AssertionError("read for nothing")
+
+    assert fix_backlog.at_work_elsewhere({}, rows) == ""
+    item = fix_backlog.triage.parse_line(overlap_row("pc-b", "2026-12-19T10:03:42+00:00"))
+    assert item is not None
+    peers = {fix_backlog.group_claim(item.signature): "pc-b"}
+    assert len(fix_backlog.held_lines("pc-b", item, [])) == 1, "no cause, no fix: one line"
+    assert "pc-b: scheduled-job" in fix_backlog.at_work_elsewhere(peers, lambda: [item])
+    assert fix_backlog.at_work_elsewhere(peers, lambda: [item], {item.signature}) == ""
+    assert fix_backlog.at_work_elsewhere({"ledger-other": "pc-b"}, lambda: [item]) == ""
+
+
 def test_a_group_of_two_checks_claims_both():
     """A signature is cut inside the check's name, so two checks can share a group."""
     rows = [fix_backlog.triage.parse_line(check_row(i)) for i in ("reaped-a", "reaped-b")]

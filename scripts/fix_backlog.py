@@ -21,6 +21,8 @@ the session ends: its resolution reaches the peer by `ledger_mirror.py`, and unt
 TTL a group the fix did not retire waits for the PC that holds it, which sends again.
 A group about an acceptance check is claimed by that check (`group_claims`), so the robo
 QA of a change to it holds the group too, on this PC as on any other.
+Two rows of different text with one cause are still two claims, so a session is told what
+the fixers on other PCs hold (`at_work_elsewhere`).
 
 Tested in `tests/test_fix_backlog.py`.
 """
@@ -28,12 +30,13 @@ Tested in `tests/test_fix_backlog.py`.
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import hashlib
 import json
 import shutil
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -59,6 +62,8 @@ WHEN_SLACK = _dt.timedelta(minutes=5)
 GROUP_CLAIM = "ledger-"
 # The fetch of the peers' group claims, once a pass with an open group.
 PEER_READ_SECONDS = 20
+# How much of another PC's row, and of the note that resolved it, a session is shown.
+SAID_WIDTH = 300
 
 
 def group_claim(signature: tuple[str, ...]) -> str:
@@ -138,14 +143,16 @@ def ledger_failure(
     fixer can take, and the one sent at a hung `WslService` could only re-check it
     (aa6a9022). Nor does one another PC's fixer holds (`held`, `peer_held`'s by default).
     A group naming a branch with an open PR names the PR too (`open_prs`).
-    A peer's rows are in it when that peer drains nothing itself (`triage.peer_items`).
+    A peer's rows are in it when that peer drains nothing itself (`triage.peer_items`);
+    what any other peer's fixer holds is named after them (`at_work_elsewhere`).
     """
     history = triage.load(devkit_dir, peers=True)
     items = triage.open_items(history)
     pending = triage.pending_groups(history, in_flight or {})
     person = triage.awaiting_person(items)
     live = [i for i in items if i.signature not in pending and i.signature not in person]
-    elsewhere = peer_groups(live, devkit_dir, held)
+    read = functools.cache(held or functools.partial(peer_held_here, devkit_dir))
+    elsewhere = peer_groups(live, devkit_dir, read)
     live = [i for i in live if i.signature not in elsewhere]
     if not live:
         return None
@@ -177,7 +184,9 @@ def ledger_failure(
     where.mkdir(parents=True, exist_ok=True)
     shown = [i for i in items if i.signature not in elsewhere]
     text = triage.render(shown, history, pending, prs=open_prs(devkit_dir, grouped, gh_for))
-    text += held_elsewhere(items, elsewhere) + copied_beside(grouped, devkit_dir, where)
+    text += held_elsewhere(items, elsewhere)
+    text += at_work_elsewhere(read(), lambda: triage.load(devkit_dir, every=True), elsewhere)
+    text += copied_beside(grouped, devkit_dir, where)
     (where / triage.ARTIFACT.name).write_text(text, encoding="utf-8")
     return replace(failure, evidence=str(where))
 
@@ -213,6 +222,52 @@ def held_elsewhere(
     ]
     who = "another PC's fixer or a robo QA session"
     return f"\nheld by {who}, not this session's to work:\n" + "".join(lines)
+
+
+def held_lines(holder: str, newest: triage.Item, done: list[triage.Item]) -> list[str]:
+    """One group's lines in `at_work_elsewhere`: who holds it, what its `newest` row said,
+    and the last of the resolutions `done` that retired it."""
+    lines = [f"  [{newest.id}] {holder}: {newest.detail[:SAID_WIDTH]}\n"]
+    if cause := newest.fields.get("said") or newest.fields.get("cause"):
+        lines.append(f"    said: {cause[:SAID_WIDTH]}\n")
+    if tried := triage.fixes_tried(done):
+        _, pr, _, note = tried[-1]
+        lines.append(f"    resolved, PR or branch {pr or 'unnamed'}: {note[:SAID_WIDTH]}\n")
+    return lines
+
+
+def at_work_elsewhere(
+    peers: Mapping[str, str],
+    rows: Callable[[], list[triage.Item]],
+    shown: Container[tuple[str, str, str, str]] = (),
+) -> str:
+    """The lines naming each group of `rows` (every PC's shard) whose claim another PC
+    holds, bar those `shown` already; "" when there is none.
+
+    A claim matches one row's text, so a failure and the acceptance check that measures it
+    are two (a5061f2f): on 2026-12-28 two PCs' fixers worked one Android Studio failure
+    that way, and neither was told of the other. Only a reader can see that two rows share
+    a cause, so the session is shown what the others hold. One its fixer has resolved is
+    listed too, with the PR: the claim outlives that session, and its fix may not be
+    merged where this tree was cut."""
+    if not peers:
+        return ""
+    history = rows()
+    fixes = triage.past_fixes(history)
+    still_open = {item.signature for item in triage.open_items(history)}
+    lines = []
+    for sig, members in triage.groups([i for i in history if i.event in triage.TRIAGE_EVENTS]):
+        holder = next((peers[c] for c in group_claims(sig, members) if c in peers), "")
+        if holder and sig not in shown:
+            done = [] if sig in still_open else fixes.get(sig, [])
+            lines += held_lines(holder, members[-1], done)
+    if not lines:
+        return ""
+    return (
+        "\nheld by other PCs' fixers or a robo QA session, and not this session's to work. If a "
+        "group above has the same cause as one of these, that session has the cause: read its "
+        "branch or PR, fix only what it leaves, and name it in the intent:\n" + "".join(lines)
+    )
 
 
 def open_prs(

@@ -354,7 +354,8 @@ it solves.** What stays per machine, and is not papered over:
   through `ledger-pool.py`'s shared folder or `ledger_mirror.py`'s SSH copy, so a finding
   can be filed twice. It is worked once: each group is claimed across PCs by its
   host-free signature (`fix_backlog.group_claim`), or by the acceptance check it is about,
-  which a robo QA of a change to that check claims too (`robo_qa.take_checks`). A peer that drains nothing (fixPass
+  which a robo QA of a change to that check claims too (`robo_qa.take_checks`). Rows worded apart with one cause are two claims, so a session
+  is shown what other PCs hold (`fix_backlog.at_work_elsewhere`). A peer that drains nothing (fixPass
   off, login refused) has its rows sent at from the PC that mirrors it.
 - **The pass's other writes.** `merge_green_adoptions` and `tend` take no claim, bar
   `tend`'s revert, which claims each commit (`fix_revert.revert_claim`): two PCs once
