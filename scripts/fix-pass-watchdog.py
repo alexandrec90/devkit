@@ -20,7 +20,7 @@ vendored everywhere and change least.
 3. **Judge it.** Exit 0 and 1 are the pass reporting on the world. Anything else -- a
    traceback, a timeout, a preflight refusal -- is the pass itself failing, filed as a
    `fix-pass-finding` with the output kept beside the ledger. A run that hung in this file
-   instead, and was ended by the scheduler, is filed by the next one (`file_lost_run`).
+   instead, and was ended by the scheduler, is filed by the next one (`file_lost_runs`).
 4. **Repair it**, in `dispatch` mode: cut a fresh devkit worktree off `origin/<default>`,
    put the output in it, and send one `claude --bg` session at the pass itself. Once
    per failure signature per devkit commit, so a pass that keeps failing the same way
@@ -589,37 +589,88 @@ TASK_INTERVAL = _dt.timedelta(minutes=30)
 # How far a run's own clock may be off the scheduler's: it starts a little after its task.
 START_SLACK = _dt.timedelta(minutes=2)
 LOST_RUN = "a run hung outside the pass, and the scheduler ended it at the task's time limit"
+# `install-fix-pass-task.TASK_NAME`, spelled here for the same reason.
+TASK_NAME = "devkit-fix-pass"
+# The state's key for where in the scheduler's log the next look for ended runs starts.
+LOOK_FROM = "ended_runs_look_from"
+SCHEDULER_LOG = "Microsoft-Windows-TaskScheduler/Operational"
+ENDED_AT_LIMIT = 329  # the event the scheduler writes when it ends a run at its time limit
+EVENT_TIME = re.compile(r"<TimeCreated SystemTime=['\"]([^'\"]+)['\"]")
 
 
-def file_lost_run(state: dict, now: _dt.datetime) -> bool:
-    """File the last scheduled run when the task's time limit ended it; whether it was filed.
+def moment(stamp: object) -> _dt.datetime | None:
+    """The aware time `stamp` spells; None for anything else."""
+    try:
+        read = _dt.datetime.fromisoformat(str(stamp))
+    except ValueError:
+        return None
+    return read if read.tzinfo else None
+
+
+def ended_at_limit(since: _dt.datetime) -> list[str] | None:
+    """When the scheduler ended each run of this task at its time limit since `since`, by
+    its own log, which `devkit-elevated` keeps on; None when it cannot be read."""
+    start = since.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    query = (
+        f"*[System[(EventID={ENDED_AT_LIMIT}) and TimeCreated[@SystemTime>='{start}']]"
+        f" and EventData[Data[@Name='TaskName']='\\{TASK_NAME}']]"
+    )
+    try:
+        said = bounded(["wevtutil", "qe", SCHEDULER_LOG, f"/q:{query}", "/f:xml"], REPO_ROOT)
+    except OSError:
+        return None
+    return EVENT_TIME.findall(said.stdout) if said.returncode == 0 else None
+
+
+def left_by_the_last(began: object, now: _dt.datetime) -> list[str]:
+    """`[began]` when the run that left that start behind was gone for the time limit.
+
+    What is left to go by where the scheduler's log says nothing. The next run after an
+    ended one comes within an interval of the limit. Sooner, that run was stopped by someone
+    or by a restart; later, the PC was off or asleep, and what ended it cannot be told."""
+    start = moment(began)
+    if start is None:
+        return []
+    late = TASK_LIMIT + TASK_INTERVAL + START_SLACK
+    return [str(began)] if TASK_LIMIT - START_SLACK <= now - start <= late else []
+
+
+def file_lost_runs(state: dict, began: object, now: _dt.datetime) -> int:
+    """File each scheduled run the task's time limit ended since the last look, `began` being
+    the start the last run left behind; how many were filed.
 
     A run hung in the watchdog itself, not in the pass `run_pass` bounds, can say nothing.
-    The scheduler cannot be left to: the limit is a whole number of intervals, so the run is
-    ended in the second the next one starts, whose result often overwrites the failure (4
-    of 10 real tasks of that shape, 2026-12-28), and `schedule_health.OVERLAP_EXPECTED`
-    excuses the fire it refused before that. So the next run reads what the last one left.
-
-    The next run after an ended one comes within an interval of the limit. Sooner, that run
-    was stopped by someone or by a restart; later, the PC was off or asleep, and what ended
-    the run cannot be told. Neither is filed."""
-    began = str(state.get(RUNNING, ""))
-    try:
-        gone = now - _dt.datetime.fromisoformat(began)
-    except (ValueError, TypeError):
-        return False
-    if not TASK_LIMIT - START_SLACK <= gone <= TASK_LIMIT + TASK_INTERVAL + START_SLACK:
-        return False
-    sig = signature("pass-hung", LOST_RUN, began)  # by its start: every such run is filed
-    return file_once(state, sig, "pass-hung", LOST_RUN, str(REPO_ROOT / ARTIFACT), now)
+    The scheduler's Last Result cannot be left to: the limit is a whole number of intervals,
+    so the run is ended in the second the next one starts, whose result often overwrites the
+    failure (4 of 10 real tasks of that shape, 2026-12-28), and
+    `schedule_health.OVERLAP_EXPECTED` excuses the fire it refused before that. Its log keeps
+    every such end, a run hung before it could leave a start included."""
+    since = moment(state.get(LOOK_FROM)) or now - TASK_LIMIT - TASK_INTERVAL - START_SLACK
+    lost = ended_at_limit(since)
+    # The log may show an end only after the run that began right after it has looked: 1 of
+    # 10 real ones, 2026-12-28. So the next look starts before this one, never after it, and
+    # after a log that could not be read it starts where this one did.
+    look_from = since if lost is None else max(since, now - START_SLACK)
+    if not lost:
+        lost = left_by_the_last(began, now)
+        if lost:  # filed by its start, so the end the log shows later is not another run
+            look_from = now + START_SLACK
+    state[LOOK_FROM] = look_from.isoformat()
+    evidence = str(REPO_ROOT / ARTIFACT)
+    return sum(  # signed by its time: every such run is filed, and once
+        file_once(state, signature("pass-hung", LOST_RUN, at), "pass-hung", LOST_RUN, evidence, now)
+        for at in lost
+    )
 
 
 def run_began(argv: list[str], path: Path | None, state: dict, now: _dt.datetime) -> None:
-    """Judge how the last scheduled run ended, then leave this one's start for the next."""
+    """Leave this scheduled run's start for the next, then file the runs lost before it."""
     if path and "--scheduled" in argv:
-        file_lost_run(state, now)
+        began = state.get(RUNNING)
         state[RUNNING] = now.isoformat()
         save_state(path, state)
+        file_lost_runs(state, began, now)
+        save_state(path, state)  # this run may hang too, and what it filed stays filed
 
 
 def run_over(argv: list[str], path: Path | None, state: dict) -> None:

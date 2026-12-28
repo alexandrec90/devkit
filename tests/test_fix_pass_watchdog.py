@@ -19,6 +19,14 @@ from support import REPO_ROOT, load_script
 
 watchdog = load_script("scripts/fix-pass-watchdog.py")
 triage = load_script("scripts/harness_triage.py")
+ENDED_AT_LIMIT = watchdog.ended_at_limit  # the real one, which `quiet_log` replaces
+
+
+@pytest.fixture(autouse=True)
+def quiet_log(monkeypatch):
+    """This PC's own scheduler log has no say in a test: read, and empty."""
+    monkeypatch.setattr(watchdog, "ended_at_limit", lambda since: [])
+
 
 NOW = _dt.datetime(2026, 9, 26, 12, 0, tzinfo=_dt.UTC)
 TRACE = (
@@ -315,24 +323,126 @@ def test_a_run_ended_at_the_task_s_limit_is_filed_by_the_next(watched, monkeypat
     assert len(triage.load(watched["devkit"])) == 1, "that one finished"
 
 
-def test_a_second_run_ended_at_the_limit_is_filed_too(watched, monkeypatch):
+def test_a_second_run_ended_at_the_limit_is_filed_too(watched):
+    state: dict = {}
     for hours in (0, 5):
-        state = {watchdog.RUNNING: (NOW + _dt.timedelta(hours=hours)).isoformat()}
-        assert watchdog.file_lost_run(state, NOW + _dt.timedelta(hours=hours + 1))
+        began = (NOW + _dt.timedelta(hours=hours)).isoformat()
+        assert watchdog.file_lost_runs(state, began, NOW + _dt.timedelta(hours=hours + 1)) == 1
+
+
+# Two ends as the scheduler's log spells them.
+ENDS = ["2026-09-26T11:00:05.4982657Z", "2026-09-26T11:59:59.9429583Z"]
+
+
+def test_runs_that_hung_before_they_could_note_a_start_are_filed_from_the_log(watched, monkeypatch):
+    """Stuck in an import, a run leaves nothing for the next one to read; the scheduler's
+    log has its end all the same."""
+    since: list = []
+    monkeypatch.setattr(watchdog, "ended_at_limit", lambda at: since.append(at) or ENDS)
+    state: dict = {}
+    assert watchdog.file_lost_runs(state, None, NOW) == 2
+    assert watchdog.file_lost_runs(state, None, NOW + watchdog.TASK_INTERVAL) == 0, "once each"
+    assert since[0] <= NOW - watchdog.TASK_LIMIT and since[1] > since[0]
+    assert {i.detail for i in findings(watched["devkit"])} == {f"pass-hung: {watchdog.LOST_RUN}"}
+
+
+def test_a_run_in_the_log_and_with_a_start_left_behind_is_filed_once(watched, monkeypatch):
+    began = (NOW - watchdog.TASK_LIMIT).isoformat()
+    monkeypatch.setattr(watchdog, "ended_at_limit", lambda at: ENDS[1:])
+    assert watchdog.file_lost_runs({}, began, NOW) == 1
+
+
+def test_only_a_time_with_its_offset_is_read_as_a_moment():
+    assert watchdog.moment("2026-09-26T12:00:00Z") == NOW
+    for stamp in (None, "", "not a time", "2026-09-26T12:00:00"):
+        assert watchdog.moment(stamp) is None
+
+
+def scheduler_log(monkeypatch) -> list[str]:
+    """A stand-in for the log: the ends put in the list it returns, asked for as the real one is."""
+    shown: list[str] = []
+    monkeypatch.setattr(
+        watchdog,
+        "ended_at_limit",
+        lambda since: [at for at in shown if _dt.datetime.fromisoformat(at) >= since],
+    )
+    return shown
+
+
+def test_an_end_the_log_shows_only_after_the_next_run_looked_is_filed_by_the_one_after(
+    watched, monkeypatch
+):
+    """The end is stamped milliseconds before that run began, and shown after it looked."""
+    shown, state = scheduler_log(monkeypatch), {}
+    assert watchdog.file_lost_runs(state, None, NOW) == 0
+    shown.append(ENDS[1])
+    later = [NOW + n * watchdog.TASK_INTERVAL for n in (1, 2)]
+    assert [watchdog.file_lost_runs(state, None, now) for now in later] == [1, 0]
+
+
+def test_an_end_the_log_shows_after_the_look_that_filed_it_is_not_filed_again(watched, monkeypatch):
+    shown, state = scheduler_log(monkeypatch), {}
+    assert watchdog.file_lost_runs(state, (NOW - watchdog.TASK_LIMIT).isoformat(), NOW) == 1
+    shown.append(ENDS[1])
+    # A run something red started seconds later, and the half-hourly ones after it.
+    for after in (_dt.timedelta(seconds=30), watchdog.TASK_INTERVAL, watchdog.TASK_LIMIT):
+        assert watchdog.file_lost_runs(state, None, NOW + after) == 0
+
+
+def test_a_log_that_cannot_be_read_is_read_from_the_same_place_next_time(watched, monkeypatch):
+    monkeypatch.setattr(watchdog, "ended_at_limit", lambda at: None)
+    state = {watchdog.LOOK_FROM: "2026-09-26T10:00:00+00:00"}
+    assert watchdog.file_lost_runs(state, None, NOW) == 0
+    assert state == {watchdog.LOOK_FROM: "2026-09-26T10:00:00+00:00"}
+
+
+def test_what_a_run_filed_stays_filed_when_it_hangs_itself(watched, monkeypatch, tmp_path):
+    monkeypatch.setattr(watchdog, "ended_at_limit", lambda at: ENDS)
+    path = tmp_path / "boxes" / "state.json"
+    watchdog.run_began(["--scheduled"], path, {}, NOW)
+    assert watchdog.file_lost_runs(watchdog.load_state(path), None, NOW) == 0
+
+
+def test_the_scheduler_s_log_is_asked_for_this_task_s_ends_alone(monkeypatch):
+    asked: list = []
+    event = "<TimeCreated SystemTime='{}'/>"
+
+    def said(argv, cwd):
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "".join(map(event.format, ENDS)), "")
+
+    monkeypatch.setattr(watchdog, "bounded", said)
+    assert ENDED_AT_LIMIT(NOW) == ENDS
+    [argv] = asked
+    query = next(arg for arg in argv if arg.startswith("/q:"))
+    assert "EventID=329" in query and "@SystemTime>='2026-09-26T12:00:00.000Z'" in query
+    assert "='\\devkit-fix-pass'" in query
+
+
+def test_no_answer_from_the_scheduler_s_log_is_not_an_empty_one(monkeypatch):
+    refused = subprocess.CompletedProcess([], 5, "", "Access is denied.")
+    monkeypatch.setattr(watchdog, "bounded", lambda argv, cwd: refused)
+    assert ENDED_AT_LIMIT(NOW) is None
+
+    def missing(argv, cwd):
+        raise FileNotFoundError("wevtutil")
+
+    monkeypatch.setattr(watchdog, "bounded", missing)
+    assert ENDED_AT_LIMIT(NOW) is None
 
 
 @pytest.mark.parametrize(
     ("minutes", "filed"), [(30, False), (57, False), (59, True), (90, True), (93, False)]
 )
-def test_only_a_run_gone_for_the_limit_is_called_hung(watched, minutes, filed):
+def test_where_the_log_says_nothing_only_a_run_gone_for_the_limit_is_called_hung(minutes, filed):
     """Sooner is a restart or someone stopping it; later, the PC was off or asleep."""
-    state = {watchdog.RUNNING: NOW.isoformat()}
-    assert watchdog.file_lost_run(state, NOW + _dt.timedelta(minutes=minutes)) is filed
+    began, now = NOW.isoformat(), NOW + _dt.timedelta(minutes=minutes)
+    assert watchdog.left_by_the_last(began, now) == ([began] if filed else [])
 
 
 @pytest.mark.parametrize("began", [None, "", "not a time", "2026-09-26T12:00:00"])
 def test_a_start_that_cannot_be_read_files_nothing(watched, began):
-    assert not watchdog.file_lost_run({watchdog.RUNNING: began}, NOW + watchdog.TASK_LIMIT)
+    assert watchdog.file_lost_runs({}, began, NOW + watchdog.TASK_LIMIT) == 0
 
 
 def test_a_run_by_hand_leaves_the_scheduled_one_s_start_alone(watched, tmp_path):
@@ -348,7 +458,8 @@ def test_a_start_is_on_disk_while_the_run_goes_on_and_gone_once_it_is_over(tmp_p
     watchdog.run_began(argv, path, state, NOW)
     assert watchdog.load_state(path)[watchdog.RUNNING] == NOW.isoformat()
     watchdog.run_over(argv, path, state)
-    assert watchdog.load_state(path) == {"filed": {}}
+    left = watchdog.load_state(path)
+    assert left.pop(watchdog.LOOK_FROM) and left == {"filed": {}}
 
 
 def test_a_run_with_no_projects_root_keeps_no_start():
@@ -363,6 +474,7 @@ def test_the_limit_and_interval_spelled_here_are_the_task_s():
     installer = load_script("scripts/install-fix-pass-task.py")
     assert schtasks.DEFAULT_TIME_LIMIT == "PT1H"
     assert _dt.timedelta(hours=1) == watchdog.TASK_LIMIT
+    assert installer.TASK_NAME == watchdog.TASK_NAME
     assert _dt.timedelta(minutes=installer.DEFAULT_INTERVAL_MINUTES) == watchdog.TASK_INTERVAL
 
 
