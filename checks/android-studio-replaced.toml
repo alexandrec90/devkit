@@ -12,25 +12,40 @@ request, so nobody had seen it do so when the change was judged.
 """
 asked = "2026-12-27"
 # desktop-ml5f3pj is the only PC with Android Studio. Read from here over SSH, since the batch
-# this settles is held on this PC.
+# this settles is held on this PC. What was there before the replacement is kept in a file
+# under logs/.
 on = "DESKTOP-900MT6F"
-run = ['{python} "{checkout}/checks/android_studio_replaced.py" desktop-ml5f3pj']
+run = [
+    '{python} "{checkout}/checks/android_studio_replaced.py" desktop-ml5f3pj "{checkout}/logs/android-studio-replaced.json"',
+]
 # The worker waits for the PC to be on and Android Studio to be closed, which only the owner
-# brings about.
+# brings about. Where both were so and it still did not act, `passed_over` or `hours_unrun`
+# fails instead.
 case = "replaced"
 
 # The worker logged the upgrade, and Windows has that version installed.
 [measure.replaced]
 min = 1
 
-# The worker's newest word on it is a failure.
+# The worker's newest word on it is a failure, or a success Windows does not bear out.
 [measure.failed]
 max = 0
 
-# The worker finished with it and left it off.
+# It is not installed and the worker is not running, whatever the log says.
 [measure.gone]
 max = 0
 
-# Its settings, SDK and .android folders, which must outlive the old version.
+# The owner's settings folders, SDK packages, emulator devices and adb keys, each read before
+# the replacement, that are now missing, made anew or short of files.
 [measure.owner_files_missing]
 max = 0
+
+# Finished runs in a row that left the old version there with nobody using it. One may come
+# to it too late in its hour and leave it for the next; a second never gets to it.
+[measure.passed_over]
+max = 1
+
+# Hours the PC was on and overdue a run, the old version still there. A run is asked for
+# within minutes of the PC being on and is over within two hours.
+[measure.hours_unrun]
+max = 3
