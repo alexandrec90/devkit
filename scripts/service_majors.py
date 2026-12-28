@@ -40,6 +40,9 @@ TIMEOUT = 20
 PAGES = 100
 # How long an image still in use may go unread before the owner's check says so.
 UNREAD_AFTER = _dt.timedelta(days=7)
+# How long a newer release of the same major may be out before an image is behind: the
+# updater runs weekly. Registries date no tag, so this counts from the day it was seen.
+SETTLE = _dt.timedelta(days=21)
 # Images asked per pass, and how long an answer stands.
 LOOKUPS = 8
 ASK_EVERY = _dt.timedelta(hours=24)
@@ -65,6 +68,8 @@ class Service:
     name: str
     tag: str
     path: str
+    # What holds a tag that would float (`valkey:9@sha256:...`) at one build of it.
+    digest: str = ""
 
 
 # --- tags ----------------------------------------------------------------------------
@@ -130,6 +135,22 @@ def newer_major(tag: str, tags: Iterable[str]) -> str:
     return best
 
 
+def newer_release(tag: str, tags: Iterable[str]) -> str:
+    """The newest tag of `tag`'s own majors, spelled as precisely; "" when `tag` is it, or
+    names no release within its major (`18` follows its own patches)."""
+    if "." not in tag or _PRERELEASE.search(tag):
+        return ""
+    alike = [
+        other
+        for other in tags
+        if skeleton(other) == skeleton(tag)
+        and majors(other) == majors(tag)
+        and other.count(".") == tag.count(".")
+        and _numbers(other) > _numbers(tag)
+    ]
+    return max(alike, key=_numbers, default="")
+
+
 def _rank(other: str, tag: str) -> tuple[tuple[int, ...], bool, tuple[int, ...]]:
     """Highest major, then spelled as precisely as `tag` (`16` moves to `18`, which still
     follows its patches, never to `18.1`), then newest."""
@@ -160,7 +181,8 @@ def services(files: Mapping[str, str], config: str | None = None) -> list[Servic
             name, tag = split_image(ref)
             left = _is_runtime(name) or any(s in name.lower() for s in skipped)
             if "$" not in ref and majors(tag) and not left:
-                found.setdefault((repository(name), tag), Service(name, tag, path))
+                digest = ref.partition("@")[2]
+                found.setdefault((repository(name), tag), Service(name, tag, path, digest))
     return list(found.values())
 
 
@@ -247,6 +269,25 @@ def list_tags(name: str, get: Get = http_get) -> list[str] | None:
     return None
 
 
+def current_digest(service: Service, get: Get = http_get) -> str:
+    """What `service`'s tag points at now; "" when its registry will not say."""
+    host, repo = repository(service.name)
+    url = f"https://{host}/v2/{repo}/manifests/{service.tag}"
+    kinds = (
+        *("oci.image.index.v1", "oci.image.manifest.v1"),
+        *("docker.distribution.manifest.list.v2", "docker.distribution.manifest.v2"),
+    )
+    headers = {"Accept": ", ".join(f"application/vnd.{kind}+json" for kind in kinds)}
+    try:
+        status, said, _body = get(url, headers)
+        if status == 401:
+            token = anonymous_token(_header(said, "www-authenticate"), get)
+            status, said, _body = get(url, {**headers, "Authorization": f"Bearer {token}"})
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return _header(said, "docker-content-digest") if status == 200 else ""
+
+
 class Majors:
     """`newer_major` for each service, over the answers kept in `state["images"]`."""
 
@@ -273,8 +314,30 @@ class Majors:
             known = {"read": asked, **known, "asked": asked}
             if tags is not None:
                 known.update(newer=newer_major(service.tag, tags), read=asked)
+                self._releases(service, known, tags)
             self.known[ref] = known
         return known.get("newer")
+
+    def _releases(self, service: Service, known: dict[str, str], tags: Iterable[str]) -> None:
+        """Keep the newest release within the major, and the day one was first seen."""
+        newest = newer_release(service.tag, tags)
+        if service.digest and not newest:
+            now = current_digest(service, self.get)
+            newest = f"a newer build of {service.tag}" if now not in ("", service.digest) else ""
+        # A new digest is an update that landed, so it starts the count again.
+        since = known.get("since") if known.get("digest", "") == service.digest else ""
+        known.update(release=newest, digest=service.digest)
+        known["since"] = (since or known["asked"]) if newest else ""
+
+    def late(self, service: Service) -> tuple[str, str]:
+        """`(release, the day it was first seen)` when an image has been behind within its
+        major for `SETTLE`, whatever its updater said; `("", "")` when it has not."""
+        self.newer(service)
+        known = self.known.get(f"{service.name}:{service.tag}") or {}
+        release, since = known.get("release", ""), known.get("since", "")
+        if not release or self.now - _dt.datetime.fromisoformat(since) < SETTLE:
+            return "", ""
+        return release, since[:10]
 
 
 def unread(state: Mapping[str, object], now: _dt.datetime) -> list[str]:

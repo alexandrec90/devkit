@@ -1,0 +1,18 @@
+# Packages a PC keeps on an old major because an app of somebody else's needs it: the PCs'
+# half of what an `ignore` in a project's `dependabot.yml` says. `pc_packages.py` reads it.
+#
+# `host` and `package` may hold a `*`. `since` is the day it was first held and never moves;
+# `until` is the day somebody looks again, at most 180 days after `since`. Past that the
+# package counts as behind whatever is written here, and the app that needs it is what has
+# to go. An entry with no `reason` holds nothing.
+
+[[hold]]
+host = "desktop-ml5f3pj"
+package = "Microsoft.DotNet.*.8"
+since = 2026-12-28
+until = 2027-04-30
+reason = """
+Two vendors' apps ask for .NET 8 in their `*.runtimeconfig.json`, which runs on nothing newer:
+ASUS Armoury Crate (`AacAmbientLighting`, x64) and Intel Driver & Support Assistant (`DSATray`,
+`DSAService`, x86). Remove 8 once both have moved off it.
+"""

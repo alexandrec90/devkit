@@ -7,7 +7,8 @@ that no PC had carried its data to, passed (2026-12-27). So did one whose only .
 two majors old, with Node alone asked (2026-12-28).
 
 What a PC does not have installed is said and is no gap. Older .NET majors beside the
-current one are not either: programs built for them ask for them by number.
+current one are not either, while they are supported: programs built for them ask for them
+by number. Each installed package named for a major is judged by `pc_packages.py`.
 
 Every PC Tailscale shows online is asked over SSH, with commands rather than a devkit
 script, so a peer whose checkout is behind answers too. One that is off is named and not
@@ -23,13 +24,14 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collector_handoff as handoff
 import fleet
 import fleet_ssh
+import pc_packages
 import service_majors
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +44,11 @@ ASKED = {
     DOTNET: ((DOTNET, "--list-runtimes"), re.compile(r"^Microsoft\.NETCore\.App (\d+\.\d+)", re.M)),
 }
 CONTAINERS = ("docker", "ps", "--format", "json")
+# Each list of installed packages, and what reads the ids that name a major out of it.
+INSTALLED = {
+    "winget": (pc_packages.LIST, pc_packages.ids),
+    "uv": (pc_packages.PYTHONS, pc_packages.pythons),
+}
 # What a shell, or `fleet.spawn`, says of a program that is not there.
 _ABSENT = re.compile(r"not recognized|not found|FileNotFoundError|No such file", re.I)
 # What docker says when it is installed and its engine is stopped.
@@ -55,7 +62,9 @@ Runner = Callable[[Sequence[str], int], tuple[int, str]]
 class Machine:
     """One PC. A runtime is its newest version there, `running` holds `(project, image)` for
     each compose service up, and `state` says why something was not read: `off` or
-    `unread`. `absent` names what is not installed and `silent` what gave no answer."""
+    `unread`. `absent` names what is not installed and `silent` what gave no answer, and
+    `packages` holds the installed ids that name a major: `left` and `held` are what
+    `judged` says of them."""
 
     host: str
     node: str = ""
@@ -65,6 +74,9 @@ class Machine:
     dotnet: str = ""
     absent: tuple[str, ...] = ()
     silent: tuple[str, ...] = ()
+    packages: tuple[str, ...] = ()
+    left: tuple[str, ...] = ()
+    held: tuple[str, ...] = ()
 
 
 def owner_project(labels: str, projects: Iterable[str]) -> str:
@@ -105,6 +117,22 @@ def _no_containers(code: int, said: str, absent: list[str], silent: list[str]) -
         silent.append("docker")
 
 
+def _packages(
+    prefix: Sequence[str], run: Runner, absent: list[str], silent: list[str]
+) -> tuple[str, ...]:
+    """The installed ids that name a major, from each program that lists some."""
+    found: list[str] = []
+    for name, (command, reader) in INSTALLED.items():
+        code, said = run([*prefix, *command], TIMEOUT)
+        if code == 0:
+            found += reader(said)
+        elif code != 255 and _ABSENT.search(said):
+            absent.append(name)
+        else:
+            silent.append(name)
+    return tuple(found)
+
+
 def read(prefix: Sequence[str], host: str, projects: Iterable[str], run: Runner) -> Machine:
     """One PC's versions, `prefix` being the ssh that reaches it. With no Docker running,
     no service is. Any other failure is no answer: read as nothing installed, it passed."""
@@ -123,6 +151,7 @@ def read(prefix: Sequence[str], host: str, projects: Iterable[str], run: Runner)
     code, listing = run([*prefix, *CONTAINERS], TIMEOUT)
     if code != 0:
         _no_containers(code, listing, absent, silent)
+    packages = _packages(prefix, run, absent, silent)
     return Machine(
         host,
         found.get(NODE, ""),
@@ -132,7 +161,23 @@ def read(prefix: Sequence[str], host: str, projects: Iterable[str], run: Runner)
         found.get(DOTNET, ""),
         tuple(absent),
         tuple(silent),
+        packages,
     )
+
+
+def index(run: Runner = fleet.spawn) -> pc_packages.Index:
+    """winget's own list of the ids under a prefix, asked on this PC, each prefix once."""
+    known: dict[str, list[str] | None] = {}
+
+    def ask(prefix: str) -> list[str] | None:
+        if prefix not in known:
+            argv = ("winget", "search", "--id", prefix, "--source", "winget", *pc_packages.QUIET)
+            code, said = run(argv, TIMEOUT)
+            listed = re.findall(rf"(?<!\S){re.escape(prefix)}[\w.+-]*(?!\S)", said)
+            known[prefix] = listed if code == 0 or "No package found" in said else None
+        return known[prefix]
+
+    return ask
 
 
 def peers(
@@ -168,6 +213,15 @@ def _runtime(runtime: str, here: str, target: str) -> tuple[bool, str]:
     return True, f"{runtime} {here}, {target} is out{beside}"
 
 
+def judged(machines: Iterable[Machine], judge: pc_packages.Judge) -> list[Machine]:
+    """Each PC with what `judge` says of its installed packages."""
+    found = []
+    for machine in machines:
+        left, held = judge.lines(machine.host, machine.packages)
+        found.append(replace(machine, left=tuple(left), held=tuple(held)))
+    return found
+
+
 def behind(
     machines: Iterable[Machine], latest: Mapping[str, str], pins: Mapping[str, Sequence[str]]
 ) -> tuple[list[str], list[str]]:
@@ -189,6 +243,8 @@ def behind(
             if here:
                 old, line = _runtime(runtime, here, latest.get(runtime, ""))
                 (wrong if old else said).append(f"{machine.host}: {line}")
+        wrong += [f"{machine.host}: {line}" for line in machine.left]
+        said += [f"{machine.host}: {line}" for line in machine.held]
         for project, image in machine.running:
             newer = outdated(image, pins.get(project, ()))
             if newer:

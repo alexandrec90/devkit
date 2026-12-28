@@ -101,6 +101,20 @@ def test_the_feeds_are_asked_once_a_day_and_an_outage_keeps_the_last_answer():
     assert uc.releases({}, NOW, offline) == {}
 
 
+def test_the_releases_out_of_support_are_kept_beside_the_newest():
+    rows = [
+        {"cycle": "8", "eol": "2026-11-10"},
+        {"cycle": "10", "eol": "2028-11-14"},
+        {"cycle": "5", "eol": True},
+        {"cycle": "11", "eol": False},
+    ]
+    assert uc.ended(rows, NOW.date()) == ["8", "5"]
+    assert uc.ended("nonsense", NOW.date()) == []
+    state: dict = {"newest": dict(LATEST), "asked": NOW.isoformat()}
+    uc.releases(state, NOW, feed)
+    assert set(state["ended"]) == set(uc.FEEDS), "a record from before it was kept is asked"
+
+
 def test_versions_compare_as_numbers():
     assert uc.version("3.9") < uc.version("3.14") and uc.version("v24") == (24,)
 
@@ -307,6 +321,27 @@ def test_one_service_is_moved_at_a_time():
     assert then.entry == "service redis 7 -> 8"
     assert uc.service_gaps(files, None, known(postgres_16="", redis_7="")) == []
     assert uc.service_gaps({"tests/compose.yaml": DATABASES}, None, known()) == []
+
+
+def test_an_image_left_behind_within_its_major_is_a_gap_of_its_own():
+    """The updater's entry was there, and nothing read whether it had moved the image."""
+    asked = known(**{"valkey_9.0.1": ""})
+    seen = (NOW - uc.service_majors.SETTLE).isoformat()
+    asked.majors.known["valkey:9.0.1"].update(release="9.1.0", since=seen)
+    files = {"compose.yaml": "    image: valkey:9.0.1\n"}
+    (gap,) = uc.image_gaps(files, None, asked)
+    assert gap.entry == "library valkey 9.0.1"
+    assert gap.where == ("compose.yaml: valkey:9.0.1, and 9.1.0 is out; behind since 2026-12-02",)
+    asked.majors.known["valkey:9.0.1"]["since"] = NOW.isoformat()
+    assert uc.image_gaps(files, None, asked) == []
+    asked.majors.left = 0
+    assert uc.image_gaps({"compose.yaml": "    image: a:1\n"}, None, asked) == []
+    assert asked.unanswered == ["a:1"]
+
+
+def test_a_dotnet_test_projects_packages_are_read_and_no_other_tests_are():
+    assert uc.wanted("tests/App.Tests/App.Tests.csproj")
+    assert not uc.wanted("tests/fixtures/x.csproj") and not uc.wanted("tests/Dockerfile")
 
 
 def test_a_service_waits_until_nothing_else_is_behind():

@@ -209,6 +209,59 @@ def test_an_image_no_registry_answers_for_is_said_not_taken_as_current():
     assert sm.unread(state, later + sm.ASK_EVERY) == [] == sm.unread({}, NOW)
 
 
+def test_the_newest_release_within_a_major_is_spelled_as_the_pin_is():
+    tags = ["2.1.0", "2.3.1", "2.4", "3.0.0", "2.5.0-rc1", "2.9.0-alpine"]
+    assert sm.newer_release("2.1.0", tags) == "2.3.1"
+    assert sm.newer_release("2.3.1", tags) == ""
+    assert sm.newer_release("2", tags) == "", "a bare major follows its own releases"
+
+
+def test_an_image_is_late_once_a_release_has_been_seen_for_three_weeks():
+    state: dict = {}
+    pin = sm.Service("a/b", "2.1.0", "compose.yaml")
+    get = registry([["2.1.0", "2.3.1"]])
+    assert sm.Majors(state, NOW, get).late(pin) == ("", "")
+    assert sm.Majors(state, NOW + sm.SETTLE, get).late(pin) == ("2.3.1", "2026-12-23")
+    current = sm.Service("a/b", "2.3.1", "compose.yaml")
+    assert sm.Majors(state, NOW + sm.SETTLE, get).late(current) == ("", "")
+
+
+def test_a_tag_held_at_a_digest_is_late_until_the_digest_moves():
+    def get(url, _headers):
+        if "/manifests/" in url:
+            return 200, {"Docker-Content-Digest": "sha256:new"}, b""
+        return 200, {}, json.dumps({"tags": ["9"]}).encode()
+
+    ((old),) = sm.services({"compose.yaml": "    image: valkey:9@sha256:old\n"})
+    assert old.digest == "sha256:old"
+    state: dict = {}
+    assert sm.Majors(state, NOW, get).late(old) == ("", "")
+    late = sm.Majors(state, NOW + sm.SETTLE, get).late(old)
+    assert late == ("a newer build of 9", "2026-12-23")
+    moved = sm.Service("valkey", "9", "compose.yaml", "sha256:mid")
+    again = NOW + sm.SETTLE + sm.ASK_EVERY
+    assert sm.Majors(state, again, get).late(moved) == ("", ""), "an update landed"
+    current = sm.Service("valkey", "9", "compose.yaml", "sha256:new")
+    assert sm.Majors({}, NOW, get).late(current) == ("", "")
+
+
+def test_a_digest_is_read_behind_a_token_and_an_outage_says_nothing():
+    pin = sm.Service("postgres", "18", "compose.yaml")
+
+    def get(url, headers):
+        if url.startswith("https://auth.example/token?"):
+            return 200, {}, b'{"token": "t"}'
+        if headers.get("Authorization") != "Bearer t":
+            return 401, {"Www-Authenticate": CHALLENGE}, b""
+        return 200, {"docker-content-digest": "sha256:a"}, b""
+
+    def down(_url, _headers):
+        raise OSError("offline")
+
+    assert sm.current_digest(pin, get) == "sha256:a"
+    assert sm.current_digest(pin, down) == ""
+
+
 def test_a_pass_asks_about_a_bounded_number_of_images():
     majors = sm.Majors({}, NOW, registry([["2", "2.1"]]))
     found = [majors.newer(sm.Service(f"a/b{n}", "1", "c.yaml")) for n in range(sm.LOOKUPS + 2)]

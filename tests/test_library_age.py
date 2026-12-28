@@ -376,6 +376,25 @@ def test_an_actions_releases_are_its_repositorys():
     assert la.ask(la.GITHUB, "a/b", "", get) is None, "tags with no version say nothing"
 
 
+def test_nugets_releases_are_read_a_page_at_a_time_less_the_unlisted():
+    def entry(version: str, **over) -> dict:
+        about = {"version": version, "published": "2026-10-01T00:00:00Z", **over}
+        return {"catalogEntry": about}
+
+    page = "https://api.nuget.org/page"
+    urls = []
+
+    def get(url, _headers):
+        urls.append(url)
+        inline = {"items": [entry("3.0.0"), entry("3.1.0", listed=False), entry("4.0.0-pre")]}
+        said = {"items": [entry("2.0.0")]} if url == page else {"items": [{"@id": page}, inline]}
+        return 200, {}, gzip.compress(json.dumps(said).encode())
+
+    answer = la.ask(la.NUGET, "Xunit.V3", "", get)
+    assert answer == {"releases": dict.fromkeys(("3.0.0", "2.0.0"), "2026-10-01"), "requires": []}
+    assert urls[0].endswith("/xunit.v3/index.json") and urls[1:] == [page]
+
+
 def test_a_lock_answers_for_the_directories_it_lists():
     assert la.uv_members(UV_LOCK) == ["."], "../data-lake is another project's"
     assert la.members("uv.lock", UV_LOCK) == ["."]

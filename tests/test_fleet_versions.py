@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import collector_handoff
 import fleet_ssh
 import fleet_versions as fv
+import pc_packages
 
 PROJECTS = ["ibkr_trader", "photolab"]
 HOME = "C:\\Users\\alexa\\vs-code\\"
@@ -54,6 +56,8 @@ def answers(**over):
         "python": (0, "Python 3.14.2\n"),
         "dotnet": (0, FRAMEWORKS),
         "docker": (0, ""),
+        "winget": (0, ""),
+        "uv": (0, ""),
         **over,
     }
     return lambda argv, _timeout: next(said[word] for word in argv if word in said)
@@ -99,6 +103,41 @@ def test_a_pcs_newest_dotnet_and_python_are_read_too():
     ]
     assert said == ["pc: node 26.15.1"]
     assert fv.number("3.9") < fv.number("3.14")
+
+
+def test_an_unsupported_runtime_beside_a_current_one_is_behind():
+    """DESKTOP-900MT6F, 2026-12-28: .NET 10 answered for the .NET 6 beside it."""
+    listed = "Runtime  Microsoft.DotNet.DesktopRuntime.6  6.0.36  winget\n"
+    pc = ask(winget=(0, listed), uv=(0, "cpython-3.9.1-windows-x86_64-none  C:\\a\n"))
+    assert pc.packages == ("Microsoft.DotNet.DesktopRuntime.6", "uv.Python.3.9")
+    ended = {"dotnet": ["6"], "python": ["3.9"]}
+    judge = pc_packages.Judge(_dt.date(2026, 12, 28), ended)
+    wrong, _said = fv.behind(fv.judged([pc], judge), {}, {})
+    assert wrong == [
+        "pc: Microsoft.DotNet.DesktopRuntime.6 is out of support",
+        "pc: uv.Python.3.9 is out of support",
+    ]
+    assert fv.behind([pc], {}, {})[0] == [], "nothing to judge by"
+
+
+def test_a_list_of_packages_that_does_not_come_is_silence_and_no_uv_is_not():
+    pc = ask(winget=(1, "source agreement"), uv=(1, "'uv' is not recognized"))
+    assert (pc.state, pc.silent, pc.absent) == ("unread", ("winget",), ("uv",))
+
+
+def test_wingets_index_is_asked_once_for_each_prefix():
+    asked = []
+
+    def run(argv, _timeout):
+        asked.append(argv[3])
+        return {"A.B": (0, "B 2022  A.B.2022.T  1.0\n"), "None": (1, "No package found")}.get(
+            argv[3], (1, "no network")
+        )
+
+    index = fv.index(run)
+    assert index("A.B") == index("A.B") == ["A.B.2022.T"]
+    assert index("None") == [] and index("C") is None
+    assert asked == ["A.B", "None", "C"]
 
 
 def test_every_pc_online_is_asked_and_one_that_is_off_is_named(monkeypatch):

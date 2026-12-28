@@ -31,17 +31,18 @@ import re
 import sys
 import tomllib
 import urllib.parse
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import node_toolchain
 import service_majors
 
 # The last is a repository whose releases are the versions: an action's or a hook's.
-UV, NPM, GITHUB = "uv", "npm", "github"
+UV, NPM, NUGET, GITHUB = "uv", "npm", "nuget", "github"
 LOCKS = {"uv.lock": UV, "package-lock.json": NPM}
 SETTLE = _dt.timedelta(days=21)
 HELD_LIMIT = _dt.timedelta(days=180)
@@ -316,22 +317,46 @@ def _github(document: Iterable[Mapping]) -> dict:
     return {"releases": releases, "requires": []}
 
 
+def _nuget(document: Mapping, fetch: Callable[[str], Any]) -> dict:
+    """NuGet's answer, whose longer histories come a page at a time."""
+    entries = [
+        item["catalogEntry"]
+        for page in document["items"]
+        for item in (page.get("items") or fetch(page["@id"])["items"])
+    ]
+    releases = {
+        entry["version"]: entry["published"][:10]
+        for entry in entries
+        if entry.get("listed", True) and _STABLE.fullmatch(entry["version"])
+    }
+    return {"releases": releases, "requires": []}
+
+
 def ask(ecosystem: str, name: str, python: str, get: service_majors.Get) -> dict | None:
     """A package's newest releases and what its latest requires; None with no answer."""
-    if ecosystem == UV:
-        url = f"https://pypi.org/pypi/{urllib.parse.quote(name)}/json"
-    elif ecosystem == GITHUB:
-        url = f"https://api.github.com/repos/{urllib.parse.quote(name)}/releases?per_page=100"
-    else:
-        url = f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}"
-    try:
+    quoted = urllib.parse.quote(name, safe="@" if ecosystem == NPM else "/")
+    urls = {
+        UV: f"https://pypi.org/pypi/{quoted}/json",
+        NPM: f"https://registry.npmjs.org/{quoted}",
+        NUGET: f"https://api.nuget.org/v3/registration5-gz-semver2/{quoted.lower()}/index.json",
+        GITHUB: f"https://api.github.com/repos/{quoted}/releases?per_page=100",
+    }
+
+    def fetch(url: str) -> Any:
         # Compressed: vite's whole history took 37 seconds without it.
         status, _headers, body = get(url, {"Accept-Encoding": "gzip"})
         if status != 200:
-            return None
-        document = json.loads(gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body)
-        readers = {UV: lambda said: _pypi(said, python), NPM: _npm, GITHUB: _github}
-        answer = readers[ecosystem](document)
+            raise ValueError(f"{url}: {status}")
+        return json.loads(gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body)
+
+    readers: dict[str, Callable[[Any], dict]] = {
+        UV: lambda said: _pypi(said, python),
+        NPM: _npm,
+        NUGET: lambda said: _nuget(said, fetch),
+        GITHUB: _github,
+    }
+    try:
+        answer = readers[ecosystem](fetch(urls[ecosystem]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     kept = sorted(answer["releases"], key=key, reverse=True)[:KEPT]
