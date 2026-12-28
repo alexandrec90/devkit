@@ -49,11 +49,14 @@ from apps_stay_current import Off, Unreadable, ask, numbers, sections
 
 APP = "Google.AndroidStudio"
 VERB = "upgrade-machine-apps"
-# When the worker that can replace an app was installed on every PC then on; its log is in UTC.
-# A line before this is the old worker's, which could only fail.
-SINCE = "2026-12-27T22:30:00Z"
-# The release that was waiting then: an installed version short of it is still the old one.
+# When the code that can replace an app was first seen to; the worker's log is in UTC. It was
+# run by hand as SYSTEM, which logs nothing there. A line before this is of a worker that
+# could only fail: its uninstall waited on a window nobody could see. The worker's own first
+# replacement is still to come, with the next release.
+SINCE = "2026-12-28T17:33:00Z"
+# The release waiting when the check was written. The log names each newer one (`wanted`).
 WANTED = "2026.2.3.7"
+OFFERED = re.compile(rf" {VERB}: .*{re.escape(APP)} \S+ -> (?P<new>\d[\d.]*)")
 LINE = re.compile(
     rf"^(?P<at>\S+Z) {VERB}: (?P<verdict>upgraded|FAILED)\b.*?"
     rf"{re.escape(APP)} (?P<old>\S+) -> (?P<new>\S+)"
@@ -176,10 +179,11 @@ class Seen:
     ran: str  # when the newest finished run ended, "" for none
     cut: bool  # the newest run started never finished, and is not running
     passed_over: int
+    wanted: str  # the newest release the log names; one installed short of it is the old one
 
     @property
     def behind(self) -> bool:
-        return bool(self.installed) and not same_release(self.installed, WANTED)
+        return bool(self.installed) and not same_release(self.installed, self.wanted)
 
     @property
     def upgraded(self) -> bool:
@@ -223,6 +227,9 @@ def look(text: str) -> Seen:
         ran=ran,
         cut=unfinished and not busy,
         passed_over=0,
+        wanted=max(
+            [WANTED, *(m["new"] for line in log if (m := OFFERED.search(line)))], key=numbers
+        ),
     )
     if seen.behind:
         seen.passed_over = sum(at > since for at in runs)
