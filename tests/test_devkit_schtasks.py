@@ -492,6 +492,20 @@ def test_a_disabled_document_reads_as_disabled():
 )
 def test_anything_that_is_not_a_task_document_is_nothing_registered(text):
     assert schtasks.parse_task(text) is None
+    assert schtasks.task_commands(text) == []
+
+
+def test_every_action_of_a_document_is_named_in_order():
+    more = (
+        "<Exec><Command>b.exe</Command></Exec>\n"
+        "    <ComHandler><ClassId>{B2FE}</ClassId></ComHandler>\n  </Actions>"
+    )
+    text = document().replace("</Actions>", more).replace("script.py", "&quot;a &amp; b.py&quot;")
+    assert schtasks.task_commands(as_the_scheduler_returns_it(text)) == [
+        r'C:\py\pythonw.exe "a & b.py" --all',
+        "b.exe",
+        "ComHandler",
+    ]
 
 
 def test_the_same_registration_is_not_drift():

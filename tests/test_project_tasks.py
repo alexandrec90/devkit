@@ -279,12 +279,19 @@ def test_a_live_sessions_scratch_task_is_not_asked_about(monkeypatch):
     rows.writerow(["\\qa-race", "N/A", rf"{python} {live}\tmp\hang.py child"])
     rows.writerow(["\\left-behind", "N/A", rf"{python} {left}\tmp\hang.py child"])
     rows.writerow(["\\job-deleted", "N/A", rf"{python} {gone}\tmp\hang.py child"])
-    rows.writerow(["\\two-actions", "N/A", rf"{python} {live}\tmp\hang.py"])
-    rows.writerow(["\\two-actions", "N/A", rf"{python} C:\me\x.py"])
+    several = {
+        "two-live": [rf"{python} {live}\tmp\hang.py", rf"{python} {live}\tmp\next.py"],
+        "two-mixed": [rf"{python} {live}\tmp\hang.py", rf"{python} C:\me\x.py"],
+        "two-unread": [],
+    }
+    for name in several:  # what the scheduler prints for one, 2026-12-28
+        rows.writerow([f"\\{name}", "N/A", project_tasks.SEVERAL_ACTIONS])
+    monkeypatch.setattr(project_tasks, "commands_of", several.__getitem__)
     assert project_tasks.unowned(stdout.getvalue(), []) == [
         "job-deleted",
         "left-behind",
-        "two-actions",
+        "two-mixed",
+        "two-unread",
     ], "one its session left behind is still a finding"
 
 
@@ -371,13 +378,20 @@ def _with_actions(*rows: tuple[str, str]) -> str:
 IDLE_OFF = r"powershell.exe -File C:\ProgramData\monitor-idle\off.ps1"
 
 
-def test_actions_names_what_each_root_task_runs():
-    """d8acaabd: the unowned row named only the task, so its script was found by hand."""
+def test_actions_names_what_each_root_task_runs(monkeypatch):
+    """d8acaabd: the unowned row named only the task, so its script was found by hand. The
+    scheduler prints a row per trigger, and no command of a task that has several."""
+    asked: list[str] = []
+    several = {"Two Step": ["a.exe", "b.exe", "a.exe"], "Unread": []}
+    monkeypatch.setattr(
+        project_tasks, "commands_of", lambda name: asked.append(name) or several[name]
+    )
     stdout = _with_actions(
         ("\\Monitor Idle Off", IDLE_OFF),
-        ("\\Two Step", "a.exe"),
-        ("\\Two Step", "b.exe"),
-        ("\\Two Step", "a.exe"),
+        ("\\Monitor Idle Off", IDLE_OFF),
+        ("\\Two Step", project_tasks.SEVERAL_ACTIONS),
+        ("\\Two Step", project_tasks.SEVERAL_ACTIONS),
+        ("\\Unread", project_tasks.SEVERAL_ACTIONS),
         ("\\Microsoft\\Windows\\Maps\\MapsUpdateTask", "maps.exe"),
         ("\\COM Handler", "N/A"),
         ("\\Blank", ""),
@@ -385,8 +399,30 @@ def test_actions_names_what_each_root_task_runs():
     assert project_tasks.actions(stdout) == {
         "Monitor Idle Off": IDLE_OFF,
         "Two Step": "a.exe ; b.exe",
+        "Unread": project_tasks.SEVERAL_ACTIONS,
     }
+    assert asked == ["Two Step", "Unread"], "each asked about once"
     assert project_tasks.actions("") == {}
+
+
+def test_commands_of_reads_the_tasks_document(monkeypatch):
+    said = subprocess.CompletedProcess(
+        [], 0, "<Exec><Command>a.exe</Command></Exec>\n<Exec><Command>b.exe</Command></Exec>", ""
+    )
+    asked: list[list[str]] = []
+    monkeypatch.setattr(
+        project_tasks.subprocess, "run", lambda argv, **_k: asked.append(argv) or said
+    )
+    assert project_tasks.commands_of("Two Step") == ["a.exe", "b.exe"]
+    assert asked == [["schtasks", "/Query", "/TN", "Two Step", "/XML"]]
+    said.returncode = 1
+    assert project_tasks.commands_of("Two Step") == [], "deleted since it was listed"
+
+    def absent(*_a, **_k):
+        raise FileNotFoundError("schtasks")
+
+    monkeypatch.setattr(project_tasks.subprocess, "run", absent)
+    assert project_tasks.commands_of("Two Step") == []
 
 
 def test_actions_on_machine_is_empty_when_the_scheduler_cannot_be_asked(monkeypatch):
