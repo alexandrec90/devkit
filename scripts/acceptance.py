@@ -55,8 +55,8 @@ work was also the one judging it. So the judging moves out of that session:
    the only bound missed, a check whose checker said it measures the request is
    `waiting`: shown, counted as no fail, and measured by this module on every health run
    until the case happens and the numbers pass or fail by themselves. A symptom seen in
-   the meantime is a fail at once, and so is a case not seen by `CASE_DEADLINE`, since a
-   wait must end: the check may be unable to see it.
+   the meantime is a fail at once, and so is a case not seen by `CASE_DEADLINE`, or by
+   the check's own `case_days`, since a wait must end: the check may be unable to see it.
 6. **The owner sees the numbers.** A pass, a wait's start or a reported fail is a notice
    on the dashboard (`notices.py`; nothing is pushed to a device), as the checker's
    verdict and the measured values (`owner_message`), never as the fixer's summary.
@@ -122,6 +122,10 @@ REPORTED_RETRY = _dt.timedelta(days=1)
 CHECKER_DEADLINE = _dt.timedelta(hours=2)
 # How long a check may wait for the owner's case before its absence is read as a fail.
 CASE_DEADLINE = _dt.timedelta(days=14)
+# The most a check's own `case_days` may ask for. Some real cases come about monthly
+# (agent-terminal's updates that replace its exe): at two weeks such a check either goes
+# red for nothing or counts something commoner than the symptom, which a checker refuses.
+MAX_CASE_DAYS = 60
 # How long a PC the check reads over ssh may stay unreachable before that is a fail.
 UNREACHED_DEADLINE = _dt.timedelta(days=1)
 # The exit ssh keeps for its own failures, and the line it prints when it never connected.
@@ -174,7 +178,7 @@ PLACES = ("checkout", "deployed", "work", "python", "home")
 # The keys a check file says outside its `[measure.<name>]` tables.
 TOP_LEVEL = (
     *("request", "symptom", "asked", "run", "on", "timeout", "owner_switch", "case"),
-    "needs",
+    *("case_days", "needs"),
 )
 # What an `owner_switch` command prints: `on = 1` while what the check measures is
 # switched on, `on = 0` when the owner turned it off on purpose (tvshell's tray leveller).
@@ -196,7 +200,10 @@ REWRITE_THE_CHECK = (
     "count of what it saw). Where only the owner's own use makes that happen, also name that "
     "measure in a top-level `case`: the check then waits for it instead of failing. Only "
     "that one measure waits: a `min` on any other count of the same use fails while it is "
-    "short, so bound no second one. Keep or "
+    "short, so bound no second one. If that use is rarer than every two weeks, say how long "
+    f"to wait in `case_days` (at most {MAX_CASE_DAYS}) rather than count something commoner. "
+    "The reasons may not be all that is wrong: before you ship, look for any other way the "
+    "check could pass with the symptom present, and close that too. Keep or "
     "tighten every existing bound, never loosen or drop one: "
     "a new checker judges the edited check, and an edit that loosens it fails again."
 )
@@ -213,9 +220,9 @@ REPAIR_THE_CHECK = (
     "measures it. Keep or tighten every existing bound, never loosen or drop one: a new "
     "checker measures the repaired check, and judges it too."
 )
-# A wait that outlived `CASE_DEADLINE`: nothing says the system is wrong, so its fixer is
-# sent at what decides whether the case was seen.
-CASE_NEVER_SEEN = f"the case the check waits for was not seen in {CASE_DEADLINE.days} days"
+# A wait that outlived the check's `case_days`: nothing says the system is wrong, so its
+# fixer is sent at what decides whether the case was seen.
+CASE_NEVER_SEEN = "the case the check waits for was not seen in the days it had"
 FIND_THE_CASE = (
     "  Find out whether the case happened and the check missed it: read what its commands "
     "read, over those days. If it did, fix what records or counts it. If it did not, make "
@@ -275,6 +282,7 @@ class Check:
     timeout: float = DEFAULT_TIMEOUT
     owner_switch: tuple[str, ...] = ()
     case: str = ""
+    case_days: float = CASE_DEADLINE.days  # how long the case may take to come about
     needs: tuple[str, ...] = ()  # containers that must be up for a miss to say anything
     digest: str = ""
     text: str = ""
@@ -343,6 +351,14 @@ def _case(named: str, bounds: Iterable[Bound], problems: list[str]) -> str:
     return named
 
 
+def _case_days(days: object, problems: list[str]) -> float:
+    """How many days the case may take, capped at `MAX_CASE_DAYS`: a wait must end."""
+    if isinstance(days, bool) or not isinstance(days, int | float) or not days > 0:
+        problems.append("case_days is not a positive number of days")
+        return CASE_DEADLINE.days
+    return min(days, MAX_CASE_DAYS)
+
+
 def parse(ident: str, text: str) -> Check:
     """`text` as the check `ident`. Total: what is wrong is listed in `problems`."""
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
@@ -371,6 +387,7 @@ def parse(ident: str, text: str) -> Check:
         run=_commands(data.get("run", []), problems),
         bounds=bounds,
         case=_case(words("case"), bounds, problems),
+        case_days=_case_days(data.get("case_days", CASE_DEADLINE.days), problems),
         on=on,
         timeout=_timeout(data.get("timeout", DEFAULT_TIMEOUT), problems),
         owner_switch=(
@@ -762,7 +779,10 @@ The check, {CHECKS_DIR}/{check.id}.toml at origin's default branch, {tip[:12]}:
    the numbers would show the symptom once that happens, and the count rises whenever it
    does. A count of something that could never happen is a no.
    After a yes the check is measured by itself until the case comes.
-3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<one or two sentences>"
+   On a no, do not stop at the first fault: go through every measure and what the script
+   behind it counts, and name in --why each way it could pass with the symptom present.
+   The fixer closes only what you name, and after two fails no project fixer is sent.
+3. Record: "{python}" "{tool}" verdict {project} {check.id} --measures yes|no --why "<a sentence per reason, every reason>"
    Add --broken only when the measure FAILED because a command of the check's own broke
    before it reached what it measures (a login its script gets wrong, a path that is not
    there), so the numbers say nothing about the system. Name what broke in --why. The
@@ -1098,7 +1118,7 @@ def _remeasure(
     if not result.waiting:
         return _fail(project, check, replace(state, tip=tip), MISSED, seams)
     since = _time(state.concluded)
-    if since is not None and seams.now() - since >= CASE_DEADLINE:
+    if since is not None and seams.now() - since >= _dt.timedelta(days=check.case_days):
         return _fail(project, check, replace(state, tip=tip), CASE_NEVER_SEEN, seams)
     said = f"acceptance {project}/{check.id}: waiting for its case -- {result.summary()}"
     print(said, flush=True)
