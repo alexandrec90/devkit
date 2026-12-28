@@ -840,6 +840,12 @@ def test_the_projects_flag_reads_through_upgrade_projects_splitter():
     assert rp.upgrade_module().project_selection(parsed.projects) == ["carameli", "data-lake"]
 
 
+def test_upgrade_project_is_loaded_once_so_a_checkout_that_moves_cannot_mix_versions():
+    """`main` loads it as it starts; a load after the gate waits would read the new file
+    over the old modules, as 7e6d7173's late import did."""
+    assert rp.upgrade_module() is rp.upgrade_module()
+
+
 # --- the seams between this script and the two files that quote it ------------
 
 

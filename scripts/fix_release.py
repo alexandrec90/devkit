@@ -57,6 +57,8 @@ from _loader import load_by_path
 
 SCRIPTS = Path(__file__).resolve().parent
 release_pipeline = load_by_path("_fix_release_pipeline", SCRIPTS / "release-pipeline.py")
+# Loaded now, for `release_needed` later in a pass whose checkout may have moved (7e6d7173).
+release_pipeline.upgrade_module()
 # The nightly job's installer, for the pieces of its command this start shares with it.
 release_schedule = load_by_path("_fix_release_schedule", SCRIPTS / "install-release-schedule.py")
 
