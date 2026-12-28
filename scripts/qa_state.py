@@ -51,6 +51,8 @@ class State:
     tree: str = ""
     # While `FIXING`: the branch the failing session ships its fix from, "" when unknown.
     fix_branch: str = ""
+    # The acceptance checks this QA holds against a fixer (`robo_qa.take_checks`).
+    checks: list[str] = field(default_factory=list)
     prs: list[dict] = field(default_factory=list)
     why: str = ""
     history: list[dict] = field(default_factory=list)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_backlog
+import fix_checks
 import fix_ledger
 import fix_plan
 import job_claims
@@ -208,6 +209,42 @@ def test_a_group_another_pc_holds_is_shown_but_sends_nothing_here(monkeypatch, t
 
     assert fix_backlog.peer_groups([], devkit, held) == {}
     assert asked == [], "an empty backlog fetches no claim"
+
+
+def check_row(ident: str) -> str:
+    detail = fix_checks.Stuck("agent-terminal", ident, "it fell short", "").detail()
+    return (
+        "2026-12-28T06:05:35+00:00\tevent=fix-pass-finding\tagent=claude\thost=pc-a"
+        f"\tproject=agent-terminal\tdetail={fix_checks.KIND}: {detail}"
+    )
+
+
+def test_a_check_a_robo_qa_holds_sends_no_fixer(monkeypatch, tmp_path):
+    """63dde3f6: a QA session and a fixer rewrote `runtimes-stay-current` at once, since
+    the group's claim was a digest the QA knew nothing of."""
+    devkit = tmp_path / "devkit"
+    shard = fix_backlog.triage.ledger_file(devkit)
+    shard.parent.mkdir(parents=True)
+    shard.write_text(check_row("runtimes-stay-current") + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        fix_backlog.tb, "detect_default_branch", lambda git, fallback="main": "main"
+    )
+    claim = fix_checks.claim_of("agent-terminal", "runtimes-stay-current")
+    assert claim.startswith(fix_backlog.GROUP_CLAIM), "or `peer_held` would not fetch it"
+    sent = fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=dict)
+    assert sent is not None and sent.claims == (claim,)
+    held = lambda: {claim: "robo-qa@pc-a"}
+    assert fix_backlog.ledger_failure(devkit, tmp_path / "ev", held=held) is None
+
+
+def test_a_group_of_two_checks_claims_both():
+    """A signature is cut inside the check's name, so two checks can share a group."""
+    rows = [fix_backlog.triage.parse_line(check_row(i)) for i in ("reaped-a", "reaped-b")]
+    items = [row for row in rows if row is not None]
+    assert fix_backlog.group_claims(items[0].signature, items) == (
+        fix_checks.claim_of("agent-terminal", "reaped-a"),
+        fix_checks.claim_of("agent-terminal", "reaped-b"),
+    )
 
 
 def test_this_machines_read_of_the_peers_claims_names_it(monkeypatch, tmp_path):

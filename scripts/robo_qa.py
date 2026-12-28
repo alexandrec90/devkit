@@ -36,6 +36,9 @@ of `devkit-local-e2e` calls `tend`:
 A QA session that records nothing within `QA_DEADLINE` has failed its round. Sessions
 are sent only where `devkit.fixPass` is `dispatch`, the machine's consent to spend them.
 
+**A QA holds the acceptance checks its batch changed** (`take_checks`), by the claim the
+fix pass takes before it sends a fixer at one, so the two never fix one check at once.
+
 **The owner is not disturbed.** The brief has the session ask `owner_presence.py` before
 any step that shows or sounds: a controller or a film is somebody at the PC too.
 
@@ -68,6 +71,7 @@ import datetime as _dt
 import json
 import re
 import sys
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -78,6 +82,7 @@ import agent_models
 import agent_tabs
 import deploy_merged
 import e2e_results
+import fix_checks
 import fix_loop
 import fix_reports
 
@@ -86,6 +91,7 @@ import fix_reports
 import fix_send
 import fix_trees
 import gate_evidence
+import job_claims
 import notices
 import owner_presence
 import project_registry
@@ -547,9 +553,79 @@ def settle(project: str, state: State, seams: Seams) -> tuple[State, list[str]]:
 def tend(project: str, checkout: Path, seams: Seams) -> tuple[State, str]:
     """Move one project's QA on by one fire: `(its state, the line to print)`. Deferred
     batches are settled first, whatever the rest of the fire finds."""
-    state, notes = settle(project, qa_state.load(project, seams.root), seams)
-    state, line = _tend(project, checkout, state, seams)
-    return state, "; ".join([*notes, line])
+    before, notes = settle(project, qa_state.load(project, seams.root), seams)
+    state, line = _tend(project, checkout, before, seams)
+    return hold_checks(project, before, state, seams), "; ".join([*notes, line])
+
+
+# --- the checks a QA session holds -----------------------------------------------------------
+
+
+def changed_checks(git: Git, since: str, target: str) -> tuple[str, ...]:
+    """The id of each acceptance check changed after `since` up to `target`, and still there."""
+    where = f"{acceptance.CHECKS_DIR}/"
+    changed = git("diff", "--name-only", "--diff-filter=d", f"{since}..{target}", "--", where)
+    paths = [Path(line) for line in _out(changed).splitlines()] if _ok(changed) else []
+    return tuple(p.stem for p in paths if p.suffix == ".toml" and acceptance.ID.match(p.stem))
+
+
+def qa_holder() -> str:
+    """Who a QA's claims say holds them. Not the bare host, whose own fix pass would read
+    the claim as its own and send a fixer all the same."""
+    return f"robo-qa@{job_claims.harness_events.host_name()}"
+
+
+def take_checks(
+    project: str, idents: Iterable[str], seams: Seams
+) -> tuple[list[str], dict[str, str]]:
+    """Claim the work on each check: `(the ones this QA holds, id -> who has another)`.
+
+    A check a QA is out on is one it will fix if it fails, and the fix pass sends a fixer
+    at the same check once it is reported: #1393 and most of a fixer's session were one
+    fix, on two PCs (63dde3f6). A claim that could not be made counts as held, as the fix
+    pass's do: the next fire asks again, and QA goes on meanwhile.
+    """
+    held, theirs = [], {}
+    git = seams.git_for(seams.root)
+    for ident in idents:
+        with sweep.until(time.monotonic() + job_claims.PUSH_SECONDS):
+            attempt = job_claims.claim(
+                git, fix_checks.claim_of(project, ident), job_claims.HARNESS, qa_holder()
+            )
+        if attempt.outcome == job_claims.LOST:
+            theirs[ident] = attempt.holder or "another PC"
+        else:
+            held.append(ident)
+    return held, theirs
+
+
+def hold_checks(project: str, before: State, state: State, seams: Seams) -> State:
+    """Keep `state`'s claims while its QA or that QA's fix is out, restamped on every fire
+    after the one that took them, since a fix is waited for past a claim's TTL; give back
+    the rest, so a check QA leaves still failing gets its fixer."""
+    out = state.status == QA or fix_awaited(state, seams.now())
+    kept = state.checks if out else []
+    for ident in dict.fromkeys([*before.checks, *state.checks]):
+        if ident not in kept:
+            with sweep.until(time.monotonic() + job_claims.PUSH_SECONDS):
+                job_claims.release(
+                    seams.git_for(seams.root), fix_checks.claim_of(project, ident), qa_holder()
+                )
+    if kept and state.dispatched == before.dispatched:
+        kept, _ = take_checks(project, kept, seams)
+    return replace(state, checks=kept)
+
+
+def leave_to_fixers(theirs: dict[str, str]) -> str:
+    """What the brief adds when a fixer was already sent at a check of the batch."""
+    if not theirs:
+        return ""
+    named = ", ".join(f"checks/{ident}.toml ({who})" for ident, who in theirs.items())
+    return (
+        f"\nA fixer was sent in the last hours at: {named}. Judge the change all the same, but "
+        "before you fix such a check or what it measures, fetch origin and look for that "
+        "fixer's commit or open PR: build on what merged, and leave to it what is still open.\n"
+    )
 
 
 def _tend(project: str, checkout: Path, state: State, seams: Seams) -> tuple[State, str]:
@@ -581,15 +657,18 @@ def _tend(project: str, checkout: Path, state: State, seams: Seams) -> tuple[Sta
     if not real:
         state = replace(state, qa_through=target, status=IDLE, round=0, why="")
         return state, f"{project}: only bookkeeping merged; QA'd through {target[:9]}"
-    return dispatch(project, checkout, base, Batch(target, real), state, seams)
+    checks = changed_checks(git, state.qa_through, target)
+    return dispatch(project, checkout, base, Batch(target, real, checks), state, seams)
 
 
 @dataclass(frozen=True)
 class Batch:
-    """What one QA session judges: the green commit, and the PRs merged up to it."""
+    """What one QA session judges: the green commit, the PRs merged up to it, and the
+    acceptance checks they changed."""
 
     target: str
     prs: list[dict]
+    checks: tuple[str, ...] = ()
 
 
 def dispatch(
@@ -603,7 +682,11 @@ def dispatch(
         return state, f"{project}: QA waits: this machine's Claude Code login is refused"
     target, prs, before = batch.target, batch.prs, state
     state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
-    prompt = brief(project, target, prs, state, seams.root)
+    # Before the launch, so no fixer is sent at one of them while the session opens. A
+    # launch refused leaves them on a state that is not out, and `hold_checks` gives them back.
+    held, theirs = take_checks(project, batch.checks, seams)
+    state = replace(state, checks=held)
+    prompt = brief(project, target, prs, state, seams.root) + leave_to_fixers(theirs)
     qa_state.project_dir(project, seams.root).joinpath(qa_state.VERDICT_FILE).unlink(
         missing_ok=True
     )

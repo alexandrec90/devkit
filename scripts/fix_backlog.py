@@ -19,6 +19,8 @@ at once (5ca4d1d2). So each group carries a claim across PCs (`group_claim`), wh
 (`peer_held`) is shown but sent from here no more. The claim is not handed back when
 the session ends: its resolution reaches the peer by `ledger_mirror.py`, and until the
 TTL a group the fix did not retire waits for the PC that holds it, which sends again.
+A group about an acceptance check is claimed by that check (`group_claims`), so the robo
+QA of a change to it holds the group too, on this PC as on any other.
 
 Tested in `tests/test_fix_backlog.py`.
 """
@@ -37,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broken_pr_menu as menu
+import fix_checks
 import fix_cycle
 import fix_ledger
 import fix_plan
@@ -62,6 +65,17 @@ def group_claim(signature: tuple[str, ...]) -> str:
     """The claim across PCs of the group `signature` names: host-free, as it is."""
     digest = hashlib.sha256("\t".join(signature).encode("utf-8")).hexdigest()
     return f"{GROUP_CLAIM}{digest[: fix_ledger.KEY_DIGEST]}"
+
+
+def group_claims(signature: tuple[str, ...], members: list[triage.Item]) -> tuple[str, ...]:
+    """What a session at this group claims: each acceptance check its rows are about
+    (`fix_checks.claim_of`), which a robo QA session claims too, else `group_claim`.
+
+    Read off every row and not the signature, which is cut at `triage.SIGNATURE_WIDTH`,
+    inside the check's name."""
+    checks = dict.fromkeys(fix_checks.claim_named(item.detail) for item in members)
+    checks.pop("", None)
+    return tuple(checks) or (group_claim(signature),)
 
 
 def peer_held(git: sweep.Git, host: str, now: float | None = None) -> dict[str, str]:
@@ -101,7 +115,10 @@ def peer_groups(
         return {}
     peers = held() if held is not None else peer_held_here(devkit_dir)
     return {
-        sig: peers[group_claim(sig)] for sig, _ in triage.groups(live) if group_claim(sig) in peers
+        sig: peers[claim]
+        for sig, members in triage.groups(live)
+        for claim in group_claims(sig, members)
+        if claim in peers
     }
 
 
@@ -151,7 +168,9 @@ def ledger_failure(
         sha=ids[: fix_ledger.KEY_DIGEST],
         workflow="harness ledger",
         signature=signature,
-        claims=tuple(group_claim(sig) for sig, _ in grouped),
+        claims=tuple(
+            dict.fromkeys(claim for sig, members in grouped for claim in group_claims(sig, members))
+        ),
     )
     where = root / gate_evidence.evidence_slot(failure)
     shutil.rmtree(where, ignore_errors=True)
@@ -192,7 +211,8 @@ def held_elsewhere(
         for sig, members in triage.groups(items)
         if sig in elsewhere
     ]
-    return "\nheld by another PC's fixer, not this session's to work:\n" + "".join(lines)
+    who = "another PC's fixer or a robo QA session"
+    return f"\nheld by {who}, not this session's to work:\n" + "".join(lines)
 
 
 def open_prs(
