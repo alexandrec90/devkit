@@ -390,14 +390,123 @@ def test_a_reading_that_cannot_be_taken_is_missing_not_zero(read):
     assert "days_behind" not in said and "node_majors_behind" not in said
 
 
+def repo(name: str, pushed: _dt.datetime, **over) -> dict:
+    said = {"name": name, "isArchived": False, "isFork": False, "pushedAt": pushed.isoformat()}
+    return {**said, "defaultBranchRef": {"name": "main"}, **over}
+
+
+def hosted(repos: list[dict], files: dict[str, dict[str, str]], asked: list | None = None):
+    """A `gh` for an owner of `repos`, each holding `files[name]` on its default branch."""
+
+    def ask(argv) -> str:
+        if argv[:3] == ("gh", "repo", "list"):
+            assert argv[3] == "someone"
+            return json.dumps(repos)
+        name, _, rest = argv[-1].removeprefix("repos/someone/").partition("/")
+        if asked is not None:
+            asked.append(name)
+        if rest == "git/trees/main?recursive=1":
+            tree = [{"path": path, "type": "blob"} for path in files[name]]
+            return json.dumps({"truncated": name == "huge", "tree": tree})
+        return files[name][rest.removeprefix("contents/").removesuffix("?ref=main")]
+
+    return ask
+
+
+def every(state: dict, ask, registered=()) -> list[str]:
+    majors = uc.EveryMajor(state, NOW, lambda url, _headers: offline(url))
+    return uc.every_project(state, uc.Hub("someone", ask), registered, majors)
+
+
+def test_a_project_this_pc_has_no_checkout_of_is_read_off_github():
+    """radio had no checkout on the one PC the check runs on: two gaps behind and never
+    named, so the check could pass with it still on Python 3.12."""
+    state = {"newest": LATEST, "read": NOW.isoformat(), "projects": {}}
+    ask = hosted([repo("radio", NOW)], {"radio": {".python-version": "3.12\n"}})
+    unread = every(state, ask)
+    lines = uc.measure(state, "26.15.1", NOW, unread)
+    assert unread == [] and "projects_all_current = 0" in lines
+    assert any("radio: python" in line for line in lines)
+
+
+def test_a_project_read_lately_is_not_read_again_and_a_retired_one_is_dropped():
+    recorded = {"python": (NOW - 5 * DAY).isoformat()}
+    state = {
+        "newest": LATEST,
+        "projects": {"here": recorded, "retired": recorded, "gone": recorded},
+        "checked": {"here": NOW.isoformat(), "stale": (NOW - uc.STALE_AFTER - DAY).isoformat()},
+    }
+    long_ago = NOW - uc.ACTIVE_WITHIN - DAY
+    repos = [
+        repo("here", NOW),
+        repo("stale", NOW),
+        repo("retired", NOW, isArchived=True),
+        repo("gone", long_ago),
+        repo("copy", NOW, isFork=True),
+        repo("quiet", long_ago),
+    ]
+    asked: list[str] = []
+    files = {name: {".python-version": "3.14\n"} for name in ("stale", "quiet")}
+    assert every(state, hosted(repos, files, asked), ["quiet", "retired"]) == []
+    assert set(asked) == {"stale", "quiet"}
+    assert state["projects"] == {"here": recorded}
+
+
+def test_live_projects_are_the_registered_and_the_active_with_their_branch():
+    long_ago = NOW - uc.ACTIVE_WITHIN - DAY
+    repos = [
+        repo("active", NOW, defaultBranchRef={"name": "master"}),
+        repo("old", long_ago),
+        repo("quiet", long_ago),
+        repo("retired", NOW, isArchived=True),
+    ]
+    found = uc.live(repos, ["quiet", "retired", "missing"], NOW)
+    assert found == {"active": "master", "quiet": "main", "missing": ""}
+
+
+def test_a_project_that_could_not_be_read_is_never_current():
+    repos = [
+        repo("empty", NOW, defaultBranchRef=None),
+        repo("huge", NOW),
+        repo("served", NOW),
+    ]
+    compose = "services:\n  db:\n    image: postgres:16\n"
+    config = CONFIG + "  - package-ecosystem: docker-compose\n    directory: /\n"
+    files = {
+        "huge": {"README.md": ""},
+        "served": {"docker-compose.yml": compose, ".github/dependabot.yml": config},
+    }
+    state = {"newest": LATEST, "read": NOW.isoformat(), "projects": {}}
+    unread = every(state, hosted(repos, files), ["missing"])
+    assert unread == ["empty", "huge", "missing", "served"]
+    lines = uc.measure(state, "26.15.1", NOW, unread)
+    assert "projects_all_current = 0" in lines
+    assert "  missing: could not be read" in lines
+
+
+def test_the_fix_pass_records_a_project_with_no_gap_as_read(tmp_path):
+    state: dict = {}
+    assert made(tmp_path, {"README.md": ""}, state=state) is None
+    assert list(state["checked"].values()) == [NOW.isoformat()]
+
+
 def github(argv) -> str:
     """git and gh, for an owner with two updates merged and one open for nine days."""
     if argv[0] == "git":
         return "https://github.com/someone/devkit.git\n"
+    if argv[:3] == ("gh", "repo", "list"):
+        return "[]"
     assert argv[argv.index("--owner") + 1] == "someone"
     opened = _dt.datetime.now(_dt.UTC) - 9 * DAY
     pulls = [{"url": "u/1", "createdAt": opened.strftime("%Y-%m-%dT%H:%M:%SZ")}]
     return json.dumps(pulls if "open" in argv else pulls * 2)
+
+
+@pytest.mark.parametrize(
+    "url", ["https://github.com/someone/devkit", "git@github.com:someone/d.git"]
+)
+def test_the_owner_is_read_off_this_repositorys_origin(url):
+    assert uc.owner(lambda _argv: url + "\n") == "someone"
 
 
 def test_library_updates_are_read_as_landed_or_still_waiting():
@@ -421,7 +530,8 @@ def test_a_github_that_refuses_is_a_failed_step_in_its_own_words(tmp_path, capsy
     assert uc.command_output(("git", "--version")).startswith("git version")
 
 
-def test_measure_prints_the_readings_and_leaves_the_record_alone(tmp_path, capsys):
+def test_measure_prints_the_readings_and_leaves_the_record_alone(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(uc.project_registry, "all_projects", lambda _root: [])
     path = tmp_path / "logs" / "coverage.json"
     now = _dt.datetime.now(_dt.UTC).isoformat()
     uc.save(path, {"read": now, "asked": now, "projects": {}})

@@ -26,8 +26,10 @@ The dates are endoflife.date's; with no answer the last ones read stand.
 **Not covered, on purpose:** a language floor such as `requires-python`, which says what
 the code needs rather than what it runs on.
 
-`STATE` keeps when each gap was first seen, which is what `--measure` reports for
-`checks/runtimes-stay-current.toml`. Tested in `tests/test_update_coverage.py`.
+`STATE` keeps when each gap was first seen and when each project was last read, which is
+what `--measure` reports for `checks/runtimes-stay-current.toml`. It holds the projects
+checked out on this PC; `--measure` reads the owner's others off GitHub (`every_project`).
+Tested in `tests/test_update_coverage.py`.
 """
 
 from __future__ import annotations
@@ -40,14 +42,17 @@ import subprocess
 import sys
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_plan
 import gate_evidence
 import node_toolchain
 import project_dependabot
+import project_registry
 import service_majors
 import utf8_console
 
@@ -56,6 +61,10 @@ STATE = REPO_ROOT / "logs" / "update-coverage.json"
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # How far back `landing` counts merged updates: Dependabot's schedules are weekly.
 LANDED_WITHIN = _dt.timedelta(days=14)
+# A repository nobody registered with devkit is a project while it was pushed to this lately.
+ACTIVE_WITHIN = _dt.timedelta(days=90)
+# How many of one project's files are asked of GitHub at once.
+FETCHES = 8
 FEED = "https://endoflife.date/api/{}.json"
 FEED_TIMEOUT = 20
 NODE, PYTHON = "node", "python"
@@ -397,7 +406,9 @@ def save(path: Path, state: dict) -> None:
 
 
 def record(state: dict, project: str, gaps: Iterable[Gap], now: _dt.datetime) -> None:
-    """Keep when each of `project`'s gaps was first seen, and drop the closed ones."""
+    """Keep when each of `project`'s gaps was first seen, drop the closed ones, and say it
+    was read: with no gap it would otherwise look like a project nothing read."""
+    state.setdefault("checked", {})[project] = now.isoformat()
     seen = state.setdefault("projects", {})
     before = seen.get(project) or {}
     kept = {gap.key: before.get(gap.key) or now.isoformat() for gap in gaps}
@@ -461,13 +472,109 @@ def failure(source: Source, root: Path, state: dict, now: _dt.datetime) -> fix_p
     return replace(made, evidence=str(where))
 
 
+# --- every project the owner has ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Hub:
+    """GitHub, and whose repositories to ask it about."""
+
+    owner: str
+    ask: Callable[[Sequence[str]], str]
+
+    def repositories(self) -> list[dict]:
+        fields = "name,isArchived,isFork,pushedAt,defaultBranchRef"
+        argv = ("gh", "repo", "list", self.owner, "--limit", "1000", "--json", fields)
+        return json.loads(self.ask(argv))
+
+    def git(self, project: str, base: str) -> Git:
+        """The two `git` reads `read_gaps` makes, answered for a project not checked out.
+        Listing the tree fetches the files it will ask for, side by side: one after the
+        other, twenty projects took longer than the check may."""
+        root, ref = f"repos/{self.owner}/{project}", quote(base, safe="")
+        held: dict[str, str] = {}
+
+        def text(path: str) -> str:
+            raw = ("gh", "api", "-H", "Accept: application/vnd.github.raw+json")
+            return self.ask((*raw, f"{root}/contents/{quote(path)}?ref={ref}"))
+
+        def git(*args: str) -> subprocess.CompletedProcess[str]:
+            if args[0] == "show":
+                path = args[1].partition(":")[2]
+                return subprocess.CompletedProcess(args, 0, held.get(path) or text(path))
+            tree = json.loads(self.ask(("gh", "api", f"{root}/git/trees/{ref}?recursive=1")))
+            paths = [entry["path"] for entry in tree["tree"] if entry["type"] == "blob"]
+            ahead = [path for path in paths if wanted(path)]
+            with ThreadPoolExecutor(FETCHES) as pool:
+                held.update(zip(ahead, pool.map(text, ahead), strict=True))
+            # A tree GitHub cut short is one it did not show.
+            return subprocess.CompletedProcess(args, int(tree["truncated"]), "\n".join(paths))
+
+        return git
+
+
+class EveryMajor(service_majors.Majors):
+    """`Majors`, noting that an image's registry gave no answer: the record says so only
+    for the projects on this PC."""
+
+    unanswered = False
+
+    def newer(self, service: service_majors.Service) -> str | None:
+        found = super().newer(service)
+        self.unanswered = self.unanswered or found is None
+        return found
+
+
+def live(repos: Iterable[dict], registered: Iterable[str], now: _dt.datetime) -> dict[str, str]:
+    """Each project to keep current, with its default branch, "" when GitHub names none: the
+    registered ones, and any repository that is no fork and was pushed to lately. An
+    archived one is retired, registered or not."""
+    found = dict.fromkeys(registered, "")
+    for repo in repos:
+        name, pushed = repo["name"], _moment(repo["pushedAt"])
+        active = not repo["isFork"] and pushed is not None and now - pushed <= ACTIVE_WITHIN
+        if repo["isArchived"]:
+            found.pop(name, None)
+        elif active or name in found:
+            found[name] = (repo["defaultBranchRef"] or {}).get("name", "")
+    return found
+
+
+def every_project(
+    state: dict, hub: Hub, registered: Iterable[str], majors: EveryMajor
+) -> list[str]:
+    """Make `state["projects"]` cover every project of the owner's and return those that
+    could not be read. The fix pass records only what is checked out on its own PC, so a
+    project that is not (radio, on the PC the check runs on) was behind and never named.
+    One with no record from the last `STALE_AFTER` is read off GitHub here."""
+    now = majors.now
+    current = live(hub.repositories(), registered, now)
+    recorded, checked = state.get("projects") or {}, state.get("checked") or {}
+    state["projects"] = {name: gaps for name, gaps in recorded.items() if name in current}
+    unread = []
+    for name, base in sorted(current.items()):
+        last = _moment(checked.get(name))
+        if last is not None and now - last <= STALE_AFTER:
+            continue
+        majors.unanswered = False
+        latest = state.get("newest") or {}
+        gaps = read_gaps(hub.git(name, base), base, latest, majors) if base else None
+        if gaps is not None:
+            record(state, name, gaps, now)
+        if gaps is None or (majors.unanswered and not gaps):
+            unread.append(name)
+    return unread
+
+
 # --- the owner's check ---------------------------------------------------------------
 
 
-def measure(state: Mapping[str, object], node: str, now: _dt.datetime) -> list[str]:
+def measure(
+    state: Mapping[str, object], node: str, now: _dt.datetime, unread_projects: Sequence[str] = ()
+) -> list[str]:
     """`checks/runtimes-stay-current.toml`'s readings. One that cannot be taken is left
     out, which the check reads as a fail: no Node, no feed ever read, or a record nothing
-    has written for `STALE_AFTER`."""
+    has written for `STALE_AFTER`. A project that could not be read is not current."""
     lines = []
     latest = state.get("newest")
     target = latest.get(NODE, "") if isinstance(latest, dict) else ""
@@ -485,12 +592,13 @@ def measure(state: Mapping[str, object], node: str, now: _dt.datetime) -> list[s
         if (since := _moment(stamp)) is not None
     ]
     lines += [f"  {name}, {days:.1f} day(s)" for days, name in sorted(waits, reverse=True)]
+    lines += [f"  {project}: could not be read" for project in unread_projects]
     unread = service_majors.unread(state, now)
     lines += [f"  {ref}: its registry has not answered" for ref in unread]
     worst = max((days for days, _ in waits), default=0)
     return [
         *lines,
-        f"projects_all_current = {int(not waits)}",
+        f"projects_all_current = {int(not waits and not unread_projects)}",
         f"days_behind = {worst:.1f}",
         f"images_unread = {len(unread)}",
     ]
@@ -515,15 +623,19 @@ def command_output(argv: Sequence[str]) -> str:
     return done.stdout
 
 
+def owner(ask: Callable[[Sequence[str]], str]) -> str:
+    """Whose repository this one is, off its origin."""
+    origin = ask(("git", "remote", "get-url", "origin")).strip()
+    return re.split(r"[:/]", origin.removesuffix(".git"))[-2]
+
+
 def landing(now: _dt.datetime, ask: Callable[[Sequence[str]], str]) -> list[str]:
     """Whether library updates land: how many of Dependabot's PRs merged in the last
     `LANDED_WITHIN`, across every repository of this one's owner, and how long the oldest
     still open has waited. One that broke its project stays open until a fixer repairs it,
     so a long wait is also a repair nobody made."""
-    origin = ask(("git", "remote", "get-url", "origin")).strip()
-    owner = re.split(r"[:/]", origin.removesuffix(".git"))[-2]
     search = (
-        *("gh", "search", "prs", "--author", "app/dependabot", "--owner", owner),
+        *("gh", "search", "prs", "--author", "app/dependabot", "--owner", owner(ask)),
         *("--archived=false", "--limit", "200", "--json", "url,createdAt"),
     )
     since = (now - LANDED_WITHIN).date().isoformat()
@@ -558,11 +670,13 @@ def main(
     state = load(args.state)
     # Read-only: the fix pass owns the record, and both may run at once.
     releases(state, now, opener)
-    print("\n".join(measure(state, node(), now)))
     try:
+        registered = project_registry.all_projects(REPO_ROOT)
+        unread = every_project(state, Hub(owner(ask), ask), registered, EveryMajor(state, now))
+        print("\n".join(measure(state, node(), now, unread)))
         print("\n".join(landing(now, ask)))
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"library updates could not be read: {error}")
+        print(f"GitHub could not be read: {error}")
         return 1
     return 0
 
