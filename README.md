@@ -1008,7 +1008,6 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-elevated` | `scripts/install-elevated-worker.py` | every 5 min, elevated; installed once per PC by an administrator, never by a job | `C:\ProgramData\devkit\elevated\worker.log` |
 | `devkit-after-merge` | `scripts/install-after-merge-schedule.py` | every 5 min, on every PC | `logs/scheduled-after-merge.log`, each task under `logs/after-merge/` |
 | `devkit-resources` | `scripts/install-resource-sampler.py` | every 5 min, on every PC; one memory and disk sample, a week kept, which the dashboard's Resources tab sums into peaks and averages (`scripts/host_resources.py`) | `logs/scheduled-resources.log`, the samples in `logs/resources.jsonl` |
-| `devkit-secrets` | `scripts/install-secrets-sync.py` | every 10 min, on every PC; keeps each project's keys the same on all of them (`scripts/secrets_sync.py`) | `logs/scheduled-secrets.log`, what changed in `~/.devkit/secrets/history.log` |
 
 #### What happens after a merge, with nobody remembering
 
@@ -1460,31 +1459,26 @@ older than this ignores the claim.
 `move` works from the PC holding the claim alone, and is refused on one standing by, whose
 data is older than the holder's. A PC standing by does take over a handoff sent to it.
 
-#### Shared secrets: change a key on any PC
-
-**Change or add a key in a project's `.env` on any PC, and every PC has it within about
-twenty minutes of being on.** Nothing else is done by hand, on a new PC or a fresh checkout
-either. Where two PCs change one key, the newest `.env` wins. A key left blank, or reset to
-the example's placeholder, is put back rather than spread.
+#### Shared secrets: each key kept once
 
 A project's `.env` holds two kinds of line: secrets that are the same on every PC (an API
 key, a password) and values only one PC can have (a port, `COMPOSE_PROJECT_NAME`). The
 secrets live once, as `~/.devkit/secrets/<project>.env` on the PC `devkit.secretsHost`
-names in `projects.toml`, outside every repository. The `devkit-secrets` job on that PC
-first asks every PC that is on for the keys changed there, and takes them into the store.
-Every PC's job then reads the store over SSH and merges it into each checkout's `.env`: a
-key already there takes the store's value, a missing one is appended under a marker
-comment, a checkout with no `.env` gets its `.env.example` with the shared keys set in it,
-and every other line is left alone.
+names in `projects.toml`, outside every repository. Every PC's after-merge pass reads that
+store over SSH and merges it into each checkout's `.env`: a key already there takes the
+store's value, a missing one is appended under a marker comment, a checkout with no `.env`
+gets its `.env.example` with the shared keys set in it, and every other line is left alone.
+So a shared key is edited in the store, never in a PC's `.env`, where the next pass puts
+the store's value back; a key that should differ per PC stays out of the store.
 
 ```bash
 python scripts/secrets_sync.py         # what a pull would change here, by key name
-python scripts/secrets_sync.py sync    # what the job does, now rather than at its next run
+python scripts/secrets_sync.py pull    # merge now rather than at the next pass
+python scripts/secrets_sync.py seed    # on the secrets host: fill the store from every PC
 ```
 
-That first step also runs `seed`, which takes every key whose name says secret
-(`secrets_sync.is_secret`: `..._KEY`, `..._TOKEN`, `..._PASSWORD`, `..._USER` and the
-like) from every PC's `.env` files, adds
+`seed` takes every key whose name says secret (`secrets_sync.is_secret`: `..._KEY`,
+`..._TOKEN`, `..._PASSWORD`, `..._USER` and the like) from every PC's `.env` files, adds
 those the store lacks, takes the newest file's value where PCs disagree and names the key.
 It never changes a key the store holds. Nothing prints a value. A local database's
 credential (`POSTGRES_PASSWORD`, `DB_...`) is the exception both ways: a database accepts

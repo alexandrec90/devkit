@@ -2,12 +2,10 @@
 """Each project's shared secrets kept once, on one PC, and merged into every PC's `.env`.
 
     secrets_sync.py           # what `pull` would change here, by key name
-    secrets_sync.py sync      # everything below, in order: what `devkit-secrets` runs on every PC
-    secrets_sync.py pull      # merge the shared secrets into this PC's checkouts
+    secrets_sync.py pull      # merge the shared secrets into this PC's checkouts (the after-merge pass)
     secrets_sync.py seed      # on the secrets host: take secret-named keys from every PC's .env
     secrets_sync.py export    # the store as JSON: what a peer reads over SSH
     secrets_sync.py envs      # this PC's secret-named keys as JSON: what `seed` reads over SSH
-    secrets_sync.py edits     # the shared keys changed on this PC, as JSON: what `collect` reads
 
 A `.env` holds two kinds of line: secrets that are the same on every PC (an API key, a
 password) and values only one PC can have (a port, `COMPOSE_PROJECT_NAME`). Every PC kept
@@ -16,19 +14,11 @@ to had no `.env` at all (d2-trader on desktop-b9fc8vp, 2026-12-14).
 
 So the secrets live once, as `~/.devkit/secrets/<project>.env` on the PC that
 `devkit.secretsHost` in `projects.toml` names, which is on around the clock. Every PC's
-`devkit-secrets` job reads that store over SSH (`fleet.remote_for`, the reach `fleet.py`
-has) and writes each key into the project's `.env`: a line already there gets the store's
-value, a missing one is appended under `MARKER`, and every other line is left alone.
-
-**A key changed in any PC's `.env` reaches the store, so nobody edits the store** (the
-owner, 2026-12-28: no manual maintenance). `SYNCED` holds, per PC, the fingerprint of each
-shared key when its `.env` and the store last agreed. A value that moved from it was
-changed here (`edits`): `pull` leaves it alone, and the secrets host, whose own `sync`
-asks every PC first (`collect`), takes it into the store. It takes one only while the
-store still holds the value the change was made over (`accept`), so of two changes to one
-key the newest `.env`'s wins and the other PC gets it. A blank, or the example's
-placeholder, is a wiped file and not a change. A key new on any PC is stored the same way,
-by `seed`. A local database's credential is never taken from an edit: it is that PC's own.
+after-merge pass reads that store over SSH (`fleet.remote_for`, the reach `fleet.py` has)
+and writes each key into the project's `.env`: a line already there gets the store's
+value, a missing one is appended under `MARKER`, and every other line is left alone. So
+**the store decides a shared key**: edit it there, never in a PC's `.env`, where the next
+pass puts the store's value back. A key that should differ per PC stays out of the store.
 
 A key the project itself rewrites in its `.env` is one the store must never decide:
 ibkr_trader's `QUESTRADE_TOKEN` is spent by each login, which saves the next one, and the
@@ -42,7 +32,7 @@ file's value where PCs disagree and naming the key. It never changes a key the s
 holds. Nothing here prints a value: every line names keys only.
 
 What a run changed outlives the run in `HISTORY`, `~/.devkit/secrets/history.log`: one
-JSON line per key a `pull` set, a `seed` stored or an `edit` changed in the store, with the PC, the time, and a short
+JSON line per key a `pull` set or a `seed` stored, with the PC, the time, and a short
 fingerprint of the value before and after (`fingerprint`), never the value. The job's own
 log is overwritten each cycle, so "which value did that sync overwrite?" (2026-12-18)
 had no answer within five minutes; and `seed` names every PC it read, there and in its
@@ -81,21 +71,12 @@ ROTATING = "devkit.rotatingSecrets"
 STORE = Path(".devkit") / "secrets"
 # What each pull and seed changed, appended, never rewritten. Not `*.env`, so never a store.
 HISTORY = STORE / "history.log"
-# `{project: {key: fingerprint}}` of the keys this PC's `.env` files and the store agreed on
-# at its last pull, written by every pull that read the store: its age is the sync's.
-SYNCED = STORE / "synced.json"
-# What a store file is kept as before an edit replaces it. Not `*.env`, so never a store.
-PREVIOUS = ".previous"
 # What a peer's answer may be read for; a few kilobytes per project.
 TIMEOUT = 60
 # The committed template beside a `.env`, holding every setting that is not a secret.
 EXAMPLE = ".env.example"
 # The comment the keys a `.env` lacked are appended under.
-MARKER = "# Shared secrets: kept in step on every PC by devkit's secrets_sync.py; edit them on any."
-# What `MARKER` was until 2026-12-28; the `.env` files written then still carry it.
-OLD_MARKER = (
-    "# Shared secrets: kept on the secrets host by devkit's secrets_sync.py; edit them there."
-)
+MARKER = "# Shared secrets: kept on the secrets host by devkit's secrets_sync.py; edit them there."
 
 # `KEY=value`, `export KEY=value`, spaces around `=` allowed, as compose and dotenv read it.
 LINE = re.compile(r"^(?P<lead>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=(?P<value>.*)$")
@@ -125,7 +106,6 @@ SECRET_WORDS = frozenset(
         "COOKIES",
         "USER",
         "USERNAME",
-        "USERID",
         "LOGIN",
         "ACCOUNT",
     }
@@ -200,19 +180,12 @@ def bare(value: str) -> str:
     return quoted[2] if quoted else re.split(r"(?:^|\s+)#", value, maxsplit=1)[0]
 
 
-def _marked(text: str) -> bool:
-    """Whether a `.env` already has the comment shared keys are appended under."""
-    return MARKER in text or OLD_MARKER in text
-
-
 def wants_example(text: str) -> bool:
     """Whether a `.env` is missing, or only what `apply` made of shared keys alone before
     2026-12-25: `MARKER` first, then nothing but assignments. A file anyone wrote in is
     theirs, and what it lacks may be left out on purpose."""
     lines = [line for line in text.splitlines() if line.strip()]
-    return not lines or (
-        lines[0] in (MARKER, OLD_MARKER) and all(LINE.match(line) for line in lines[1:])
-    )
+    return not lines or (lines[0] == MARKER and all(LINE.match(line) for line in lines[1:]))
 
 
 def fill(example: str, own: Mapping[str, str]) -> str:
@@ -340,7 +313,7 @@ def merge(text: str, shared: Mapping[str, str], databases: bool = False) -> tupl
     if missing:
         if lines and not lines[-1].endswith("\n"):
             lines[-1] += eol
-        if not _marked(text):
+        if MARKER not in text:
             lines.append(MARKER + eol)
         lines.extend(f"{key}={shared[key]}{eol}" for key in missing)
         changed.extend(missing)
@@ -474,93 +447,9 @@ def apply(
     return lines
 
 
-def read_synced(home: Path | None = None) -> dict[str, dict[str, str]]:
-    """`SYNCED` on this PC; {} when it is missing or not that shape, which offers no edit."""
-    try:
-        said = json.loads(((home or Path.home()) / SYNCED).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(said, dict) or not all(isinstance(keys, dict) for keys in said.values()):
-        return {}
-    return said
-
-
-def here(workspace: Path, project: str) -> dict[str, str]:
-    """The keys of a project's `.env` on this PC; {} when there is none to read."""
-    try:
-        return parse((workspace / project / ".env").read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
-        return {}
-
-
-def edits(workspace: Path, synced: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, Any]]:
-    """`{project: {key: {"value", "base", "mtime"}}}` of the shared keys changed on this PC
-    since it last agreed with the store: `base` is the fingerprint they agreed on. A blank
-    or the example's placeholder is a file that was reset, so the store puts it back."""
-    found: dict[str, dict[str, Any]] = {}
-    for project, bases in synced.items():
-        keys = here(workspace, project)
-        placeholder = parse(read_example(workspace / project))
-        for key, base in bases.items():
-            value = keys.get(key, "")
-            if not bare(value) or value == placeholder.get(key) or fingerprint(value) == base:
-                continue
-            mtime = (workspace / project / ".env").stat().st_mtime
-            found.setdefault(project, {})[key] = {"value": value, "base": base, "mtime": mtime}
-    return found
-
-
-def state(workspace: Path) -> dict[str, Any]:
-    """This PC's `edits`, and when it last read the store (0 for never)."""
-    path = Path.home() / SYNCED
-    at = path.stat().st_mtime if path.exists() else 0.0
-    return {"at": at, "edits": edits(workspace, read_synced())}
-
-
-def waiting(changed: Mapping[str, Mapping[str, Any]], store: Shared) -> dict[str, frozenset[str]]:
-    """The `edits` the store has yet to take: it still holds the value each was made over.
-    Any other was overtaken by a later change, and the store's value replaces it."""
-    return {
-        project: frozenset(
-            key
-            for key, edit in keys.items()
-            if fingerprint(store.get(project, {}).get(key)) == edit["base"]
-        )
-        for project, keys in changed.items()
-    }
-
-
-def record_synced(
-    workspace: Path, store: Shared, held: Mapping[str, frozenset[str]], home: Path | None = None
-) -> list[str]:
-    """Write `SYNCED`: every shared key whose `.env` holds the store's value now, and the
-    old fingerprint of each one `held` back. A database's credential is never in it."""
-    before = read_synced(home)
-    now: dict[str, dict[str, str]] = {}
-    for project, shared in store.items():
-        keys, waits = here(workspace, project), held.get(project, frozenset())
-        kept = {key: before[project][key] for key in waits}
-        agreed = {
-            key: fingerprint(value)
-            for key, value in shared.items()
-            if keys.get(key) == value and not is_database(key)
-        }
-        now[project] = {**agreed, **kept}
-    path = (home or Path.home()) / SYNCED
-    part = path.with_name(path.name + ".part")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part.write_text(json.dumps(now, sort_keys=True), encoding="utf-8")
-        os.replace(part, path)
-    except OSError as exc:
-        return [f"secrets: {path} not written: {exc}"]
-    return []
-
-
 def pull(root: Path, run: Runner = fleet.spawn, facts: Any = None, write: bool = True) -> list[str]:
-    """The store merged into this PC's checkouts (`apply`); the lines for the log. A key
-    changed here that the store has yet to take is left alone (`waiting`). With no store to
-    read, a `.env` of shared keys alone is still filled in from its example."""
+    """The store merged into this PC's checkouts (`apply`); the lines for the log. With no
+    store to read, a `.env` of shared keys alone is still filled in from its example."""
     host = secrets_host(root)
     if not host:
         return []
@@ -572,25 +461,15 @@ def pull(root: Path, run: Runner = fleet.spawn, facts: Any = None, write: bool =
         said = f"secrets: store {got}, every shared key left as it was"
         return [said, *apply(workspace, nothing, write)]
     history: list[dict[str, str]] = []
-    store = without_rotating(got, held)
-    mine = waiting(edits(workspace, read_synced()), store)
-    lines = apply(workspace, without_rotating(store, mine), write, history)
-    lines += [
-        f"secrets: {project}: {', '.join(sorted(keys))} changed here, waiting for {host} to take it"
-        for project, keys in sorted(mine.items())
-        if keys
-    ]
+    lines = apply(workspace, without_rotating(got, held), write, history)
     lines += record_history("pull", [{**entry, "store": host} for entry in history])
-    if write:
-        lines += record_synced(workspace, store, mine)
     return lines or [f"secrets: every .env here matches the store on {host}"]
 
 
 def envs(workspace: Path) -> dict[str, dict[str, Any]]:
     """`{project: {"mtime": float, "keys": {key: value}}}` of this PC's secret-named keys:
     what `seed` reads from each PC. A value that is still the one in `.env.example` is a
-    placeholder, not a secret, unless it is a local database's credential. A blank one is
-    not a value: stored, it would blank the key on every PC that has it."""
+    placeholder, not a secret, unless it is a local database's credential."""
     found: dict[str, dict[str, Any]] = {}
     for env in sorted(workspace.glob("*/.env")):
         project = env.parent.name
@@ -605,7 +484,7 @@ def envs(workspace: Path) -> dict[str, dict[str, Any]]:
         secret = {
             k: v
             for k, v in keys.items()
-            if is_secret(k) and bare(v) and (is_database(k) or v != placeholder.get(k))
+            if is_secret(k) and (is_database(k) or v != placeholder.get(k))
         }
         if secret:
             found[project] = {"mtime": mtime, "keys": secret}
@@ -613,20 +492,18 @@ def envs(workspace: Path) -> dict[str, dict[str, Any]]:
 
 
 def gather(
-    root: Path, run: Runner = fleet.spawn, facts: Any = None, verb: str = "envs"
+    root: Path, run: Runner = fleet.spawn, facts: Any = None
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """Every reachable PC's `envs`, or `state` for the verb `edits`, by host; and a line per
-    PC that did not answer."""
-    this = handoff.this_host()
+    """Every reachable PC's `envs`, by host; and a line per PC that did not answer."""
+    here = handoff.this_host()
     facts = fleet.known_here(root) if facts is None else facts
     online, offline, _said = fleet.workstations(root, run, facts)
-    workspace = config.home(root).parent
-    answers = {this: envs(workspace) if verb == "envs" else state(workspace)}
+    answers = {here: envs(config.home(root).parent)}
     lines = [f"secrets: {host} is offline, its .env files not read" for host in offline]
     for host in online:
-        if host == this:
+        if host == here:
             continue
-        code, out = run(fleet.remote_for(host, root, SCRIPT, verb, facts=facts), TIMEOUT)
+        code, out = run(fleet.remote_for(host, root, SCRIPT, "envs", facts=facts), TIMEOUT)
         answer = answer_of(out) if code == 0 else None
         if not isinstance(answer, dict):
             lines.append(f"secrets: {host} not read (exit {code}), its .env files left out")
@@ -723,89 +600,10 @@ def seed(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> tuple[int,
     return 0, lines
 
 
-def offered(answers: Mapping[str, Any]) -> list[tuple[float, str, str, str, str, str]]:
-    """Every PC's `edits` as `(mtime, host, project, key, value, base)`, the newest `.env`
-    first. What is not that shape is left out: each lands in the store (`valid`)."""
-    found = []
-    for host, answer in answers.items():
-        projects = answer.get("edits") if isinstance(answer, dict) else None
-        for project, keys in projects.items() if isinstance(projects, dict) else ():
-            for key, edit in keys.items() if isinstance(keys, dict) else ():
-                if not isinstance(edit, dict) or not isinstance(edit.get("base"), str):
-                    continue
-                value, mtime = edit.get("value"), edit.get("mtime")
-                if isinstance(valid({project: {key: value}}), str):
-                    continue
-                stamp = float(mtime) if isinstance(mtime, (int, float)) else 0.0
-                found.append((stamp, host, project, key, value, edit["base"]))
-    return sorted(found, reverse=True)
-
-
-def accept(
-    answers: Mapping[str, Any], store: Shared, held: Mapping[str, frozenset[str]]
-) -> tuple[Shared, list[dict[str, str]], list[str]]:
-    """The store's keys to change for the PCs' `edits`, their `HISTORY` entries and the
-    log's lines. One is taken only over the value the store still holds, and never for a key
-    the store lacks, a `rotating` one or a database's credential."""
-    changed: Shared = {}
-    entries: list[dict[str, str]] = []
-    lines: list[str] = []
-    for _, host, project, key, value, base in offered(answers):
-        current = store.get(project, {}).get(key)
-        if current is None or is_database(key) or key in held.get(project, frozenset()):
-            continue
-        if key in changed.get(project, {}) or fingerprint(current) != base:
-            continue
-        changed.setdefault(project, {})[key] = value
-        entries.append(
-            {
-                "project": project,
-                "key": key,
-                "from": host,
-                "before": base,
-                "after": fingerprint(value),
-            }
-        )
-        lines.append(f"secrets: {project}: store took {key} as changed on {host}")
-    return changed, entries, lines
-
-
-def change_store(changed: Shared, home: Path | None = None) -> None:
-    """Set keys each project's store file already holds, keeping the file as it was beside
-    it (`PREVIOUS`): the history holds fingerprints, which bring no value back."""
-    for project, keys in changed.items():
-        path = (home or Path.home()) / STORE / f"{project}.env"
-        text = path.read_text(encoding="utf-8")
-        path.with_name(path.name + PREVIOUS).write_text(text, encoding="utf-8")
-        part = path.with_name(path.name + ".part")
-        part.write_text(merge(text, keys)[0], encoding="utf-8")
-        os.replace(part, path)
-
-
-def collect(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> list[str]:
-    """On the secrets host: every PC's `edits` taken into the store (`accept`)."""
-    answers, _ = gather(root, run, facts, "edits")
-    changed, entries, lines = accept(answers, read_store(), rotating(root))
-    change_store(changed)
-    return lines + record_history("edit", entries)
-
-
-def sync(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> list[str]:
-    """What `devkit-secrets` does on each PC. The secrets host first takes what every PC
-    changed (`collect`) and what the store lacks (`seed`); then every PC pulls."""
-    lines: list[str] = []
-    if secrets_host(root) == handoff.this_host():
-        lines += collect(root, run, facts) + seed(root, run, facts)[1]
-    return lines + pull(root, run, facts)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "verb",
-        nargs="?",
-        default="status",
-        choices=("status", "sync", "pull", "seed", "export", "envs", "edits"),
+        "verb", nargs="?", default="status", choices=("status", "pull", "seed", "export", "envs")
     )
     args = parser.parse_args(argv)
     if args.verb == "export":
@@ -814,13 +612,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "envs":
         print(json.dumps(envs(config.home(REPO_ROOT).parent)))
         return 0
-    if args.verb == "edits":
-        print(json.dumps(state(config.home(REPO_ROOT).parent)))
-        return 0
     if args.verb == "seed":
         code, lines = seed(REPO_ROOT)
-    elif args.verb == "sync":
-        code, lines = 0, sync(REPO_ROOT)
     else:
         code = 0
         lines = pull(REPO_ROOT, write=args.verb == "pull")
