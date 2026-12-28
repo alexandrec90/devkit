@@ -15,7 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import runtime_pins as rp
 
 WORKFLOW = ".github/workflows/ci.yml"
-MATRIX = "  matrix:\n    node: {}\n  steps:\n    - with:\n        node-version: ${{{{ matrix.node }}}}\n"
+MATRIX = (
+    "  matrix:\n    node: {}\n  steps:\n    - with:\n        node-version: ${{{{ matrix.node }}}}\n"
+)
 
 
 @pytest.mark.parametrize(

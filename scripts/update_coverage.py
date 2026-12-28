@@ -768,9 +768,7 @@ def _read_lately(state: Mapping[str, object], project: str, now: _dt.datetime) -
     """Whether the fix pass's record of a project still stands. One with no `pins` is from
     before the libraries were read."""
     last = _moment(_per_project(state, "checked").get(project))
-    return (
-        project in _per_project(state, "pins") and last is not None and now - last <= STALE_AFTER
-    )
+    return project in _per_project(state, "pins") and last is not None and now - last <= STALE_AFTER
 
 
 def every_project(

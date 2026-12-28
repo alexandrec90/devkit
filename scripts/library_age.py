@@ -179,7 +179,9 @@ def uv_members(text: str) -> list[str]:
     sources = [package.get("source", {}) for package in tomllib.loads(text).get("package", [])]
     kinds = ("editable", "virtual", "directory")
     found = {source[kind] for source in sources for kind in kinds if kind in source}
-    return sorted(where for where in found if not where.startswith(("..", "/")) and ":" not in where)
+    return sorted(
+        where for where in found if not where.startswith(("..", "/")) and ":" not in where
+    )
 
 
 def uv_libraries(path: str, text: str) -> list[Library]:

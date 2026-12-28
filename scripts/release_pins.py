@@ -38,10 +38,14 @@ _REQUIREMENTS = re.compile(r"requirements[\w.-]*\.txt")
 _NAMED = r"(?<![\w./@-])([A-Za-z][\w.-]*)(?:\[[^\]]*\])?"
 _EXACT = re.compile(_NAMED + r"\s*==\s*['\"]?(\$(?!\{\{)|\d+(?:\.\d+)*)")
 _AT = re.compile(_NAMED + r"@['\"]?(\$(?!\{\{)|\d+(?:\.\d+)*)")
-_NPM_AT = re.compile(r"(?<![\w./-])((?:@[\w.-]+/)?[A-Za-z][\w.-]*)@[\^~v]?(\$(?!\{\{)|\d+(?:\.\d+)*)")
+_NPM_AT = re.compile(
+    r"(?<![\w./-])((?:@[\w.-]+/)?[A-Za-z][\w.-]*)@[\^~v]?(\$(?!\{\{)|\d+(?:\.\d+)*)"
+)
 _UV_RUN = re.compile(r"\b(?:uvx|uv tool (?:run|install))\b")
 _PIP = re.compile(r"\b(?:uvx|uv (?:tool|run)|pipx|pip3?)\b")
-_NPX = re.compile(r"\b(?:npx|npm (?:i|install|add|exec|x)|pnpm (?:dlx|add)|yarn (?:dlx|add)|bunx)\b")
+_NPX = re.compile(
+    r"\b(?:npx|npm (?:i|install|add|exec|x)|pnpm (?:dlx|add)|yarn (?:dlx|add)|bunx)\b"
+)
 # The tool a setup action installs, and the `version:` it is given.
 _SETUP = re.compile(
     r"uses:[ \t]*['\"]?(astral-sh/setup-uv|pnpm/action-setup)@[^\n]*"
