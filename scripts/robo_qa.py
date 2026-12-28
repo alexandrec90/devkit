@@ -108,8 +108,9 @@ DISPATCH = "dispatch"
 # A deferred check must reach this machine's health run within this: its PR merged, the
 # tiers passed, and a fire read it.
 DEFER_ARRIVAL = _dt.timedelta(days=2)
-# The backstop past acceptance's own clocks (`CASE_DEADLINE`, `MAX_FAILS`): a wait must end.
-DEFER_DEADLINE = acceptance.CASE_DEADLINE + _dt.timedelta(days=7)
+# The backstop past acceptance's own clocks (the longest `case_days`, `MAX_FAILS`): a wait
+# must end.
+DEFER_DEADLINE = _dt.timedelta(days=acceptance.MAX_CASE_DAYS + 7)
 
 Git = sweep.Git
 # `(project, checkout, base, prompt)` -> `(exit code, the tree, what it said)`.

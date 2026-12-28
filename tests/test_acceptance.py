@@ -1311,6 +1311,37 @@ def test_a_case_never_seen_is_a_fail_at_the_check_after_its_deadline(tmp_path):
     assert lines[-1] == ac.FIND_THE_CASE
 
 
+def test_a_rarer_case_is_waited_for_as_long_as_its_check_says(tmp_path):
+    rare = waits("case_days = 45\n" + WAITS)
+    world = World(tmp_path)
+    world.runner.out = NOT_YET
+    world.tend(rare)
+    world.checker_says(rare, NOT_YET, measures=True, why="It counts real idle video.")
+    assert world.tend(rare)[0].status == ac.WAITING
+    world.clock.at += ac.CASE_DEADLINE
+    assert world.tend(rare)[0].status == ac.WAITING
+    world.clock.at += _dt.timedelta(days=45) - ac.CASE_DEADLINE
+    assert world.tend(rare)[0].why == ac.CASE_NEVER_SEEN
+
+
+def test_case_days_is_capped_and_a_bad_one_is_a_problem():
+    assert waits().case_days == ac.CASE_DEADLINE.days
+    assert waits("case_days = 999\n" + WAITS).case_days == ac.MAX_CASE_DAYS
+    for wrong in ("0", "true", "nan", '"30"'):
+        bad = ac.parse("desk-media", f"case_days = {wrong}\n{WAITS}")
+        assert bad.problems == ("case_days is not a positive number of days",)
+        assert bad.case_days == ac.CASE_DEADLINE.days
+
+
+def test_a_check_found_wanting_is_judged_and_rewritten_for_every_fault_at_once():
+    """agent-terminal's update and removed-worktree checks (5279f843, 95730372) were each
+    refused twice, for a different fault each time, and only two fails are allowed."""
+    prompt = " ".join(ac.brief("tvshell", waits(), TIP).split())
+    assert "name in --why each way it could pass with the symptom present" in prompt
+    assert "one or two sentences" not in prompt
+    assert "any other way the check could pass with the symptom present" in ac.REWRITE_THE_CHECK
+
+
 def test_a_checker_that_refuses_the_check_fails_it_though_its_case_has_not_happened(tmp_path):
     world = World(tmp_path)
     world.tend(waits())
