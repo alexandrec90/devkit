@@ -235,6 +235,7 @@ class World:
             fleet=self.join,
             mirror=self.mirror,
             tailnet=self.tailnet,
+            over_budget=lambda _devkit, _pinned: "",
         )
         return replace(base, **changes)
 

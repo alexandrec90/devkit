@@ -18,7 +18,9 @@ of `devkit-local-e2e` calls `tend`:
 2. **Gather what merged** since the last QA'd commit (`merged_prs`), each PR by its
    squash subject's `(#N)`, less bookkeeping: tidy commits, releases, devkit adoptions,
    Dependabot (`bookkeeping`). A batch of only those is QA'd by moving on.
-3. **One QA session per project batch** (`brief`), in a fresh tree of the project on a
+   So is a batch of only tests, checks and prose (`unseen`), and devkit is never QA'd.
+3. **One QA session per project a day** (`QA_EVERY`, `brief`), inside the day's budget for
+   every automated session (`session_budget.py`), in a fresh tree of the project on a
    new branch, with every PR's title and description. It validates real behaviour as a
    QA would: it runs what was installed and uses it, and it measures on real content.
    It records `verdict pass` or `verdict fail`. On a fail it also writes the acceptance
@@ -96,6 +98,7 @@ import notices
 import owner_presence
 import project_registry
 import qa_state
+import session_budget
 import sweep
 import task_branch as tb
 import utf8_console
@@ -104,6 +107,13 @@ from qa_state import FIXING, IDLE, QA, State
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 MAX_ROUNDS = 2
+# One session a project a day, over everything that merged since the last.
+QA_EVERY = _dt.timedelta(days=1)
+# Never QA'd: its changes are the harness's own, which its suites and the projects test. Of
+# the 69 PRs QA merged in the week of 2026-12-22, 23 were to devkit, each a new batch to QA.
+NOT_QAD = frozenset({"devkit"})
+# A path no use of the project shows (`unseen`).
+UNSEEN = re.compile(r"(^|/)(tests?|checks|\.github|\.claude|\.agents)/|\.(test|spec)\.\w+$|\.md$")
 QA_DEADLINE = _dt.timedelta(hours=6)
 # How long after its dispatch a failing session's fix is waited for. A fix that lands in
 # another repository, or never, has no PR here to see.
@@ -239,6 +249,15 @@ def bookkeeping(pr: dict) -> str:
     return ""
 
 
+def unseen(git: Git, since: str, target: str) -> bool:
+    """Whether everything changed after `since` up to `target` is tests, acceptance checks
+    or prose, which no use of the project shows. 20 of the 69 PRs QA merged in the week
+    of 2026-12-22 were only that, and each was QA'd in turn. Unreadable is not unseen."""
+    changed = git("diff", "--name-only", f"{since}..{target}")
+    paths = _out(changed).splitlines() if _ok(changed) else []
+    return bool(paths) and all(UNSEEN.search(path) for path in paths)
+
+
 def _gh_json(done: object) -> object:
     try:
         return json.loads(_out(done)) if _ok(done) else None
@@ -368,6 +387,9 @@ machine, for real.
    promise is the PR author's wording, correct it wherever it stands, a check's request
    and bound included, and say in the intent what is given up. The owner's own words you
    never reword.
+   Fail and fix only what the person who uses {project} would notice. A flaw in a test, in
+   the wording of a check or in a description is none: name it in the verdict and leave it,
+   and never write a check that measures another check.
 5. If nothing failed but a promise can only show over time (a scheduled job's next
    run, logs that build up through the owner's use, a day of real data), or only by
    disturbing an owner step 2's wait found at the PC, defer it rather than guess.
@@ -654,11 +676,23 @@ def _tend(project: str, checkout: Path, state: State, seams: Seams) -> tuple[Sta
     if fix_awaited(state, seams.now()):
         return state, f"{project}: QA waits for its fix ({state.fix_branch}) to merge"
     real = [pr for pr in prs if not pr["bookkeeping"]]
-    if not real:
+    if nothing := _nothing_to_qa(git, real, state.qa_through, target):
         state = replace(state, qa_through=target, status=IDLE, round=0, why="")
-        return state, f"{project}: only bookkeeping merged; QA'd through {target[:9]}"
+        return state, f"{project}: {nothing} merged; QA'd through {target[:9]}"
     checks = changed_checks(git, state.qa_through, target)
     return dispatch(project, checkout, base, Batch(target, real, checks), state, seams)
+
+
+def _nothing_to_qa(git: Git, real: list[dict], since: str, target: str) -> str:
+    """What the batch is only made of when it is QA'd by moving on, or ""."""
+    if not real:
+        return "only bookkeeping"
+    return "nothing a user could see" if unseen(git, since, target) else ""
+
+
+def _qad_today(state: State, now: _dt.datetime) -> bool:
+    last = _time(state.dispatched)
+    return last is not None and now - last < QA_EVERY
 
 
 @dataclass(frozen=True)
@@ -678,8 +712,12 @@ def dispatch(
     reported, and the batch stays un-QA'd for the next fire to send again. A refused
     login holds it unreported: that row already awaits the person, and a session sent
     into it would fail its round by saying nothing."""
+    if _qad_today(state, seams.now()):
+        return state, f"{project}: QA waits: one a day, and the last went at {state.dispatched}"
     if seams.login_refused(seams.root):
         return state, f"{project}: QA waits: this machine's Claude Code login is refused"
+    if why := session_budget.over(seams.root, session_budget.QA):
+        return state, f"{project}: QA waits: {why}"
     target, prs, before = batch.target, batch.prs, state
     state = replace(state, target=target, prs=[_summary(pr) for pr in prs])
     # Before the launch, so no fixer is sent at one of them while the session opens. A
@@ -698,6 +736,7 @@ def dispatch(
         if before.status == FIXING:
             state = replace(state, target=before.target, prs=before.prs)
         return state, f"{project}: QA not started -- {said}"
+    session_budget.record(seams.root, session_budget.QA, project)
     state = replace(state, status=QA, dispatched=_stamp(seams.now()), tree=tree)
     numbers = ", ".join(f"#{pr['number']}" for pr in state.prs)
     return state, f"{project}: QA sent at {target[:9]} for {numbers}"
@@ -723,7 +762,7 @@ def tend_all(checkouts: Path, names: Iterable[str], seams: Seams) -> list[str]:
     lines = []
     for name in names:
         checkout = checkouts / name
-        if not checkout.is_dir():
+        if name in NOT_QAD or not checkout.is_dir():
             continue
         try:
             state, line = tend(name, checkout, seams)

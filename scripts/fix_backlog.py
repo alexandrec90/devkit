@@ -33,6 +33,7 @@ import datetime as _dt
 import functools
 import hashlib
 import json
+import re
 import shutil
 import sys
 import time
@@ -44,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broken_pr_menu as menu
 import fix_checks
 import fix_cycle
+import fix_findings
 import fix_ledger
 import fix_plan
 import gate_evidence
@@ -64,6 +66,25 @@ GROUP_CLAIM = "ledger-"
 PEER_READ_SECONDS = 20
 # How much of another PC's row, and of the note that resolved it, a session is shown.
 SAID_WIDTH = 300
+
+
+# The rows a session is sent for, since 2026-12-28: work that could be lost, and delivery
+# that has stopped. Before, every row sent one, and the ledger filed as fast as sessions
+# closed it: 221 fixes in two weeks, 59% of them to code under a week old, 42 of them to
+# the detector that files friction. devkit's own red gate is no row and sends as ever.
+LOSES_WORK = ("unsaved-tree", "stranded-tree", "stranded-box", "stranded-checkout")
+STOPS_DELIVERY = ("pass-step-crashed", "ship-refused")
+DELIVERY_JOBS = re.compile(r"Scheduled: (Ship|Devkit Release|Upgrade Projects|After Merge)\b")
+
+
+def sends(item: triage.Item) -> bool:
+    """Whether a session is sent at this row."""
+    if item.event == fix_findings.FINDING:
+        kind = item.fields.get("detail", "").partition(":")[0]
+        return kind in LOSES_WORK or kind in STOPS_DELIVERY
+    if item.event == "scheduled-job-failed":
+        return any(DELIVERY_JOBS.search(value) for value in item.fields.values())
+    return False
 
 
 def group_claim(signature: tuple[str, ...]) -> str:
@@ -136,6 +157,9 @@ def ledger_failure(
 ) -> fix_plan.Failure | None:
     """The open backlog as a `LEDGER` failure with its groups as evidence; None when empty.
 
+    Only a row that `sends` is in it at all: the rest stay open on the ledger, listed by
+    `harness_triage.py` and the dashboard for whoever wants to read them, and send nobody.
+
     A group whose fix is still in flight (`in_flight`, `fix_verify.in_flight`'s) is shown
     as pending and sends nothing: its new rows are the defect waiting on a merge, and
     each one used to change the sha and send a session to re-prove it (d677ea57). One
@@ -150,6 +174,7 @@ def ledger_failure(
     items = triage.open_items(history)
     pending = triage.pending_groups(history, in_flight or {})
     person = triage.awaiting_person(items)
+    items = list(filter(sends, items))
     live = [i for i in items if i.signature not in pending and i.signature not in person]
     read = functools.cache(held or functools.partial(peer_held_here, devkit_dir))
     elsewhere = peer_groups(live, devkit_dir, read)

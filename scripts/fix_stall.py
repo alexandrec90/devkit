@@ -40,6 +40,7 @@ import fix_budget
 import fix_cycle
 import fix_findings
 import fix_plan
+import session_budget
 
 STALL_AFTER = _dt.timedelta(hours=24)
 # A hold for the nightly local run waits on a job that fires once a day and then waits for
@@ -118,6 +119,8 @@ TRACKED = (
     # on its own at `job_claims.WORKER_FIRST`. Spelled out for the line above's reason.
     "held for a worker",
     fix_budget.DAILY_CAPPED,
+    # The day's sessions are spent, on purpose: tomorrow's pass sends it.
+    session_budget.HELD,
 )
 
 

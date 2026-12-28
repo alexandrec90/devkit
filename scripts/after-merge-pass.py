@@ -90,6 +90,7 @@ import job_claims
 import ledger_mirror
 import machine_role
 import project_registry
+import session_budget
 import ship_intent
 import sweep
 import tailnet_peers
@@ -218,6 +219,10 @@ def session_state(tree: Path, now: float) -> str:
 login_refused_here = fix_loop.login_refused_here
 
 
+def over_budget_here(devkit_dir: Path, pinned: bool) -> str:
+    return session_budget.refusal(devkit_dir, session_budget.TASK, pinned=pinned)
+
+
 # Why an agent waits on a machine whose login is refused (`_held_here`, `_note`). Its clock
 # stops and files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
 # row is open, and that row already awaits the person's `claude auth login`. Filed as
@@ -280,6 +285,8 @@ class Seams:
     tailnet: Callable[[], str] = tailnet_peers.status
     # Read off the devkit checkout's ledger, so a test's is never the live one.
     login_refused: Callable[[Path], bool] = login_refused_here
+    # `(devkit checkout, whether only this PC can run it)`: why no session may start today.
+    over_budget: Callable[[Path, bool], str] = over_budget_here
 
 
 # --- what is kept on this machine ---------------------------------------------------------------
@@ -436,6 +443,8 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
     """
     if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
         return LOGIN_HELD
+    if task.kind == after_merge.AGENT and (why := _over_budget(task, cycle)):
+        return why
     needs = job_claims.Needs(
         docker=task.on == after_merge.DOCKER,
         checkout=board.project,
@@ -457,6 +466,14 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
         if tree := task_trees.removed_in(board.path, task.path, board.base, now, git_for):
             return f"the session in {tree} has already removed its file"
     return ""
+
+
+def _over_budget(task: Task, cycle: Cycle) -> str:
+    """Why no session may start for `task` today, or "" (`session_budget.py`). A task that
+    names a machine, or every one, can run nowhere else, so it may go from a PC that does
+    not dispatch."""
+    pinned = task.on not in (after_merge.ANY, after_merge.DOCKER)
+    return cycle.seams.over_budget(cycle.journal.devkit_dir, pinned)
 
 
 def _left_to_a_worker(task: Task, cycle: Cycle) -> str:
@@ -496,16 +513,23 @@ def _untrusted(task: Task, board: Board, cycle: Cycle) -> str:
     return f"Claude Code does not trust {board.path.name}"
 
 
+def _count(task: Task, cycle: Cycle) -> None:
+    what = f"{task.project}/{task.name}"
+    session_budget.record(cycle.journal.devkit_dir, session_budget.TASK, what)
+
+
 def _hand_over(task: Task, board: Board, prompt: str, cycle: Cycle) -> tuple[str, str]:
     """A session at `prompt`: `(HANDED, "")`, or `("", why not)` with nothing written, so the
     next cycle tries again."""
-    if why := _untrusted(task, board, cycle):
+    # Again here: a failed command's session comes this way with no `_held_here` for one.
+    if why := _over_budget(task, cycle) or _untrusted(task, board, cycle):
         return "", why
     session = Session(*cycle.seams.launch(task, board, prompt))
     if session.code != 0:
         words = session.said.strip().splitlines()
         return "", f"the launch was refused: {words[-1] if words else session.code}"
     cycle.spent_session()
+    _count(task, cycle)
     _write_result(task, cycle.seams, status=HANDED, tree=session.tree, branch=session.branch)
     return HANDED, ""
 
@@ -886,6 +910,8 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
     seams, git = cycle.seams, cycle.git(board)
     if seams.login_refused(cycle.journal.devkit_dir):
         return LOGIN_HELD
+    if hold := _over_budget(task, cycle):
+        return hold
     due = after_merge.noted(task, why)
     if hold := job_claims.refusal(job_claims.Needs(), cycle.machine(board.project)):
         return hold
@@ -898,6 +924,7 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
         job_claims.release(git, claim_id, seams.host)
         return "the launch was refused"
     cycle.spent_session()
+    _count(task, cycle)
     ref = job_claims.rerouted_ref(task.id)
     subject = f"rerouted {task.project}/{task.name} by {seams.host}"
     job_claims.stamp(git, ref, subject, _ref_sha(board, ref), seams.now())
@@ -961,7 +988,7 @@ def _clock(task: Task, why: str | None, board: Board, cycle: Cycle) -> None:
     key = after_merge.seen_key(task)
     if why:
         cycle.say(f"{task.project} {task.name}: not started: {why}")
-    if not why or why == LOGIN_HELD:
+    if not why or why == LOGIN_HELD or session_budget.held(why):
         cycle.due.pop(key, None)
         cycle.held.pop(key, None)
         return

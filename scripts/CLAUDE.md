@@ -281,8 +281,12 @@ runs after the last, and none stands between a change and `main`.
 | end-to-end, CI half | each project's `scripts/e2e.py --ci` | CI | each default-branch commit, the newest of a burst | the gate's `E2E` job |
 | heavy | each project's `scripts/e2e.py`, may take focus | the PC `devkit.localE2e` assigns | every half hour, what moved, only while the PC is idle; never a project whose `[delivery] e2e` is `ci` | `devkit-local-e2e` |
 | runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on; and its `checks/*.toml` (`acceptance.py`) | the same PC; a check whose `on` names another PC runs there | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
-| robo QA | a session that uses what merged, as a QA would, against each PR's description (`robo_qa.py`); what only time can show it defers to an acceptance check | the same PC, where `devkit.fixPass` is `dispatch` | once every tier above has passed a commit past the last QA'd one | `devkit-local-e2e` |
+| robo QA | a session that uses what merged, as a QA would, against each PR's description (`robo_qa.py`); what only time can show it defers to an acceptance check | the same PC, where `devkit.fixPass` is `dispatch` | at most once a day a project, once every tier above has passed a commit past the last QA'd one that a user could see; never devkit | `devkit-local-e2e` |
 | full | the `Nightly` workflow | CI | nightly | `.github/workflows/nightly.yml` |
+
+**Whatever starts a Claude session asks `session_budget.py` first and records the start
+there**, beside its login check, or the day's limit is not one. A hold from it is on purpose:
+it files nothing, and it stops any clock that would file the wait.
 
 Every tier's verdict also lands in **the trail of every change** (`change_audit.py`, the
 dashboard's Changes tab), which is the only history they have: each result file is
@@ -404,8 +408,8 @@ well as on write, because from a box those differ and the log is append-only. **
 is part of `Item.signature`** so the same hook failing under two runtimes is two items —
 a hook that misbehaves under one routinely behaves under the other — while **`host=`
 deliberately is not**, since one defect hit on two machines is one defect. The fix pass
-(`fix-pass.py`) sends the open backlog to its devkit session with everything else
-harness-shaped, and the `/triage-harness` skill is the same sweep run by hand; both are
+(`fix-pass.py`) sends its devkit session the open rows that lose work or stop delivery
+(`fix_backlog.sends`; the rest stay open and send nobody), and the `/triage-harness` skill is the same sweep run by hand; both are
 devkit-only on purpose: devkit is what reads this ledger, whatever project the session
 that hit a row was scoped to. That does not make every cause devkit's -- a
 `scheduled-job-failed` row from `collectors.py fire <project>` ran that project's code

@@ -49,8 +49,33 @@ PRS = {
 }
 
 
+QA_EVERY = robo_qa.QA_EVERY
+
+
+@pytest.fixture(autouse=True)
+def no_wait_between_sessions(monkeypatch):
+    """The rounds below run back to back; the wait between them has its own test."""
+    monkeypatch.setattr(robo_qa, "QA_EVERY", _dt.timedelta(0))
+
+
 def done(code: int = 0, out: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], code, out, "")
+
+
+@pytest.mark.parametrize(
+    ("touched", "hidden"),
+    [
+        ("tests/test_a.py\nchecks/x.toml\nREADME.md\n", True),
+        ("frontend/src/a.test.ts\n.github/workflows/pr-gate.yml\n", True),
+        ("tests/test_a.py\napp.py\n", False),
+        ("src/contests/view.py\n", False),
+        ("", False),
+    ],
+)
+def test_only_tests_checks_and_prose_are_unseen(touched, hidden):
+    repo = Repo()
+    repo.touched = touched
+    assert robo_qa.unseen(repo.git, SHA[0], SHA[1]) is hidden
 
 
 class Repo:
@@ -61,6 +86,7 @@ class Repo:
         self.runs = runs if runs is not None else []
         self.prs = PRS if prs is None else prs
         self.changed = ""  # what the batch changed under `checks/`
+        self.touched = "app.py\n"  # everything it changed
 
     def git(self, *args: str, **_kw) -> subprocess.CompletedProcess[str]:
         if args[0] == "fetch":
@@ -79,7 +105,7 @@ class Repo:
             lines = HISTORY[SHA.index(since) + 1 : SHA.index(target) + 1]
             return done(0, "\n".join(f"{sha}\t{subject}" for sha, subject in reversed(lines)))
         if args[0] == "diff":
-            return done(0, self.changed)
+            return done(0, self.changed if "--" in args else self.touched)
         raise AssertionError(args)
 
     def gh(self, *args: str, **_kw) -> subprocess.CompletedProcess[str]:
@@ -260,6 +286,47 @@ def test_a_batch_of_bookkeeping_alone_is_qad_by_moving_on(tmp_path):
     state, line = harness.tend()
     assert state.qa_through == SHA[3] and harness.launched == []
     assert "bookkeeping" in line
+
+
+def test_a_batch_no_user_could_see_is_qad_by_moving_on(tmp_path):
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    harness.repo.touched = "checks/guide.toml\ntests/test_guide.py\n"
+    state, line = harness.tend()
+    assert state.qa_through == SHA[4] and harness.launched == []
+    assert "nothing a user could see" in line
+
+
+def test_a_project_is_qad_once_a_day_over_all_that_merged(tmp_path, monkeypatch):
+    monkeypatch.setattr(robo_qa, "QA_EVERY", QA_EVERY)
+    harness = start(tmp_path, through=1, tip=4, runs=[gate(SHA[4])])
+    harness.tend()
+    harness.verdict("pass", "0.4 s")
+    harness.tend()
+    harness.repo.tip, harness.repo.runs = 5, [gate(SHA[5])]
+    harness.now = NOW + _dt.timedelta(hours=20)
+    state, line = harness.tend()
+    assert len(harness.launched) == 1 and "one a day" in line and state.qa_through == SHA[4]
+    harness.now = NOW + _dt.timedelta(hours=25)
+    harness.tend()
+    assert len(harness.launched) == 2
+
+
+def test_a_spent_day_holds_the_batch_and_reports_nothing(tmp_path):
+    harness = start(tmp_path, through=3, tip=4, runs=[gate(SHA[4])])
+    budget = robo_qa.session_budget
+    for _ in range(budget.SHARE[budget.QA]):
+        budget.record(tmp_path, budget.QA, "other")
+    state, line = harness.tend()
+    assert harness.launched == [] and budget.HELD in line
+    assert state.reports == [] and state.qa_through == SHA[3]
+
+
+def test_devkit_is_never_qad(tmp_path, monkeypatch):
+    monkeypatch.setattr(robo_qa, "dispatches_here", lambda _root: True)
+    for name in ("devkit", "tv"):
+        (tmp_path / name).mkdir()
+    lines = robo_qa.tend_all(tmp_path, ["devkit", "tv"], Harness(tmp_path, Repo()).seams())
+    assert len(lines) == 1 and lines[0].startswith("tv:")
 
 
 def test_a_green_batch_sends_one_qa_session_told_what_each_pr_promised(tmp_path):
