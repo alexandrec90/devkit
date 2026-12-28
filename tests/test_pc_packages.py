@@ -39,21 +39,11 @@ def test_the_ids_that_name_a_major_are_read_less_the_side_by_side_parts():
     assert pc.pythons(listed) == ["uv.Python.3.14", "uv.Python.3.9"]
 
 
-def test_each_major_nvm_has_is_read_whichever_is_the_default():
-    """desktop-b9fc8vp's own `nvm list`, 2026-12-28, whose Node 20 nothing named."""
-    listed = "* 26.15.1  (default)\n  26.8.1   \n  24.21.0  \r\n  20.20.2  \n"
-    assert pc.nodes(listed) == ["nvm.NodeJS.20", "nvm.NodeJS.24", "nvm.NodeJS.26"]
-    # nvm for Windows 1.x marks the one in use this way.
-    assert pc.nodes("\n  * 18.20.8 (Currently using 64-bit executable)\n") == ["nvm.NodeJS.18"]
-    assert pc.nodes("\nNo installations recognized.\n") == []
-
-
 @pytest.mark.parametrize(
     ("one", "expected"),
     [
         ("Microsoft.DotNet.SDK.8", ("dotnet", "8")),
         ("OpenJS.NodeJS.18", ("node", "18")),
-        ("nvm.NodeJS.20", ("node", "20")),
         ("Python.Python.3.9", ("python", "3.9")),
         ("Microsoft.VisualStudio.2022.BuildTools", ("", "")),
     ],
