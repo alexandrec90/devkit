@@ -1,0 +1,31 @@
+request = """
+(Robo QA, failing part of devkit #1404, "Stop filing a live session's scratch task as
+unowned".) "`project_tasks.unowned` now leaves out a task whose every command runs a file in
+a Claude Code job folder (`runs_session_scratch`), for a day after that job's `state.json`
+was last written. A task the session leaves behind is still a finding: once the day is over,
+or as soon as the job folder is gone."
+"""
+symptom = """
+On DESKTOP-900MT6F on 2026-12-28 a QA session registered a task of two commands, both in its
+own live job folder. The installed `project_tasks.py` answered "UNOWNED: qa-1404-two -- runs:
+Multiple actions": `schtasks` prints those words in place of the commands of any task that
+has more than one. A task of one command was left out as promised.
+"""
+asked = "2026-12-28"
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/session_scratch_tasks.py"']
+
+# Tasks really registered here, of one command and of two, in a live session's job folder.
+[measure.live_tasks]
+min = 2
+
+[measure.live_tasks_unowned]
+max = 0
+
+# The same two of a session last heard from two days ago, the same two of a job folder that
+# is gone, and one with a second command outside its live session's folder.
+[measure.left_tasks]
+min = 5
+
+[measure.left_tasks_not_named]
+max = 0

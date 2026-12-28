@@ -512,6 +512,22 @@ def parse_task(text: str) -> Registration | None:
     )
 
 
+_ANY_ACTION = re.compile(r"<(Exec|ComHandler|SendEmail|ShowMessage)\b[^>]*>(.*?)</\1>", re.S)
+
+
+def task_commands(text: str) -> list[str]:
+    """Every action of the task document `text`, in order: a command with its arguments, or
+    the kind of an action that runs none. [] for anything that is not a task document."""
+    found = []
+    for kind, body in _ANY_ACTION.findall(text):
+        if kind == "Exec":
+            parts = (_field(body, "Command") or "", _field(body, "Arguments") or "")
+            found.append(" ".join(part.strip() for part in parts if part.strip()))
+        else:
+            found.append(kind)
+    return [each for each in found if each]
+
+
 def query_xml_argv(name: str) -> list[str]:
     """The query `run_check` makes. `/XML` rather than `/FO LIST /V` because the
     document is locale-neutral and separates the command from its arguments, which the

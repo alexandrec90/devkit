@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+import devkit_schtasks
 import harness_config
 import schedule_health
 
@@ -283,27 +284,51 @@ def unowned_on_machine(claimed: Iterable[str]) -> list[str]:
     return [] if stdout is None else unowned(stdout, claimed)
 
 
+# What `schtasks /Query /FO CSV /V` prints as the `Task To Run` of a task with more than one.
+SEVERAL_ACTIONS = "Multiple actions"
+
+
+def commands_of(task: str) -> list[str]:
+    """Every action of the registered root-folder `task`, off its document; [] when that
+    cannot be read."""
+    try:
+        said = subprocess.run(
+            devkit_schtasks.query_xml_argv(task),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+            check=False,
+            creationflags=schedule_health.NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return devkit_schtasks.task_commands(said.stdout or "") if said.returncode == 0 else []
+
+
 def actions(stdout: str) -> dict[str, str]:
     """`{task: what it runs}` for the root-folder tasks in `schtasks /Query /FO CSV /V`
     output: its `Task To Run`, the command and arguments the scheduler starts.
 
     An unowned task's row said only its name, and finding the script it ran -- under
     `C:\\ProgramData\\monitor-idle\\`, outside every repo -- took a sweep a
-    `Get-ScheduledTask` and a grep of every transcript (d8acaabd). A task with several
-    actions has a row each; they are joined with ` ; `."""
-    runs: dict[str, list[str]] = {}
+    `Get-ScheduledTask` and a grep of every transcript (d8acaabd). The output has a row per
+    trigger, and says only `SEVERAL_ACTIONS` of a task with more than one command, so
+    those are asked of the task itself (`commands_of`) and joined with ` ; `. A live
+    session's task of two scratch commands was called unowned over that (QA of #1404)."""
+    runs: dict[str, str] = {}
     for row in csv.DictReader(io.StringIO(stdout)):
         raw = row.get("TaskName") or ""
         name = raw.lstrip("\\")
         action = (row.get("Task To Run") or "").strip()
         if raw == "TaskName" or not name or "\\" in name or not action:
             continue
-        if action == schedule_health.NEVER:
+        if action == schedule_health.NEVER or name in runs:
             continue
-        seen = runs.setdefault(name, [])
-        if action not in seen:
-            seen.append(action)
-    return {name: " ; ".join(each) for name, each in runs.items()}
+        if action == SEVERAL_ACTIONS:
+            action = " ; ".join(dict.fromkeys(commands_of(name))) or action
+        runs[name] = action
+    return runs
 
 
 def actions_on_machine() -> dict[str, str]:
