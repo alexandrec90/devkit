@@ -52,8 +52,9 @@ projects = [
 "devkit.dashboardHost" = "desktop-b9fc8vp"
 
 # The PC that keeps each project's shared secrets, as `~/.devkit/secrets/<project>.env`
-# (scripts/secrets_sync.py). Every PC's after-merge pass merges them into its `.env`
-# files over ssh, so a key is edited there once. On around the clock, like the dashboards.
+# (scripts/secrets_sync.py). Every PC's `devkit-secrets` job merges them into its `.env`
+# files over ssh, and this PC's takes a key changed on any of them. On around the clock,
+# like the dashboards.
 "devkit.secretsHost" = "desktop-b9fc8vp"  # pragma: allowlist secret - a hostname, not a credential
 
 # The keys a project rewrites in its own `.env`, which that sync therefore never stores,

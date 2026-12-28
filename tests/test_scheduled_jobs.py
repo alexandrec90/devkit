@@ -382,6 +382,7 @@ UNATTENDED: dict[str, str] = {
     "scripts/e2e-pass.py": "devkit-local-e2e runs it every half hour; it spawns each project's e2e.py",
     "scripts/after-merge-pass.py": "devkit-after-merge runs it every 5 min; it spawns queued commands",
     "scripts/host_resources.py": "devkit-resources runs it every 5 min; it spawns nothing",
+    "scripts/secrets_sync.py": "devkit-secrets runs it every 10 min; it spawns ssh through fleet.spawn",
     "scripts/fleet_ssh.py": "the ssh-keygen, tailscale, whoami and icacls the pass's fleet join makes",
     "scripts/e2e.py": "the pass spawns devkit's own; it spawns pytest over the local tier",
     "scripts/tier-pass.py": "devkit-medium-tier runs it every 15 minutes; it spawns each suite",
@@ -444,6 +445,7 @@ DELEGATES_ITS_SPAWNS: dict[str, str] = {
     "scripts/fix_trigger.py": "scripts/sweep.py",
     "scripts/notify-listen.py": "scripts/notify.py",
     "scripts/fleet-audit.py": "scripts/fleet.py",
+    "scripts/secrets_sync.py": "scripts/fleet.py",
 }
 
 # An entry point a job launches that spawns nothing and delegates to no module that
