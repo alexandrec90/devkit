@@ -38,6 +38,8 @@ from fix_plan import (
     MEDIUM_TIER,
     PR,
     PROJECT_OWNED,
+    HOLD_ENTRY,
+    LIBRARY_ENTRY,
     RUNTIME_ENTRY,
     RUNTIME_HEALTH,
     SERVICE_ENTRY,
@@ -1099,6 +1101,13 @@ def _runs_note(runs: list[str]) -> str:
     )
 
 
+# What ends the comment above an ignore, as `dependabot_holds` reads it.
+LOOK_AGAIN = (
+    "with the words look again and a date, spelled YYYY-MM-DD and at most 180 days out "
+    "(look again 2027-03-26): the pass sends a session again once that day comes"
+)
+
+
 def service_prompt(failure: Failure, branch: str, move: str) -> str:
     """One compose service's new major, data and all (`service_majors`), supervised to the
     end by what the session ships: the owner's call, 2026-12-23, since a migration left to
@@ -1112,9 +1121,11 @@ def service_prompt(failure: Failure, branch: str, move: str) -> str:
         "(1) Read upstream's upgrade notes for every major crossed, take them one at a time "
         "where upstream says to, and check that the application and its extensions support "
         "the target. If they do not, take the newest major they do support, if one is newer, "
-        "and also add an ignore for that image's name to .github/dependabot.yml with the "
-        "reason beside it, and a .devkit-queue agent task dated three months out that removes "
-        "the ignore and looks again: without the ignore this session is sent again. "
+        "and also add an ignore for that image's name to .github/dependabot.yml, with the "
+        f"reason in a comment above it that ends {LOOK_AGAIN}: without the ignore this session "
+        "is sent again. "
+        "Where the only file named is a workflow, nothing holds data: move the image there, "
+        "run the job's tests on it, and skip steps 2 to 6. "
         "(2) Find every PC that holds this service's data: docker volume ls here and over ssh "
         "on each fleet PC, and scripts/collectors.py status in devkit's checkout for the one "
         "that runs it. A PC you cannot reach still gets its task in step 5. "
@@ -1161,9 +1172,40 @@ RUNTIME_TESTS = (
 )
 
 
+def _library_moves(sig: tuple[str, ...]) -> str:
+    """The libraries a lock holds behind, and the ignores nobody dated."""
+    libraries = [e.removeprefix(LIBRARY_ENTRY) for e in sig if e.startswith(LIBRARY_ENTRY)]
+    holds = [e.removeprefix(HOLD_ENTRY) for e in sig if e.startswith(HOLD_ENTRY)]
+    moves = (
+        f" These libraries are locked behind a release that has been out for weeks: "
+        f"{'; '.join(libraries)}. Move each to its newest release, majors included, and fix "
+        "what that breaks in the code or the tests. Widen a cap of the project's own that "
+        "stops one. Then find why Dependabot did not move them -- its runs in this "
+        "repository's Actions, an update PR somebody closed, its config -- and fix that too "
+        "where the cause is in this repository. One that cannot move yet, since it breaks "
+        "something with no answer upstream or another package holds it back, moves as far as "
+        "it can and gets an ignore by its name in .github/dependabot.yml, with the reason in "
+        f"a comment above it that ends {LOOK_AGAIN}. Where a package has held it back for "
+        "half a year, replace that package if another does its job."
+        if libraries
+        else ""
+    )
+    dated = (
+        f" These ignores in .github/dependabot.yml have no day to look again, or it has come: "
+        f"{'; '.join(holds)}. Look at each now: where the reason is gone, remove the ignore "
+        "and make the move, except a compose service's major, which gets a session of its own "
+        "once the ignore is gone. Where it still stands, keep the ignore, with the reason in "
+        f"a comment above it that ends {LOOK_AGAIN}."
+        if holds
+        else ""
+    )
+    return moves + dated
+
+
 def coverage_prompt(failure: Failure, branch: str) -> str:
-    """What no updater moves in a project (`update_coverage`): old runtimes, and manifests
-    Dependabot's config does not name. No quotes or backticks, as in every prompt here."""
+    """What no updater moves in a project (`update_coverage`): old runtimes, manifests
+    Dependabot's config does not name, libraries behind and ignores with no end. No quotes
+    or backticks, as in every prompt here."""
     sig = failure.signature
     if services := [e.removeprefix(SERVICE_ENTRY) for e in sig if e.startswith(SERVICE_ENTRY)]:
         return service_prompt(failure, branch, services[0])
@@ -1185,7 +1227,8 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
     )
     entries = (
         f" No Dependabot entry reads these: {'; '.join(manifests)}. Add one to "
-        ".github/dependabot.yml for each, shaped like the entries already there: weekly, the "
+        ".github/dependabot.yml for each, or let the one there open PRs where its "
+        "open-pull-requests-limit is 0, shaped like the entries already there: weekly, the "
         "same assignees, minor and patch grouped, majors on their own. A docker entry ignores "
         "python and node majors and minors, since those are the runtime moves above. A "
         "docker-compose entry ignores version-update:semver-major for every dependency, since "
@@ -1198,10 +1241,11 @@ def coverage_prompt(failure: Failure, branch: str) -> str:
         else ""
     )
     return _framed(
-        f"{failure.title}.{moves}{entries} The files behind each are listed in "
+        f"{failure.title}.{moves}{entries}{_library_moves(sig)} The files behind each are listed in "
         f"{EVIDENCE_DIR}/{DEPENDABOT_EVIDENCE} in this worktree -- read it first. This worktree "
         f"is on the fresh branch {branch} off origin/{failure.base}. Run the project's tests on "
-        "the result. In the intent's body, name each runtime with the version it moved to, and "
+        "the result. In the intent's body, name each runtime and library with the version it "
+        "moved to, each ignore looked at by its name, and "
         "for each entry added its ecosystem and the word Dependabot: the pass reads a gap as "
         f"being closed by an open PR that says so, and sends again at one that none does. {FINISH}"
     )

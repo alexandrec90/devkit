@@ -32,7 +32,12 @@ PYTHON_FEED = [
     {"cycle": "3.14", "releaseDate": "2025-10-07", "lts": False},
     {"cycle": "3.9", "releaseDate": "2020-10-05", "lts": False},
 ]
-LATEST = {"node": "26", "python": "3.14"}
+DOTNET_FEED = [
+    {"cycle": "11", "releaseDate": "2026-11-10", "lts": False},
+    {"cycle": "10", "releaseDate": "2025-11-11", "lts": True},
+    {"cycle": "9", "releaseDate": "2024-11-12", "lts": False},
+]
+LATEST = {"node": "26", "python": "3.14", "dotnet": "10"}
 CONFIG = "version: 2\nupdates:\n" + "".join(
     f"  - package-ecosystem: {name}\n    directory: /\n"
     for name in ("uv", "github-actions", "pre-commit")
@@ -40,7 +45,8 @@ CONFIG = "version: 2\nupdates:\n" + "".join(
 
 
 def feed(url: str) -> bytes:
-    return json.dumps(NODE_FEED if "nodejs" in url else PYTHON_FEED).encode()
+    rows = NODE_FEED if "nodejs" in url else DOTNET_FEED if "dotnet" in url else PYTHON_FEED
+    return json.dumps(rows).encode()
 
 
 def offline(*_asked: object) -> NoReturn:
@@ -77,6 +83,7 @@ def test_a_release_counts_once_it_has_settled():
     assert uc.newest(NODE_FEED, "node", _dt.date(2026, 11, 1)) == "24", "four days into LTS"
     assert uc.newest(PYTHON_FEED, "python", today) == "3.14", "3.15 is ten weeks old"
     assert uc.newest(PYTHON_FEED, "python", _dt.date(2027, 5, 1)) == "3.15"
+    assert uc.newest(DOTNET_FEED, "dotnet", today) == "10", "11 is no long-term release"
 
 
 @pytest.mark.parametrize("rows", [None, {}, [], ["x"], [{"cycle": "26", "lts": "soon"}]])
@@ -143,6 +150,19 @@ def test_a_file_pinning_two_versions_is_read_by_its_oldest():
         (".devkit.toml", '[python]\nversion = "3.12"\n', "runtime python 3.12 -> 3.14"),
         ("Dockerfile", "FROM python:3.9-slim\n", "runtime python 3.9 -> 3.14"),
         ("docker-compose.yml", "    image: node:22-alpine\n", "runtime node 22 -> 26"),
+        # skinamp, 2026-12-27: out of support for six weeks, and current by every reading.
+        (
+            ".github/workflows/release.yml",
+            '          dotnet-version: "9.0.x"\n',
+            "runtime dotnet 9 -> 10",
+        ),
+        ("global.json", '{"sdk": {"version": "8.0.400"}}', "runtime dotnet 8 -> 10"),
+        ("App/App.csproj", "<TargetFramework>net9.0-windows</", "runtime dotnet 9 -> 10"),
+        (
+            "Dockerfile",
+            "FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build\n",
+            "runtime dotnet 9 -> 10",
+        ),
     ],
 )
 def test_a_pin_behind_is_found_wherever_it_is(path, text, entry):
@@ -186,10 +206,15 @@ def test_a_manifest_the_config_does_not_name_is_a_gap():
     assert uc.uncovered(files, npm) == []
 
 
-def test_a_config_that_is_absent_covers_nothing_and_an_unreadable_one_says_nothing():
+def test_a_config_that_is_absent_unreadable_or_opens_no_pr_covers_nothing():
+    """One that could not be parsed, or whose entry may open no PR, read as current."""
     files = {"pyproject.toml": "[project]\n"}
-    assert entries(uc.uncovered(files, None)) == ["uncovered uv in /"]
-    assert uc.uncovered(files, "updates:\n  - {package-ecosystem: uv}\n") == []
+    flow = "updates:\n  - {package-ecosystem: uv}\n"
+    shut = CONFIG.replace("uv\n    directory: /\n", "uv\n    directory: /\n    LIMIT\n")
+    shut = shut.replace("LIMIT", "open-pull-requests-limit: 0")
+    for config in (None, flow, shut):
+        assert entries(uc.uncovered(files, config)) == ["uncovered uv in /"]
+    assert uc.uncovered(files, shut.replace("limit: 0", "limit: 5")) == []
 
 
 def test_only_a_remote_hook_that_is_not_devkits_needs_an_updater():
@@ -259,13 +284,16 @@ def test_a_tree_git_cannot_show_is_unknown_not_current():
 DATABASES = "services:\n  a:\n    image: postgres:16\n  b:\n    image: redis:7\n"
 
 
-def known(**newer: str) -> uc.service_majors.Majors:
-    """Answers already read today, so no registry is asked."""
-    images = {
-        ref.replace("_", ":"): {"asked": NOW.isoformat(), "newer": tag}
-        for ref, tag in newer.items()
+def known(libraries: dict[str, dict[str, str]] | None = None, **newer: str) -> uc.Asks:
+    """Answers already read today, so no registry is asked: each library's releases, and
+    each image's newer major."""
+    at = NOW.isoformat()
+    images = {ref.replace("_", ":"): {"asked": at, "newer": tag} for ref, tag in newer.items()}
+    packages = {
+        name: {"asked": at, "releases": releases, "requires": []}
+        for name, releases in (libraries or {}).items()
     }
-    return uc.service_majors.Majors({"images": images}, NOW)
+    return uc.asks({"images": images, "libraries": packages}, NOW, offline)
 
 
 def test_one_service_is_moved_at_a_time():
@@ -294,6 +322,107 @@ def test_a_service_waits_until_nothing_else_is_behind():
     assert uc.read_gaps(tree(files), "main", LATEST) == [], "no registry to ask"
 
 
+# --- libraries, holds and other runtimes ---------------------------------------------
+
+LOCK = """[[package]]
+name = "p"
+source = { virtual = "." }
+dependencies = [{ name = "lightgbm" }, { name = "polars" }]
+[[package]]
+name = "lightgbm"
+version = "4.6.0"
+source = { registry = "https://pypi.org/simple" }
+[[package]]
+name = "polars"
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
+"""
+PROJECT = '[project]\ndependencies = ["lightgbm", "polars"]\n'
+RELEASED = {"uv lightgbm": {"4.7.0": "2026-07-18"}, "uv polars": {"2.2.0": "2026-10-01"}}
+LOCKED = {"pyproject.toml": PROJECT, "uv.lock": LOCK, ".github/dependabot.yml": CONFIG}
+
+
+def held_config(comment: str) -> str:
+    ignore = f'    ignore:\n      # {comment}\n      - dependency-name: "lightgbm"\n'
+    return CONFIG.replace("uv\n    directory: /\n", "uv\n    directory: /\n" + ignore)
+
+
+def test_a_library_no_updater_moved_is_a_gap_whatever_the_updater_said():
+    """ibkr_trader, 2026-12-27: current by every reading, sixteen dependencies behind."""
+    asked = known(RELEASED)
+    (gap,) = uc.read_gaps(tree(LOCKED), "main", LATEST, asked) or []
+    assert gap.entry == "library lightgbm 4.6.0" and gap.key == "library lightgbm"
+    assert gap.where == ("uv.lock: lightgbm 4.6.0, and 4.7.0 is out; behind since 2026-07-18",)
+    assert asked.unanswered == [] and asked.held == []
+    assert uc.names(gap, {"title": "Bump the group", "body": "Bumps LightGBM to 4.7.0"})
+    assert not uc.names(gap, {"title": "Bump polars", "body": None})
+
+
+def test_a_dated_ignore_holds_a_library_and_an_undated_one_is_a_gap_itself():
+    asked = known(RELEASED)
+    dated = {**LOCKED, ".github/dependabot.yml": held_config("breaks x. look again 2027-02-01")}
+    assert uc.read_gaps(tree(dated), "main", LATEST, asked) == []
+    assert any("lightgbm" in line and "held until 2027-02-01" in line for line in asked.held)
+    undated = {**LOCKED, ".github/dependabot.yml": held_config("breaks x")}
+    gaps = uc.read_gaps(tree(undated), "main", LATEST, asked) or []
+    assert entries(gaps) == ["hold lightgbm", "library lightgbm 4.6.0"]
+    assert gaps[0].where == (".github/dependabot.yml: no date beside it",)
+    assert uc.names(gaps[0], {"title": "Look at lightgbm again", "body": ""})
+
+
+def test_a_library_another_package_holds_back_is_said_until_it_is_overdue():
+    lock = LOCK.replace("dependencies = [{", "dependencies = [{ name = 'mlflow' }, {", 1) + (
+        '[[package]]\nname = "mlflow"\nversion = "3.9"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'dependencies = [{ name = "lightgbm" }]\n'
+    )
+    releases = {**RELEASED, "uv mlflow": {"3.9": "2026-01-01"}}
+    for day, overdue in (("2026-07-18", False), ("2026-01-18", True)):
+        asked = known({**releases, "uv lightgbm": {"4.7.0": day}})
+        asked.libraries.known["uv mlflow"]["requires"] = ["lightgbm<4.7"]
+        gaps = uc.library_gaps({"uv.lock": lock}, None, asked)
+        assert bool(gaps) is overdue
+        said = gaps[0].where if overdue else asked.held
+        assert "held back by mlflow" in said[0]
+
+
+def test_what_nothing_here_can_read_is_said_and_never_current():
+    asked = known()
+    files = {
+        "package.json": PACKAGE,
+        "pyproject.toml": PROJECT,
+        "uv.lock": LOCK,
+        "go.mod": "module x\n",
+        ".ruby-version": "3.4\n",
+        "tests/.ruby-version": "3.4\n",
+        ".github/workflows/ci.yml": "      - java-version: '21'\n        node-version: 26\n",
+    }
+    uc.read_gaps(tree(files), "main", LATEST, asked)
+    assert asked.unanswered == [
+        "the java .github/workflows/ci.yml pins",
+        "the runtime .ruby-version pins",
+        "go.mod has no lock to read",
+        "package.json has no lock to read",
+        "uv lightgbm",
+        "uv polars",
+    ]
+    uc.read_gaps(tree({"uv.lock": "not toml ["}), "main", LATEST, asked)
+    (line,) = asked.unanswered
+    assert line.startswith("a lock that will not parse")
+
+
+def test_a_workflows_service_container_is_read_and_a_pin_is_the_compose_files():
+    asked = known(postgres_16="18")
+    job = {".github/workflows/ci.yml": "  image: mirror.gcr.io/library/postgres:16\n"}
+    asked.majors.known["mirror.gcr.io/library/postgres:16"] = asked.majors.known["postgres:16"]
+    (gap,) = uc.read_gaps(tree(job), "main", LATEST, asked) or []
+    assert gap.entry == "service mirror.gcr.io/library/postgres 16 -> 18"
+    assert asked.pins == []
+    both = {**job, "compose.yaml": "services:\n  a:\n    image: postgres:16\n"}
+    uc.read_gaps(tree(both), "main", LATEST, asked)
+    assert asked.pins == ["postgres:16"]
+
+
 def test_a_compose_file_with_a_versioned_service_needs_an_entry():
     assert entries(uc.uncovered({"compose.yaml": DATABASES}, CONFIG)) == [
         "uncovered docker-compose in /"
@@ -305,6 +434,34 @@ def test_a_pr_answers_a_service_by_its_image_and_target():
     gap = uc.Gap("k", "service timescale/timescaledb 2-pg16 -> 2-pg18", ())
     assert uc.names(gap, {"title": "Move timescale/timescaledb to 2-pg18", "body": ""})
     assert not uc.names(gap, {"title": "Move timescale/timescaledb to 2-pg17", "body": ""})
+
+
+def test_a_manifest_is_unlocked_only_where_no_lock_stands_at_or_above_it():
+    files = {"package-lock.json": "{}", "web/package.json": PACKAGE, "pyproject.toml": PROJECT}
+    assert uc.unlocked(files) == ["pyproject.toml has no lock to read"]
+    assert uc.unlocked({"pyproject.toml": "[tool.ruff]\n", "Dockerfile": "FROM a:1\n"}) == []
+
+
+def test_a_runtime_with_a_feed_is_no_other_runtime():
+    job = {".github/workflows/a.yml": "  python-version: '3.14'\n  go-version: ${{ x }}\n"}
+    assert uc.other_runtimes(job, job) == []
+    assert uc.other_runtimes({}, ["a/rust-toolchain.toml"]) == [
+        "the runtime a/rust-toolchain.toml pins"
+    ]
+
+
+def test_an_ignore_is_a_gap_until_it_has_a_day_ahead_of_it():
+    held = held_config("breaks x. look again 2027-02-01")
+    assert uc.hold_gaps(held, NOW.date()) == []
+    (gap,) = uc.hold_gaps(held, _dt.date(2027, 2, 1))
+    assert gap.where == (".github/dependabot.yml: 2027-02-01",)
+    assert uc.hold_gaps(None, NOW.date()) == []
+
+
+def test_this_pcs_node_is_read_against_the_newest_known():
+    assert uc.newest_node({"newest": LATEST}) == "26" and uc.newest_node({}) == ""
+    assert uc.node_reading({"newest": LATEST}, "24.1.0")[-1] == "node_majors_behind = 2"
+    assert uc.node_reading({}, "24.1.0") == uc.node_reading({"newest": LATEST}, "") == []
 
 
 # --- one failure ---------------------------------------------------------------------
@@ -416,8 +573,8 @@ def hosted(repos: list[dict], files: dict[str, dict[str, str]], asked: list | No
 
 
 def every(state: dict, ask, registered=()) -> list[str]:
-    majors = uc.EveryMajor(state, NOW, offline)
-    return uc.every_project(state, uc.Hub("someone", ask), registered, majors)
+    asked = uc.asks(state, NOW, offline)
+    return uc.every_project(state, uc.Hub("someone", ask), registered, asked)
 
 
 def test_a_project_this_pc_has_no_checkout_of_is_read_off_github():
@@ -436,11 +593,17 @@ def test_a_project_read_lately_is_not_read_again_and_a_retired_one_is_dropped():
     state = {
         "newest": LATEST,
         "projects": {"here": recorded, "retired": recorded, "gone": recorded},
-        "checked": {"here": NOW.isoformat(), "stale": (NOW - uc.STALE_AFTER - DAY).isoformat()},
+        "checked": {
+            "here": NOW.isoformat(),
+            "before": NOW.isoformat(),
+            "stale": (NOW - uc.STALE_AFTER - DAY).isoformat(),
+        },
+        "pins": {"here": [], "stale": []},
     }
     long_ago = NOW - uc.ACTIVE_WITHIN - DAY
     repos = [
         repo("here", NOW),
+        repo("before", NOW),
         repo("stale", NOW),
         repo("retired", NOW, isArchived=True),
         repo("gone", long_ago),
@@ -448,9 +611,9 @@ def test_a_project_read_lately_is_not_read_again_and_a_retired_one_is_dropped():
         repo("quiet", long_ago),
     ]
     asked: list[str] = []
-    files = {name: {".python-version": "3.14\n"} for name in ("stale", "quiet")}
+    files = {name: {".python-version": "3.14\n"} for name in ("before", "stale", "quiet")}
     assert every(state, hosted(repos, files, asked), ["quiet", "retired"]) == []
-    assert set(asked) == {"stale", "quiet"}
+    assert set(asked) == {"before", "stale", "quiet"}, "`before` was recorded with no library read"
     assert state["projects"] == {"here": recorded}
 
 
@@ -480,7 +643,7 @@ def test_a_project_that_could_not_be_read_is_never_current():
     }
     state = {"newest": LATEST, "read": NOW.isoformat(), "projects": {}}
     unread = every(state, hosted(repos, files), ["missing"])
-    assert unread == ["empty", "huge", "missing", "served"]
+    assert unread == ["empty", "huge", "missing", "served (postgres:16)"]
     lines = uc.measure(state, "26.15.1", NOW, unread)
     assert "projects_all_current = 0" in lines
     assert "  missing: could not be read" in lines
@@ -490,6 +653,27 @@ def test_the_fix_pass_records_a_project_with_no_gap_as_read(tmp_path):
     state: dict = {}
     assert made(tmp_path, {"README.md": ""}, state=state) is None
     assert list(state["checked"].values()) == [NOW.isoformat()]
+
+
+def test_a_project_with_an_unanswered_registry_is_not_recorded_as_read():
+    asked = known()
+    state: dict = {"checked": {"p": NOW.isoformat()}}
+    asked.unanswered.append("uv lightgbm")
+    asked.held.append("polars, held until 2027-02-01")
+    uc.record(state, "p", [], NOW, asked)
+    assert state["checked"] == {} and state["held"] == {"p": asked.held}
+    said = uc.measure({**state, "read": NOW.isoformat()}, "", NOW)
+    assert "  p: polars, held until 2027-02-01" in said
+
+
+def test_nothing_is_current_while_a_pc_runs_less_than_the_files_say():
+    state = {"newest": LATEST, "read": NOW.isoformat(), "pins": {"p": ["postgres:18"]}}
+    current = uc.fleet_versions.Machine("a", "26.15.1", (("p", "postgres:18"),))
+    behind = uc.fleet_versions.Machine("b", "26.15.1", (("p", "postgres:16"),))
+    assert "projects_all_current = 1" in uc.measure(state, "26.15.1", NOW, (), [current])
+    lines = uc.measure(state, "26.15.1", NOW, (), [current, behind])
+    assert "projects_all_current = 0" in lines
+    assert "  b: p runs postgres:16, its file says postgres:18" in lines
 
 
 def github(argv) -> str:
@@ -540,7 +724,7 @@ def test_measure_prints_the_readings_and_leaves_the_record_alone(tmp_path, capsy
     before = path.read_bytes()
     elsewhere = tmp_path / "absent.json"
     argv = ["--measure", "--state", str(path)]
-    assert uc.main(argv, elsewhere, lambda: "26.15.1", feed, github) == 0
+    assert uc.main(argv, elsewhere, lambda: "26.15.1", feed, github, lambda _projects: []) == 0
     readings = acceptance.readings(capsys.readouterr().out)
     check = REPO_ROOT / acceptance.CHECKS_DIR / "runtimes-stay-current.toml"
     parsed = acceptance.parse(check.stem, check.read_text(encoding="utf-8"))
@@ -548,4 +732,7 @@ def test_measure_prints_the_readings_and_leaves_the_record_alone(tmp_path, capsy
     assert parsed.case in readings
     assert path.read_bytes() == before
     assert uc.load(tmp_path / "absent.json") == {}
+    # nvm-node-stays-current.toml's: nothing but this PC's Node, so GitHub is not asked.
+    assert uc.main(["--node"], path, lambda: "24.1.0", feed, offline) == 0
+    assert acceptance.readings(capsys.readouterr().out) == {"node_majors_behind": 2}
     assert uc.main([], path, lambda: "", offline) == 0

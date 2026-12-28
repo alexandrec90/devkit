@@ -42,6 +42,8 @@ LOOKUPS = 8
 ASK_EVERY = _dt.timedelta(hours=24)
 RUNTIMES = frozenset({"node", "python"})
 DOCKER_HUB = "registry-1.docker.io"
+HUB_MIRROR = "mirror.gcr.io"
+WORKFLOWS = ".github/workflows/"
 _IMAGE = re.compile(r"^\s*image:\s*['\"]?([^\s'\"#]+)", re.M)
 _IGNORED = re.compile(r"dependency-name:\s*['\"]?([^\s'\"#]+)")
 _RUN = re.compile(r"(\d+)(?:\.\d+)*")
@@ -145,27 +147,50 @@ def is_compose(path: str) -> bool:
     return COMPOSE.fullmatch(PurePosixPath(path).name) is not None
 
 
+def is_workflow(path: str) -> bool:
+    return path.startswith(WORKFLOWS) and path.endswith((".yml", ".yaml"))
+
+
 def services(files: Mapping[str, str], config: str | None = None) -> list[Service]:
-    """Every versioned image the compose files pin, less the runtimes and the ignored."""
+    """Every versioned image the compose files and the workflows' service containers pin,
+    less the runtimes and the ignored. One both pin is the compose file's: its data is what
+    makes the move hard."""
     skipped = ignored(config)
-    found: dict[tuple[str, str], Service] = {}
-    for path in sorted(files):
-        for ref in _IMAGE.findall(files[path]) if is_compose(path) else ():
+    found: dict[tuple[tuple[str, str], str], Service] = {}
+    for path in sorted(files, key=lambda path: (is_workflow(path), path)):
+        for ref in _IMAGE.findall(files[path]) if is_compose(path) or is_workflow(path) else ():
             name, tag = split_image(ref)
             left = name.rsplit("/", 1)[-1] in RUNTIMES or any(s in name.lower() for s in skipped)
             if "$" not in ref and majors(tag) and not left:
-                found.setdefault((name, tag), Service(name, tag, path))
+                found.setdefault((repository(name), tag), Service(name, tag, path))
     return list(found.values())
+
+
+def outdated(running: str, pinned: Iterable[Service]) -> str:
+    """The pinned reference a running image is a major behind; "" when it is not. A merged
+    major moves nothing by itself: some PC still has to carry the data across."""
+    name, tag = split_image(running)
+    for service in pinned:
+        here, there = majors(tag), majors(service.tag)
+        same = repository(name) == repository(service.name)
+        if (
+            same
+            and skeleton(tag) == skeleton(service.tag)
+            and any(old < new for old, new in zip(here, there, strict=False))
+        ):
+            return f"{service.name}:{service.tag}"
+    return ""
 
 
 # --- the registry --------------------------------------------------------------------
 
 
 def repository(name: str) -> tuple[str, str]:
-    """`(registry host, repository)` of an image name, as Docker resolves it."""
+    """`(registry host, repository)` of an image name, as Docker resolves it, and Docker
+    Hub's own for a name its mirror serves: the mirror lists only the tags it holds."""
     first, slash, rest = name.partition("/")
     if slash and ("." in first or ":" in first or first == "localhost"):
-        return (DOCKER_HUB if first == "docker.io" else first), rest
+        return (DOCKER_HUB if first in ("docker.io", HUB_MIRROR) else first), rest
     return DOCKER_HUB, name if slash else f"library/{name}"
 
 
