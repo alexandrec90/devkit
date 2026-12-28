@@ -16,9 +16,13 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import acceptance  # noqa: E402 - after the sys.path insert, as every script test
 import deploy_merged  # noqa: E402 - after the sys.path insert, as every script test
 import e2e_results  # noqa: E402 - after the sys.path insert, as every script test
+import fix_backlog  # noqa: E402 - after the sys.path insert, as every script test
+import fix_checks  # noqa: E402 - after the sys.path insert, as every script test
 import fix_reports  # noqa: E402 - after the sys.path insert, as every script test
+import job_claims  # noqa: E402 - after the sys.path insert, as every script test
 import qa_state  # noqa: E402 - after the sys.path insert, as every script test
 import robo_qa  # noqa: E402 - after the sys.path insert, as every script test
+import sweep  # noqa: E402 - after the sys.path insert, as every script test
 
 NOW = _dt.datetime(2026, 12, 12, 12, 0, 0)
 
@@ -56,6 +60,7 @@ class Repo:
         self.tip = tip
         self.runs = runs if runs is not None else []
         self.prs = PRS if prs is None else prs
+        self.changed = ""  # what the batch changed under `checks/`
 
     def git(self, *args: str, **_kw) -> subprocess.CompletedProcess[str]:
         if args[0] == "fetch":
@@ -73,6 +78,8 @@ class Repo:
             since, target = args[-1].split("..")
             lines = HISTORY[SHA.index(since) + 1 : SHA.index(target) + 1]
             return done(0, "\n".join(f"{sha}\t{subject}" for sha, subject in reversed(lines)))
+        if args[0] == "diff":
+            return done(0, self.changed)
         raise AssertionError(args)
 
     def gh(self, *args: str, **_kw) -> subprocess.CompletedProcess[str]:
@@ -102,6 +109,7 @@ class Harness:
         self.now = NOW
         self.code = launch_code
         self.refused = False
+        self.devkit: job_claims.Git | None = None  # the checkout claims are pushed from
 
     def seams(self) -> robo_qa.Seams:
         def launch(_project, _checkout, _base, prompt):
@@ -112,7 +120,7 @@ class Harness:
 
         return robo_qa.Seams(
             root=self.root,
-            git_for=lambda _p: self.repo.git,
+            git_for=lambda p: self.devkit if self.devkit and p == self.root else self.repo.git,
             gh_for=lambda _p: self.repo.gh,
             launch=launch,
             notify=lambda title, message: self.notified.append((title, message)),
@@ -983,3 +991,107 @@ def test_open_session_cuts_nothing_in_a_checkout_it_cannot_trust(tmp_path, monke
     monkeypatch.setattr(fix_trees, "cut_fresh_tree", lambda *_a: pytest.fail("a tree was cut"))
     code, tree, said = robo_qa.open_session("tv", tmp_path, "main", "p")
     assert (code, tree) == (1, "") and "does not trust" in said
+
+
+# --- the checks a QA session holds ------------------------------------------------------------
+
+LEVELS = fix_checks.claim_of("tv", "levels")
+
+
+def holding(harness: Harness, monkeypatch) -> job_claims.Git:
+    """`harness` on pc-a, its batch changing `checks/levels.toml`, its devkit checkout and
+    the one returned, pc-b's, real clones of one origin: a claim is what git does."""
+    monkeypatch.setenv(job_claims.harness_events.HOST_ENV, "pc-a")
+    remote = harness.root / "devkit.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    gits = []
+    for host in ("pc-a", "pc-b"):
+        tree = harness.root / host
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        gits.append(sweep.git_for(tree))
+        gits[-1]("remote", "add", "origin", remote.as_posix())
+    harness.devkit, peer = gits
+    harness.repo.changed = "checks/levels.toml\nchecks/levels.py\n"
+    return peer
+
+
+def holders(git: job_claims.Git, host: str = "pc-b") -> dict[str, str]:
+    return fix_backlog.peer_held(git, host)
+
+
+def test_a_qa_holds_the_checks_its_batch_changed_until_it_is_over(tmp_path, monkeypatch):
+    """63dde3f6: QA of #1389 ran on one PC while the fix pass of another sent a fixer at
+    the check #1389 had changed, and each rewrote it."""
+    harness = start(tmp_path, tip=4, runs=[gate(SHA[4])])
+    peer = holding(harness, monkeypatch)
+    state, _ = harness.tend()
+    assert state.status == qa_state.QA and state.checks == ["levels"]
+    assert holders(peer) == {LEVELS: "robo-qa@pc-a"}
+    assert holders(peer, "pc-a") == {LEVELS: "robo-qa@pc-a"}, "nor may its own PC's pass"
+    assert not job_claims.claim(peer, LEVELS, job_claims.HARNESS, "pc-a").won
+    harness.verdict("fail", "it reads one project of two")
+    state, _ = harness.tend()
+    assert state.status == qa_state.FIXING and LEVELS in holders(peer), "its fix is on the way"
+    harness.now = NOW + robo_qa.FIX_DEADLINE
+    state, _ = harness.tend()
+    assert state.checks == [] and holders(peer) == {}, "waited for no longer: a fixer's now"
+
+
+def test_a_pass_and_a_refused_launch_give_the_checks_back(tmp_path, monkeypatch):
+    harness = start(tmp_path, tip=4, runs=[gate(SHA[4])])
+    peer = holding(harness, monkeypatch)
+    harness.code = 1
+    state, line = harness.tend()
+    assert "not started" in line and state.checks == [] and holders(peer) == {}
+    harness.code = 0
+    harness.tend()
+    assert LEVELS in holders(peer)
+    harness.verdict("pass", "read both")
+    state, _ = harness.tend()
+    assert state.status == qa_state.IDLE and state.checks == [] and holders(peer) == {}
+
+
+def test_a_qa_is_told_of_the_fixer_already_at_a_check(tmp_path, monkeypatch):
+    harness = start(tmp_path, tip=4, runs=[gate(SHA[4])])
+    peer = holding(harness, monkeypatch)
+    assert job_claims.claim(peer, LEVELS, job_claims.HARNESS, "pc-b").won
+    state, _ = harness.tend()
+    assert state.status == qa_state.QA and state.checks == []
+    assert "checks/levels.toml (pc-b)" in harness.launched[-1]
+    harness.verdict("pass", "fine")
+    harness.tend()
+    assert holders(peer, "pc-a") == {LEVELS: "pc-b"}, "the fixer's claim is not QA's to drop"
+    assert robo_qa.leave_to_fixers({}) == ""
+
+
+def test_a_claim_that_cannot_be_made_stops_no_qa(tmp_path):
+    harness = start(tmp_path, tip=4, runs=[gate(SHA[4])])
+    harness.repo.changed = "checks/levels.toml\n"
+    harness.devkit = lambda *_a, **_k: done(128)
+    state, _ = harness.tend()
+    assert state.status == qa_state.QA and state.checks == ["levels"], "asked again next fire"
+
+
+def test_changed_checks_reads_only_check_files():
+    said = "checks/levels.toml\nchecks/levels.py\nchecks/Not An Id.toml\n"
+    assert robo_qa.changed_checks(lambda *_a: done(0, said), "a", "b") == ("levels",)
+    assert robo_qa.changed_checks(lambda *_a: done(128, said), "a", "b") == ()
+
+
+def test_hold_checks_restamps_a_claim_already_held_and_not_one_just_taken(tmp_path, monkeypatch):
+    harness = start(tmp_path)
+    asked = []
+    monkeypatch.setattr(robo_qa, "take_checks", lambda _p, ids, _s: (asked.append(ids) or ids, {}))
+    before = qa_state.State(status=qa_state.QA, dispatched="x", checks=["levels"])
+    assert robo_qa.hold_checks("tv", before, before, harness.seams()) == before
+    assert asked == [["levels"]]
+    sent = replace(before, dispatched="y")
+    assert robo_qa.hold_checks("tv", before, sent, harness.seams()) == sent
+    assert len(asked) == 1
+
+
+def test_take_checks_claims_under_the_qa_holder(tmp_path, monkeypatch):
+    harness = start(tmp_path)
+    peer = holding(harness, monkeypatch)
+    assert robo_qa.take_checks("tv", ["levels"], harness.seams()) == (["levels"], {})
+    assert holders(peer) == {LEVELS: robo_qa.qa_holder()}

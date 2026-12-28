@@ -2935,6 +2935,39 @@ def test_a_tool_the_call_needed_stays_filed_whatever_else_it_asked(ran):
     assert sf._result_class(said, ran) == ("environment", "uv: command not found"), ran
 
 
+def test_a_version_asked_of_another_pc_is_answered_by_its_absence():
+    """e0cd10bd: the checker of `runtimes-stay-current` asked desktop-b9fc8vp for its
+    runtimes -- the exact call -- and that PC having no .NET was filed as a gap here."""
+    ran = (
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 desktop-b9fc8vp "
+        '"docker ps --format \\"{{.Image}} | {{.CreatedAt}} | {{.Names}}\\" & node --version '
+        '& python --version & where python & where node & dotnet --list-runtimes"'
+    )
+    said = (
+        "Exit code 1\nv26.15.1\nPython 3.14.7\n'dotnet' is not recognized as an internal or "
+        "external command,\r\noperable program or batch file."
+    )
+    assert classes([call(ran, "1"), result(said, "1")]) == []
+
+
+@pytest.mark.parametrize(
+    ("ran", "answered"),
+    [
+        ("ssh pc 'uv --version'", True),
+        ("cd x; ssh pc 'node -v; uv --version'", True),
+        ("ssh pc 'uv sync'", False),  # its work there
+        ("ssh pc 'uv --version && uv sync'", False),
+        ("ssh pc 'uv'", False),
+        ("ssh pc 'node -v'; uv --version", False),  # run here
+        ("ssh pc 'uv --version'; uv --version", False),  # which of the two is not said
+        ("echo 'ssh pc'; bash -c 'uv --version'", False),
+        ("ssh pc 'node -v'", False),  # never asked for it
+    ],
+)
+def test_asked_of_a_pc_is_a_version_wanted_there_and_nowhere_else(ran, answered):
+    assert sf.asked_of_a_pc("uv", ran) is answered
+
+
 def test_a_module_missing_at_the_workspace_root_is_owed_by_no_tree(tmp_path):
     """308378fa: a scratch scan at `vs-code/` wanted `boto3`, a project under that root
     imports it, and so it read as this tree's own dependency. A real tree stays filed."""

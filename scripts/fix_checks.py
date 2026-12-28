@@ -22,6 +22,7 @@ Tested in `tests/test_fix_checks.py`.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,24 @@ import harness_triage as triage
 
 KIND = "check-reported"
 RETIRED = "the check is no longer reported: edited, passing or gone"
+# The check a finding is about, out of its `Stuck.detail`.
+NAMED = re.compile(
+    r"\bthe acceptance check (?P<project>[^\s/]+)/checks/(?P<ident>[a-z0-9-]+)\.toml "
+)
+
+
+def claim_of(project: str, ident: str) -> str:
+    """The claim across PCs of the work on one check, whoever does it: the fixer sent at
+    its finding (`fix_backlog.group_claims`) and the robo QA of a change to it
+    (`robo_qa.take_checks`), which fixed one verdict twice on 2026-12-28 (63dde3f6). It
+    opens as `fix_backlog.GROUP_CLAIM` does, so a pass reads it with the peers' others."""
+    return f"ledger-check-{project}-{ident}"
+
+
+def claim_named(detail: str) -> str:
+    """`claim_of` the check a ledger row's `detail` is about, "" for any other row."""
+    named = NAMED.search(detail) if detail.startswith(f"{KIND}: ") else None
+    return claim_of(named["project"], named["ident"]) if named else ""
 
 
 @dataclass(frozen=True)

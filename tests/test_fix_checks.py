@@ -126,6 +126,15 @@ def test_retire_closes_the_row_once_the_check_moves_and_no_other_pcs(fleet, monk
     assert triage.open_items(triage.load(devkit)) == []
 
 
+def test_a_filed_check_is_named_for_its_claim_and_nothing_else_is(fleet):
+    item = _file(fleet[0], fix_checks.findings(*fleet)[0])
+    assert fix_checks.claim_named(item.detail) == fix_checks.claim_of("tv", "levels")
+    assert fix_checks.claim_of("tv", "levels") != fix_checks.claim_of("tv", "level")
+    quoted = f"reported: {item.detail}"
+    assert fix_checks.claim_named(quoted) == "", "a row that quotes one is not about it"
+    assert fix_checks.claim_named(f"{fix_checks.KIND}: something else") == ""
+
+
 def test_a_pc_with_no_checks_files_and_retires_nothing(tmp_path):
     assert fix_checks.findings(tmp_path, tmp_path) == []
     assert fix_checks.retire(tmp_path, tmp_path) == []

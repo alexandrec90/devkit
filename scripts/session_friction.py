@@ -488,6 +488,11 @@ TASK_OUTPUT = re.compile(r"[\\/]tasks[\\/]\w+\.output\b")
 # grepped quoted "No module named pytest" (0d422fe7).
 QUOTED_ARGUMENT = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 SEPARATOR = re.compile(r"[;&|\n]")
+# The quoted command line an `ssh` hands another PC, read off a `command_position`.
+SSH_SENT = re.compile(
+    r"(?:^|[;&|(])\s*ssh(?:\.exe)?[ \t][^;&|\n'\"]*(?P<sent>" + QUOTED_ARGUMENT.pattern + ")",
+    re.M,
+)
 # A shell reading a heredoc as its script: `bash <<EOF`, `sh -s <<'EOF'`. That body is
 # commands; any other heredoc's is data, as a commit message is.
 SHELL_READER = re.compile(r"(?:^|[\s;&|(])(?:ba|z|da)?sh(?:\.exe)?\b|\bpwsh\b|\bpowershell\b", re.I)
@@ -1462,8 +1467,8 @@ def _cmd_missing(text: str, found: re.Match[str]) -> str:
 def not_owed(named: str, command: str) -> bool:
     """A missing `named` that no tree is owed: the shell's own builtin, a host probe, a
     cmdlet, its alias or a `$variable` sent to the wrong shell, a regex split at its `|`,
-    or a lookup's answer. `ssh pc '$p = ...; & $p x.py'` met cmd.exe, which called `$p` a
-    missing program (93a18199)."""
+    a lookup's answer, or another PC's (`asked_of_a_pc`). `ssh pc '$p = ...; & $p x.py'`
+    met cmd.exe, which called `$p` a missing program (93a18199)."""
     return bool(
         named.startswith("$")
         or named in SHELL_OWN
@@ -1473,6 +1478,7 @@ def not_owed(named: str, command: str) -> bool:
         or split_alternative(named, command)
         or split_path(named, command)
         or looked_up(named, command)
+        or asked_of_a_pc(named, command)
     )
 
 
@@ -1508,6 +1514,12 @@ def looked_up(tool: str, command: str) -> bool:
     shown = command_position(command)
     if not any(tool in found["names"].split() for found in TOOL_LOOKUP.finditer(shown)):
         return False
+    return all(SELF_REPORT.fullmatch(first) for first in _first_words(tool, shown))
+
+
+def _first_words(tool: str, shown: str) -> list[str]:
+    """The first argument, "" for none, of each run of `tool` in `shown`, which is a
+    `command_position`."""
     runs = re.finditer(
         r"(?:^|[;&|(]|\b(?:then|do|else)\b)\s*"
         + re.escape(tool)
@@ -1515,7 +1527,25 @@ def looked_up(tool: str, command: str) -> bool:
         shown,
         re.M,
     )
-    return all(SELF_REPORT.fullmatch(run["first"] or "") for run in runs)
+    return [run["first"] or "" for run in runs]
+
+
+def asked_of_a_pc(tool: str, command: str) -> bool:
+    """`command` runs `tool` only on another PC, over `ssh`, and there only for
+    `SELF_REPORT`: which version has that PC got, answered by its having none.
+
+    A checker judging whether every PC's runtimes are current sent one `ssh pc "docker ps
+    ... & node --version & ... & dotnet --list-runtimes"`, and the PC with no .NET was
+    filed as an environment gap (e0cd10bd). No tree here is owed another PC's tool. One
+    run there for its work, or run here as well, is still filed."""
+    shown = command_position(command)
+    if _first_words(tool, shown):
+        return False
+    asked: list[str] = []
+    for sent in SSH_SENT.finditer(shown):
+        there = command[sent.start("sent") + 1 : sent.end("sent") - 1].replace('\\"', '"')
+        asked += _first_words(tool, command_position(there))
+    return bool(asked) and all(SELF_REPORT.fullmatch(first) for first in asked)
 
 
 # `python -m <module>` and the first word handed to it.
