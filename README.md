@@ -671,15 +671,18 @@ what the scheduled job does while the switch says `plan`. What each dispatch loo
   a Dependabot retry. A project whose only red is that unfetchable sibling, with every
   alert answered, is a `dependabot` line in the record and no session; so is a job whose
   entry has left the default branch's `dependabot.yml`, which never runs again.
-- **What no updater moves** goes the same way once a project has no alert waiting: a Node or
-  Python pinned behind the newest release that has settled, and a manifest no Dependabot
-  entry reads (`scripts/update_coverage.py`). The fixer moves the runtime everywhere it is
-  pinned and fixes what that breaks. Part of the daily cap is kept from it for alerts
-  (`fix_budget.COVERAGE_DAILY`). With neither left, a compose service a major behind
+- **What no updater moves** goes the same way once a project has no alert waiting: a Node,
+  Python or .NET pinned behind the newest release that has settled, a manifest no Dependabot
+  entry reads (`scripts/update_coverage.py`), a library its lock holds behind a release
+  three weeks old, whatever kept Dependabot from it (`scripts/library_age.py`), and an
+  ignore with no day to look again (`scripts/dependabot_holds.py`). The fixer
+  moves the runtime everywhere it is pinned and fixes what that breaks. Part of the daily
+  cap is kept from it for alerts (`fix_budget.COVERAGE_DAILY`). With none left, a compose service a major behind
   (`scripts/service_majors.py`) gets a session of its own, one at a time. It backs the data
   up, rehearses on a copy, and ships the cutover as an after-merge task on each PC that
   holds the data, with a check that measures the service for good. A major the application
-  does not support yet is ignored by name in `dependabot.yml`, with a dated task to look again.
+  does not support yet is ignored by name in `dependabot.yml`, under a comment ending
+  `look again <date>`, at most 180 days out.
 - **A red PR that is behind its base** is updated, not fixed: `gh pr update-branch`,
   no session, and the pass reads the new run next time. Its red may already be fixed
   on the base, and a session sent at it can only merge the base in. A PR the update

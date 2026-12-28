@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import dependabot_holds
 import e2e_results
 import fix_plan
 import fix_prompts
@@ -635,6 +636,29 @@ def test_the_coverage_prompt_promises_no_lone_majors_for_a_pre_commit_entry():
     assert "whose one pattern is *, never by update-types" in hooks
     assert "so a hook's major arrives in the group too" in hooks
     assert "promise no major on its own" in hooks
+
+
+def test_the_coverage_prompt_moves_libraries_and_dates_ignores():
+    library = f"{fix_plan.LIBRARY_ENTRY}lightgbm 4.6.0"
+    hold = f"{fix_plan.HOLD_ENTRY}mariadb"
+    red = _dependabot(library, hold)
+    assert fix_plan.is_coverage(red)
+    text = fix_prompts.coverage_prompt(red, "agent/f")
+    assert "locked behind a release that has been out for weeks: lightgbm 4.6.0." in text
+    assert "Then find why Dependabot did not move them" in text
+    assert "no day to look again, or it has come: mariadb." in text
+    assert not set('`"') & set(text), "the prompt crosses a wt command line"
+    # What the prompt asks for is what the reader takes.
+    (example,) = dependabot_holds.holds(
+        f"ignore:\n  # why, {fix_prompts.LOOK_AGAIN}\n  - dependency-name: x\n"
+    )
+    assert example.until == "2027-03-26"
+    only = fix_prompts.coverage_prompt(_dependabot(library), "agent/f")
+    assert "These ignores" not in only
+    service = fix_prompts.coverage_prompt(
+        _dependabot(f"{fix_plan.SERVICE_ENTRY}postgres 16 -> 18"), "agent/f"
+    )
+    assert fix_prompts.LOOK_AGAIN in service and "the only file named is a workflow" in service
 
 
 def test_a_services_major_is_backed_up_rehearsed_and_checked_for_good():

@@ -12,7 +12,8 @@ That PC's Node comes from nvm for Windows, which winget lists no upgrade for, so
 asked = "2026-12-24"
 # The PC whose Node nvm installs.
 on = "DESKTOP-B9FC8VP"
-run = ["{python} {checkout}/scripts/update_coverage.py --measure"]
+# This PC's Node alone: `--measure` reads every project and every PC as well.
+run = ["{python} {checkout}/scripts/update_coverage.py --node"]
 
 # Major versions between the Node on this PC's PATH and the newest long-term release that
 # has been out a month.

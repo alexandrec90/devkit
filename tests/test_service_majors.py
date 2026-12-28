@@ -96,6 +96,29 @@ def test_the_services_are_the_versioned_images_nothing_else_moves():
     assert sm.ignored(None) == [] and sm.ignored(config) == ["immich-app/postgres"]
 
 
+def test_a_workflows_service_is_read_and_one_compose_pins_too_is_the_compose_files():
+    """Six projects' workflows pinned database images nothing read (2026-12-27)."""
+    job = "    services:\n      db:\n        image: mirror.gcr.io/library/postgres:16\n"
+    workflow = ".github/workflows/pr-gate.yml"
+    assert sm.is_workflow(workflow) and not sm.is_workflow("docs/pr-gate.yml")
+    (alone,) = sm.services({workflow: job})
+    assert alone == sm.Service("mirror.gcr.io/library/postgres", "16", workflow)
+    (shared,) = sm.services({workflow: job, "compose.yaml": "    image: postgres:16\n"})
+    assert shared == sm.Service("postgres", "16", "compose.yaml")
+    assert sm.repository(alone.name) == sm.repository("postgres"), "the mirror is Docker Hub's"
+
+
+def test_a_running_image_is_outdated_by_a_major_of_its_own_shape():
+    pinned = [
+        sm.Service("postgres", "18", "compose.yaml"),
+        sm.Service(TIMESCALE, "2.32.3-pg18", ""),
+    ]
+    assert sm.outdated("postgres:16", pinned) == "postgres:18"
+    assert sm.outdated(f"{TIMESCALE}:2.17.2-pg16", pinned) == f"{TIMESCALE}:2.32.3-pg18"
+    for current in ("postgres:18", "postgres:19", "postgres:16-alpine", "redis:7", "postgres"):
+        assert sm.outdated(current, pinned) == ""
+
+
 def test_a_compose_file_is_known_by_its_name():
     assert sm.is_compose("stacks/ai/compose.yaml") and sm.is_compose("docker-compose.override.yml")
     assert not sm.is_compose("composer.json") and not sm.is_compose("app/config.yml")

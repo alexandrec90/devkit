@@ -101,11 +101,15 @@ DEPENDABOT_BRANCH = "dependabot/"
 # no PR answers, and a run that failed because a path dependency cannot be fetched.
 ALERT_ENTRY = "alert "
 UNFETCHABLE_ENTRY = "unfetchable path dependency "
-# And how `update_coverage` spells its three: a runtime pinned behind its newest settled
-# release, a manifest no `dependabot.yml` entry reads, and a compose service a major behind.
+# And how `update_coverage` spells its five: a runtime pinned behind its newest settled
+# release, a manifest no `dependabot.yml` entry reads, a library locked behind a settled
+# release, an ignore with no date to look again, and a compose service a major behind.
 RUNTIME_ENTRY = "runtime "
 UNCOVERED_ENTRY = "uncovered "
+LIBRARY_ENTRY = "library "
+HOLD_ENTRY = "hold "
 SERVICE_ENTRY = "service "
+COVERAGE_ENTRIES = (RUNTIME_ENTRY, UNCOVERED_ENTRY, LIBRARY_ENTRY, HOLD_ENTRY, SERVICE_ENTRY)
 # The file under `EVIDENCE_DIR` a DEPENDABOT fixer reads first: every alert and job, in full.
 DEPENDABOT_EVIDENCE = "dependabot.md"
 
@@ -686,9 +690,7 @@ def is_coverage(failure: Failure) -> bool:
     return (
         failure.kind == DEPENDABOT
         and bool(failure.signature)
-        and all(
-            e.startswith((RUNTIME_ENTRY, UNCOVERED_ENTRY, SERVICE_ENTRY)) for e in failure.signature
-        )
+        and all(e.startswith(COVERAGE_ENTRIES) for e in failure.signature)
     )
 
 

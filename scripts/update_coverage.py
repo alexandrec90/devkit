@@ -3,15 +3,20 @@
 
 The owner's call, 2026-12-23: every library, framework and runtime is kept current
 everywhere by the tasks, and what an update breaks is a fixer's. Dependabot does that for
-each manifest its config names. Three things sat outside it and said nothing:
+each manifest its config names. Five things sat outside it and said nothing:
 
 - **A pinned runtime.** `.nvmrc` and the Python minor are pinned in several files that
   only work moved together with the lock, so Dependabot is told to leave them and nobody
   else was told to take them: nearly every project was on Python 3.12 with 3.14 a year old.
-- **A manifest the config does not name.** roguelike's `package.json` had no npm entry,
-  and no project had one for its pre-commit revs, which Dependabot reads since 2026-03.
+  A pin of a runtime this has no feed for makes its project unread, never current.
+- **A manifest the config does not name**, or whose entry may open no PR. roguelike's
+  `package.json` had no npm entry, and no project had one for its pre-commit revs, which
+  Dependabot reads since 2026-03.
+- **A library its lock holds behind** (`library_age.py`), whatever the updater said: one
+  that fails, or that a cap stops, opens no PR.
+- **An ignore with no end** (`dependabot_holds.py`).
 - **A compose service's major** (`service_majors.py`), whose data has to be carried across.
-  One service at a time, and only in a project with neither of the others: its session
+  One service at a time, and only in a project with none of the others: its session
   moves live data, and does nothing else.
 
 All are read off `origin/<base>` and become one `fix_plan.DEPENDABOT` failure per project
@@ -20,15 +25,17 @@ only for a project with no alert and no failing update job (`fix_dependabot.coll
 security bump never waits on a runtime migration.
 
 **A release counts once it has settled** (`SETTLE`): Node a month after it becomes a
-long-term release, Python half a year after its first, when the libraries have wheels.
-The dates are endoflife.date's; with no answer the last ones read stand.
+long-term release, .NET a month after a long-term one, Python half a year after its first,
+when the libraries have wheels. The dates are endoflife.date's; with no answer the last ones
+read stand.
 
 **Not covered, on purpose:** a language floor such as `requires-python`, which says what
 the code needs rather than what it runs on.
 
 `STATE` keeps when each gap was first seen and when each project was last read, which is
 what `--measure` reports for `checks/runtimes-stay-current.toml`. It holds the projects
-checked out on this PC; `--measure` reads the owner's others off GitHub (`every_project`).
+checked out on this PC; `--measure` reads the owner's others off GitHub (`every_project`),
+and asks each PC what it runs (`fleet_versions.py`). `--node` measures this PC's Node alone.
 Tested in `tests/test_update_coverage.py`.
 """
 
@@ -43,13 +50,16 @@ import sys
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dependabot_holds
 import fix_plan
+import fleet_versions
 import gate_evidence
+import library_age
 import node_toolchain
 import project_dependabot
 import project_registry
@@ -67,11 +77,21 @@ ACTIVE_WITHIN = _dt.timedelta(days=90)
 FETCHES = 8
 FEED = "https://endoflife.date/api/{}.json"
 FEED_TIMEOUT = 20
-NODE, PYTHON = "node", "python"
+NODE, PYTHON, DOTNET = "node", "python", "dotnet"
 # Each runtime's feed, and which of a release's dates starts its `SETTLE` clock: Node's odd
 # majors never become long-term releases, so theirs is `False` and they are never offered.
-FEEDS = {NODE: ("nodejs", "lts"), PYTHON: ("python", "releaseDate")}
-SETTLE = {NODE: _dt.timedelta(days=30), PYTHON: _dt.timedelta(days=180)}
+FEEDS = {
+    NODE: ("nodejs", "lts"),
+    PYTHON: ("python", "releaseDate"),
+    DOTNET: ("dotnet", "releaseDate"),
+}
+SETTLE = {
+    NODE: _dt.timedelta(days=30),
+    PYTHON: _dt.timedelta(days=180),
+    DOTNET: _dt.timedelta(days=30),
+}
+# Whose feed says in a flag of its own which releases are long-term, and only those count.
+LONG_TERM_ONLY = frozenset({DOTNET})
 # How long a feed's answer stands before it is asked again: the pass runs every half hour.
 FEED_EVERY = _dt.timedelta(hours=24)
 # A record older than this is a pass that stopped reading, not a project that is current.
@@ -121,12 +141,39 @@ PINS = (
         re.compile(re.escape(WORKFLOWS) + r"[^/]+\.ya?ml"),
         re.compile(r"^\s*python-version:\s*['\"]?(\d+\.\d+)", re.M),
     ),
+    (
+        DOTNET,
+        re.compile(re.escape(WORKFLOWS) + r"[^/]+\.ya?ml"),
+        re.compile(r"^\s*dotnet-version:\s*['\"]?(\d+)", re.M),
+    ),
+    (DOTNET, re.compile(r"(?:.*/)?global\.json"), re.compile(r'"version"\s*:\s*"(\d+)')),
+    (DOTNET, re.compile(r".+\.csproj"), re.compile(r"<TargetFrameworks?>\s*net(\d+)\.\d")),
+    (
+        DOTNET,
+        re.compile(r"(?:.*/)?Dockerfile"),
+        re.compile(r"^FROM\s+mcr\.microsoft\.com/dotnet/[\w/-]+:(\d+)", re.M | re.I),
+    ),
 )
+# A version some other `setup-` action is given, and the files other runtimes are pinned in:
+# nothing here knows their releases, so they are said, not skipped.
+_OTHER_PIN = re.compile(r"^\s*(?:-\s*)?([a-z][\w-]*)-version:\s*['\"]?v?\d", re.M)
+OTHER_PINS = frozenset(
+    {
+        ".go-version",
+        ".java-version",
+        ".ruby-version",
+        ".tool-versions",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+    }
+)
+_NO_PULL_REQUESTS = re.compile(r"^\s*open-pull-requests-limit:\s*['\"]?0\b", re.M)
 _REMOTE_HOOK = re.compile(r"^\s*-\s*repo:\s*['\"]?https?://(?!\S*/devkit['\"]?\s*$)", re.M)
 _ENTRY = re.compile(
     rf"(?:{re.escape(fix_plan.RUNTIME_ENTRY)}(\w+) \S+ -> (\S+)"
     rf"|{re.escape(fix_plan.SERVICE_ENTRY)}(\S+) \S+ -> (\S+)"
-    rf"|{re.escape(fix_plan.UNCOVERED_ENTRY)}(\S+) in .+)"
+    rf"|{re.escape(fix_plan.UNCOVERED_ENTRY)}(\S+) in .+"
+    rf"|(?:{re.escape(fix_plan.LIBRARY_ENTRY)}|{re.escape(fix_plan.HOLD_ENTRY)})(\S+)(?: \S+)?)"
 )
 
 Git = Callable[..., object]
@@ -141,6 +188,26 @@ class Gap:
     key: str
     entry: str
     where: tuple[str, ...]
+
+
+@dataclass
+class Asks:
+    """The registries, and what reading one project left to say beside its gaps: what gave
+    no answer (`unanswered`), without which it is not known to be current, what is held
+    back and until when, and the images its files pin."""
+
+    majors: service_majors.Majors
+    libraries: library_age.Libraries
+    unanswered: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
+    pins: list[str] = field(default_factory=list)
+
+    def clear(self) -> None:
+        self.unanswered, self.held, self.pins = [], [], []
+
+
+def asks(state: dict, now: _dt.datetime, get: service_majors.Get = service_majors.http_get) -> Asks:
+    return Asks(service_majors.Majors(state, now, get), library_age.Libraries(state, now, get))
 
 
 # --- what is out ---------------------------------------------------------------------
@@ -164,6 +231,7 @@ def newest(rows: object, runtime: str, today: _dt.date) -> str:
         str(row.get("cycle", ""))
         for row in (rows if isinstance(rows, list) else [])
         if isinstance(row, dict)
+        and (runtime not in LONG_TERM_ONLY or row.get("lts") is True)
         and (began := _date(row.get(since))) is not None
         and began + SETTLE[runtime] <= today
     ]
@@ -218,10 +286,11 @@ def _manifest(path: str) -> tuple[str, frozenset[str], bool] | None:
 
 
 def wanted(path: str) -> bool:
-    """Whether `gaps` reads this file: a pin's, or a manifest's."""
+    """Whether `gaps` reads this file: a pin's, a manifest's or a lock's."""
     if not _ours(path):
         return False
-    return _manifest(path) is not None or any(where.fullmatch(path) for _, where, _ in PINS)
+    known = _manifest(path) is not None or library_age.is_lock(path)
+    return known or any(where.fullmatch(path) for _, where, _ in PINS)
 
 
 def declares(name: str, text: str) -> bool:
@@ -261,10 +330,11 @@ def covered(
 
 def uncovered(files: Mapping[str, str], config: str | None) -> list[Gap]:
     """The manifests no Dependabot entry reads. `config` None is a project with no
-    `dependabot.yml`; one whose entries cannot be read says nothing."""
-    entries = project_dependabot.update_entries(config) if config is not None else []
-    if config is not None and not entries:
-        return []
+    `dependabot.yml`. An entry that may open no PR reads nothing, and neither does a file
+    whose entries cannot be parsed: taken for current, either hid every manifest it named."""
+    parts = re.split(r"(?m)^(?=\s*-\s*package-ecosystem:)", config or "")
+    opening = "".join(part for part in parts if not _NO_PULL_REQUESTS.search(part))
+    entries = project_dependabot.update_entries(opening)
     found: dict[tuple[str, str], list[str]] = {}
     for path in sorted(files):
         manifest = _manifest(path) if _ours(path) else None
@@ -313,12 +383,12 @@ def _out(result: object) -> str | None:
     return str(getattr(result, "stdout", "") or "")
 
 
-def service_gaps(
-    files: Mapping[str, str], config: str | None, majors: service_majors.Majors
-) -> list[Gap]:
+def service_gaps(files: Mapping[str, str], config: str | None, asked: Asks) -> list[Gap]:
     """The first service with a newer major, alone, or nothing: one migration at a time."""
     for service in service_majors.services({p: files[p] for p in files if _ours(p)}, config):
-        newer = majors.newer(service)
+        newer = asked.majors.newer(service)
+        if newer is None:
+            asked.unanswered.append(f"{service.name}:{service.tag}")
         if newer:
             old, new = service_majors.label(service.tag), service_majors.label(newer)
             entry = f"{fix_plan.SERVICE_ENTRY}{service.name} {old} -> {new}"
@@ -327,11 +397,110 @@ def service_gaps(
     return []
 
 
+def hold_gaps(config: str | None, today: _dt.date) -> list[Gap]:
+    """The names `dependabot.yml` ignores with no day to look again, or one that came."""
+    return [
+        Gap(
+            f"hold {hold.name}",
+            f"{fix_plan.HOLD_ENTRY}{hold.name}",
+            (f"{project_dependabot.DEPENDABOT_FILE}: {hold.until or 'no date beside it'}",),
+        )
+        for hold in dependabot_holds.holds(config)
+        if not hold.good(today)
+    ]
+
+
+def library_gaps(files: Mapping[str, str], config: str | None, asked: Asks) -> list[Gap]:
+    """The direct dependencies locked behind a settled release. One a dated hold covers, or
+    that another package's newest release holds back, is said in `asked.held` instead."""
+    reader = asked.libraries
+    held = dependabot_holds.holds(config)
+    today = reader.now.date()
+    found = []
+    for library, standing in reader.standings(library_age.libraries(files)):
+        name = library.name
+        if standing is None:
+            asked.unanswered.append(f"{library.ecosystem} {name}")
+            continue
+        if not standing.target:
+            continue
+        said = f"{name} {library.version}, and {standing.target} is out; behind since "
+        said += standing.since
+        hold = dependabot_holds.holding(name, held, today)
+        if hold is not None:
+            asked.held.append(f"{said}, held until {hold.until}")
+            continue
+        by = f", held back by {standing.held_by}" if standing.held_by else ""
+        if by and not reader.overdue(standing):
+            asked.held.append(said + by)
+            continue
+        entry = f"{fix_plan.LIBRARY_ENTRY}{name} {library.version}"
+        found.append(Gap(f"library {name}", entry, (f"{library.path}: {said}{by}",)))
+    return found
+
+
+def unlocked(files: Mapping[str, str]) -> list[str]:
+    """The library manifests with no lock this can read at or above them."""
+    locks = {
+        (PurePosixPath(path).parent, library_age.LOCKS[PurePosixPath(path).name])
+        for path in files
+        if library_age.is_lock(path)
+    }
+    found = []
+    for path in sorted(files):
+        manifest = _manifest(path)
+        if manifest is None or not manifest[2] or not declares(manifest[0], files[path]):
+            continue
+        above = PurePosixPath(path).parents
+        if not any((at, manifest[0]) in locks for at in above) and library_age.declares(
+            path, files[path]
+        ):
+            found.append(f"{path} has no lock to read")
+    return found
+
+
+def other_runtimes(files: Mapping[str, str], paths: Iterable[str]) -> list[str]:
+    """The pins of a runtime `FEEDS` does not have."""
+    found = {
+        f"the runtime {path} pins"
+        for path in paths
+        if _ours(path) and PurePosixPath(path).name in OTHER_PINS
+    }
+    for path, text in files.items():
+        pinned = _OTHER_PIN.findall(text) if service_majors.is_workflow(path) else []
+        found |= {f"the {name} {path} pins" for name in pinned if name not in FEEDS}
+    return sorted(found)
+
+
+def _asked_gaps(
+    files: Mapping[str, str], paths: Iterable[str], config: str | None, asked: Asks
+) -> list[Gap]:
+    """The gaps that take a registry to see, and in `asked` what could not be read. `files`
+    are the ones `wanted` names, so all are the project's own."""
+    asked.unanswered += [*other_runtimes(files, paths), *unlocked(files)]
+    pinned = service_majors.services(files)
+    asked.pins += [f"{s.name}:{s.tag}" for s in pinned if service_majors.is_compose(s.path)]
+    today = asked.majors.now.date()
+    asked.held += [
+        f"{hold.name}, held until {hold.until}"
+        for hold in dependabot_holds.holds(config)
+        if hold.good(today)
+    ]
+    try:
+        libraries = library_gaps(files, config, asked)
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        asked.unanswered.append(f"a lock that will not parse ({error})")
+        libraries = []
+    return hold_gaps(config, today) + libraries
+
+
 def read_gaps(
-    git: Git, base: str, latest: Mapping[str, str], majors: service_majors.Majors | None = None
+    git: Git, base: str, latest: Mapping[str, str], asked: Asks | None = None
 ) -> list[Gap] | None:
     """`origin/<base>`'s gaps, a service's only where there is no other; None when git
-    cannot show the tree or a file in it."""
+    cannot show the tree or a file in it. With no `asked`, no registry is."""
+    if asked is not None:
+        asked.clear()
     listed = _out(git("ls-tree", "-r", "--name-only", f"origin/{base}"))
     if not listed:
         return None
@@ -350,34 +519,38 @@ def read_gaps(
                 return None
             break
     found = behind(files, latest) + uncovered(files, config)
-    return found if found or majors is None else service_gaps(files, config, majors)
+    if asked is None:
+        return found
+    found += _asked_gaps(files, paths, config, asked)
+    return found or service_gaps(files, config, asked)
 
 
 def current_gaps(
-    git: Git, base: str, latest: Mapping[str, str], majors: service_majors.Majors | None = None
+    git: Git, base: str, latest: Mapping[str, str], asked: Asks | None = None
 ) -> list[Gap] | None:
     """`read_gaps`, read again after a fetch when it found any: a tip from before the fix
     merged would send a second fixer at a gap already closed. A project with none is not
     fetched for, since the pass reads every project every half hour."""
-    found = read_gaps(git, base, latest, majors)
+    found = read_gaps(git, base, latest, asked)
     if not found:
         return found
     git("fetch", "--quiet", "origin", base)
-    return read_gaps(git, base, latest, majors)
+    return read_gaps(git, base, latest, asked)
 
 
 # --- what is already being done ------------------------------------------------------
 
 
 def names(gap: Gap, pr: Mapping[str, object]) -> bool:
-    """Whether an open PR says it closes `gap`: the runtime or service and its target, or
-    the ecosystem and Dependabot, in its title or body."""
+    """Whether an open PR says it closes `gap`: the runtime or service and its target, the
+    ecosystem and Dependabot, or the library or hold by name, in its title or body."""
     text = f"{pr.get('title', '')} {pr.get('body', '')}".lower()
     parsed = _ENTRY.fullmatch(gap.entry)
     if parsed is None:
         return False
-    runtime, version_, service, major, ecosystem = parsed.groups()
-    words = (runtime or service, version_ or major) if not ecosystem else (ecosystem, "dependabot")
+    runtime, version_, service, major, ecosystem, named = parsed.groups()
+    words = [runtime or service, version_ or major] if not ecosystem else [ecosystem, "dependabot"]
+    words = [named.lower()] if named else words
     return all(re.search(rf"(?<![\w.]){re.escape(w)}(?!\w|\.\d)", text) for w in words)
 
 
@@ -405,10 +578,20 @@ def save(path: Path, state: dict) -> None:
     path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def record(state: dict, project: str, gaps: Iterable[Gap], now: _dt.datetime) -> None:
+def record(
+    state: dict, project: str, gaps: Iterable[Gap], now: _dt.datetime, asked: Asks | None = None
+) -> None:
     """Keep when each of `project`'s gaps was first seen, drop the closed ones, and say it
-    was read: with no gap it would otherwise look like a project nothing read."""
-    state.setdefault("checked", {})[project] = now.isoformat()
+    was read: with no gap it would otherwise look like a project nothing read. One a
+    registry gave no answer about was not, so `--measure` reads it itself."""
+    checked = state.setdefault("checked", {})
+    if asked is not None and asked.unanswered:
+        checked.pop(project, None)
+    else:
+        checked[project] = now.isoformat()
+    if asked is not None:
+        state.setdefault("held", {})[project] = list(asked.held)
+        state.setdefault("pins", {})[project] = list(asked.pins)
     seen = state.setdefault("projects", {})
     before = seen.get(project) or {}
     kept = {gap.key: before.get(gap.key) or now.isoformat() for gap in gaps}
@@ -436,18 +619,18 @@ class Source:
     base: str
     git: Git
     open_prs: Callable[[], list[dict] | None]
-    # None asks no registry, so no service is read.
-    majors: service_majors.Majors | None = None
+    # None asks no registry, so no service or library is read.
+    asked: Asks | None = None
 
 
 def failure(source: Source, root: Path, state: dict, now: _dt.datetime) -> fix_plan.Failure | None:
     """The project's gaps no open PR says it closes, as one failure with its evidence on
     disk. Open PRs that cannot be read hold it for the next pass, as an alert's do."""
     project, base = source.project, source.base
-    gaps = current_gaps(source.git, base, state.get("newest") or {}, source.majors)
+    gaps = current_gaps(source.git, base, state.get("newest") or {}, source.asked)
     if gaps is None:
         return None
-    record(state, project, gaps, now)
+    record(state, project, gaps, now, source.asked)
     prs = source.open_prs() if gaps else []
     if prs is None:
         return None
@@ -513,18 +696,6 @@ class Hub:
         return git
 
 
-class EveryMajor(service_majors.Majors):
-    """`Majors`, noting that an image's registry gave no answer: the record says so only
-    for the projects on this PC."""
-
-    unanswered = False
-
-    def newer(self, service: service_majors.Service) -> str | None:
-        found = super().newer(service)
-        self.unanswered = self.unanswered or found is None
-        return found
-
-
 def live(repos: Iterable[dict], registered: Iterable[str], now: _dt.datetime) -> dict[str, str]:
     """Each project to keep current, with its default branch, "" when GitHub names none: the
     registered ones, and any repository that is no fork and was pushed to lately. An
@@ -540,65 +711,92 @@ def live(repos: Iterable[dict], registered: Iterable[str], now: _dt.datetime) ->
     return found
 
 
-def every_project(
-    state: dict, hub: Hub, registered: Iterable[str], majors: EveryMajor
-) -> list[str]:
+def every_project(state: dict, hub: Hub, registered: Iterable[str], asked: Asks) -> list[str]:
     """Make `state["projects"]` cover every project of the owner's and return those that
-    could not be read. The fix pass records only what is checked out on its own PC, so a
-    project that is not (radio, on the PC the check runs on) was behind and never named.
-    One with no record from the last `STALE_AFTER` is read off GitHub here."""
-    now = majors.now
+    could not be read, with what in them could not be. The fix pass records only what is
+    checked out on its own PC, so a project that is not (radio, on the PC the check runs on)
+    was behind and never named. One with no record from the last `STALE_AFTER` is read off GitHub here."""
+    now = asked.majors.now
     current = live(hub.repositories(), registered, now)
     recorded, checked = state.get("projects") or {}, state.get("checked") or {}
     state["projects"] = {name: gaps for name, gaps in recorded.items() if name in current}
     unread = []
     for name, base in sorted(current.items()):
         last = _moment(checked.get(name))
-        if last is not None and now - last <= STALE_AFTER:
+        # A record with no `pins` is from before the libraries were read.
+        read = name in (state.get("pins") or {})
+        if read and last is not None and now - last <= STALE_AFTER:
             continue
-        majors.unanswered = False
         latest = state.get("newest") or {}
-        gaps = read_gaps(hub.git(name, base), base, latest, majors) if base else None
-        if gaps is not None:
-            record(state, name, gaps, now)
-        if gaps is None or (majors.unanswered and not gaps):
+        gaps = read_gaps(hub.git(name, base), base, latest, asked) if base else None
+        if gaps is None:
             unread.append(name)
+            continue
+        record(state, name, gaps, now, asked)
+        if asked.unanswered:
+            unread.append(f"{name} ({', '.join(asked.unanswered)})")
     return unread
 
 
 # --- the owner's check ---------------------------------------------------------------
 
 
+def newest_node(state: Mapping[str, object]) -> str:
+    latest = state.get("newest")
+    return latest.get(NODE, "") if isinstance(latest, dict) else ""
+
+
+def node_reading(state: Mapping[str, object], node: str) -> list[str]:
+    """This PC's Node; nothing when there is none, or no feed was ever read."""
+    target = newest_node(state)
+    if not node or not target:
+        return []
+    return [
+        f"  node {node} here, {target} is the newest settled release",
+        f"node_majors_behind = {max(0, version(target)[0] - version(node)[0])}",
+    ]
+
+
+def _per_project(state: Mapping[str, object], name: str) -> dict:
+    """One of the record's tables keyed by project; empty when it is absent or malformed."""
+    table = state.get(name)
+    return table if isinstance(table, dict) else {}
+
+
 def measure(
-    state: Mapping[str, object], node: str, now: _dt.datetime, unread_projects: Sequence[str] = ()
+    state: Mapping[str, object],
+    node: str,
+    now: _dt.datetime,
+    unread_projects: Sequence[str] = (),
+    machines: Sequence[fleet_versions.Machine] = (),
 ) -> list[str]:
     """`checks/runtimes-stay-current.toml`'s readings. One that cannot be taken is left
     out, which the check reads as a fail: no Node, no feed ever read, or a record nothing
-    has written for `STALE_AFTER`. A project that could not be read is not current."""
-    lines = []
-    latest = state.get("newest")
-    target = latest.get(NODE, "") if isinstance(latest, dict) else ""
-    if node and target:
-        lines.append(f"  node {node} here, {target} is the newest settled release")
-        lines.append(f"node_majors_behind = {max(0, version(target)[0] - version(node)[0])}")
+    has written for `STALE_AFTER`. A project that could not be read is not current, and
+    nothing is while a PC runs an older Node or an older service than the files say."""
+    lines = node_reading(state, node)
+    pins = _per_project(state, "pins")
+    wrong, said = fleet_versions.behind(machines, newest_node(state), pins)
+    lines += [f"  {line}" for line in [*wrong, *said]]
     read = _moment(state.get("read"))
     if read is None or now - read > STALE_AFTER:
         return [*lines, "  the projects have not been read lately"]
-    projects = state.get("projects")
     waits = [
         ((now - since).total_seconds() / 86400, f"{project}: {key}")
-        for project, gaps in (projects.items() if isinstance(projects, dict) else ())
+        for project, gaps in _per_project(state, "projects").items()
         for key, stamp in gaps.items()
         if (since := _moment(stamp)) is not None
     ]
     lines += [f"  {name}, {days:.1f} day(s)" for days, name in sorted(waits, reverse=True)]
     lines += [f"  {project}: could not be read" for project in unread_projects]
+    held = _per_project(state, "held")
+    lines += [f"  {project}: {line}" for project in held for line in held[project]]
     unread = service_majors.unread(state, now)
     lines += [f"  {ref}: its registry has not answered" for ref in unread]
     worst = max((days for days, _ in waits), default=0)
     return [
         *lines,
-        f"projects_all_current = {int(not waits and not unread_projects)}",
+        f"projects_all_current = {int(not (waits or unread_projects or wrong))}",
         f"days_behind = {worst:.1f}",
         f"images_unread = {len(unread)}",
     ]
@@ -658,22 +856,31 @@ def main(
     node: Callable[[], str] = node_toolchain.machine_version,
     opener: Opener = fetch,
     ask: Callable[[Sequence[str]], str] = command_output,
+    fleet: Callable[[Sequence[str]], list[fleet_versions.Machine]] = fleet_versions.peers,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--measure", action="store_true", help="print the owner's check's readings")
+    parser.add_argument("--node", action="store_true", help="print this PC's Node reading alone")
     parser.add_argument("--state", type=Path, default=path, help="the record the fix pass keeps")
     args = parser.parse_args(argv)
-    if not args.measure:
+    if not (args.measure or args.node):
         parser.print_help()
         return 0
     now = _dt.datetime.now(_dt.UTC)
     state = load(args.state)
     # Read-only: the fix pass owns the record, and both may run at once.
     releases(state, now, opener)
+    if args.node:
+        print("\n".join(node_reading(state, node())))
+        return 0
     try:
         registered = project_registry.all_projects(REPO_ROOT)
-        unread = every_project(state, Hub(owner(ask), ask), registered, EveryMajor(state, now))
-        print("\n".join(measure(state, node(), now, unread)))
+        asked = asks(state, now)
+        # One measurement reads everything at once; only the pass spreads it over several.
+        asked.libraries.left = sys.maxsize
+        unread = every_project(state, Hub(owner(ask), ask), registered, asked)
+        machines = fleet(sorted({*registered, *(state.get("pins") or {})}))
+        print("\n".join(measure(state, node(), now, unread, machines)))
         print("\n".join(landing(now, ask)))
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"GitHub could not be read: {error}")
