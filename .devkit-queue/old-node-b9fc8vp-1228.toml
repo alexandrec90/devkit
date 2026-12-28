@@ -13,10 +13,12 @@ this PC, worktrees aside, a scheduled task, a service or a running `node.exe` wh
 2. Move what needs it to the default Node: a project's pin in that project's own change, and a
 global package somebody uses with `npm install -g` under 26.
 3. `nvm uninstall 20.20.2`. Leave the other three, which are supported or the rollback.
-Where an app of somebody else's really needs 20, keep it and add a hold to
-`scripts/fleet-holds.toml` instead: this host, package `nvm.NodeJS.20`, the app's name in the
-reason, `since` today and `until` at most 180 days on.
+Do not hold Node 20 in `scripts/fleet-holds.toml` or install it another way: it is to go, and
+`checks/old-node-retired-b9fc8vp.toml` counts a held or moved one as still there. On 2026-12-28
+that check found nothing on this PC that asks for 20. Where an app of somebody else's turns out
+to need it, update that app, or replace it with one that does not.
 
-Finished is `nvm list` showing no 20, and `python scripts/update_coverage.py --measure` in
-devkit's checkout printing no line for this PC that says `out of support` without `held until`.
+Finished is `python checks/old_node_retired.py desktop-b9fc8vp` in devkit's checkout, run on
+another PC over SSH since no PC's ssh config names itself, printing `old_node_retired = 1` and
+`left_broken = 0`.
 """
