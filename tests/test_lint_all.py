@@ -609,7 +609,8 @@ def test_mypy_resolves_every_directory_a_test_puts_on_sys_path():
         for path in (REPO_ROOT / "tests").glob("*.py")
         for parts in insert.findall(path.read_text(encoding="utf-8"))
     }
-    assert {"scripts", "checks"} <= inserted, "the pattern no longer reads the inserts"
+    # Not "checks": one test inserts it, and reverting that test (#1397) turned this red.
+    assert "scripts" in inserted, "the pattern no longer reads the inserts"
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert inserted - set(config["tool"]["mypy"]["mypy_path"]) == set()
 
