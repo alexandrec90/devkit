@@ -6,7 +6,10 @@ requires-python = ">={{ python_version }}"
 dependencies = [
 {{#postgres}}
   "sqlalchemy>=2.0",
-  "psycopg[binary]>=3.2",
+  # The bare name carries the floor: Dependabot never updates a package declared only with
+  # an extra (dependabot/dependabot-core#16431).
+  "psycopg>=3.2",
+  "psycopg[binary]",
 {{/postgres}}
 {{#alembic}}
   # 1.17: `alembic.ini`'s ruff hooks are `type = module`, which arrived there.
