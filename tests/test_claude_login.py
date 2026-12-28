@@ -6,6 +6,8 @@ import datetime as _dt
 import json
 import os
 import subprocess
+import threading
+import time
 
 import pytest
 from support import load_script
@@ -156,6 +158,39 @@ def test_cached_asks_the_cli_at_most_once_per_interval():
     assert cached() == {"n": 1} and len(calls) == 1
     clock[0] = 300.0
     assert cached() == {"n": 2}
+
+
+def test_a_status_that_could_not_be_read_is_asked_again_at_once():
+    """Held for the interval, one CLI start that timed out was five minutes of a row
+    saying "not known" about a PC that was signed in."""
+    answers = [{"error": "timed out"}, SIGNED_IN]
+    cached = login.Cached(lambda: answers.pop(0), 300.0, lambda: 0.0)
+    assert "error" in cached()
+    assert cached() == SIGNED_IN and cached() == SIGNED_IN
+
+
+def test_two_readers_at_once_start_the_cli_once():
+    calls = []
+    both = threading.Barrier(2)
+
+    def read():
+        calls.append(1)
+        time.sleep(0.05)
+        return SIGNED_IN
+
+    cached = login.Cached(read, 300.0, lambda: 0.0)
+    said = []
+
+    def ask():
+        both.wait(5)
+        said.append(cached())
+
+    readers = [threading.Thread(target=ask) for _ in range(2)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(5)
+    assert said == [SIGNED_IN, SIGNED_IN] and calls == [1]
 
 
 @pytest.mark.parametrize(

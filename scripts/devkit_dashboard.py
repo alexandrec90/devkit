@@ -52,9 +52,10 @@ says why), and transcripts are summarised once per size and mtime into
 `logs/devkit-dashboard.sessions.json`, so a reload reads only what changed. **No request
 reads any of it** (`State`): a worker thread re-reads every `CACHE_SECONDS` and a request
 hands over its latest, which until the first full read is the cheap one without the
-`SLOW` sections; the page polls until those arrive. `tests/test_devkit_dashboard_served.py`
-holds every request to `[dashboard] budget_ms` in `.devkit.toml`. Codex
-fixers are not counted: their transcripts carry no per-response usage to dedupe on.
+`SLOW` sections, then the same with each PC's login (`State.early`); the page polls until
+those arrive. `tests/test_devkit_dashboard_served.py` holds every
+request to `[dashboard] budget_ms` in `.devkit.toml`. Codex fixers are not counted: their
+transcripts carry no per-response usage to dedupe on.
 
     devkit_dashboard.py --port N    # serve it: what the gateway runs on a wake
     devkit_dashboard.py --once      # the same state as JSON, on stdout
@@ -1407,9 +1408,10 @@ def _machine_levels(state: dict) -> list[Verdict]:
 # login. `State.prime` reads the rest
 # before the server listens, and the worker's full read brings these.
 SLOW = frozenset({"fixers", "jobs", "changes", "logins"})
-# What a peer's first answer skips (`Fleet.read_peer`). The login stays: it is two seconds
-# on a PC whose scheduler query takes half a minute.
-PEER_SLOW = SLOW - {"logins"}
+# What a PC's first answer skips, a peer's (`Fleet.read_peer`) and this one's own
+# (`State.early`). The login stays: it is two seconds on a PC whose scheduler query takes
+# half a minute.
+EARLY_SLOW = SLOW - {"logins"}
 PENDING = {"pending": True}
 
 
@@ -1510,6 +1512,10 @@ class State:
     cheap `quick` read before the server listens, `start` runs the full read every `ttl`
     seconds on a thread of its own, and `get` returns the latest without reading anything.
     `refresh` asks the worker for a read now and does not wait for it.
+
+    The first full read is as slow as its slowest section, over a minute on a PC a deploy
+    is keeping busy, so until it lands `early`, where there is one, is read beside it: at
+    once, and again at each `refresh`.
     """
 
     def __init__(
@@ -1517,12 +1523,17 @@ class State:
         read: Callable[[], dict] = snapshot,
         ttl: float = CACHE_SECONDS,
         quick: Callable[[], dict] | None = None,
+        early: Callable[[], dict] | None = None,
     ):
         self.read, self.ttl = read, ttl
-        self.quick = quick or read
+        self.quick, self.early = quick or read, early
         self.value: dict = {"partial": True}
         self.failed = ""
         self.wanted = threading.Event()
+        # Whether a full read has landed, which no early one may then replace.
+        self.full = False
+        self.lock = threading.Lock()
+        self.news = threading.Event()
 
     def prime(self) -> None:
         """The quick read, so the first request has the page's cheap sections to draw."""
@@ -1531,7 +1542,22 @@ class State:
     def start(self) -> threading.Thread:
         thread = threading.Thread(target=self._work, daemon=True)
         thread.start()
+        if self.early:
+            threading.Thread(target=self._work_early, daemon=True).start()
         return thread
+
+    def _work_early(self) -> None:
+        while not self.full:
+            self.news.clear()
+            self.read_early()
+            self.news.wait(self.ttl)
+
+    def read_early(self) -> None:
+        """One `early` read into `value`, dropped once a full read has landed."""
+        value = self.early() if self.early else {}
+        with self.lock:
+            if value and not self.full:
+                self.value = value
 
     def _work(self) -> None:
         # Each read on a thread of its own: one that raises ends that thread, which
@@ -1547,7 +1573,9 @@ class State:
         """One full read into `value`. A read that raises keeps the last value, says why
         in `failed` for the page, and re-raises for the traceback."""
         try:
-            self.value = self.read()
+            value = self.read()
+            with self.lock:
+                self.value, self.full = value, True
             self.failed = ""
         # Any exception, not `SECTION_ERRORS`: those a section already catches, and what
         # reaches here is a bug that must show on the page as well as in the log.
@@ -1557,10 +1585,22 @@ class State:
 
     def refresh(self) -> None:
         self.wanted.set()
+        self.news.set()
 
     def get(self) -> dict:
         value = self.value
         return {**value, "worker_error": self.failed} if self.failed else value
+
+
+def served_state(peers: Fleet, root: Path = REPO_ROOT) -> State:
+    """The served page's `State`, told of each answer of `peers`' first round."""
+    state = State(
+        read=lambda: snapshot(root, peers=peers.get),
+        quick=lambda: snapshot(root, skip=SLOW, peers=peers.get),
+        early=lambda: snapshot(root, skip=EARLY_SLOW, peers=peers.get),
+    )
+    peers.heard = state.refresh
+    return state
 
 
 CONTROLS_OFF = "this dashboard was started without its controls"
@@ -1677,7 +1717,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.machine and args.quick:
-        print(json.dumps(machine_snapshot(skip=PEER_SLOW)))
+        print(json.dumps(machine_snapshot(skip=EARLY_SLOW)))
         return 0
     if args.machine:
         # The trail goes to the serving PC alone, never into the page's own state: packed,
@@ -1689,10 +1729,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     watch_parent()
     peers = Fleet()
-    state = State(
-        read=lambda: snapshot(peers=peers.get), quick=lambda: snapshot(skip=SLOW, peers=peers.get)
-    )
-    peers.heard = state.refresh
+    state = served_state(peers)
     peers.start()
     state.prime()
 
