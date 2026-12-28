@@ -199,11 +199,17 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # retry also meets the 05:00 daily fire every day, and one of the two is skipped
 # (69555eed). The running pass does what the refused fire would, and the next fire asks
 # `machine-apps.due` anew.
+# `devkit-fix-pass` is started by `fix_trigger.py` at any minute something turns red, so
+# the half-hourly fire often finds that run going: 11:26 met by 11:30 on 2026-12-28, read
+# as overlapping by the fleet audit and the dashboard on both PCs, where only the pass
+# excused itself (c4192c14). A pass that hangs is the watchdog's `pass-hung`, at
+# `fix-pass-watchdog.TIMEOUT`, and one hung outside it ends as failed at its time limit.
 OVERLAP_EXPECTED = frozenset(
     {
         "devkit-after-merge",
         "devkit-collectors",
         "devkit-elevated",
+        "devkit-fix-pass",
         "devkit-machine-apps",
         "devkit-ship",
         "devkit-medium-tier",
