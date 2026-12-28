@@ -1578,7 +1578,24 @@ def test_an_unowned_finding_names_what_the_task_runs(monkeypatch):
     assert bare.command == "project_tasks.py", "a task the scheduler no longer lists"
 
 
+def test_a_probes_task_gone_by_the_next_pass_is_never_filed(ctx, monkeypatch):
+    """7a8c24e5, d5f3dc33, bd0708bd: a QA of the detector registered three tasks for
+    seconds, shaped to be called unowned; a pass listed them just then and filed all
+    three, with nothing to say they ran because they were already gone."""
+    listed = ["qa-1404-gone", "Stray"]
+    monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
+    monkeypatch.setattr(fix_loop.project_tasks, "unowned_on_machine", lambda claimed: list(listed))
+    monkeypatch.setattr(fix_loop.project_tasks, "declared_remotely", lambda remote: {})
+    monkeypatch.setattr(fix_loop.project_tasks, "actions_on_machine", lambda: {"Stray": "x.exe"})
+    assert fix_loop.unowned_here(ctx, {}) == ([], {}), "one sighting files nothing"
+    listed.remove("qa-1404-gone")
+    after = _dt.timedelta(seconds=fix_loop.project_tasks.UNOWNED_AFTER)
+    later = dataclasses.replace(ctx, now=ctx.now + after)
+    assert fix_loop.unowned_here(later, {}) == (["Stray"], {"Stray": "x.exe"})
+
+
 def test_unowned_here_asks_what_a_task_runs_only_when_one_is_unowned(ctx, monkeypatch):
+    monkeypatch.setattr(fix_loop.project_tasks, "UNOWNED_AFTER", 0)
     monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset({"Mine"}))
     asked: list[set[str]] = []
     monkeypatch.setattr(
@@ -1598,6 +1615,7 @@ def test_unowned_here_asks_what_a_task_runs_only_when_one_is_unowned(ctx, monkey
 def test_a_task_a_project_with_no_checkout_here_claims_is_not_unowned(ctx, monkeypatch):
     """5782fe75, c58105a0: alex-pc carries neither data-lake nor offline-ai, and runs a
     task of each; both projects claim theirs on their default branch."""
+    monkeypatch.setattr(fix_loop.project_tasks, "UNOWNED_AFTER", 0)
     monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
     monkeypatch.setattr(
         fix_loop.project_tasks,
@@ -1620,6 +1638,7 @@ def test_a_task_a_project_with_no_checkout_here_claims_is_not_unowned(ctx, monke
 
 def test_no_task_is_unowned_while_github_cannot_answer_for_a_project(ctx, monkeypatch):
     """830c2de3, e4b99995: a pass whose `gh` failed filed both tasks as nobody's."""
+    monkeypatch.setattr(fix_loop.project_tasks, "UNOWNED_AFTER", 0)
     monkeypatch.setattr(fix_loop.project_tasks, "personal", lambda root: frozenset())
     monkeypatch.setattr(
         fix_loop.project_tasks, "unowned_on_machine", lambda claimed: ["SeaweedFS data-lake pool"]
