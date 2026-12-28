@@ -36,8 +36,15 @@ on = "DESKTOP-ML5F3PJ"
 #   of the project's own included. It is read from the lock, from a requirements file's
 #   exact pins, or from a version a command installs (uvx ruff@0.16.0). A .NET project's
 #   NuGet packages too, and what a devkit template's package.json allows;
+#   So are the package manager a package.json names, and a crate or a .NET tool a command
+#   installs; what any other installer is told a version of is unread;
 # - a GitHub Action or a pre-commit hook behind such a release, as precisely as its pin
-#   says: v7 is behind v8, not v7.1. One pinned to a bare commit is unread;
+#   says: v7 is behind v8, not v7.1. One pinned to a bare commit is unread, and so is one
+#   pinned to a pre-release;
+# - a program downloaded by a URL with its version in it, wherever the address or the version
+#   stands (data-lake's SeaweedFS, offline-ai's supplies.toml), behind such a release. One
+#   with no list of releases to ask is unread. An address that always gives the newest pins
+#   nothing;
 # - a library copied into a vendor folder with no manifest to say its version;
 # - a Node, Python or .NET pinned below its newest settled release, wherever it is pinned:
 #   version files, images, build arguments, a workflow's matrix. Any other runtime pinned,
@@ -46,7 +53,9 @@ on = "DESKTOP-ML5F3PJ"
 #   one whose libraries no lock beside it or above it really holds;
 # - a compose service, a workflow's service container or a Dockerfile's base image a major
 #   behind, or one behind a release of its own major, or a digest its tag has left, that was
-#   first seen three weeks ago;
+#   first seen three weeks ago. A tag ending in a build's own hash (Plex) is compared by its
+#   version, and one nothing can be compared with is unread. An ignore leaves out only the
+#   images its own pattern names;
 # - an ignore in dependabot.yml that names something and has no day to look again within
 #   half a year, or whose day has come, or that has been renewed for longer than that.
 # devkit's templates are read for their pins too: a new project starts on them. A file
@@ -63,7 +72,14 @@ on = "DESKTOP-ML5F3PJ"
 # Every PC Tailscale shows online is asked, and one that is on and does not answer, whole
 # or to one question, counts as behind. What a PC does not have installed is said. One that
 # is off runs nothing: it is named, and read when it is on, since this check is measured
-# for good.
+# for good. Off at every measurement for 30 days, it counts as behind.
+#
+# Nor while a PC runs an old build of an image. `postgres:18` and `ib-gateway:stable` name
+# whatever the registry holds, so each running container is compared with what its tag
+# points at now. It is behind once a newer build has been out, or known of here, for three
+# weeks, or at once where its own image is over six weeks old. A release older than the
+# project's file says counts the same way. An image built on the PC is its project's own,
+# whose base is read in its Dockerfile.
 case = "projects_all_current"
 # Every project's libraries read off GitHub and the registries at once, when the record is
 # not there to read, take some minutes.

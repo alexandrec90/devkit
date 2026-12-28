@@ -8,8 +8,9 @@ older than the rest, and devkit's own gate ran a third version of it (the checke
 
 - a GitHub Action, by its tag or the version in the comment beside a commit;
 - a pre-commit hook, by its rev;
-- a version a command installs (`uvx ruff@0.16.0`, `pip install x==1`, `npx y@2`), and one
-  a setup action is told to;
+- a version a command installs (`uvx ruff@0.16.0`, `pip install x==1`, `npx y@2`, `cargo
+  install z --version 3`), and one a setup action is told to;
+- the package manager a `package.json` names;
 - an exact pin in a `requirements.txt`, which has no lock;
 - a NuGet package a `.csproj` references, and what the `package.json` of one of devkit's
   templates allows: neither has a lock, and every new project starts on the second.
@@ -28,7 +29,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pinned_files as pf
-from library_age import GITHUB, NPM, NUGET, UV, Library
+from library_age import CRATES, GITHUB, NPM, NUGET, UV, Library
 
 PRE_COMMIT = ".pre-commit-config.yaml"
 _USES = re.compile(r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*['\"]?([^\s'\"#]+)['\"]?[ \t]*(#.*)?$", re.M)
@@ -38,10 +39,15 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 _TAG = re.compile(r"(?:.*/)?v?(\d+(?:\.\d+)*)")
 _REQUIREMENTS = re.compile(r"requirements[\w.-]*\.txt")
 _NUGET = re.compile(r".+\.csproj|Directory\.Packages\.props")
+# A package element, its version an attribute on either side of the name or a child.
 _PACKAGE = re.compile(
-    r"<Package(?:Reference|Version)\s[^>]*?\b(?:Include|Update)=\"([^\"]+)\""
-    r"[^>]*?\bVersion=\"\[?([^\"\],]+)"
+    r"<Package(Reference|Version)\s((?:[^>\"]|\"[^\"]*\")*?)(?:/>|>(.*?)</Package\1>)", re.S
 )
+_PACKAGE_NAME = re.compile(r"\b(?:Include|Update)=\"([^\"]+)\"")
+_PACKAGE_VERSION = re.compile(r"(?:\bVersion(?:Override)?=\"|<Version>)\s*\[?([^\"\],<]+)")
+_MANAGER = re.compile(r"\"packageManager\":\s*\"(npm|pnpm|yarn|bun)@(\d+(?:\.\d+)*)")
+# npm's `yarn` stops at 1: what follows it is published under another name.
+YARN = "@yarnpkg/cli-dist"
 # An npm range: what it holds back is everything past its first number, or, before a 1.0,
 # past its second.
 _RANGE = re.compile(r"\"((?:@[\w.-]+/)?[\w.-]+)\":\s*\"[\^~]?(0\.\d+|\d+)[\w.-]*\"")
@@ -57,6 +63,10 @@ _PIP = re.compile(r"\b(?:uvx|uv (?:tool|run)|pipx|pip3?)\b")
 _NPX = re.compile(
     r"\b(?:npx|npm (?:i|install|add|exec|x)|pnpm (?:dlx|add)|yarn (?:dlx|add)|bunx)\b"
 )
+_INSTALLER = re.compile(
+    r"\b(cargo|go|gem|choco|winget|scoop|dotnet tool) (?:install|update|upgrade)\b"
+)
+_TOLD = re.compile(r"(?:--version[ =]|\s-v |@)['\"]?v?(\d+(?:\.\d+)*)")
 # The tool a setup action installs, and the `version:` it is given.
 _SETUP = re.compile(
     r"uses:[ \t]*['\"]?(astral-sh/setup-uv|pnpm/action-setup)@[^\n]*"
@@ -93,8 +103,19 @@ def _is_template_package(path: str) -> bool:
 
 
 def _nuget(text: str) -> Iterator[Pin]:
-    for name, said in _PACKAGE.findall(text):
-        yield NUGET, name, said if re.fullmatch(r"\d+(?:\.\d+)*", said) else ""
+    """One with no version has it in `Directory.Packages.props`, which is read as well."""
+    for _kind, attributes, inside in _PACKAGE.findall(text):
+        name = _PACKAGE_NAME.search(attributes)
+        said = _PACKAGE_VERSION.search(attributes) or _PACKAGE_VERSION.search(inside)
+        if name and said:
+            version = said[1].strip()
+            yield NUGET, name[1], version if re.fullmatch(r"\d+(?:\.\d+)*", version) else ""
+
+
+def _manager(text: str) -> Iterator[Pin]:
+    """The package manager a `package.json` names, which corepack and npm then hold."""
+    for name, version in _MANAGER.findall(text):
+        yield NPM, YARN if name == "yarn" and pf.numbers(version) >= (2,) else name, version
 
 
 def _ranges(text: str) -> Iterator[Pin]:
@@ -104,13 +125,16 @@ def _ranges(text: str) -> Iterator[Pin]:
 
 
 def _tagged(ref: str, comment: str) -> str | None:
-    """The version a git ref names, "" for a commit whose comment says none, and None for a
-    branch, which follows the newest."""
+    """The version a git ref names, "" for one that cannot be read (a commit whose comment
+    says none, a prerelease), and None for a branch, which follows the newest: a name with
+    no number in it."""
     if _COMMIT.fullmatch(ref):
         said = re.search(r"(?<![\w.])v?(\d+(?:\.\d+)*)(?![\w-])", comment)
         return said[1] if said else ""
     tag = _TAG.fullmatch(ref)
-    return tag[1] if tag else None
+    if tag:
+        return tag[1]
+    return "" if re.search(r"\d", ref) else None
 
 
 def _is_devkit(repository: str) -> bool:
@@ -154,6 +178,19 @@ def _commands(text: str) -> Iterator[Pin]:
             yield UV, name.lower(), version.strip("$")
         for name, version in _NPM_AT.findall(command) if _NPX.search(command) else ():
             yield NPM, name, version.strip("$")
+        yield from _other_tools(command)
+
+
+def _other_tools(command: str) -> Iterator[Pin]:
+    """What `cargo` and `dotnet tool` install, and as unread what an installer with no reader here does."""
+    asked = _INSTALLER.search(command)
+    version = _TOLD.search(command, asked.end()) if asked else None
+    if asked is None or version is None:
+        return
+    words = [word for word in command[asked.end() :].split() if word[0].isalpha()]
+    name = words[0].partition("@")[0] if words else asked[1]
+    ecosystem = {"cargo": CRATES, "dotnet tool": NUGET}.get(asked[1], "")
+    yield ecosystem, name, version[1] if ecosystem else ""
 
 
 def _requirements(text: str) -> Iterator[Pin]:
@@ -181,8 +218,8 @@ def pins(path: str, text: str) -> list[Pin]:
         return list(_requirements(text))
     if _NUGET.fullmatch(name):
         return list(_nuget(text))
-    if _is_template_package(path):
-        return list(_ranges(text))
+    if name == "package.json":
+        return [*_manager(text), *(_ranges(text) if _is_template_package(path) else ())]
     if pf.is_workflow(at) or pf.is_action(at) or pf.is_dockerfile(at) or name.endswith(".sh"):
         found += _commands(text)
     for ref in pf.images(path, text):

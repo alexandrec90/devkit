@@ -21,6 +21,7 @@ fix pass runs every half hour. Tested in `tests/test_service_majors.py`.
 from __future__ import annotations
 
 import datetime as _dt
+import fnmatch
 import json
 import re
 import sys
@@ -50,9 +51,13 @@ ASK_EVERY = _dt.timedelta(hours=24)
 RUNTIMES = frozenset({"node", "python", "uv"})
 DOCKER_HUB = "registry-1.docker.io"
 HUB_MIRROR = "mirror.gcr.io"
+# What the containers of every PC run on.
+PLATFORM = ("linux", "amd64")
 _IGNORED = re.compile(r"dependency-name:\s*['\"]?([^\s'\"#]+)")
 _RUN = re.compile(r"(\d+)(?:\.\d+)*")
-_PRERELEASE = re.compile(r"alpha|beta|rc|dev|nightly", re.I)
+_HASH = re.compile(r"-(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}(?![\w.])")
+# Not inside a word: Immich's `vectorchord` holds an `rc`.
+_PRERELEASE = re.compile(r"(?<![a-z])(?:alpha|beta|rc|dev|nightly)", re.I)
 # A tag's first number past this is a date (`20261214`), never a major.
 DATE_LIKE = 10_000
 
@@ -82,23 +87,49 @@ def split_image(ref: str) -> tuple[str, str]:
     return (head, tag) if colon and "/" not in tag else (bare, "")
 
 
+def _plain(tag: str) -> str:
+    """`tag` less the commit it was built from, which no two releases share: Plex's
+    `1.43.6.11212-fa660d0cd` could be compared with none and read as current."""
+    return _HASH.sub("-~", tag)
+
+
 def skeleton(tag: str) -> str:
     """`2.17.2-pg16` as `#-pg#`: what two tags must share to be compared."""
-    return _RUN.sub("#", tag)
+    return _RUN.sub("#", _plain(tag))
 
 
 def majors(tag: str) -> tuple[int, ...]:
-    return tuple(int(major) for major in _RUN.findall(tag))
+    return tuple(int(major) for major in _RUN.findall(_plain(tag)))
 
 
 def label(tag: str) -> str:
     """`2.17.2-pg16` as `2-pg16`: what a failure's signature says, so that a new patch
     release of the same major is not a new problem."""
-    return _RUN.sub(lambda run: run[1], tag)
+    return _RUN.sub(lambda run: run[1], _plain(tag))
 
 
-def _numbers(tag: str) -> tuple[int, ...]:
-    return tuple(int(number) for number in re.findall(r"\d+", tag))
+def numbers(tag: str) -> tuple[int, ...]:
+    return tuple(int(number) for number in re.findall(r"\d+", _plain(tag)))
+
+
+def comparable(tag: str, tags: Iterable[str]) -> bool:
+    """Whether `tags` can say that `tag` is behind. A prerelease, and a tag no other shares
+    a shape with while a higher version is out, had no newer one and so read as current."""
+    if not majors(tag):
+        return True  # `stable`: its build is what is read.
+    if _PRERELEASE.search(tag):
+        return False
+    others = [other for other in tags if other != tag and not _PRERELEASE.search(other)]
+    if any(skeleton(other) == skeleton(tag) for other in others):
+        return True
+    led = [found[1] for o in others if (found := re.match(r"v?(\d+(?:\.\d+)*)", o))]
+    return not any(DATE_LIKE > numbers(o)[0] and numbers(o) > numbers(tag) for o in led)
+
+
+def older(tag: str, than: str) -> bool:
+    """Whether `tag` is an earlier release of `than`'s own majors, spelled as precisely."""
+    alike = skeleton(tag) == skeleton(than) and majors(tag) == majors(than)
+    return alike and tag.count(".") == than.count(".") and numbers(tag) < numbers(than)
 
 
 def settled(major: int, tags: Iterable[str]) -> bool:
@@ -107,7 +138,7 @@ def settled(major: int, tags: Iterable[str]) -> bool:
         led = re.match(r"v?(\d+(?:\.\d+)+)", tag)
         if led is None or _PRERELEASE.search(tag):
             continue
-        first, *rest = _numbers(led[1])
+        first, *rest = numbers(led[1])
         if first == major and any(rest):
             return True
     return False
@@ -140,21 +171,13 @@ def newer_release(tag: str, tags: Iterable[str]) -> str:
     names no release within its major (`18` follows its own patches)."""
     if "." not in tag or _PRERELEASE.search(tag):
         return ""
-    alike = [
-        other
-        for other in tags
-        if skeleton(other) == skeleton(tag)
-        and majors(other) == majors(tag)
-        and other.count(".") == tag.count(".")
-        and _numbers(other) > _numbers(tag)
-    ]
-    return max(alike, key=_numbers, default="")
+    return max((other for other in tags if older(tag, other)), key=numbers, default="")
 
 
 def _rank(other: str, tag: str) -> tuple[tuple[int, ...], bool, tuple[int, ...]]:
     """Highest major, then spelled as precisely as `tag` (`16` moves to `18`, which still
     follows its patches, never to `18.1`), then newest."""
-    return majors(other), other.count(".") == tag.count("."), _numbers(other)
+    return majors(other), other.count(".") == tag.count("."), numbers(other)
 
 
 # --- what a project pins -------------------------------------------------------------
@@ -162,8 +185,15 @@ def _rank(other: str, tag: str) -> tuple[tuple[int, ...], bool, tuple[int, ...]]
 
 def ignored(config: str | None) -> list[str]:
     """The names `dependabot.yml` leaves out, bar the `*` that only holds majors back."""
-    names = (name.strip("*").lower() for name in _IGNORED.findall(config or ""))
-    return [name for name in names if name]
+    return [name.lower() for name in _IGNORED.findall(config or "") if name.strip("*")]
+
+
+def _is_ignored(name: str, patterns: Iterable[str]) -> bool:
+    """Whether a pattern names this image, whole, with its registry or without. Read as
+    part of a name, an ignore of `node` left out `prom/node-exporter` too."""
+    spelled = {name.lower(), repository(name)[1].lower()}
+    spelled |= {one.removeprefix("library/") for one in spelled}
+    return any(fnmatch.fnmatchcase(one, pattern) for one in spelled for pattern in patterns)
 
 
 def _is_runtime(name: str) -> bool:
@@ -171,17 +201,17 @@ def _is_runtime(name: str) -> bool:
 
 
 def services(files: Mapping[str, str], config: str | None = None) -> list[Service]:
-    """Every versioned image the compose files, the Dockerfiles and the workflows pull, less
-    the runtimes and the ignored. One several pin is the compose file's: its data is what
-    makes the move hard."""
+    """Every image the compose files, the Dockerfiles and the workflows pull at a version or
+    a digest, less the runtimes and the ignored. One several pin is the compose file's: its
+    data is what makes the move hard."""
     skipped = ignored(config)
     found: dict[tuple[tuple[str, str], str], Service] = {}
     for path in sorted(files, key=lambda path: (not is_compose(rendered(path)), path)):
         for ref in images(path, files[path]):
             name, tag = split_image(ref)
-            left = _is_runtime(name) or any(s in name.lower() for s in skipped)
-            if "$" not in ref and majors(tag) and not left:
-                digest = ref.partition("@")[2]
+            digest = ref.partition("@")[2]
+            left = _is_runtime(name) or _is_ignored(name, skipped)
+            if "$" not in ref and (majors(tag) or (tag and digest)) and not left:
                 found.setdefault((repository(name), tag), Service(name, tag, path, digest))
     return list(found.values())
 
@@ -219,7 +249,12 @@ def http_get(url: str, headers: Mapping[str, str]) -> Reply:
     if not url.startswith("https://"):
         raise ValueError(f"not an https URL: {url}")
     sent = {"User-Agent": "devkit-service-majors", **headers}
+    # A blob is a redirect to a storage host, whose own signed URL a second credential
+    # breaks, and which the token is not for.
+    token = sent.pop("Authorization", "")
     request = urllib.request.Request(url, headers=sent)
+    if token:
+        request.add_unredirected_header("Authorization", token)
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
             return reply.status, dict(reply.headers.items()), reply.read()
@@ -269,23 +304,52 @@ def list_tags(name: str, get: Get = http_get) -> list[str] | None:
     return None
 
 
-def current_digest(service: Service, get: Get = http_get) -> str:
-    """What `service`'s tag points at now; "" when its registry will not say."""
+def _fetch(service: Service, what: str, get: Get) -> tuple[Mapping[str, str], bytes]:
+    """`(headers, body)` of one of `service`'s manifests or blobs, behind an anonymous token
+    where one is asked for. ValueError for a refusal."""
     host, repo = repository(service.name)
-    url = f"https://{host}/v2/{repo}/manifests/{service.tag}"
+    url = f"https://{host}/v2/{repo}/{what}"
     kinds = (
         *("oci.image.index.v1", "oci.image.manifest.v1"),
         *("docker.distribution.manifest.list.v2", "docker.distribution.manifest.v2"),
     )
     headers = {"Accept": ", ".join(f"application/vnd.{kind}+json" for kind in kinds)}
+    status, said, body = get(url, headers)
+    if status == 401:
+        token = anonymous_token(_header(said, "www-authenticate"), get)
+        status, said, body = get(url, {**headers, "Authorization": f"Bearer {token}"})
+    if status != 200:
+        raise ValueError(f"{url}: {status}")
+    return said, body
+
+
+def current_digest(service: Service, get: Get = http_get) -> str:
+    """What `service`'s tag points at now; "" when its registry will not say."""
     try:
-        status, said, _body = get(url, headers)
-        if status == 401:
-            token = anonymous_token(_header(said, "www-authenticate"), get)
-            status, said, _body = get(url, {**headers, "Authorization": f"Bearer {token}"})
+        said, _body = _fetch(service, f"manifests/{service.tag}", get)
     except (OSError, ValueError, AttributeError):
         return ""
-    return _header(said, "docker-content-digest") if status == 200 else ""
+    return _header(said, "docker-content-digest")
+
+
+def current_build(service: Service, get: Get = http_get) -> tuple[str, str]:
+    """`(digest, the day it was built)` of what `service`'s tag points at now. The day is
+    this platform's image's own, "" where it carries none; both "" with no answer."""
+    digest = ""
+    try:
+        said, body = _fetch(service, f"manifests/{service.tag}", get)
+        digest = _header(said, "docker-content-digest")
+        manifest = json.loads(body)
+        for one in manifest.get("manifests", []):
+            if (one["platform"]["os"], one["platform"]["architecture"]) == PLATFORM:
+                manifest = json.loads(_fetch(service, f"manifests/{one['digest']}", get)[1])
+                break
+        config = json.loads(_fetch(service, f"blobs/{manifest['config']['digest']}", get)[1])
+        day = _dt.date.fromisoformat(str(config["created"])[:10])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return digest, ""
+    # A build that is reproducible is dated 1970, which says nothing of when it came out.
+    return digest, day.isoformat() if day.year > 2000 else ""
 
 
 class Majors:
@@ -312,7 +376,9 @@ class Majors:
             asked = self.now.isoformat()
             # `read` is the last answer, or the first question when none ever came.
             known = {"read": asked, **known, "asked": asked}
-            if tags is not None:
+            if tags is not None and not comparable(service.tag, tags):
+                known.pop("newer", None)
+            elif tags is not None:
                 known.update(newer=newer_major(service.tag, tags), read=asked)
                 self._releases(service, known, tags)
             self.known[ref] = known

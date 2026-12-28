@@ -131,6 +131,23 @@ def test_an_agent_task_starts_a_session_told_what_to_do(world):
     assert "Rebuild the index." in prompt and "ship intent" in prompt
 
 
+def test_a_task_another_session_is_already_finishing_starts_no_second_one(world):
+    """6e6db16e: a fixer had removed the task's file in its own tree, and the queue, which
+    reads origin, sent a second session at the same work."""
+    task = world.queue('agent = "Rebuild the index."\nwhen = "merged"\n')
+    tree = world.base / "fixer"
+    git(world.checkout, "fetch", "-q", "origin")
+    git(world.checkout, "worktree", "add", "-q", "-b", "agent/fix", str(tree), "origin/main")
+    (tree / am.QUEUE_DIR / "job.toml").unlink()
+    (tree / "logs").mkdir()
+    world.ship_from(tree)
+    world.run()
+    assert world.launches == [] and not world.claimed(task)
+    (tree / "logs" / "ship-intent.md").unlink()
+    world.run()
+    assert len(world.launches) == 1, "that session is gone, and the task still stands"
+
+
 def test_a_checkout_claude_code_does_not_trust_starts_no_session_and_awaits_a_person(
     world, monkeypatch
 ):

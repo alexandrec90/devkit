@@ -645,7 +645,8 @@ def test_what_no_updater_moves_is_sent_only_when_no_alert_waits(tmp_path, monkey
             return subprocess.CompletedProcess(args, 0, ".python-version\n", "")
         if args == ("show", "origin/main:.python-version"):
             return subprocess.CompletedProcess(args, 0, "3.12\n", "")
-        return subprocess.CompletedProcess(args, 0 if args[0] == "fetch" else 128, "", "")
+        codes = {"fetch": 0, "grep": 1}
+        return subprocess.CompletedProcess(args, codes.get(args[0], 128), "", "")
 
     monkeypatch.setattr(fd.sweep, "git_for", lambda _path: git)
     state = tmp_path / "coverage.json"

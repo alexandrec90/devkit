@@ -61,7 +61,10 @@ def answers(**over):
         "nvm": (0, ""),
         **over,
     }
-    return lambda argv, _timeout: next(said[word] for word in argv if word in said)
+    listed = (0, image("postgres", "18", "sha256:aa", "aaaaaaaaaaaa"))
+    return lambda argv, _timeout: (
+        listed if "image" in argv else next(said[word] for word in argv if word in said)
+    )
 
 
 def machine(host: str, node: str = "26.15.1", running=(), **over) -> fv.Machine:
@@ -74,7 +77,8 @@ def ask(**over) -> fv.Machine:
 
 def test_a_pc_is_read_or_said_to_be_unread():
     up = (0, container("postgres:18", "photolab", "photolab"))
-    assert ask(docker=up) == machine("pc", running=(("photolab", "postgres:18"),))
+    built = (fv.Build("photolab", "postgres", "18", "sha256:aa", "2026-09-18"),)
+    assert ask(docker=up) == machine("pc", running=(("photolab", "postgres:18"),), builds=built)
     assert ask(docker=(1, "no daemon")) == machine("pc"), "a stopped Docker runs no service"
     assert ask(node=(255, "refused")) == fv.Machine("pc", state="unread")
     for silent in ((124, "hung"), (1, "permission denied"), (255, "not found")):
@@ -178,6 +182,49 @@ def test_every_pc_online_is_asked_and_one_that_is_off_is_named(monkeypatch):
     ]
     assert ["node", "--version"] in asked, "this PC needs no ssh"
     assert any(argv[-5:] == ["-l", "alexa", "desk", "node", "--version"] for argv in asked)
+
+
+def image(name: str, tag: str, digest: str, ident: str) -> str:
+    row = {"Repository": name, "Tag": tag, "Digest": digest, "ID": ident}
+    return json.dumps({**row, "CreatedAt": "2026-09-18 20:36:15 -0400 EDT"})
+
+
+def test_which_build_of_an_image_a_container_runs_is_read():
+    """`docker ps` says `postgres:18` of one from September and of one from today."""
+    images = "\n".join(
+        [
+            image("postgres", "18", "sha256:aa", "aaaaaaaaaaaa"),
+            image("redis", "<none>", "sha256:bb", "sha256:bbbbbbbbbbbbcc"),
+            image("p-app", "latest", "<none>", "cccccccccccc"),
+            "a warning docker printed",
+        ]
+    )
+    up = [("p", "postgres:18"), ("p", "bbbbbbbbbbbb"), ("p", "p-app"), ("p", "x:1@sha256:dd")]
+    assert fv.builds(up, images) == (
+        ("p", "p-app", "latest", "", "2026-09-18"),
+        ("p", "postgres", "18", "sha256:aa", "2026-09-18"),
+        ("p", "redis", "", "sha256:bb", "2026-09-18"),
+        ("p", "x", "1", "sha256:dd", ""),
+    )
+
+
+def test_a_pc_with_a_service_up_is_asked_for_its_images_and_silence_is_said():
+    ps = (0, container("postgres:18", "photolab", "photolab"))
+    said = answers(docker=ps)
+    pc = fv.read([], "pc", PROJECTS, said)
+    assert [build[:4] for build in pc.builds] == [("photolab", "postgres", "18", "sha256:aa")]
+    assert not pc.state
+    mute = fv.read(
+        [], "pc", PROJECTS, lambda argv, limit: (1, "") if "image" in argv else said(argv, limit)
+    )
+    assert (mute.state, mute.silent, mute.builds) == ("unread", ("docker's images",), ())
+
+
+def test_a_pc_off_for_too_long_is_behind_and_still_said_to_be_off():
+    gone = fv.Machine("travel", state="off", left=("off at every reading since x",))
+    wrong, said = fv.behind([gone], {}, {})
+    assert wrong == ["travel: off at every reading since x"]
+    assert said == ["travel: off, so not read"]
 
 
 def test_an_older_node_an_older_service_and_a_silent_pc_are_behind():
