@@ -58,7 +58,6 @@ def answers(**over):
         "docker": (0, ""),
         "winget": (0, ""),
         "uv": (0, ""),
-        "nvm": (0, ""),
         **over,
     }
     return lambda argv, _timeout: next(said[word] for word in argv if word in said)
@@ -121,20 +120,9 @@ def test_an_unsupported_runtime_beside_a_current_one_is_behind():
     assert fv.behind([pc], {}, {})[0] == [], "nothing to judge by"
 
 
-def test_an_unsupported_node_that_nvm_has_is_behind():
-    """desktop-b9fc8vp, 2026-12-28: Node 26 answered for the 20 nvm had beside it."""
-    pc = ask(nvm=(0, "* 26.15.1  (default)\n  24.21.0  \n  20.20.2  \n"))
-    judge = pc_packages.Judge(_dt.date(2026, 12, 28), {"node": ["25", "20"]})
-    wrong, said = fv.behind(fv.judged([pc], judge), {"node": "26"}, {})
-    assert wrong == ["pc: nvm.NodeJS.20 is out of support"]
-    assert "pc: node 26.15.1" in said
-
-
 def test_a_list_of_packages_that_does_not_come_is_silence_and_no_uv_is_not():
-    gone = (1, "'x' is not recognized")
-    pc = ask(winget=(1, "source agreement"), uv=gone, nvm=gone)
-    assert (pc.state, pc.silent, pc.absent) == ("unread", ("winget",), ("uv", "nvm"))
-    assert ask(nvm=(1, "access denied")).silent == ("nvm",)
+    pc = ask(winget=(1, "source agreement"), uv=(1, "'uv' is not recognized"))
+    assert (pc.state, pc.silent, pc.absent) == ("unread", ("winget",), ("uv",))
 
 
 def test_wingets_index_is_asked_once_for_each_prefix():
