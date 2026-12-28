@@ -244,22 +244,34 @@ def test_a_task_with_no_trigger_is_not_asked_about():
     assert project_tasks.unowned(stdout.getvalue(), []) == ["Mine", "Watcher"]
 
 
-def _job(root: Path, name: str, age: float) -> Path:
-    """A Claude Code job folder whose session last recorded its state `age` seconds ago."""
-    folder = root / ".claude" / "jobs" / name
-    (folder / "tmp").mkdir(parents=True)
-    (folder / "state.json").write_text("{}", encoding="utf-8")
-    then = time.time() - age
-    os.utime(folder / "state.json", (then, then))
-    return folder
+JOBS = r"C:\Users\me\.claude\jobs"
 
 
-def test_a_live_sessions_scratch_task_is_not_asked_about(tmp_path):
+def _jobs(monkeypatch, **ages: float) -> None:
+    """The job folders under `JOBS`, by how many seconds ago each session was last heard.
+
+    The scheduler's paths are Windows' on every OS the suite runs on. A folder under
+    `tmp_path` has no drive letter in CI, which no real task's path lacks."""
+    heard = {f"{JOBS}\\{name}": time.time() - age for name, age in ages.items()}
+    monkeypatch.setattr(
+        project_tasks, "session_heard", lambda folder: heard.get(folder.replace("/", "\\"))
+    )
+
+
+def test_session_heard_is_when_the_jobs_state_was_last_written(tmp_path):
+    assert project_tasks.session_heard(str(tmp_path)) is None
+    assert project_tasks.session_heard(str(tmp_path / "gone")) is None
+    state = tmp_path / "state.json"
+    state.write_text("{}", encoding="utf-8")
+    os.utime(state, (1_000_000, 1_000_000))
+    assert project_tasks.session_heard(str(tmp_path)) == 1_000_000
+
+
+def test_a_live_sessions_scratch_task_is_not_asked_about(monkeypatch):
     """ef8e8156 and five more: a QA session timed six tasks running a script in its job
     folder for nine minutes, and a pass in between filed each as nobody's."""
-    live = _job(tmp_path, "ac2627de", 60)
-    left = _job(tmp_path, "0ld0ld00", project_tasks.SESSION_GRACE + 60)
-    gone = tmp_path / ".claude" / "jobs" / "deleted0"
+    _jobs(monkeypatch, ac2627de=60, bd3738ef=project_tasks.SESSION_GRACE + 60)
+    live, left, gone = (rf"{JOBS}\{name}" for name in ("ac2627de", "bd3738ef", "deleted0"))
     python = r"C:\Python314\pythonw.exe"
     stdout = io.StringIO()
     rows = csv.writer(stdout)
@@ -276,10 +288,18 @@ def test_a_live_sessions_scratch_task_is_not_asked_about(tmp_path):
     ], "one its session left behind is still a finding"
 
 
-@pytest.mark.parametrize("spell", [str, lambda p: f'"{p}"', lambda p: p.as_posix()])
-def test_a_session_scratch_action_is_read_however_its_path_is_spelled(tmp_path, spell):
-    script = _job(tmp_path, "ac2627de", 60) / "tmp" / "x.py"
-    assert project_tasks.runs_session_scratch(rf"C:\Python314\python.exe {spell(script)} --a")
+@pytest.mark.parametrize(
+    "script",
+    [
+        rf"{JOBS}\ac2627de\tmp\x.py",
+        rf'"{JOBS}\ac2627de\tmp\x.py"',
+        "C:/Users/me/.claude/jobs/ac2627de/tmp/x.py",
+    ],
+    ids=["bare", "quoted", "slashes"],
+)
+def test_a_session_scratch_action_is_read_however_its_path_is_spelled(monkeypatch, script):
+    _jobs(monkeypatch, ac2627de=60)
+    assert project_tasks.runs_session_scratch(rf"C:\Python314\python.exe {script} --a")
     assert not project_tasks.runs_session_scratch("")
     assert not project_tasks.runs_session_scratch(r"C:\me\x.py")
 

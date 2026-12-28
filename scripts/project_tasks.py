@@ -213,6 +213,15 @@ SESSION_JOB = re.compile(r"[a-z]:[\\/][^\":]*?[\\/]\.claude[\\/]jobs[\\/][\w-]+(
 SESSION_GRACE = 24 * 60 * 60
 
 
+def session_heard(folder: str) -> float | None:
+    """When the session of the job folder `folder` last recorded its state, as a Unix time;
+    None when the folder or its `state.json` is gone."""
+    try:
+        return (Path(folder) / "state.json").stat().st_mtime
+    except OSError:
+        return None
+
+
 def runs_session_scratch(action: str) -> bool:
     """Every command in `action` (joined with ` ; `, as `actions` does) runs out of the job
     folder of a session heard from within `SESSION_GRACE`.
@@ -224,11 +233,8 @@ def runs_session_scratch(action: str) -> bool:
         folder = SESSION_JOB.search(each)
         if folder is None:
             return False
-        try:
-            heard = (Path(folder.group()) / "state.json").stat().st_mtime
-        except OSError:
-            return False
-        if time.time() - heard > SESSION_GRACE:
+        heard = session_heard(folder.group())
+        if heard is None or time.time() - heard > SESSION_GRACE:
             return False
     return True
 
