@@ -23,10 +23,11 @@ Task Scheduler UI leaves on a task a person made -- that no project claims and t
 devkit's. Vendors' tasks carry their author (`NVIDIA Corporation`, `Microsoft
 Corporation`), devkit's carry `devkit`, and Windows' own live in subfolders, so none of
 them is asked about. Its fixer gives the task an owner: claims it in the project whose
-code it runs, or moves its script into one first. Three kinds are not asked about either: a
+code it runs, or moves its script into one first. Four kinds are not asked about either: a
 vendor's task registered with no author (`VENDOR_TASKS`, `runs_only_installed`), one the PC's machine file
-lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo, and
-one with no trigger (`NO_TRIGGER`), which the scheduler never starts.
+lists as its person's own (`PERSONAL_SETTING`), whose script belongs in no public repo,
+one with no trigger (`NO_TRIGGER`), which the scheduler never starts, and one a live agent
+session is running out of its own job folder (`runs_session_scratch`).
 
     project_tasks.py            # every claimed task and its project, then the unowned
 
@@ -40,6 +41,7 @@ import io
 import re
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -201,6 +203,36 @@ def runs_only_installed(action: str) -> bool:
     return all(INSTALLED_PROGRAM.fullmatch(each) for each in action.split(" ; "))
 
 
+# A command naming a file in a Claude Code job's own folder: a session's scratch, deleted
+# with the job, so no project's code.
+SESSION_JOB = re.compile(r"[a-z]:[\\/][^\":]*?[\\/]\.claude[\\/]jobs[\\/][\w-]+(?=[\\/])", re.I)
+
+# How long after its session last recorded its state (`state.json`) a scratch task is still
+# that session's to remove. Past it, or with the folder gone, the task was left behind and
+# is a finding. A day, since a session waiting on something long writes nothing meanwhile.
+SESSION_GRACE = 24 * 60 * 60
+
+
+def runs_session_scratch(action: str) -> bool:
+    """Every command in `action` (joined with ` ; `, as `actions` does) runs out of the job
+    folder of a session heard from within `SESSION_GRACE`.
+
+    PR 1402's QA session timed six tasks for nine minutes and removed them; a pass in
+    between filed each, asking for a project to claim a script in `~/.claude/jobs`
+    (ef8e8156, cd9137c9, 53e39e44, fb058fc5, 03cad8e5, fc1cb92c)."""
+    for each in action.split(" ; "):
+        folder = SESSION_JOB.search(each)
+        if folder is None:
+            return False
+        try:
+            heard = (Path(folder.group()) / "state.json").stat().st_mtime
+        except OSError:
+            return False
+        if time.time() - heard > SESSION_GRACE:
+            return False
+    return True
+
+
 # The machine file's list of a PC's own tasks: ones its person made for that PC alone,
 # whose scripts have no place in any repository -- every repository here is public. On
 # desktop-b9fc8vp, `RDP Jiggler` keeps a work VM's session open and names it, and
@@ -225,7 +257,8 @@ def personal(root: Path | None = None) -> frozenset[str]:
 
 def unowned(stdout: str, claimed: Iterable[str]) -> list[str]:
     """The hand-made tasks in `stdout` that are not devkit's or a vendor's
-    (`VENDOR_TASKS`, `runs_only_installed`) and that no project claims."""
+    (`VENDOR_TASKS`, `runs_only_installed`), nor a live session's scratch
+    (`runs_session_scratch`), and that no project claims."""
     taken = frozenset(claimed) | VENDOR_TASKS
     runs = actions(stdout)
     return [
@@ -234,6 +267,7 @@ def unowned(stdout: str, claimed: Iterable[str]) -> list[str]:
         if not name.startswith(schedule_health.PREFIX)
         and name not in taken
         and not runs_only_installed(runs.get(name, ""))
+        and not runs_session_scratch(runs.get(name, ""))
     ]
 
 

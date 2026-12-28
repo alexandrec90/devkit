@@ -5,8 +5,10 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -240,6 +242,46 @@ def test_a_task_with_no_trigger_is_not_asked_about():
     rows.writerow(["\\Mine", "N/A", "Daily"])
     rows.writerow(["\\Watcher", "N/A", "When an event occurs"])
     assert project_tasks.unowned(stdout.getvalue(), []) == ["Mine", "Watcher"]
+
+
+def _job(root: Path, name: str, age: float) -> Path:
+    """A Claude Code job folder whose session last recorded its state `age` seconds ago."""
+    folder = root / ".claude" / "jobs" / name
+    (folder / "tmp").mkdir(parents=True)
+    (folder / "state.json").write_text("{}", encoding="utf-8")
+    then = time.time() - age
+    os.utime(folder / "state.json", (then, then))
+    return folder
+
+
+def test_a_live_sessions_scratch_task_is_not_asked_about(tmp_path):
+    """ef8e8156 and five more: a QA session timed six tasks running a script in its job
+    folder for nine minutes, and a pass in between filed each as nobody's."""
+    live = _job(tmp_path, "ac2627de", 60)
+    left = _job(tmp_path, "0ld0ld00", project_tasks.SESSION_GRACE + 60)
+    gone = tmp_path / ".claude" / "jobs" / "deleted0"
+    python = r"C:\Python314\pythonw.exe"
+    stdout = io.StringIO()
+    rows = csv.writer(stdout)
+    rows.writerow(["TaskName", "Author", "Task To Run"])
+    rows.writerow(["\\qa-race", "N/A", rf"{python} {live}\tmp\hang.py child"])
+    rows.writerow(["\\left-behind", "N/A", rf"{python} {left}\tmp\hang.py child"])
+    rows.writerow(["\\job-deleted", "N/A", rf"{python} {gone}\tmp\hang.py child"])
+    rows.writerow(["\\two-actions", "N/A", rf"{python} {live}\tmp\hang.py"])
+    rows.writerow(["\\two-actions", "N/A", rf"{python} C:\me\x.py"])
+    assert project_tasks.unowned(stdout.getvalue(), []) == [
+        "job-deleted",
+        "left-behind",
+        "two-actions",
+    ], "one its session left behind is still a finding"
+
+
+@pytest.mark.parametrize("spell", [str, lambda p: f'"{p}"', lambda p: p.as_posix()])
+def test_a_session_scratch_action_is_read_however_its_path_is_spelled(tmp_path, spell):
+    script = _job(tmp_path, "ac2627de", 60) / "tmp" / "x.py"
+    assert project_tasks.runs_session_scratch(rf"C:\Python314\python.exe {spell(script)} --a")
+    assert not project_tasks.runs_session_scratch("")
+    assert not project_tasks.runs_session_scratch(r"C:\me\x.py")
 
 
 @pytest.mark.parametrize(
