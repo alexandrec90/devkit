@@ -382,6 +382,7 @@ ARTIFACTS: dict[str, str] = {
     "devkit-medium-tier": "logs/scheduled-medium-tier.log",
     "devkit-after-merge": "logs/scheduled-after-merge.log",
     "devkit-resources": "logs/scheduled-resources.log",
+    "devkit-secrets": "logs/scheduled-secrets.log",
     # Absolute, the one job here that may not write in a checkout (`elevated_worker.py`).
     "devkit-elevated": "C:/ProgramData/devkit/elevated/worker.log",
 }

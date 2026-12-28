@@ -79,6 +79,8 @@ def store_answer(shared: dict) -> tuple[int, str]:
         "GITHUB_TOKEN",
         "DISCORD_WEBHOOK_URL",
         "IBKR_USERNAME",
+        "TWS_USERID",
+        "TWS_USERID_PAPER",
         "AWS_SECRET_ACCESS_KEY",
         "BOTTOKEN",
         "SENTRY_DSN",
