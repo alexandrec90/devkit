@@ -18,10 +18,12 @@ honest way to test "what does it lint in a repo shaped like X" is to build an X.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -592,6 +594,24 @@ def test_mypys_unchecked_body_note_is_off_so_the_artifact_opens_on_the_error(con
     text = (REPO_ROOT / config).read_text(encoding="utf-8")
     mypy = text.split("[tool.mypy]", 1)[1].split("\n[", 1)[0]
     assert 'disable_error_code = ["annotation-unchecked"]' in mypy
+
+
+def test_mypy_resolves_every_directory_a_test_puts_on_sys_path():
+    """#1395: a test imported from `checks/`, which `mypy_path` did not name. `--changed`
+    was handed the check beside the test and passed; the gate's whole-repo run failed."""
+    insert = re.compile(
+        r"^sys\.path\.insert\(0, str\((?:REPO_ROOT|Path\(__file__\)\.resolve\(\)\.parents\[1\])"
+        r'((?: / "[\w.-]+")+)\)\)',
+        re.MULTILINE,
+    )
+    inserted = {
+        "/".join(re.findall(r'"([^"]+)"', parts))
+        for path in (REPO_ROOT / "tests").glob("*.py")
+        for parts in insert.findall(path.read_text(encoding="utf-8"))
+    }
+    assert {"scripts", "checks"} <= inserted, "the pattern no longer reads the inserts"
+    config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert inserted - set(config["tool"]["mypy"]["mypy_path"]) == set()
 
 
 # --------------------------------------------------------------------------
