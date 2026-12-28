@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -42,7 +43,8 @@ def feed(url: str) -> bytes:
     return json.dumps(NODE_FEED if "nodejs" in url else PYTHON_FEED).encode()
 
 
-def offline(_url: str) -> bytes:
+def offline(*_asked: object) -> NoReturn:
+    """Either kind of fetch, a feed's or a registry's, with no network."""
     raise OSError("offline")
 
 
@@ -414,7 +416,7 @@ def hosted(repos: list[dict], files: dict[str, dict[str, str]], asked: list | No
 
 
 def every(state: dict, ask, registered=()) -> list[str]:
-    majors = uc.EveryMajor(state, NOW, lambda url, _headers: offline(url))
+    majors = uc.EveryMajor(state, NOW, offline)
     return uc.every_project(state, uc.Hub("someone", ask), registered, majors)
 
 
