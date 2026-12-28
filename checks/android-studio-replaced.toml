@@ -1,0 +1,36 @@
+request = """
+(Robo QA, on devkit #1379, "Replace apps that refuse upgrades".) Its promise: Android Studio,
+whose installer refuses upgrades, is taken off and the new one installed by the elevated
+worker, with the owner's settings and SDK left alone. From the owner's "All updates should be
+handled automatically by tasks. Not just docker. All moving parts. And on all PCs."
+"""
+symptom = """
+On 2026-12-27 desktop-ml5f3pj had Android Studio 2025.2 with 2026.2.3.7 available, and the
+worker's run at 17:36Z ended "FAILED (exit 0x8a150114) Google.AndroidStudio". The worker that
+replaces it was installed later that day, inside the twelve hours in which it takes no second
+request, so nobody had seen it do so when the change was judged.
+"""
+asked = "2026-12-27"
+# desktop-ml5f3pj is the only PC with Android Studio. Read from here over SSH, since the batch
+# this settles is held on this PC.
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/android_studio_replaced.py" desktop-ml5f3pj']
+# The worker waits for the PC to be on and Android Studio to be closed, which only the owner
+# brings about.
+case = "replaced"
+
+# The worker logged the upgrade, and Windows has that version installed.
+[measure.replaced]
+min = 1
+
+# The worker's newest word on it is a failure.
+[measure.failed]
+max = 0
+
+# The worker finished with it and left it off.
+[measure.gone]
+max = 0
+
+# Its settings, SDK and .android folders, which must outlive the old version.
+[measure.owner_files_missing]
+max = 0
