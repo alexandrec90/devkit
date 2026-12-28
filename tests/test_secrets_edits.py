@@ -75,13 +75,18 @@ class Fleet:
 @pytest.fixture
 def fleet(tmp_path, monkeypatch):
     world = Fleet(tmp_path, monkeypatch)
-    settings = {"devkit.secretsHost": HOST, "devkit.rotatingSecrets": {PROJECT: ["QUESTRADE_TOKEN"]}}
+    settings = {
+        "devkit.secretsHost": HOST,
+        "devkit.rotatingSecrets": {PROJECT: ["QUESTRADE_TOKEN"]},
+    }
     monkeypatch.setattr(
         sync.project_registry, "setting", lambda key, default, **kw: settings.get(key, default)
     )
     monkeypatch.setattr(sync.database_login, "ask", lambda *_: sync.database_login.ABSENT)
     monkeypatch.setattr(
-        sync.fleet, "remote_for", lambda host, root, script, *args, facts=None: ["ssh", host, script, *args]
+        sync.fleet,
+        "remote_for",
+        lambda host, root, script, *args, facts=None: ["ssh", host, script, *args],
     )
     monkeypatch.setattr(sync.fleet, "workstations", lambda *_: ([HOST, LAPTOP], [], ""))
     return world
@@ -90,7 +95,9 @@ def fleet(tmp_path, monkeypatch):
 @pytest.fixture
 def settled(fleet):
     """Both PCs hold `FMP_KEY=old`, from a store that does."""
-    fleet.env(HOST).write_text("FMP_KEY=old\nPOSTGRES_PASSWORD=db\nQUESTRADE_TOKEN=q1\n", encoding="utf-8")
+    fleet.env(HOST).write_text(
+        "FMP_KEY=old\nPOSTGRES_PASSWORD=db\nQUESTRADE_TOKEN=q1\n", encoding="utf-8"
+    )
     fleet.sync(HOST)
     fleet.sync(LAPTOP)
     assert fleet.keys(LAPTOP)["FMP_KEY"] == "old"
@@ -116,7 +123,10 @@ def test_a_key_changed_on_one_pc_reaches_the_store_and_the_other(settled, tmp_pa
     rows = (settled.home(HOST) / sync.HISTORY).read_text(encoding="utf-8").splitlines()
     edit = [row for row in map(json.loads, rows) if row["verb"] == "edit"]
     assert [(row["key"], row["from"]) for row in edit] == [("FMP_KEY", LAPTOP)]
-    assert (edit[0]["before"], edit[0]["after"]) == (sync.fingerprint("old"), sync.fingerprint("new"))
+    assert (edit[0]["before"], edit[0]["after"]) == (
+        sync.fingerprint("old"),
+        sync.fingerprint("new"),
+    )
 
 
 def test_a_key_changed_on_the_host_reaches_the_other(settled):
@@ -153,7 +163,9 @@ def test_where_two_pcs_changed_one_key_the_newest_env_wins_everywhere(settled):
 @pytest.mark.parametrize("wiped", ["FMP_KEY=", 'FMP_KEY=""', "FMP_KEY=your-key-here", ""])
 def test_a_key_blanked_or_reset_to_the_example_is_put_back_not_spread(settled, wiped):
     """A `.env` copied afresh from its example must not wipe the key on every PC."""
-    (settled.ws(LAPTOP) / PROJECT / ".env.example").write_text("FMP_KEY=your-key-here\n", encoding="utf-8")
+    (settled.ws(LAPTOP) / PROJECT / ".env.example").write_text(
+        "FMP_KEY=your-key-here\n", encoding="utf-8"
+    )
     rewrite(settled, LAPTOP, "FMP_KEY=old", wiped)
     settled.sync(LAPTOP)
     settled.sync(HOST)
