@@ -1446,10 +1446,31 @@ def test_a_step_that_is_not_ssh_is_never_unreached(tmp_path):
     [
         ("GraphQL: API rate limit already exceeded for user ID 1.", True),
         ("HTTP 403: API rate limit exceeded for user ID 1.", True),
-        ("HTTP 404: Not Found", False),
+        ("HTTP 404: Not Found (https://api.github.com/repos/o/r)", False),
+        ("HTTP 502: Bad Gateway (https://api.github.com/graphql)", True),
+        ("gh: Bad Gateway (HTTP 502)", True),
+        # `gh` with no network: its reason is not the last line it prints.
+        (
+            "error connecting to api.github.com\n"
+            "check your internet connection or https://githubstatus.com",
+            True,
+        ),
+        ("fatal: unable to access 'https://github.com/o/r/': Failed to connect to it", True),
+        ("subprocess.TimeoutExpired: Command '['gh', 'api']' timed out after 60 seconds", True),
+        # An outage of anything else is what the check may be there to see.
+        ("HTTP 502: Bad Gateway (http://localhost:8080/health)", False),
+        ("the dashboard timed out", False),
+        # A traceback quotes the script's source, and a script names its own timeouts.
+        (
+            "    fetch(\"https://api.github.com/zen\", timeout=30)\nKeyError: 'zen'",
+            False,
+        ),
+        # Words from long before the end are not why the step failed.
+        ("HTTP 502: Bad Gateway (https://api.github.com/graphql)\n" + "row\n" * 20, False),
     ],
 )
-def test_githubs_rate_limit_measures_nothing(tmp_path, said, unreached):
+def test_github_away_measures_nothing(tmp_path, said, unreached):
+    """GitHub refusing, failing or out of reach says nothing about the check (263478b1)."""
     result = ac.measure(waits(), tmp_path, tmp_path / "work", Peer(said, 1), Clock())
     assert result.unreached is unreached and not result.passed
 
@@ -1461,36 +1482,70 @@ SWALLOWED = (
 )
 
 
+class SwallowedGh:
+    """A step that raises `said` for its first `fails` runs, and a GitHub whose quota and
+    GraphQL questions get `quota` and `graphql`: `(exit code, stdout, stderr)`."""
+
+    def __init__(self, said=SWALLOWED, quota=(0, "4999\n4100\n", ""), graphql=(0, "", ""), fails=9):
+        self.said, self.quota, self.graphql, self.fails = said, quota, graphql, fails
+        self.asked, self.steps = 0, 0
+
+    def __call__(self, command, _timeout, **_kwargs):
+        if isinstance(command, list):
+            self.asked += 1
+            answer = self.graphql if "graphql" in command else self.quota
+            return subprocess.CompletedProcess(command, *answer)
+        self.steps += 1
+        if self.steps > self.fails:
+            return subprocess.CompletedProcess(command, 0, HELD_ON, "")
+        return subprocess.CompletedProcess(command, 1, "", f"{self.said}\n")
+
+
+BAD_GATEWAY = (1, "", "gh: Bad Gateway (HTTP 502)\n")
+
+
 @pytest.mark.parametrize(
-    ("said", "code", "left", "unreached", "asked"),
+    ("github", "unreached", "asked"),
     [
-        (SWALLOWED, 0, "4999\n0\n", True, 1),
-        (SWALLOWED, 0, "4999\n4100\n", False, 1),
-        (SWALLOWED, 1, "", False, 1),
-        (SWALLOWED.replace("'gh'", "'git'"), 0, "0\n0\n", False, 0),
+        (SwallowedGh(quota=(0, "4999\n0\n", "")), True, 1),
+        (SwallowedGh(quota=BAD_GATEWAY), True, 1),
+        # `gh pr list` asks GraphQL, which can be down while the quota's REST answers.
+        (SwallowedGh(graphql=BAD_GATEWAY), True, 2),
+        (SwallowedGh(), False, 2),
+        (SwallowedGh(quota=(1, "", "HTTP 401: Bad credentials"), graphql=(1, "", "")), False, 2),
+        (SwallowedGh(SWALLOWED.replace("'gh'", "'git'"), quota=(0, "0\n0\n", "")), False, 0),
     ],
 )
-def test_a_swallowed_gh_refusal_is_asked_of_github(tmp_path, said, code, left, unreached, asked):
-    """A script that raised on `gh` without its stderr hid the rate limit, so a check whose
-    PRs were never listed was failed as one whose numbers missed."""
-    probes = []
-
-    def runner(command, _timeout, **_kwargs):
-        if isinstance(command, list):
-            probes.append(command)
-            return subprocess.CompletedProcess(command, code, left, "")
-        return subprocess.CompletedProcess(command, 1, "", f"{said}\n")
-
-    result = ac.measure(waits(), tmp_path, tmp_path / "work", runner, Clock())
+def test_a_swallowed_gh_refusal_is_asked_of_github(tmp_path, github, unreached, asked):
+    """A script that raised on `gh` without its stderr hid why, so a check whose PRs were
+    never listed was failed as one whose numbers missed."""
+    result = ac.measure(waits(), tmp_path, tmp_path / "work", github, Clock())
     assert result.unreached is unreached and not result.passed
-    assert len(probes) == asked
+    assert github.asked == asked
 
 
-def test_a_pc_that_cannot_run_gh_has_no_spent_rate_limit(tmp_path):
+def test_a_swallowed_gh_failure_that_was_over_at_once_is_measured(tmp_path):
+    """GitHub answers by the time it is asked, so nothing can say what failed the step."""
+    github = SwallowedGh(fails=1)
+    result = ac.measure(waits(), tmp_path, tmp_path / "work", github, Clock())
+    assert result.passed and not result.error
+    assert github.steps == 2
+
+
+def test_only_a_swallowed_gh_failure_is_run_again_and_only_once(tmp_path):
+    github = SwallowedGh()
+    ac.measure(waits(), tmp_path, tmp_path / "work", github, Clock())
+    assert github.steps == 2
+    broken = SwallowedGh("KeyError: 'zen'")
+    ac.measure(waits(), tmp_path, tmp_path / "work", broken, Clock())
+    assert broken.steps == 1
+
+
+def test_a_pc_that_cannot_run_gh_does_not_read_github_as_away(tmp_path):
     def runner(*_args, **_kwargs):
         raise OSError("no gh")
 
-    assert not ac.rate_limited(SWALLOWED, tmp_path, runner)
+    assert not ac.github_away(SWALLOWED, tmp_path, runner)
 
 
 def test_a_checker_that_ran_while_the_peer_was_away_counts_no_fail(tmp_path):

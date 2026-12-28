@@ -117,5 +117,5 @@ def test_a_history_or_a_github_that_cannot_be_read_fails_the_run(tmp_path, monke
         lambda argv, **_kw: subprocess.CompletedProcess(argv, 1, "", "API rate limit exceeded"),
     )
     assert span.main(["span", str(tmp_path)]) == 1
-    # In gh's own words, which `acceptance.rate_limited` reads.
+    # In gh's own words, which `acceptance.github_away` reads.
     assert "API rate limit exceeded" in capsys.readouterr().out

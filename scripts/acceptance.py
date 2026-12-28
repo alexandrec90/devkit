@@ -28,9 +28,9 @@ work was also the one judging it. So the judging moves out of that session:
    Three silences say nothing about the fix, so they are none: a checker is not started
    while the checkout is off origin's tip, where `measure` refuses to run (801fca17), one
    that measured nothing before the tip moved past it is started again at the new tip
-   (45dfce5f), and a check whose own `ssh` step could not connect to the PC it reads is
-   measured again on the next run, a fail only after `UNREACHED_DEADLINE`
-   (`_hold_unreached`). So is one that missed while a container it `needs` was down, which
+   (45dfce5f), and a check whose own step could not reach the PC it reads over
+   `ssh`, or GitHub (`github_away`), is measured again on the next run, a fail only after
+   `UNREACHED_DEADLINE` (`_hold_unreached`). So is one that missed while a container it `needs` was down, which
    is another project's to bring back (`needs_down`). A fail goes back to the project's fixer as a runtime health red, with the
    numbers and the commit judged in its output. Once origin's tip moves (the fixer's fix
    merged and deployed), the checker runs again. A tip moved by a devkit adoption alone is
@@ -135,13 +135,19 @@ NEVER_CONNECTED = re.compile(r"^ssh: (?:connect to host|Could not resolve hostna
 # GitHub's own refusal of a step that asked it: this account's hour is spent, whatever the
 # check is about, and the same step answers once the hour is over.
 RATE_LIMITED = re.compile(r"API rate limit (?:already )?exceeded")
-# A Python step that raised on `gh` and left out what `gh` said (`rate_limited`), and the
-# question that tells: what is left of each hourly quota `gh` draws on. It costs none.
+# A line a step printed that is about GitHub, not indented as the source a traceback quotes
+# is, and how many of its last lines may say why it failed: git explains itself in five.
+ABOUT_GITHUB = re.compile(r"^(?=\S).*?(?:github\.com|\bgh\b)")
+LAST_WORDS = 6
+# A Python step that raised on `gh` and left out what `gh` said (`github_away`), and the
+# questions that tell: what is left of each hourly quota `gh` draws on, which costs none,
+# and whether GraphQL answers, which can be down while the quota's REST is up.
 SWALLOWED_GH = re.compile(r"Command '\['gh(?:\.exe)?', ")
 QUOTA_LEFT = (
     *("gh", "api", "rate_limit"),
     *("--jq", ".resources.core.remaining, .resources.graphql.remaining"),
 )
+GRAPHQL_ANSWERS = ("gh", "api", "graphql", "--silent", "-f", "query={viewer{login}}")
 # Each command's bound when the check names none, and the most it may name.
 DEFAULT_TIMEOUT = 300.0
 MAX_TIMEOUT = 1800.0
@@ -572,22 +578,38 @@ def never_connected(command: str, code: int, output: str) -> bool:
     return is_ssh and code == SSH_FAILED and bool(NEVER_CONNECTED.search(output))
 
 
-def rate_limited(output: str, cwd: Path, runner: Runner) -> bool:
-    """Whether a step that failed was refused by GitHub for this account's rate limit.
+def _outage_words(output: str) -> bool:
+    """Whether the end of `output` says GitHub failed on its side, or the network to it did.
+
+    Only a line about GitHub counts: a local service that times out may be the very thing
+    the check is there to see."""
+    last = [line for line in output.splitlines() if line.strip()][-LAST_WORDS:]
+    return any(ABOUT_GITHUB.search(line) and sweep.transient(line) for line in last)
+
+
+def github_away(output: str, cwd: Path, runner: Runner) -> bool:
+    """Whether a step that failed was refused by GitHub for this account's rate limit, or
+    met an outage of GitHub or of the network to it.
 
     A script that runs `gh` with `check=True` and its output captured prints only that `gh`
     exited 1. Two projects' hook-bump checks were failed for good that way (cd4d9140,
-    00da2bf9), so for such a step GitHub is asked whether a quota is spent."""
-    if RATE_LIMITED.search(output):
+    00da2bf9), and again with the quota not spent (263478b1), so for such a step GitHub is
+    asked whether a quota is spent and whether it answers at all."""
+    if RATE_LIMITED.search(output) or _outage_words(output):
         return True
     if not SWALLOWED_GH.search(output):
         return False
-    try:
-        done = runner(list(QUOTA_LEFT), 60.0, cwd=str(cwd))
-    except OSError:
-        return False
-    left = str(getattr(done, "stdout", "") or "").split()
-    return getattr(done, "returncode", 1) == 0 and "0" in left
+    for question in (QUOTA_LEFT, GRAPHQL_ANSWERS):
+        try:
+            done = runner(list(question), 60.0, cwd=str(cwd))
+        except OSError:
+            return False
+        if getattr(done, "returncode", 1) != 0:
+            if sweep.transient(str(getattr(done, "stderr", "") or "")):
+                return True
+        elif "0" in str(getattr(done, "stdout", "") or "").split():
+            return True
+    return False
 
 
 def _steps(
@@ -599,9 +621,11 @@ def _steps(
     since: str = "",
 ) -> tuple[str, str, bool]:
     """Run `commands` in order in a fresh `work` folder: `(what they printed, why they
-    stopped, whether that was out of reach: a PC ssh could not connect to, or GitHub
-    refusing this account for its rate limit)`, the second empty when every one
-    exited 0."""
+    stopped, whether that was out of reach: a PC ssh could not connect to, or
+    `github_away`)`, the second empty when every one exited 0.
+
+    A step that hid why its `gh` failed is run once more when GitHub answers: an outage of
+    a moment is over by then, and a command that is wrong fails again."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     places = {
@@ -614,17 +638,24 @@ def _steps(
     env = {**os.environ, "PYTHONUTF8": "1", "DEVKIT_ACCEPTANCE": "1"}
     if since:
         env[SINCE_ENV] = since
+
+    def run(line: str) -> tuple[int, str]:
+        done = runner(line, timeout, cwd=str(work), env=env, shell=True)  # noqa: S604 - a check is the project's own committed command line, reviewed like its code
+        out = f"{getattr(done, 'stdout', '') or ''}{getattr(done, 'stderr', '') or ''}"
+        return getattr(done, "returncode", 1), out
+
     output, error, unreached = [], "", False
     for step, command in enumerate(commands, 1):
         line = expand(command, places)
-        done = runner(line, timeout, cwd=str(work), env=env, shell=True)  # noqa: S604 - a check is the project's own committed command line, reviewed like its code
-        out = f"{getattr(done, 'stdout', '') or ''}{getattr(done, 'stderr', '') or ''}"
+        code, out = run(line)
+        if code != 0:
+            unreached = never_connected(line, code, out) or github_away(out, work, runner)
+            if not unreached and SWALLOWED_GH.search(out):
+                code, out = run(line)
         output.append(f"$ {line}\n{out}")
-        code = getattr(done, "returncode", 1)
         if code != 0:
             last = [s for s in out.splitlines() if s.strip()]
             error = f"step {step} exited {code}: {last[-1].strip() if last else 'no output'}"
-            unreached = never_connected(line, code, out) or rate_limited(out, work, runner)
             break
     return "\n".join(output), error, unreached
 
