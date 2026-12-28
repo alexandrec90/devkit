@@ -1,0 +1,26 @@
+request = """
+(Robo QA, failing devkit #1394, "Judge every installed major on each PC in the runtimes
+check".) The owner's words there: "Is there a reason why this pc is on node 18 and not the
+latest, 24?" and "Not only do the upgrade but this should also be automatically updated
+everywhere."
+"""
+symptom = """
+On desktop-b9fc8vp on 2026-12-28, with #1394 deployed, nvm for Windows had Node 20.20.2
+installed, out of support since 2026-04-30, beside 24.21.0, 26.8.1 and 26.15.1. The runtimes
+check read that PC, printed `node 26.15.1` and `node_majors_behind = 0`, and named no Node
+20: it asked winget and uv what is installed, and nvm's Nodes are in neither's list.
+"""
+asked = "2026-12-28"
+# The PC whose Nodes nvm installs.
+on = "DESKTOP-B9FC8VP"
+# Naming is what failed, and is measured here for good. That none is left installed is
+# `runtimes-stay-current.toml`'s, which goes red on the lines this one looks for.
+run = ['{python} "{checkout}/checks/old_nodes_named.py"']
+
+# The Nodes in nvm's own folder: none means the folder moved, and nothing was measured.
+[measure.nvm_nodes]
+min = 1
+
+# Majors in that folder that endoflife.date calls out of support and the reading leaves out.
+[measure.old_nodes_unnamed]
+max = 0
