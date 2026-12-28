@@ -62,6 +62,7 @@ import host_memory
 import job_claims
 import projects_root
 import schedule_health
+import session_budget
 import ship_intent
 import sweep
 import utf8_console
@@ -524,6 +525,8 @@ def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
     if not plan and fix_loop.login_refused_here(root):
         # Not a failed run: the login's own row already awaits the person.
         return "fleet audit: this PC's Claude Code login is refused, so another PC audits"
+    if not plan and (why := session_budget.over(root, session_budget.AUDIT, now)):
+        return f"fleet audit: {why}"
     if not plan:
         # `claim` gives a host its own claim back even finished, for a tier's retest. An
         # audit has none, and its second run would only fail on the first one's branch.
@@ -547,6 +550,7 @@ def audit(root: Path, now: _dt.datetime, plan: bool = False) -> str:
     tree, branch = cut
     write_bundle(tree, machines, github, previous)
     said = launch(tree, prompt(today, branch))
+    session_budget.record(root, session_budget.AUDIT, today, now)
     job_claims.finish(git, claim_id, job_claims.AUDIT, handoff.this_host(), now.timestamp())
     return f"fleet audit: {said} ({fleet_size(machines)})"
 

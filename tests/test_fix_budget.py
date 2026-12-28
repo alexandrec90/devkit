@@ -315,9 +315,8 @@ def test_a_fix_waiting_on_an_open_pr_holds_unescalated_until_that_pr_closes():
 
 
 def test_the_devkit_session_backs_off_at_the_top_of_the_ladder_and_never_stops():
-    """Nothing is above the devkit session to escalate to, so it slows down and climbs
-    to the top effort rather than stopping: a backlog nobody fixes is the one outcome
-    this loop must not settle into."""
+    """Nothing is above the devkit session to escalate to, so it slows down rather than
+    stopping. By days: one daily budget covers every automated session."""
     upstream = decision(fix_plan.UPSTREAM, failure(project="devkit"))
     ledger = ledger_after(upstream)
     ledger[fix_ledger.decision_key(upstream)]["sent"] = fix_ledger.ATTEMPTS
@@ -326,11 +325,11 @@ def test_the_devkit_session_backs_off_at_the_top_of_the_ladder_and_never_stops()
     soon = fix_budget.budget(again, ledger, NOW + _dt.timedelta(minutes=30))
     assert not soon.go and soon.why.startswith("backing off") and soon.finding is None
     due = fix_budget.budget(again, ledger, NOW + fix_budget.BACKOFF[0])
-    assert due.go and due.effort == fix_budget.TOP_EFFORT
+    assert due.go and fix_budget.BACKOFF[0] >= _dt.timedelta(days=1)
     ledger[fix_ledger.decision_key(upstream)]["sent"] = fix_ledger.ATTEMPTS + 10
     far = fix_budget.budget(again, ledger, NOW + fix_budget.BACKOFF[-1])
     assert far.go, "the longest wait is a cap, not an end"
-    assert fix_budget.BACKOFF[-1] <= _dt.timedelta(hours=8), "hours, not days"
+    assert fix_budget.BACKOFF[-1] <= _dt.timedelta(days=7), "a week at most"
 
 
 # --- conflicts ----------------------------------------------------------------------------

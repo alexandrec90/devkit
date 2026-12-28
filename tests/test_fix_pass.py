@@ -1423,7 +1423,7 @@ def test_a_pr_closed_since_the_plan_is_neither_sent_nor_filed(monkeypatch, tmp_p
     )
     journal = fix_pass.Journal(tmp_path)
     decision = fix_plan.Decision(action, "merge conflict", (failure(number=512),))
-    line, code = fix_pass.fix_send._send_one(decision, ctx, "claude", "", journal)
+    line, code = fix_pass.fix_send._send_one(decision, ctx, "claude", journal)
     nothing = fix_pass.fix_send.NOTHING_SENT
     assert (line, code) == ("closed since the plan read it; nothing to send", nothing)
     assert journal.findings == []
@@ -1492,7 +1492,7 @@ def _send_red_deploy(monkeypatch, tmp_path, now_says) -> tuple[str, int, list]:
     )
     journal = fix_pass.Journal(tmp_path)
     line, code = fix_pass.fix_send._send_one(
-        decision, ctx, fix_pass.agent_models.Launch("claude", "", ""), "", journal
+        decision, ctx, fix_pass.agent_models.Launch("claude", "", ""), journal
     )
     assert asked == [("pathswitch", tmp_path / "pathswitch", tmp_path / "devkit")]
     assert journal.findings == []
@@ -1567,7 +1567,7 @@ def test_a_tiers_red_that_passed_since_the_plan_is_sent_no_fixer(
     monkeypatch.setattr(fix_pass.fix_send, "dispatch", dispatch)
     launch = fix_pass.agent_models.Launch("claude", "", "")
     line, code = fix_pass.fix_send._send_one(
-        _tier_reds(tmp_path, *statuses), _ctx(tmp_path), launch, "", fix_pass.Journal(tmp_path)
+        _tier_reds(tmp_path, *statuses), _ctx(tmp_path), launch, fix_pass.Journal(tmp_path)
     )
     assert code == (fix_pass.EXIT_OK if sent else fix_pass.fix_send.NOTHING_SENT)
     assert bool(went) is sent
@@ -1622,7 +1622,7 @@ def test_a_failed_send_files_what_its_dispatcher_said_as_the_evidence(
     )
     journal = fix_pass.Journal(tmp_path)
     decision = fix_plan.Decision(fix_plan.UPDATE, "behind", (failure(number=538, behind=True),))
-    line, code = fix_pass.fix_send._send_one(decision, ctx, "claude", "", journal)
+    line, code = fix_pass.fix_send._send_one(decision, ctx, "claude", journal)
     assert (line, code) == ("FAILED to update", fix_pass.EXIT_FAILED)
     (found,) = journal.findings
     assert found.kind == "update-failed" and found.detail == "carameli #538: behind"
@@ -1639,7 +1639,7 @@ def test_a_failed_send_that_said_nothing_cites_no_evidence(monkeypatch, tmp_path
     )
     journal = fix_pass.Journal(tmp_path)
     decision = fix_plan.Decision(fix_plan.DISPATCH, "red", (failure(),))
-    fix_pass.fix_send._send_one(decision, ctx, "claude", "", journal)
+    fix_pass.fix_send._send_one(decision, ctx, "claude", journal)
     (found,) = journal.findings
     assert found.evidence == "" and not (tmp_path / "logs").exists()
 
@@ -1785,6 +1785,29 @@ def test_send_all_records_only_what_opened_and_caps_the_rest(world, tmp_path):
         and [why for _, why in capped]
         == ["already dispatched at " + NOW.isoformat(timespec="seconds")] * 2
     )
+
+
+def test_a_spent_day_holds_a_session_and_not_an_update(world, tmp_path):
+    ctx, budget = _ctx(tmp_path), fix_pass.fix_send.session_budget
+    for _ in range(budget.DAILY - 1):
+        budget.record(ctx.devkit_dir, budget.FIXER, "x", ctx.now)
+    go = [
+        fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=1),)),
+        fix_plan.Decision(fix_plan.DISPATCH, "n", (failure(number=2, head="agent/y"),)),
+        fix_plan.Decision(fix_plan.UPDATE, "n", (failure(number=3, behind=True),)),
+    ]
+    sent, capped, _ = fix_pass.fix_send.send_all(go, ctx, "claude")
+    assert sent == ["carameli #1 -- dispatch", "carameli #3 -- update"]
+    assert [why.startswith(budget.HELD) for _, why in capped] == [True]
+    assert budget.sent(ctx.devkit_dir, ctx.now) == [budget.FIXER] * budget.DAILY
+
+
+def test_a_devkit_session_is_counted_as_the_harness(world, tmp_path):
+    ctx, budget = _ctx(tmp_path), fix_pass.fix_send.session_budget
+    budget.record(ctx.devkit_dir, budget.HARNESS, "x", ctx.now)
+    go = [fix_plan.Decision(fix_plan.UPSTREAM, "n", (failure(project="devkit"),))]
+    sent, capped, _ = fix_pass.fix_send.send_all(go, ctx, "claude")
+    assert sent == [] and "spent for harness" in capped[0][1]
 
 
 def test_a_red_another_pc_claimed_is_held_and_nothing_is_recorded(world, tmp_path, monkeypatch):

@@ -14,7 +14,62 @@ import fix_checks
 import fix_ledger
 import fix_plan
 import job_claims
+import pytest
 import sweep
+
+REAL_SENDS = fix_backlog.sends
+
+
+@pytest.fixture(autouse=True)
+def every_row_sends(monkeypatch):
+    """What becomes of a row that sends does not turn on its kind, so most tests here take
+    whichever is shortest to write; `sends` itself is tested below."""
+    monkeypatch.setattr(fix_backlog, "sends", lambda _item: True)
+
+
+def row(event: str, fields: str) -> fix_backlog.triage.Item:
+    item = fix_backlog.triage.parse_line(
+        f"2026-12-28T06:00:00+00:00\tevent={event}\tagent=claude\thost=h\tproject=devkit\t{fields}"
+    )
+    assert item is not None
+    return item
+
+
+@pytest.mark.parametrize(
+    ("event", "fields", "sent"),
+    [
+        ("fix-pass-finding", "detail=unsaved-tree: on h the session tree x holds edits", True),
+        ("fix-pass-finding", "detail=pass-step-crashed: step 'send' raised OSError", True),
+        ("scheduled-job-failed", "message=unattended task 'Scheduled: Ship' failed", True),
+        ("scheduled-job-failed", "message=unattended task 'Scheduled: Reap Stale' failed", False),
+        ("fix-pass-finding", "detail=check-reported: on h the acceptance check x failed", False),
+        ("fix-pass-finding", "detail=tripwire: homelab #1 open past 4h", False),
+        ("session-friction", "detail=poll: a session waited in a sleep", False),
+        ("agent-report", "message=lint cannot pass on the pinned Node", False),
+    ],
+)
+def test_only_lost_work_and_stopped_delivery_send_a_session(event, fields, sent):
+    assert REAL_SENDS(row(event, fields)) is sent
+
+
+def test_a_row_that_sends_nobody_is_not_shown_to_the_session_either(monkeypatch, tmp_path):
+    """Shown, a session sent at lost work would sweep the whole ledger as it always did."""
+    monkeypatch.setattr(fix_backlog, "sends", REAL_SENDS)
+    monkeypatch.setattr(
+        fix_backlog.tb, "detect_default_branch", lambda git, fallback="main": "main"
+    )
+    shard = fix_backlog.triage.ledger_file(tmp_path)
+    shard.parent.mkdir(parents=True)
+    head = "2026-12-28T06:00:00+00:00\tevent={}\tagent=claude\thost=h\tproject=devkit\tdetail={}\n"
+    noise = head.format("session-friction", "poll: a session waited in a sleep")
+    shard.write_text(noise, encoding="utf-8")
+    assert fix_backlog.ledger_failure(tmp_path, tmp_path / "ev", held=dict) is None
+    lost = head.format("fix-pass-finding", "unsaved-tree: on h the session tree x holds edits")
+    shard.write_text(noise + lost, encoding="utf-8")
+    backlog = fix_backlog.ledger_failure(tmp_path, tmp_path / "ev", held=dict)
+    assert backlog is not None and len(backlog.signature) == 1
+    log = (Path(backlog.evidence) / "harness-triage.log").read_text(encoding="utf-8")
+    assert "unsaved-tree" in log and "waited in a sleep" not in log
 
 
 def test_the_backlog_becomes_one_failure_with_its_groups_as_evidence(monkeypatch, tmp_path):

@@ -94,6 +94,7 @@ import deploy_merged
 import fixer_login
 import notices
 import projects_root
+import session_budget
 import sweep
 import task_branch as tb
 
@@ -879,6 +880,10 @@ def _notify(title: str, message: str, attention: bool = False) -> object:
     return notices.record("acceptance", title, message, attention=attention)
 
 
+def _over_budget(root: Path) -> str:
+    return session_budget.refusal(root, session_budget.CHECK)
+
+
 def behind_tip(checkout: Path, tip: str) -> str:
     """Why a checker started now could not measure `tip` in `checkout`, or "" when it could:
     `check_on_origin` refuses a checkout at any other commit."""
@@ -961,6 +966,8 @@ class Seams:
     host: str = field(default_factory=socket.gethostname)
     # Read off the devkit checkout's ledger, so a test's is never the live one.
     login_refused: Callable[[Path], bool] = fixer_login.login_refused_here
+    # Why no checker may start today, "" when one may (`session_budget.py`).
+    over_budget: Callable[[Path], str] = _over_budget
     # `(checkout, tip)`: why no checker could measure that tip there, "" when one could.
     behind: Callable[[Path, str], str] = behind_tip
     # `(checkout, judged, tip)`: whether only a devkit adoption lies between the two.
@@ -1030,7 +1037,7 @@ def _dispatch(
     held = seams.behind(checkout, tip)
     if seams.login_refused(seams.root):
         held = "this machine's Claude Code login is refused"
-    if held:
+    if held := held or seams.over_budget(seams.root):
         why = f"checker not started: {held}"
         print(f"acceptance {project}/{check.id}: {why}", flush=True)
         return replace(state, status=PENDING, why=why)
@@ -1049,6 +1056,7 @@ def _dispatch(
         print(f"acceptance {project}/{check.id}: checker not started -- {refused}", flush=True)
         return replace(state, status=PENDING, why=f"checker not started: {refused}")
     print(f"acceptance {project}/{check.id}: checker started at {tip[:9]}", flush=True)
+    session_budget.record(seams.root, session_budget.CHECK, f"{project}/{check.id}")
     return replace(
         state, status=CHECKING, tip=tip, dispatched=stamp, measured={}, verdict={}, why=""
     )

@@ -478,6 +478,47 @@ def test_a_late_condition_sends_no_agent_from_a_machine_whose_login_is_refused(w
     assert len(world.launches) == 1, "a machine that is signed in still sends it"
 
 
+def test_a_spent_day_holds_an_agent_and_files_nothing_however_long_it_lasts(world, capsys):
+    """Held by the budget is held on purpose, so its clock stops as a refused login's does."""
+    budget = after_merge_pass.session_budget
+    spent = {"over_budget": lambda _devkit, _pinned: f"{budget.HELD} is spent"}
+    world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run(**spent)
+    world.advance(am.UNCLAIMED_AFTER_DAYS + 0.1)
+    world.run(**spent)
+    assert world.launches == [] and stuck(world) == []
+    assert budget.HELD in capsys.readouterr().out
+    world.run()
+    assert len(world.launches) == 1
+    assert budget.sent(world.devkit) == [budget.TASK]
+
+
+def test_a_pc_that_does_not_dispatch_starts_only_a_task_pinned_to_it(tmp_path):
+    root = tmp_path / "devkit"
+    root.mkdir()
+    (tmp_path / ".devkit-machine.json").write_text('{"devkit.fixPass": "off"}', encoding="utf-8")
+    assert after_merge_pass.over_budget_here(root, False) == (
+        after_merge_pass.session_budget.ANOTHER_PC
+    )
+    assert after_merge_pass.over_budget_here(root, True) == ""
+
+
+def test_only_a_task_that_names_its_machine_is_pinned_to_it(world):
+    asked = []
+
+    def over(_devkit, pinned):
+        asked.append(pinned)
+        return "held"
+
+    world.queue('agent = "x"\nwhen = "merged"\n', name="anywhere")
+    world.run(over_budget=over)
+    assert asked and not any(asked)
+    asked.clear()
+    world.queue(f'agent = "x"\nwhen = "merged"\non = "{world.host}"\n', name="here")
+    world.run(over_budget=over)
+    assert True in asked
+
+
 def test_a_reroute_on_a_second_pc_does_not_double_up(world):
     world.queue('when = "pr:carameli#7"\nrun = "echo x"\n')
     world.run()

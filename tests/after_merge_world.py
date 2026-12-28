@@ -243,6 +243,7 @@ class World:
             mirror=self.mirror,
             secrets=self.secrets,
             tailnet=self.tailnet,
+            over_budget=lambda _devkit, _pinned: "",
         )
         return replace(base, **changes)
 

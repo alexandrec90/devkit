@@ -44,6 +44,7 @@ import host_memory
 import job_claims
 import machine_role
 import release
+import session_budget
 import ship_intent
 import sweep
 from _loader import load_by_path
@@ -462,12 +463,13 @@ def _send_each(
         _file_escalation(
             verdict, journal, closed, problem, fix_budget.since_for(decision, escalated)
         )
-        if why := _kept_back(decision, verdict, room, MEMORY_FLOOR_MB, left, turn):
+        why = _over_budget(decision, verdict, ctx)
+        if why := why or _kept_back(decision, verdict, room, MEMORY_FLOOR_MB, left, turn):
             capped.append((decision, why))
             continue
         if decision.action not in fix_plan.NO_SESSION:
             room = None if room is None else room - SESSION_MB
-        line, code = _send_one(decision, ctx, launch, verdict.effort, journal)
+        line, code = _send_one(decision, ctx, launch, journal)
         if code == DEFERRED:
             turn.failed(decision)
             capped.append((decision, line))
@@ -478,6 +480,21 @@ def _send_each(
             turn.failed(decision)
         ledger = fix_ledger.read_ledger(ctx.ledger_path)
     return sent, capped, worst
+
+
+def _source(decision: fix_plan.Decision) -> str:
+    """What `session_budget` counts this session as."""
+    return session_budget.HARNESS if _runs_devkit_itself(decision) else session_budget.FIXER
+
+
+def _over_budget(
+    decision: fix_plan.Decision, verdict: fix_budget.Budget, ctx: fix_loop.Context
+) -> str:
+    """Why the day's sessions leave no room for this one, or "". A decision `verdict`
+    already holds keeps that reason."""
+    if not verdict.go or decision.action in fix_plan.NO_SESSION:
+        return ""
+    return session_budget.over(ctx.devkit_dir, _source(decision), ctx.now)
 
 
 def _runs_devkit_itself(decision: fix_plan.Decision) -> bool:
@@ -670,7 +687,6 @@ def _send_one(
     decision: fix_plan.Decision,
     ctx: fix_loop.Context,
     launch: agent_models.Launch,
-    effort: str,
     journal: Journal | None,
 ) -> tuple[str, int]:
     """Dispatch one decision the budget let through; `(record line, exit code)`.
@@ -687,12 +703,11 @@ def _send_one(
         return f"would {would.get(decision.action, f'send ({decision.action})')}", EXIT_OK
     if settled := _over_since(decision, ctx.root):
         return settled
-    how = agent_models.Launch(launch.agent, launch.model, effort) if effort else launch
     problem = fix_ledger.problem_key(decision)
     if journal is not None and journal.trace is not None:
         # A pass stopped in here named only `send`; which send took a search of every tree.
         journal.trace(f"send {_names(decision)}")
-    code, said = saying(dispatch, decision, ctx.root, how, problem)
+    code, said = saying(dispatch, decision, ctx.root, launch, problem)
     if code != EXIT_OK and sweep.past_until():
         return f"{HELD_FOR_TIME}: ended at the pass's deadline; the next pass sends it", DEFERRED
     if code != EXIT_OK and decision.action in fix_plan.NO_SESSION and sweep.transient(said):
@@ -700,7 +715,9 @@ def _send_one(
     if code != EXIT_OK:
         return _send_failed(decision, ctx, said, journal)
     fix_ledger.record_sent(ctx.ledger_path, decision, ctx.now, fix_budget.source(decision))
-    return decision.action + (f" at effort {effort}" if effort else ""), EXIT_OK
+    if decision.action not in fix_plan.NO_SESSION:
+        session_budget.record(ctx.devkit_dir, _source(decision), _names(decision), ctx.now)
+    return decision.action, EXIT_OK
 
 
 def _send_failed(

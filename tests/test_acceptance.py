@@ -94,6 +94,7 @@ class World:
         self.refuse = ""
         self.stopped: list[Path] = []
         self.login_refused = False
+        self.over_budget = ""
         self.behind = ""
         self.adopted = False
         self.seams = ac.Seams(
@@ -105,6 +106,7 @@ class World:
             now=self.clock,
             host=host,
             login_refused=lambda _root: self.login_refused,
+            over_budget=lambda _root: self.over_budget,
             behind=lambda _checkout, _tip: self.behind,
             adopted=lambda _checkout, _judged, _tip: self.adopted,
         )
@@ -147,6 +149,17 @@ def test_a_machine_whose_login_is_refused_starts_no_checker_and_counts_no_fail(t
     assert state.status == ac.PENDING and state.fails == 0 and "login is refused" in state.why
     world.login_refused = False
     assert world.tend(speaker())[0].status == ac.CHECKING
+
+
+def test_a_spent_day_starts_no_checker_and_counts_no_fail(tmp_path):
+    world = World(tmp_path)
+    world.over_budget = f"{ac.session_budget.HELD} is spent"
+    state, lines = world.tend(speaker())
+    assert world.launched == [] and lines == []
+    assert (state.status, state.fails) == (ac.PENDING, 0) and "is spent" in state.why
+    world.over_budget = ""
+    assert world.tend(speaker())[0].status == ac.CHECKING
+    assert ac.session_budget.sent(world.root) == [ac.session_budget.CHECK]
 
 
 def test_a_checkout_off_the_tip_starts_no_checker_and_counts_no_fail(tmp_path):

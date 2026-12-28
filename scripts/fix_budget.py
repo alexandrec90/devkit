@@ -7,15 +7,11 @@ could not move is escalated -- a finding on the harness-defect ledger, which the
 session takes over -- and gets fresh fixers once that finding is resolved. The devkit
 session has nothing above it, so its own exhaustion backs off instead of stopping.
 
-There is one daily fuse, and it is on a source rather than on the pass. A cap on all
-sessions per day, set for a pass nobody was watching, was removed: the first supervised
-run showed what one costs -- two dead launches spent the devkit target's four and held a
-21-item backlog for the rest of the day. What stops a pass that reads wrong is the
-supervisor's spend watch (`fix-pass-supervise.py`) and a person reading it. Dependabot
-is the exception (`DEPENDABOT_DAILY`): it was added as an input on 2026-10-04 while the
-devkit ledger session was already going out a dozen times a day, and an alert backlog
-is the kind of red that can always find one more session to spend. Its cap holds only
-its own sessions -- updates are free, and the devkit session is never held by it.
+The daily cap on every session, whatever sends it, is `session_budget.py`'s, asked after
+this. An earlier one was removed because two dead launches spent it; that one counts only
+a session that opened. Dependabot has a cap of its own here as well (`DEPENDABOT_DAILY`),
+since an alert backlog can always find one more session to spend. It holds only its own
+sessions: updates are free, and the devkit session is never held by it.
 
 Tested in `tests/test_fix_budget.py`.
 """
@@ -52,22 +48,20 @@ class Budget:
     go: bool
     why: str = ""
     finding: fix_findings.Finding | None = None
-    # The effort a session goes at when the ladder has climbed; "" leaves the launch be.
-    effort: str = ""
 
 
 # How long the devkit session waits before trying a problem it has already failed
 # `ATTEMPTS` times, by how many rounds past that it is. It is the top of the ladder --
-# nothing above it to escalate to -- so it never stops, it slows down, and each retry
-# goes at `TOP_EFFORT`. A harness change it merges in between is a changed backlog, so a
+# nothing above it to escalate to -- so it never stops, it slows down. Days and not
+# hours, at the launch's own effort: a problem two sessions could not move is seldom moved
+# by a third the same day. A harness change it merges in between is a changed backlog, so a
 # new problem with a fresh budget, not a retry.
 BACKOFF = (
-    _dt.timedelta(hours=1),
-    _dt.timedelta(hours=2),
-    _dt.timedelta(hours=4),
-    _dt.timedelta(hours=8),
+    _dt.timedelta(days=1),
+    _dt.timedelta(days=2),
+    _dt.timedelta(days=4),
+    _dt.timedelta(days=7),
 )
-TOP_EFFORT = "max"
 
 
 # What a site a fix waits on reads as once it answers (`fix_waits.site_state`).
@@ -285,10 +279,8 @@ def _back_off(
     if due.tzinfo is None:
         due = due.replace(tzinfo=_dt.UTC)
     if now < due:
-        return Budget(
-            False, f"backing off: retried at {TOP_EFFORT} effort after {due:%Y-%m-%d %H:%M}"
-        )
-    return Budget(True, effort=TOP_EFFORT)
+        return Budget(False, f"backing off: retried after {due:%Y-%m-%d %H:%M}")
+    return Budget(True)
 
 
 def _names(decision: fix_plan.Decision) -> str:

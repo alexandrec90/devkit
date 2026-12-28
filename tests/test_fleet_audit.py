@@ -508,6 +508,8 @@ def job(monkeypatch, tmp_path):
     monkeypatch.setattr(audit.fix_cycle, "mode_here", lambda ws: audit.fix_cycle.DISPATCH)
     monkeypatch.setattr(audit.agent_tabs, "is_elevated", lambda: False)
     monkeypatch.setattr(audit.fix_loop, "login_refused_here", lambda root: False)
+    share = {**audit.session_budget.SHARE, audit.session_budget.AUDIT: 9}
+    monkeypatch.setattr(audit.session_budget, "SHARE", share)
     monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
     monkeypatch.setattr(audit.sweep, "git_for", lambda path: lambda *a: done(0))
 
@@ -619,6 +621,14 @@ def test_a_pc_whose_login_is_refused_leaves_the_day_to_another(job, tmp_path, mo
     line = audit.audit(tmp_path, NOW)
     assert "login is refused" in line and "no audit" not in line, "a red run is a second row"
     assert job["claimed"] == [] and job["launched"] == [] and job["finished"] == []
+
+
+def test_the_daily_session_budget_gives_the_audit_none(job, tmp_path, monkeypatch):
+    share = {**audit.session_budget.SHARE, audit.session_budget.AUDIT: 0}
+    monkeypatch.setattr(audit.session_budget, "SHARE", share)
+    line = audit.audit(tmp_path, NOW)
+    assert audit.session_budget.HELD in line and "no audit" not in line, "not a failed run"
+    assert job["claimed"] == [] and job["launched"] == []
 
 
 def test_a_plan_writes_the_bundle_here_and_claims_and_sends_nothing(job, tmp_path):
