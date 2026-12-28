@@ -1,0 +1,27 @@
+request = """
+(Robo QA, deferring part of devkit #1399, "Judge the Nodes nvm installed in the runtimes check,
+again".) Its promise: a queued agent retires the out-of-support Node 20 on desktop-b9fc8vp,
+moving off it whatever needs it. From the owner's "Is there a reason why this pc is on node 18
+and not the latest, 24?" and "Not only do the upgrade but this should also be automatically
+updated everywhere."
+"""
+symptom = """
+On 2026-12-28 `nvm list` on desktop-b9fc8vp still held Node 20.20.2, out of support since
+2026-04-30. The runtimes check named it, and the queued task `old-node-b9fc8vp-1228` had been
+read there but not started: "held: this machine's Claude Code login is refused".
+"""
+asked = "2026-12-28"
+# Read over SSH from the PC that holds the QA batch this settles.
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/old_node_retired.py" desktop-b9fc8vp']
+# The agent starts once the owner signs Claude Code in again there, or once the queue hands
+# the task to another PC, `after_merge.UNCLAIMED_AFTER_DAYS` on. Both fit in the two weeks.
+case = "old_node_retired"
+
+# nvm there has no Node out of support, one held for an app that needs it aside.
+[measure.old_node_retired]
+min = 1
+
+# The Node its shell runs is a supported one: retiring the old one broke nothing.
+[measure.default_node_supported]
+min = 1
