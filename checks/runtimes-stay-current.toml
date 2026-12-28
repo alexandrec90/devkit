@@ -23,6 +23,11 @@ asked = "2026-12-23"
 on = "DESKTOP-ML5F3PJ"
 # Nothing is proved until every project is current at once: a gap's age counts from the day
 # it was recorded, so while one is open its age says only that it was noticed lately.
+# Every project is devkit's registered ones and any other repository of the owner's pushed
+# to in the last 90 days, archived ones aside, whether or not this PC has it checked out:
+# radio, which it has not, was two gaps behind and never named. The list is GitHub's, asked
+# at each measurement. One the record has not read in three days is read off GitHub then and
+# there, so its gap shows no age, and one that cannot be read counts as not current.
 case = "projects_all_current"
 # The record is the fix pass's, which runs from the installed checkout.
 run = [
@@ -41,7 +46,7 @@ max = 0
 [measure.days_behind]
 max = 7
 
-# 1 once no project has such a gap open.
+# 1 once no project has such a gap open and every one of them has been read.
 [measure.projects_all_current]
 min = 1
 
