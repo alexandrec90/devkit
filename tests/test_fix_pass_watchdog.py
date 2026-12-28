@@ -291,6 +291,81 @@ def test_a_hang_is_repaired_too(watched):
     assert watched["rescues"] == ["pass-hung"]
 
 
+def _hung_outside_the_pass(watched, monkeypatch) -> None:
+    """A run that stops in the watchdog's own code and is ended there, saying nothing."""
+
+    def ended(root):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as hung:
+        hung.setattr(watchdog, "self_update", ended)
+        with pytest.raises(KeyboardInterrupt):
+            watchdog.watch(watched["argv"], NOW)
+
+
+def test_a_run_ended_at_the_task_s_limit_is_filed_by_the_next(watched, monkeypatch):
+    """#1402 left this to the scheduler, whose failure the next run overwrites: the limit
+    is two intervals, so it is ended in the second that run starts."""
+    _hung_outside_the_pass(watched, monkeypatch)
+    ended = NOW + watchdog.TASK_LIMIT
+    assert watchdog.watch(watched["argv"], ended) == 0
+    [found] = findings(watched["devkit"])
+    assert found.detail == f"pass-hung: {watchdog.LOST_RUN}"
+    assert watchdog.watch(watched["argv"], ended + watchdog.TASK_LIMIT) == 0
+    assert len(triage.load(watched["devkit"])) == 1, "that one finished"
+
+
+def test_a_second_run_ended_at_the_limit_is_filed_too(watched, monkeypatch):
+    for hours in (0, 5):
+        state = {watchdog.RUNNING: (NOW + _dt.timedelta(hours=hours)).isoformat()}
+        assert watchdog.file_lost_run(state, NOW + _dt.timedelta(hours=hours + 1))
+
+
+@pytest.mark.parametrize(
+    ("minutes", "filed"), [(30, False), (57, False), (59, True), (90, True), (93, False)]
+)
+def test_only_a_run_gone_for_the_limit_is_called_hung(watched, minutes, filed):
+    """Sooner is a restart or someone stopping it; later, the PC was off or asleep."""
+    state = {watchdog.RUNNING: NOW.isoformat()}
+    assert watchdog.file_lost_run(state, NOW + _dt.timedelta(minutes=minutes)) is filed
+
+
+@pytest.mark.parametrize("began", [None, "", "not a time", "2026-09-26T12:00:00"])
+def test_a_start_that_cannot_be_read_files_nothing(watched, began):
+    assert not watchdog.file_lost_run({watchdog.RUNNING: began}, NOW + watchdog.TASK_LIMIT)
+
+
+def test_a_run_by_hand_leaves_the_scheduled_one_s_start_alone(watched, tmp_path):
+    path = tmp_path / watchdog.worktree_tiers.BOXES_DIR_NAME / watchdog.STATE_NAME
+    watchdog.save_state(path, {watchdog.RUNNING: NOW.isoformat()})
+    watchdog.watch(["--root", str(tmp_path)], NOW + watchdog.TASK_LIMIT)
+    assert watchdog.load_state(path)[watchdog.RUNNING] == NOW.isoformat()
+    assert findings(watched["devkit"]) == []
+
+
+def test_a_start_is_on_disk_while_the_run_goes_on_and_gone_once_it_is_over(tmp_path):
+    path, argv, state = tmp_path / "boxes" / "state.json", ["--scheduled"], {"filed": {}}
+    watchdog.run_began(argv, path, state, NOW)
+    assert watchdog.load_state(path)[watchdog.RUNNING] == NOW.isoformat()
+    watchdog.run_over(argv, path, state)
+    assert watchdog.load_state(path) == {"filed": {}}
+
+
+def test_a_run_with_no_projects_root_keeps_no_start():
+    state: dict = {}
+    watchdog.run_began(["--scheduled"], None, state, NOW)
+    watchdog.run_over(["--scheduled"], None, state)
+    assert state == {}
+
+
+def test_the_limit_and_interval_spelled_here_are_the_task_s():
+    schtasks = load_script("scripts/devkit_schtasks.py")
+    installer = load_script("scripts/install-fix-pass-task.py")
+    assert schtasks.DEFAULT_TIME_LIMIT == "PT1H"
+    assert _dt.timedelta(hours=1) == watchdog.TASK_LIMIT
+    assert _dt.timedelta(minutes=installer.DEFAULT_INTERVAL_MINUTES) == watchdog.TASK_INTERVAL
+
+
 def test_a_refusal_is_filed_and_never_sent_a_session(watched):
     """A missing CLI or an expired `gh` login is outside the repository: no session can
     repair it, so it is filed -- the one thing the pass cannot hand to the devkit

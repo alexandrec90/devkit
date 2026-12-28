@@ -203,7 +203,9 @@ NOT_A_FAILURE = frozenset({0, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING}) |
 # the half-hourly fire often finds that run going: 11:26 met by 11:30 on 2026-12-28, read
 # as overlapping by the fleet audit and the dashboard on both PCs, where only the pass
 # excused itself (c4192c14). A pass that hangs is the watchdog's `pass-hung`, at
-# `fix-pass-watchdog.TIMEOUT`, and one hung outside it ends as failed at its time limit.
+# `fix-pass-watchdog.TIMEOUT`, and one hung outside it, ended at the task's time limit, is
+# filed by the next run (`fix-pass-watchdog.file_lost_run`): the scheduler's own word for it
+# is often overwritten in the same second.
 OVERLAP_EXPECTED = frozenset(
     {
         "devkit-after-merge",

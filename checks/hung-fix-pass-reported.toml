@@ -1,0 +1,28 @@
+request = """
+(Robo QA, failing part of devkit #1402, "Stop reading a triggered fix pass as an overlapping
+one".) The change stopped reporting a refused fire of `devkit-fix-pass`, and promised that a
+hang is still caught: "a run hung outside the pass ends at the task's time limit and is
+reported as a failed run."
+"""
+symptom = """
+The task's limit (1 h) is two of its intervals (30 min), so the scheduler ends a hung run in
+the second the next one starts, and that one's result overwrites the failure. On
+DESKTOP-900MT6F on 2026-12-28, real Task Scheduler tasks of that shape (every minute, a limit
+of 2) had 4 of 10 such failures replaced within a second or never shown. With the refused
+fire no longer reported, nothing was left to say the run had hung.
+"""
+asked = "2026-12-28"
+on = "DESKTOP-900MT6F"
+run = ['{python} "{checkout}/checks/hung_fix_pass_reported.py"']
+
+# The probe's run hung before its pass started, and was ended from outside.
+[measure.runs_ended]
+min = 1
+
+# Such a run on the ledger once the next run is over.
+[measure.ended_runs_reported]
+min = 1
+
+# A run that finished, called hung by the one after it.
+[measure.finished_runs_reported]
+max = 0
