@@ -16,20 +16,22 @@ check = load_script("checks/android_studio_replaced.py")
 CHECK = Path(__file__).resolve().parents[1] / ac.CHECKS_DIR / "android-studio-replaced.toml"
 VERB = "upgrade-machine-apps:"
 MOVED = "Google.AndroidStudio 2025.2 -> 2026.2.3.7"
-OLD_WORKER = f"2026-12-27T17:36:46Z {VERB} FAILED (exit 0x8a150114) {MOVED}"
-UPGRADED = f"2026-12-28T10:05:11Z {VERB} upgraded {MOVED}"
+# What desktop-ml5f3pj's log ends with, from the worker whose uninstaller hung.
+OLD_WORKER = (
+    f"2026-12-28T16:10:08Z {VERB} FAILED (exit 0x0 taking the old one off, still there) {MOVED}"
+)
+UPGRADED = f"2026-12-29T10:05:11Z {VERB} upgraded {MOVED}"
 LEFT_OFF = (
-    f"2026-12-28T10:05:11Z {VERB} FAILED (exit 0x1, the old one is off: install "
+    f"2026-12-29T10:05:11Z {VERB} FAILED (exit 0x1, the old one is off: install "
     f"Google.AndroidStudio again) {MOVED}"
 )
-STILL_THERE = (
-    f"2026-12-28T10:05:11Z {VERB} FAILED (exit 0x1 taking the old one off, still there) {MOVED}"
-)
-IN_USE = f"2026-12-28T10:05:11Z {VERB} held {MOVED}: studio64.exe is running"
-TOO_LATE = f"2026-12-28T10:05:11Z {VERB} held {MOVED}: too late in this run to take it off"
-UNNAMED = f"2026-12-29T10:05:11Z {VERB} upgraded Microsoft.Edge 159.0 -> 160.0"
-DROPPED = f"2026-12-29T11:05:11Z {VERB} behind; inside its rate limit; request dropped"
-AFTER_LAST_RUN = dt.datetime(2026, 12, 28, 6, tzinfo=dt.UTC)
+STILL_THERE = OLD_WORKER.replace("2026-12-28T16:10:08Z", "2026-12-29T10:05:11Z")
+IN_USE = f"2026-12-29T10:05:11Z {VERB} held {MOVED}: studio64.exe is running"
+TOO_LATE = f"2026-12-29T10:05:11Z {VERB} held {MOVED}: too late in this run to take it off"
+UNNAMED = f"2026-12-30T10:05:11Z {VERB} upgraded Microsoft.Edge 159.0 -> 160.0"
+DROPPED = f"2026-12-30T11:05:11Z {VERB} behind; inside its rate limit; request dropped"
+AFTER_LAST_RUN = dt.datetime(2026, 12, 29, 6, tzinfo=dt.UTC)
+NEXT = "2026.3.1.4"
 FILES = check.BASELINE
 WAITING = dict.fromkeys(check.READINGS, 0)
 
@@ -39,13 +41,17 @@ def answer(
     installed: str = "2025.2",
     files: str = FILES,
     task: str = "Ready",
-    started: str = "2026-12-27T17:35:56Z",
+    started: str = "2026-12-28T16:05:00Z",
+    offered: str = "",
 ) -> str:
+    # winget's own table, which has no last column where it has nothing newer.
+    row = f"Android Studio Google.AndroidStudio {installed.split()[0] if installed else ''}"
     said = {
         "task": task,
         "started": json.dumps({"upgrade-machine-apps": check.moment(started).timestamp()}),
         "log": "\r\n".join(log),
         "installed": installed,
+        "offered": f"Name           Id                   Version\r\n{'-' * 46}\r\n{row} {offered}",
         "files": files,
         "end": "",
     }
@@ -76,12 +82,12 @@ def read(said, record, now=AFTER_LAST_RUN):
         (answer(OLD_WORKER, STILL_THERE), {"failed": 1}),
         # A later run put it right.
         (
-            answer(LEFT_OFF, UPGRADED.replace("12-28", "12-29"), installed="2026.2"),
+            answer(LEFT_OFF, UPGRADED.replace("12-29", "12-30"), installed="2026.2"),
             {"replaced": 1},
         ),
         # Between the two steps nothing is logged yet; a run cut short there never logs.
         (answer(OLD_WORKER, installed="", task="Running"), {}),
-        (answer(OLD_WORKER, installed="", started="2026-12-28T05:40:00Z"), {"gone": 1}),
+        (answer(OLD_WORKER, installed="", started="2026-12-29T05:40:00Z"), {"gone": 1}),
         # Runs that left it there with nobody using it. A dropped request is not a run.
         (answer(OLD_WORKER, TOO_LATE), {"passed_over": 1}),
         (answer(OLD_WORKER, TOO_LATE, UNNAMED, DROPPED), {"passed_over": 2}),
@@ -92,6 +98,36 @@ def read(said, record, now=AFTER_LAST_RUN):
 )
 def test_what_each_outcome_reads_as(said, changed, record):
     assert read(said, record) == {**WAITING, **changed}
+
+
+def test_a_replacement_the_worker_did_not_log_waits_for_its_next_one(record):
+    """The worker's failure stays its newest word, about code that is no longer there."""
+    assert read(answer(OLD_WORKER, installed="2026.2.3.7"), record) == WAITING
+    parsed = ac.parse(CHECK.stem, CHECK.read_text(encoding="utf-8"))
+    assert parsed.case_days == ac.MAX_CASE_DAYS
+
+
+def test_the_release_after_it_is_one_to_replace_from_when_winget_offers_it(record):
+    here = {"installed": "2026.2.3.7", "offered": NEXT}
+    before = check.moment("2026-12-30T12:00:00Z")
+    # The run of that morning had nothing to take up.
+    assert read(answer(UNNAMED, installed="2026.2.3.7"), record, before) == WAITING
+    assert read(answer(UNNAMED, **here), record, before) == WAITING
+    missed = [UNNAMED.replace("12-30", day) for day in ("12-31", "12-30")]
+    after = check.moment("2026-12-31T12:00:00Z")
+    assert read(answer(*missed, **here), record, after)["passed_over"] == 1
+    # One reading in which winget says nothing forgets none of that.
+    silent = answer(*missed, **here).replace(check.APP, "")
+    assert read(silent, record, after)["passed_over"] == 1
+    overdue = check.moment("2026-12-31T10:05:11Z") + check.RUN_DUE
+    read(answer(*missed, **here), record, overdue)
+    late = overdue + dt.timedelta(hours=1)
+    assert read(answer(*missed, **here), record, late)["hours_unrun"] == 1
+
+    done = f"2027-01-02T10:05:11Z {VERB} upgraded {check.APP} 2026.2.3.7 -> {NEXT}"
+    said = answer(*missed, done, installed=NEXT)
+    assert read(said, record, late) == {**WAITING, "replaced": 1}
+    assert "offered_since" not in record
 
 
 def edited(old: str, new: str) -> str:
@@ -137,7 +173,7 @@ def test_what_the_owner_changes_is_no_loss(record):
 
 
 @pytest.mark.parametrize(
-    "unsettled", [{"task": "Running"}, {"started": "2026-12-28T05:40:00Z"}], ids=["now", "cut"]
+    "unsettled", [{"task": "Running"}, {"started": "2026-12-29T05:40:00Z"}], ids=["now", "cut"]
 )
 def test_what_a_run_is_doing_never_becomes_the_before(unsettled, record):
     fewer = edited("|11343|", "|12|")
@@ -148,7 +184,7 @@ def test_what_a_run_is_doing_never_becomes_the_before(unsettled, record):
 
 def test_hours_on_without_a_run_are_counted_only_once_one_is_overdue(record):
     def after(hours):
-        now = check.moment("2026-12-27T17:36:46Z") + check.RUN_DUE + dt.timedelta(hours=hours)
+        now = check.moment("2026-12-28T16:10:08Z") + check.RUN_DUE + dt.timedelta(hours=hours)
         return read(answer(OLD_WORKER), record, now)["hours_unrun"]
 
     # The gap in which the PC may have been off counts for an hour at most.

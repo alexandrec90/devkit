@@ -4,9 +4,9 @@ whose installer refuses upgrades, on the PC that has one, and leave the owner's 
     android_studio_replaced.py HOST RECORD
 
 Reads HOST over SSH and changes nothing there: the elevated worker's own log and task, and,
-apart from them, the version Android Studio registered with Windows, its program file and the
-owner's settings and SDK. RECORD, a file outlasting the run, holds what was read before the
-replacement. Prints six `name = value` lines:
+apart from them, the version Android Studio registered with Windows, the newer one winget has
+for it, its program file and the owner's settings and SDK. RECORD, a file outlasting the run,
+holds what was read before the replacement. Prints six `name = value` lines:
 
 - `replaced`: 1 once the log says it was upgraded, by a worker that can replace it, and
   Windows has that version installed;
@@ -49,11 +49,17 @@ from apps_stay_current import Off, Unreadable, ask, numbers, sections
 
 APP = "Google.AndroidStudio"
 VERB = "upgrade-machine-apps"
-# When the worker that can replace an app was installed on every PC then on; its log is in UTC.
-# A line before this is the old worker's, which could only fail.
-SINCE = "2026-12-27T22:30:00Z"
-# The release that was waiting then: an installed version short of it is still the old one.
+# When the code that takes it off silently (#1409) first ran on desktop-ml5f3pj; the worker's
+# log is in UTC. A line before this is an older worker's, whose uninstaller hung on a window
+# nobody could see. #1409's fixer ran that code itself, once, as SYSTEM: it moved 2025.2 to
+# 2026.2.3.7 and wrote no line in the worker's log, where the last failure stayed the newest
+# word. So what is waited for is the worker's own replacement of the release after it.
+SINCE = "2026-12-28T17:06:00Z"
+# The release that run installed: a version short of it is still the old one. What is newer
+# is winget's to say (`Seen.offered`).
 WANTED = "2026.2.3.7"
+# Its row in winget's table: the version installed and, where there is one, the newer one.
+OFFER = re.compile(rf"\s{re.escape(APP)}\s+(?:[<>]\s*)?\S+(?:[ \t]+(?P<new>\d\S*))?")
 LINE = re.compile(
     rf"^(?P<at>\S+Z) {VERB}: (?P<verdict>upgraded|FAILED)\b.*?"
     rf"{re.escape(APP)} (?P<old>\S+) -> (?P<new>\S+)"
@@ -117,6 +123,8 @@ Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
     Where-Object { $_.DisplayName -like 'Android Studio*' -and $_.DisplayIcon } |
     Where-Object { Test-Path "$(Split-Path $_.DisplayIcon.Trim('"'))\studio*.exe" } |
     ForEach-Object { $_.DisplayVersion }
+'== offered'
+winget list --id Google.AndroidStudio --exact --source winget --disable-interactivity --accept-source-agreements
 '== files'
 Show 'settings' "$env:APPDATA\Google\AndroidStudio*"
 Show 'settings' "$env:LOCALAPPDATA\Google\AndroidStudio*" $false
@@ -137,8 +145,8 @@ def moment(stamp: str) -> _dt.datetime:
 
 
 def same_release(installed: str, wanted: str) -> bool:
-    """Whether `installed`, which Windows is told as `2026.2`, is `wanted`, winget's
-    `2026.2.3.7`, or newer."""
+    """Whether `installed` is `wanted` or newer. Windows may be told a release short: 2025.2
+    was, and 2026.2.3.7 was told whole."""
     here = numbers(installed)
     return bool(here) and here >= numbers(wanted)[: len(here)]
 
@@ -173,13 +181,26 @@ class Seen:
     installed: str  # the oldest version, "" for none
     files: dict[str, list[Any]]
     last: re.Match[str] | None  # the new worker's newest verdict on it
-    ran: str  # when the newest finished run ended, "" for none
+    runs: list[str]  # when each finished run ended, oldest first
+    taken: str  # the newest run that acted on it or found it in use, "" for none
     cut: bool  # the newest run started never finished, and is not running
-    passed_over: int
+    offered: str | None  # the newer version winget has, "" for none, None for no answer
 
     @property
-    def behind(self) -> bool:
-        return bool(self.installed) and not same_release(self.installed, WANTED)
+    def ran(self) -> str:
+        """When the newest finished run ended, "" for none."""
+        return self.runs[-1] if self.runs else ""
+
+    def behind(self, record: Mapping[str, Any]) -> bool:
+        """Whether there is a newer version for the worker to put on (`note_offer`)."""
+        old = not same_release(self.installed, WANTED)
+        return bool(self.installed) and (old or "offered_since" in record)
+
+    def passed_over(self, record: Mapping[str, Any]) -> int:
+        """The finished runs since it was last taken up that left it behind. One that ended
+        before winget offered the version had nothing to take up."""
+        since = max(SINCE, self.taken, record.get("offered_since", ""))
+        return sum(at > since for at in self.runs) if self.behind(record) else 0
 
     @property
     def upgraded(self) -> bool:
@@ -214,19 +235,26 @@ def look(text: str) -> Seen:
     # The log's times are whole seconds, cut short.
     unfinished = started(said["started"]) > (moment(ran).timestamp() + 1 if ran else 0)
     installed = sorted(filter(None, map(str.strip, said["installed"].splitlines())), key=numbers)
-    since = max({SINCE, *taken})
-    seen = Seen(
+    row = OFFER.search(said["offered"])
+    return Seen(
         busy=busy,
         installed=installed[0] if installed else "",
         files=owner_files(said["files"]),
         last=verdicts[-1] if verdicts else None,
-        ran=ran,
+        runs=runs,
+        taken=max(taken, default=""),
         cut=unfinished and not busy,
-        passed_over=0,
+        offered=(row["new"] or "") if row else None,
     )
-    if seen.behind:
-        seen.passed_over = sum(at > since for at in runs)
-    return seen
+
+
+def note_offer(seen: Seen, record: dict[str, Any], now: _dt.datetime) -> None:
+    """Keep in `record` since when winget has had a newer version than the one installed. No
+    answer from winget changes nothing."""
+    if seen.offered:
+        record.setdefault("offered_since", f"{now.astimezone(_dt.UTC):%Y-%m-%dT%H:%M:%SZ}")
+    elif seen.offered is not None:
+        record.pop("offered_since", None)
 
 
 def settle_files(seen: Seen, record: dict[str, Any]) -> list[str]:
@@ -247,7 +275,7 @@ def unrun(seen: Seen, record: dict[str, Any], now: _dt.datetime) -> float:
     """`hours_unrun`, `record` moved on to `now`."""
     before, record["at"] = record.get("at"), now.isoformat()
     due = moment(seen.ran or SINCE) + RUN_DUE
-    if not seen.behind or now < due:
+    if not seen.behind(record) or now < due:
         record["unrun"] = 0.0
     elif before and not seen.busy:
         gap = min(now - max(moment(before), due), LONGEST_GAP)
@@ -261,9 +289,12 @@ def measure(
     """What to say about HOST, and its readings, from what `PROBE` printed there."""
     seen = look(text)
     lost = settle_files(seen, record)
+    note_offer(seen, record, now)
     last = seen.last
+    offered = "winget did not answer" if seen.offered is None else seen.offered or "none"
     lines = [
         f"Android Studio installed: {seen.installed or 'none'}",
+        f"newer version offered: {offered}",
         f"the worker's last word: {last.string if last else 'none yet'}",
         f"its last finished run: {seen.ran or 'none'}",
         f"the owner's things compared: {len(record['before'])}",
@@ -277,7 +308,7 @@ def measure(
         "failed": int(last is not None and not seen.upgraded),
         "gone": int(not seen.installed and not seen.busy),
         "owner_files_missing": len(lost),
-        "passed_over": seen.passed_over,
+        "passed_over": seen.passed_over(record),
         "hours_unrun": unrun(seen, record, now),
     }
 

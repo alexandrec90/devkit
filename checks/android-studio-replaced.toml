@@ -20,8 +20,10 @@ run = [
 ]
 # The worker waits for the PC to be on and Android Studio to be closed, which only the owner
 # brings about. Where both were so and it still did not act, `passed_over` or `hours_unrun`
-# fails instead.
+# fails instead. The version that was waiting on 2026-12-27 was put on by a fixer running the
+# worker's code, so this also waits for Google's next release, which can be weeks away.
 case = "replaced"
+case_days = 60
 
 # The worker logged the upgrade, and Windows has that version installed.
 [measure.replaced]
