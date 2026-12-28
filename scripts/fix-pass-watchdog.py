@@ -19,7 +19,8 @@ vendored everywhere and change least.
    held every session rather than route them with the code it started on.
 3. **Judge it.** Exit 0 and 1 are the pass reporting on the world. Anything else -- a
    traceback, a timeout, a preflight refusal -- is the pass itself failing, filed as a
-   `fix-pass-finding` with the output kept beside the ledger.
+   `fix-pass-finding` with the output kept beside the ledger. A run that hung in this file
+   instead, and was ended by the scheduler, is filed by the next one (`file_lost_run`).
 4. **Repair it**, in `dispatch` mode: cut a fresh devkit worktree off `origin/<default>`,
    put the output in it, and send one `claude --bg` session at the pass itself. Once
    per failure signature per devkit commit, so a pass that keeps failing the same way
@@ -574,6 +575,61 @@ def file_once(
     return True
 
 
+def save_state(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+# The state's key for the scheduled run under way: when it began, gone once it finished.
+RUNNING = "running"
+# `devkit_schtasks.DEFAULT_TIME_LIMIT` and `install-fix-pass-task.DEFAULT_INTERVAL_MINUTES`,
+# spelled here because this file imports nothing the pass does.
+TASK_LIMIT = _dt.timedelta(hours=1)
+TASK_INTERVAL = _dt.timedelta(minutes=30)
+# How far a run's own clock may be off the scheduler's: it starts a little after its task.
+START_SLACK = _dt.timedelta(minutes=2)
+LOST_RUN = "a run hung outside the pass, and the scheduler ended it at the task's time limit"
+
+
+def file_lost_run(state: dict, now: _dt.datetime) -> bool:
+    """File the last scheduled run when the task's time limit ended it; whether it was filed.
+
+    A run hung in the watchdog itself, not in the pass `run_pass` bounds, can say nothing.
+    The scheduler cannot be left to: the limit is a whole number of intervals, so the run is
+    ended in the second the next one starts, whose result often overwrites the failure (4
+    of 10 real tasks of that shape, 2026-12-28), and `schedule_health.OVERLAP_EXPECTED`
+    excuses the fire it refused before that. So the next run reads what the last one left.
+
+    The next run after an ended one comes within an interval of the limit. Sooner, that run
+    was stopped by someone or by a restart; later, the PC was off or asleep, and what ended
+    the run cannot be told. Neither is filed."""
+    began = str(state.get(RUNNING, ""))
+    try:
+        gone = now - _dt.datetime.fromisoformat(began)
+    except (ValueError, TypeError):
+        return False
+    if not TASK_LIMIT - START_SLACK <= gone <= TASK_LIMIT + TASK_INTERVAL + START_SLACK:
+        return False
+    sig = signature("pass-hung", LOST_RUN, began)  # by its start: every such run is filed
+    return file_once(state, sig, "pass-hung", LOST_RUN, str(REPO_ROOT / ARTIFACT), now)
+
+
+def run_began(argv: list[str], path: Path | None, state: dict, now: _dt.datetime) -> None:
+    """Judge how the last scheduled run ended, then leave this one's start for the next."""
+    if path and "--scheduled" in argv:
+        file_lost_run(state, now)
+        state[RUNNING] = now.isoformat()
+        save_state(path, state)
+
+
+def run_over(argv: list[str], path: Path | None, state: dict) -> None:
+    """Save the state of a run that finished; a run by hand leaves a scheduled one's start."""
+    if "--scheduled" in argv:
+        state.pop(RUNNING, None)
+    if path:
+        save_state(path, state)
+
+
 # --- 4. repair ----------------------------------------------------------------------------
 
 
@@ -782,6 +838,7 @@ def watch(argv: list[str], now: _dt.datetime | None = None) -> int:
     notes: list[str] = []
     state_path = root / worktree_tiers.BOXES_DIR_NAME / STATE_NAME if root else None
     state = load_state(state_path) if state_path else {}
+    run_began(argv, state_path, state, now)  # before anything here can hang
     head = git(REPO_ROOT, "rev-parse", "HEAD").stdout.strip()
     if mode != "off":
         ok, what = self_update(REPO_ROOT)
@@ -812,9 +869,7 @@ def watch(argv: list[str], now: _dt.datetime | None = None) -> int:
                 lag = Lag(behind_base(REPO_ROOT, base), base)
                 sent = rescue(home(REPO_ROOT), kind, detail, output, now, lag)
                 notes.append(f"watchdog: {sent}")
-    if state_path:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    run_over(argv, state_path, state)
     if notes:
         _write(ARTIFACT, "\n".join(notes).rstrip() + "\n", "a")
         print("\n".join(notes))
