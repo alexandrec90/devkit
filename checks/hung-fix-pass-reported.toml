@@ -14,15 +14,22 @@ fire no longer reported, nothing was left to say the run had hung.
 asked = "2026-12-28"
 on = "DESKTOP-900MT6F"
 run = ['{python} "{checkout}/checks/hung_fix_pass_reported.py"']
+# Five to eight minutes: Task Scheduler's shortest interval is a minute.
+timeout = 1200
 
-# The probe's run hung before its pass started, and was ended from outside.
+# Runs of the registered task's own shape, two hung in a row on each of five tasks, before
+# and after the run noted its start, that Task Scheduler itself ended at the limit.
 [measure.runs_ended]
-min = 1
+min = 10
 
-# Such a run on the ledger once the next run is over.
+# Each of them on the ledger once a next run is over.
 [measure.ended_runs_reported]
-min = 1
+min = 10
 
-# A run that finished, called hung by the one after it.
+# Runs that went to their end: two on each of the six tasks.
+[measure.finished_runs]
+min = 12
+
+# A run that finished, called hung by a later one, or one hung run reported twice.
 [measure.finished_runs_reported]
 max = 0
