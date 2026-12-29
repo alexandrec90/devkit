@@ -755,7 +755,7 @@ def test_inherit_returns_the_exit_code(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_spawn_is_window_less(monkeypatch: pytest.MonkeyPatch):
-    """`fleet-audit.py` gathers through it under the scheduler."""
+    """`secrets_sync.py` asks every PC through it under the scheduler."""
     seen: dict[str, Any] = {}
 
     def run(argv, **kwargs):

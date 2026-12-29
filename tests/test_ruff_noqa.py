@@ -72,9 +72,8 @@ def test_an_unsafe_fix_never_rewrites_an_overloaded_operator(tmp_path, config):
 
 # A `checks/<id>.py` measure script reads the real machine, which means shelling out to
 # `ssh`, `git` or a project's own CLI by bare name -- the S603/S607 pair `scripts/**`
-# is already exempt from. Without the same allowance devkit's main went red on
-# `checks/pinned_unowned_span.py` (#1189), and a generated project's first such check
-# would too.
+# is already exempt from. Without the same allowance devkit's main went red on such a
+# script (#1189), and a generated project's first one would too.
 PROBE = (
     "import subprocess\n\n\n"
     "def main():\n"

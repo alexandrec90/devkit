@@ -18,7 +18,7 @@ argument-hint: 'Optional: how many iterations (default 3), or "plan" to rehearse
 Devkit-only, like `/triage-harness`. The fix pass (`scripts/fix-pass.py`) holds one
 contract: **every observation ends green, in flight, or filed** on the harness-defect
 ledger -- nothing ends at a person but a step no fixer can take (`harness_triage.
-PERSON_STEP`), and no friction or wasted agent turn goes unrecorded.
+PERSON_STEP`).
 This skill is how that contract is checked against the real machine, and how the pass is
 repaired when it breaks it. You are the harness's own supervisor: **every defect you find
 is yours to fix in this worktree, now**, with a regression test. Filing is only for what
@@ -42,8 +42,7 @@ Before step 2, answer each of these from the record, and fix the pass for any "y
   from origin)? Shipping that recreates a deleted branch or opens an empty PR.
 - Would it **send a session at something already fixed**, superseded, or in flight?
 - Is anything **held or skipped without a reason a script is tracking**?
-- Is any **filed** line noise -- a detector that fired on text rather than on an event?
-  Fix the detector in `scripts/session_friction.py`; a noisy finding costs the devkit
+- Is any **filed** line noise? Fix what filed it: a noisy finding costs the devkit
   session a verification every time it recurs.
 
 ## 2. Run the iterations, without watching them
@@ -103,10 +102,9 @@ run past a few hundred KB, each told the iteration's `filed` lines so it reports
 what was missed -- and list every turn it lost:
 a wrong path, missing evidence, an instruction that misled it, a check it could not
 run, a question it had to answer that the prompt should have. Compare that list with
-the session's `friction` and with the iteration's `filed` lines. **Every loss the
-detectors missed is a detector gap**: add the pattern to `session_friction.py` with a
-test built from the transcript's own lines, or -- when no pattern could see it -- fix
-the prompt or the evidence that caused it.
+the iteration's `filed` lines, and fix the prompt or the evidence that caused each loss.
+Never add a script that detects lost turns: one did, and it cost more sessions than it
+saved.
 
 Finally, read each `filed` line once more: a finding the devkit session cannot act on
 (vague, duplicated, mis-grouped) is itself a defect in how it was filed. And read what
@@ -170,7 +168,7 @@ left open, it sent a ledger fixer cut from `main` at a fix only this tree held (
 **Decide, as a fixer must.** A finding that comes back as a choice -- a stuck session's
 question, a design fork in a project -- is yours to settle: the option you would
 recommend is the decision, so carry it out and say why in the intent. Ending a report on
-"your call" is the same lost turn the `handed-back` detector files against a fixer; a
+"your call" is a lost turn; a
 supervisor once relayed a fixer's three-option question and recommended one, and the
 answer was to have done it.
 

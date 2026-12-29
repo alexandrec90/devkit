@@ -310,8 +310,8 @@ differences a change must keep (`runtime_health.py` says why): it is **optional*
 project with no script has no result rather than a missing-tier red, and each id it
 records is **prefixed with its project**, since `fix_cycle.shared_signatures` folds one
 id seen in two projects into a devkit session. **An acceptance check's verdict is never
-the fixer's** (`acceptance.py` says why): keep the checker's inputs to the request and the
-check, the numbers recorded by `measure` rather than by the agent, and every missing
+the fixer's** (`acceptance.py` says why): keep the numbers
+recorded by the health run rather than by any session, and every missing
 reading a fail, at once or, where the PC or GitHub it reads was out of reach, after
 `acceptance.UNREACHED_DEADLINE`. The heavy tier's skip of a checkout off
 its default branch is a status line for a day and a failure of the job after
@@ -416,7 +416,7 @@ that hit a row was scoped to. That does not make every cause devkit's -- a
 (e0301529) -- so `fix_prompts.LEDGER_STEPS` sends the sweep to find the cause first.
 
 **The ledger is also the fix pass's own sink** (`fix_findings.py`): every outcome it cannot
-turn green -- a step that raised, a fixer that died or gave up, transcript friction, a
+turn green -- a step that raised, a fixer that died or gave up, a `logs/friction.md` line, a
 stale wait -- is a `fix-pass-finding` or `session-friction` there, and nothing it does
 ends at a person. The one exception is a step only the owner can take, and
 `harness_triage.PERSON_ONLY` is the closed list of them: a browser sign-in, a PC that is

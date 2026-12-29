@@ -32,8 +32,7 @@ A session does **not**:
   few tests it holds, the runner run bare aside — or wait on a CI gate;
 - run the linter by hand;
 - provision the tree by hand: no `uv sync`, `uv venv`, `pip install`, `npm ci` or
-  `worktree.py provision`. The runner does that, and a hand install is filed as
-  friction;
+  `worktree.py provision`. The runner does that;
 - exercise the change by hand: no scratch script importing it, no other checkout's
   `.venv` to run it. Running something *outside* the change to learn how it behaves is
   research, and allowed.

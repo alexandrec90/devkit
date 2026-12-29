@@ -124,7 +124,7 @@ FIELD_LIMITS = {"message": 4000, "detail": 2000, "evidence": 2000}
 # from the end, `sweep.py ... --branch --slug lint-autofix --yes` filed from a long
 # `.claude/worktrees/<name>` lost every argument that told its step apart (10b3cce0).
 # A value at or under the cap is untouched, so a writer that pre-cuts to the cap
-# (`session_friction`) still reads back exactly what it wrote.
+# still reads back exactly what it wrote.
 TAIL_KEPT = frozenset({"command"})
 ELISION = " ... "
 

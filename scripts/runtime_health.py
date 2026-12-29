@@ -35,8 +35,8 @@ right after `deploy_merged.py` installs what merged, and before that job's idle 
   the project (`signed`), since `fix_cycle.shared_signatures` reads one id in two
   projects as one devkit cause, and two programs both called `helper-down` are not.
 - **A project's acceptance checks run here too** (`acceptance.py`): each `checks/<id>.toml`
-  goes to a checker that never saw its fix, and once passed is measured again on every
-  run, red as `health::check::<project>::<id>`, an id that names its project already.
+  is measured on every run, by this job and never by the fixer, red as
+  `health::check::<project>::<id>`, an id that names its project already.
 
 Tested in `tests/test_runtime_health.py`.
 """
@@ -147,7 +147,7 @@ def overtaken(failure: fix_plan.Failure) -> str:
     An acceptance fail is a verdict on one commit, and the next health run judges the tip
     again, so whatever merged since may be the fix. sports_betting's #187 was, and a
     second fixer still went at the red of the commit before it, 28 s before that run
-    started a checker at the tip (395d7630); so was tvshell's #131, which rewrote the
+    judged the tip (395d7630); so was tvshell's #131, which rewrote the
     check itself (d11af38f). The wait is one health run, whose result is at the tip. A
     crash among the findings is sent as it is: no merge ends it, only a deploy (271fa7fc).
     """
@@ -279,8 +279,7 @@ def check_project(
 
     A project `devkit.localE2e` assigns another PC is not `owned` here: its `CONTRACT`
     is that PC's, and only the checks whose `on` names this PC are judged, since its
-    owner passes them over. devkit's `session-test-runs` reads this PC's transcripts and
-    its owner was the laptop, so it was measured nowhere (2026-12-19).
+    owner passes them over: one of devkit's was once measured nowhere (2026-12-19).
     """
     seams = seams or acceptance.Seams()
     root, runner, now = seams.root, seams.runner, seams.now

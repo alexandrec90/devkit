@@ -53,10 +53,6 @@ def test_everything_but_a_fixer_leaves_room_for_one(devkit):
     assert sb.over(devkit, sb.FIXER, NOW) == ""
 
 
-def test_the_fleet_audit_is_given_none(devkit):
-    assert sb.over(devkit, sb.AUDIT, NOW).startswith(sb.HELD)
-
-
 def test_the_day_rolls(devkit):
     spend(devkit, *[sb.FIXER] * sb.DAILY, when=NOW - _dt.timedelta(hours=23))
     assert sb.over(devkit, sb.FIXER, NOW)

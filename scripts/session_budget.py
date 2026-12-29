@@ -11,8 +11,7 @@ counted them together. This does. Every job that starts a session asks `over` (o
 
 - **`DAILY` sessions in any rolling day**, and at most `OTHERS_DAILY` of them for
   anything but a red project's fixer, so a red app always finds room.
-- **`SHARE` bounds each other source.** The devkit backlog gets one. The fleet audit gets
-  none: it cost the most per session, and only ever changed devkit.
+- **`SHARE` bounds each other source.** The devkit backlog gets one.
 - **One PC dispatches** (`devkit.fixPass`), so its count is the fleet's. A queued task
   pinned to another PC can run nowhere else, so that PC may start `ELSEWHERE_DAILY`.
 
@@ -44,13 +43,11 @@ DAY = _dt.timedelta(hours=24)
 FIXER = "fixer"  # a red project: its gate, tiers, health, conflicts, updates
 HARNESS = "harness"  # devkit's own reds and backlog
 QA = "qa"
-CHECK = "check"  # an acceptance checker
 TASK = "task"  # an after-merge queue task
-AUDIT = "audit"
 # The watchdog's rescue is not here: it goes when the pass that counts is what broke, and it
 # has gone once in a month.
 
-SHARE = {FIXER: DAILY, HARNESS: 1, QA: 2, CHECK: 1, TASK: 2, AUDIT: 0}
+SHARE = {FIXER: DAILY, HARNESS: 1, QA: 2, TASK: 2}
 
 HELD = "held: the daily session budget"
 ANOTHER_PC = "held: another PC dispatches sessions (devkit.fixPass)"

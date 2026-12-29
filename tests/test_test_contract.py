@@ -75,11 +75,6 @@ COVERED_BY: dict[str, tuple[str, str]] = {
         "the dispatch half was split out of fix-pass.py at its file_lines ceiling, and "
         "is asserted through the pass that calls it, as it was before the split",
     ),
-    "session_transcripts.py": (
-        "tests/test_session_friction.py",
-        "the transcript reader was split out of session_friction.py, and its events, "
-        "cursors and discovery are asserted through the detectors that consume them",
-    ),
 }
 
 

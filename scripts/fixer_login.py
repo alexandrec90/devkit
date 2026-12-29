@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Whether this machine's Claude Code login is refused, as the harness ledger has it.
 
-Cut out of `fix_loop.py`, which files the row and retires it (`retire_login`):
-`acceptance.py` asks too, and `fix_loop` reaches `acceptance` through `fix_checks.py`, so
-the question sits below them all. `fix_loop` keeps the names its other callers read.
+Cut out of `fix_loop.py`, which files the row and retires it (`retire_login`), and keeps
+the names its other callers read.
 
 Tested in `tests/test_fixer_login.py`.
 """

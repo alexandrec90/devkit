@@ -26,7 +26,7 @@ def fleet(tmp_path, monkeypatch):
     (devkit / "logs").mkdir(parents=True)
     _check(tmp_path, CHECK)
     state = ac.State(
-        ac.REPORTED, ac.parse("levels", CHECK).digest, 2, concluded=FAILED_AT, why=ac.MISMEASURED
+        ac.REPORTED, ac.parse("levels", CHECK).digest, 2, concluded=FAILED_AT, why=ac.MISSED
     )
     ac.save_state("tv", "levels", state, devkit)
     return devkit, tmp_path
@@ -48,17 +48,17 @@ def test_a_reported_check_is_filed_for_a_session(fleet):
     """The fleet audit of 2026-12-27: fifteen stood on two PCs, up to thirteen days, with
     no fixer to come and no row saying so."""
     [one] = fix_checks.stuck(*fleet)
-    assert one == fix_checks.Stuck("tv", "levels", ac.MISMEASURED, one.looked)
+    assert one == fix_checks.Stuck("tv", "levels", ac.MISSED, one.looked)
     [found] = fix_checks.findings(*fleet)
     assert (found.kind, found.project) == (fix_checks.KIND, "tv")
     assert found.detail.startswith("on some-pc the acceptance check tv/checks/levels.toml ")
-    assert ac.MISMEASURED in found.detail and "logs/acceptance/tv/levels/" in found.detail
+    assert ac.MISSED in found.detail and "logs/acceptance/tv/levels/" in found.detail
     assert triage.PERSON_STEP not in found.detail, "a session's step, not the owner's"
     limit = fix_findings.harness_events.FIELD_LIMITS["detail"]
     assert len(found.headline) < limit, "kept whole, or `retire` could not match it"
 
 
-@pytest.mark.parametrize("status", [ac.PENDING, ac.CHECKING, ac.FAILED, ac.PASSED, ac.WAITING])
+@pytest.mark.parametrize("status", [ac.PENDING, ac.FAILED, ac.PASSED, ac.WAITING])
 def test_a_check_somebody_has_is_not_stuck(fleet, status):
     devkit, root = fleet
     ac.save_state(

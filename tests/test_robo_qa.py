@@ -654,8 +654,8 @@ def test_check_outcome_reads_each_state_of_one_check(tmp_path):
     assert outcome() == ("", "rows not on origin yet")
     harness.now = NOW + robo_qa.DEFER_ARRIVAL
     assert outcome()[0] == robo_qa.FAIL and "never reached" in outcome()[1]
-    check_is(tmp_path, "rows", acceptance.CHECKING)
-    assert outcome() == ("", f"rows {acceptance.CHECKING}")
+    check_is(tmp_path, "rows", acceptance.FAILED)
+    assert outcome() == ("", f"rows {acceptance.FAILED}")
     check_is(tmp_path, "rows", acceptance.PASSED)
     assert outcome() == (robo_qa.PASS, "rows passed")
     check_is(tmp_path, "rows", acceptance.REPORTED, "still 5 LU apart")
@@ -665,7 +665,7 @@ def test_check_outcome_reads_each_state_of_one_check(tmp_path):
     )
 
 
-@pytest.mark.parametrize("status", [acceptance.PENDING, acceptance.CHECKING, acceptance.FAILED])
+@pytest.mark.parametrize("status", [acceptance.PENDING, acceptance.FAILED])
 def test_a_check_still_being_judged_or_fixed_keeps_the_batch_waiting(tmp_path, status):
     harness = Harness(tmp_path, Repo())
     harness.now = NOW + robo_qa.DEFER_ARRIVAL * 3
@@ -691,7 +691,7 @@ def test_a_check_waiting_for_the_owners_case_keeps_the_batch_until_the_deadline(
 def test_every_check_must_pass_before_the_batch_does(tmp_path):
     harness = Harness(tmp_path, Repo())
     check_is(tmp_path, "rows", acceptance.PASSED)
-    check_is(tmp_path, "latency", acceptance.CHECKING)
+    check_is(tmp_path, "latency", acceptance.PENDING)
     state, _ = robo_qa.settle("tv", deferred(["rows", "latency"]), harness.seams())
     assert len(state.deferred) == 1, "one check has not said"
     check_is(tmp_path, "latency", acceptance.PASSED)
@@ -724,7 +724,7 @@ def test_check_outcome_reads_each_state_and_a_check_that_never_arrived(tmp_path)
     assert outcome("tv", "rows", NOW, harness.seams()) == (robo_qa.PASS, "rows passed")
     check_is(tmp_path, "rows", acceptance.REPORTED, "still 4.1 s")
     assert outcome("tv", "rows", NOW, harness.seams())[0] == robo_qa.FAIL
-    check_is(tmp_path, "rows", acceptance.CHECKING)
+    check_is(tmp_path, "rows", acceptance.PENDING)
     assert outcome("tv", "rows", NOW, harness.seams())[0] == ""
 
 

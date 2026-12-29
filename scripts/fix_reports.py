@@ -485,9 +485,8 @@ def friction_lines(tree: Path) -> tuple[str, ...]:
     second filing reopened a group already retired with its fix as a recurrence.
 
     The guard is not devkit's (`.claude/rules/engineering.md` says so, and carries the
-    spellings that pass it), which is why `session_friction` never files its refusals
-    from a transcript. Written into a friction file, one still became a group a sweep
-    could retire only with that same note (ced1c085).
+    spellings that pass it). Written into a friction file, one still became a group a
+    sweep could retire only with that same note (ced1c085).
     """
     seen = set(_entries(tree / filed(FRICTION_FILE)))
     return tuple(

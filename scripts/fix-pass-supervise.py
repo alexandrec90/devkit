@@ -14,8 +14,7 @@ What is checked, per iteration (`check_record`, `check_sessions`, `check_progres
   backing off, a working devkit session, a live session in the tree.
 - **The pass itself ran**: no crash, no hang, no refusal from the watchdog.
 - **Every dispatched session ended with an outcome** -- an intent or a blocked report --
-  and what it spent getting there: tool calls, failed calls, and the friction the
-  detectors see in its transcript, which the skill compares against its own reading.
+  and what it spent getting there: tool calls, failed calls and output tokens.
 - **Something moved**: the same problem dispatched again with nothing changed, or a
   backlog that only grows, is flagged.
 
@@ -50,10 +49,8 @@ import fix_send
 import fix_stall
 import harness_triage as triage
 import projects_root
-import session_friction
 import session_transcripts as st
 import utf8_console
-import worktree_tiers as wt  # on the path `projects_root` put `scripts/hooks/` on
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WATCHDOG = REPO_ROOT / "scripts" / "fix-pass-watchdog.py"
@@ -117,7 +114,6 @@ class Session:
     transcript: str = ""
     calls: int = 0
     failed_calls: int = 0
-    friction: list[str] = field(default_factory=list)
     readable: str = ""  # `session_transcripts.render` of it, for the transcript audit
     tokens: int = 0  # output tokens, once per API response: what a session actually costs
 
@@ -199,10 +195,6 @@ def check_sessions(sessions: list[Session]) -> list[str]:
             found.append(
                 f"a dispatched session did not finish with an outcome ({session.state}): {where}"
             )
-        if session.friction:
-            found.append(
-                f"a dispatched session hit friction: {where}: {'; '.join(session.friction[:5])}"
-            )
     return found
 
 
@@ -237,26 +229,15 @@ def check_progress(iterations: list[Iteration]) -> list[str]:
 # --- the sessions -------------------------------------------------------------------------
 
 
-def measure(transcript: Path | None, tree: str = "") -> tuple[int, int, list[str], int]:
-    """`(tool calls, failed calls, friction the detectors see, output tokens)`, read as
-    the ledger's harvest reads it for a session in `tree` (`session_friction.judged`): a
-    bare run of a targeted runner is not a whole suite. A supervisor that judged it
-    otherwise reported violations the pass had rightly not filed. The projects root is the
-    parent of the tree's checkout."""
+def measure(transcript: Path | None) -> tuple[int, int, int]:
+    """`(tool calls, failed calls, output tokens)` of one session."""
     if transcript is None or not transcript.is_file():
-        return 0, 0, [], 0
+        return 0, 0, 0
     chunk = st.read_new(transcript, 0)
     events = st.events(transcript, chunk.rows)
     calls = sum(1 for e in events if e.kind == "call")
     failed = sum(1 for e in events if e.kind == "result" and e.error)
-    checkout = wt.owning_checkout(tree) if tree else None
-    rows = (
-        session_friction.judged(events, tree, checkout.parent)
-        if checkout
-        else session_friction.outside_the_tree(session_friction.detect(events), tree)
-    )
-    friction = [f"{cls}: {what}" for cls, what, _ in rows]
-    return calls, failed, friction, output_tokens(row for _, row in chunk.rows)
+    return calls, failed, output_tokens(row for _, row in chunk.rows)
 
 
 def output_tokens(rows: Iterable[dict]) -> int:
@@ -334,7 +315,7 @@ def settle(
     for tree in trees:
         state, transcript = states[tree.path]
         path = Path(transcript) if transcript else None
-        calls, failed, friction, tokens = measure(path, str(tree.path))
+        calls, failed, tokens = measure(path)
         what = str(tree.stamp.get("what", ""))
         sessions.append(
             Session(
@@ -345,7 +326,6 @@ def settle(
                 str(path or ""),
                 calls,
                 failed,
-                friction,
                 _render(path, out, tree.path),
                 tokens,
             )

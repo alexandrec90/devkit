@@ -227,14 +227,11 @@ def test_the_pass_failing_itself_is_a_violation():
 # --- the sessions -------------------------------------------------------------------------
 
 
-def test_a_session_without_an_outcome_or_with_friction_is_a_violation():
+def test_a_session_without_an_outcome_is_a_violation():
     done = supervise.Session("carameli", "C:/t/a", "n", fix_reports.DONE)
     dead = supervise.Session("carameli", "C:/t/b", "n", fix_reports.NO_OUTCOME)
-    rough = supervise.Session("devkit", "C:/t/c", "n", fix_reports.DONE, friction=["poll: sleep N"])
-    assert supervise.check_sessions([done]) == []
-    found = supervise.check_sessions([dead, rough])
-    assert "did not finish with an outcome (ended without an outcome): carameli b" in found[0]
-    assert found[1] == "a dispatched session hit friction: devkit c: poll: sleep N"
+    [found] = supervise.check_sessions([done, dead])
+    assert "did not finish with an outcome (ended without an outcome): carameli b" in found
 
 
 def test_a_session_is_measured_from_its_transcript(tmp_path):
@@ -256,41 +253,8 @@ def test_a_session_is_measured_from_its_transcript(tmp_path):
     ]
     path = tmp_path / "s.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    poll = supervise.session_friction.COMMAND_DETAIL["poll"]
-    assert supervise.measure(path) == (1, 1, [f"poll: {poll}"], 0)
-    assert supervise.measure(None) == (0, 0, [], 0)
-
-
-def test_a_session_is_judged_as_the_pass_files_it(tmp_path):
-    """Supervision 2026-10-01: a resolver ran devkit's `run-tests.py` bare, as its prompt
-    said -- 25 files for what changed -- and `measure` called it a whole suite, since it
-    never asked the tree whether its runner is targeted. The pass filed nothing, so the
-    violation was the supervisor disagreeing with the detector it audits."""
-    tree = tmp_path / "devkit" / ".claude" / "worktrees" / "rippling"
-    (tree / "scripts").mkdir(parents=True)
-    (tree / ".claude" / "rules").mkdir(parents=True)
-    (tree / "scripts" / "run-tests.py").write_text(
-        'parser.add_argument("--all", action="store_true")\n', encoding="utf-8"
-    )
-    (tree / ".claude" / "rules" / "session-scope.md").write_text(
-        f"# scope\n{supervise.session_friction.WHOLE_RUN_NAMED}\n", encoding="utf-8"
-    )
-    command = ".venv/Scripts/python.exe scripts/run-tests.py > out.txt 2>&1"
-    rows = [
-        {
-            "type": "assistant",
-            "cwd": str(tree),
-            "message": {
-                "content": [{"type": "tool_use", "id": "1", "input": {"command": command}}]
-            },
-        },
-    ]
-    path = tmp_path / "s.jsonl"
-    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    assert supervise.measure(path, str(tree))[2] == []
-    (tree / "scripts" / "run-tests.py").write_text("# runs everything\n", encoding="utf-8")
-    full = supervise.session_friction.COMMAND_DETAIL["full-suite"]
-    assert supervise.measure(path, str(tree))[2] == [f"full-suite: {full}"]
+    assert supervise.measure(path) == (1, 1, 0)
+    assert supervise.measure(None) == (0, 0, 0)
 
 
 def _tree(tmp_path: Path, sent: _dt.datetime) -> Any:

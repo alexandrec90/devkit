@@ -992,8 +992,8 @@ def test_a_line_the_tree_already_had_filed_is_not_read_again(tmp_path):
 
 def test_a_line_about_claude_codes_worktree_guard_is_not_filed(tmp_path):
     """ced1c085: the guard is Claude Code's, `.claude/rules/engineering.md` already says
-    so and names the spellings that pass it, and `session_friction` never files its
-    refusals -- but written into a friction file, one still became a group to retire."""
+    so and names the spellings that pass it -- but written into a friction file, one
+    still became a group to retire."""
     (tmp_path / "logs").mkdir()
     (tmp_path / fix_reports.FRICTION_FILE).write_text(
         "- a compound Bash line was refused by Claude Code's worktree isolation guard as "
