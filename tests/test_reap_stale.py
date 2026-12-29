@@ -274,6 +274,46 @@ def test_only_a_bare_false_switches_docker_clis_off():
     assert not reap.settings_of({"dockerClis": False}).docker_clis
 
 
+# --- a Chrome with no window ----------------------------------------------------------
+
+
+def chrome_plan(tmp_path, store, windows, **kw):
+    """A Chrome under a living `explorer`, as one started from the taskbar is."""
+    plan = plan_for(tmp_path, store, **kw)
+    plan.table = [
+        P(1, 0, "explorer", "explorer.exe"),
+        P(80, 1, "chrome", "chrome.exe", created=NOW - 3 * 3600),
+        P(81, 80, "chrome", "chrome.exe --type=renderer", created=NOW - 3 * 3600),
+    ]
+    plan.windows = lambda: windows
+    plan.pause = lambda _seconds: None
+    return plan
+
+
+def test_a_chrome_with_no_window_is_reaped_whole(tmp_path, store):
+    findings = reap.assess(chrome_plan(tmp_path, store, {80: False}))
+    assert verdicts(findings) == {80: True}
+    assert findings[0].label == "chrome pid 80"
+    assert findings[0].reason == "no window open, started 180 min ago"
+
+
+def test_a_chrome_somebody_has_open_is_no_finding(tmp_path, store):
+    assert reap.assess_chrome(chrome_plan(tmp_path, store, {80: True})) == []
+
+
+def test_a_chrome_whose_windows_cannot_be_seen_is_kept(tmp_path, store):
+    findings = reap.assess_chrome(chrome_plan(tmp_path, store, None))
+    assert verdicts(findings) == {80: False}
+    assert "cannot be seen" in findings[0].reason
+
+
+def test_idle_chrome_can_be_switched_off_by_a_bare_false_alone(tmp_path, store):
+    plan = chrome_plan(tmp_path, store, {80: False}, idle_chrome=False)
+    assert reap.assess_chrome(plan) == []
+    assert reap.settings_of({"idleChrome": "no"}).idle_chrome
+    assert not reap.settings_of({"idleChrome": False}).idle_chrome
+
+
 def test_assess_puts_sessions_before_strays_before_dev_servers(tmp_path, store):
     kinds = [finding.label.split()[0] for finding in reap.assess(plan_for(tmp_path, store))]
     assert kinds == ["session", "session", "session", "stray", "stray", "dev"]
@@ -483,6 +523,7 @@ def test_the_plan_reads_the_registry_settings_and_the_state_file(tmp_path, store
     assert plan.settings.session_idle_minutes == 30
     assert plan.root == tmp_path
     assert plan.session_of is reap.reap_machine.session_pid
+    assert plan.windows is reap.idle_chrome.read_windows
     assert report.lines == []
 
 
