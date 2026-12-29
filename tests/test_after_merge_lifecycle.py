@@ -828,8 +828,17 @@ def test_a_pass_joins_the_fleet_from_devkits_checkout_and_files_no_person_s_step
     assert not [line for line in world.findings() if triage.PERSON_STEP in line]
 
 
+def test_a_pass_says_and_files_what_the_look_at_the_session_store_found(world, capsys):
+    devkit_world(world)
+    found = after_merge_pass.Finding("session-sync", "devkit", "the PC is out of reach")
+    looked = after_merge_pass.session_sync.Watched(["sessions kept on pc-b"], [found])
+    world.run(sessions=lambda devkit, git: looked)
+    assert "sessions: sessions kept on pc-b" in capsys.readouterr().out
+    assert any("the PC is out of reach" in line for line in world.findings())
+
+
 def test_a_pass_with_no_devkit_checkout_joins_nothing(world):
-    world.run()
+    world.run(sessions=lambda devkit, git: pytest.fail("looked"))
     assert world.joins == []
     assert world.mirrored == []
 

@@ -50,6 +50,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import after_merge
 import bg_sessions
+import carried_sessions
 import collector_tasks
 import collectors
 import elevated_request
@@ -412,6 +413,17 @@ def _live_transcript(ctx: Context, tree: Path, rows: list[dict]) -> Path | None:
     return None if live is not None and bg_sessions.gone(rows, tree, live) else live
 
 
+def _held_by(tree: fix_reports.Tree, present: bool, closed: Closed) -> str:
+    """Where the session holding `tree`'s branch is, or "": in the tree itself when one is
+    `present` with work to race, else on another PC that went on with it."""
+    if not tree.branch:
+        return ""
+    if present and not left_nothing(closed.listing, tree.path, tree.branch):
+        return str(tree.path)
+    why = carried_sessions.not_for_a_fixer(tree.path)
+    return f"{tree.path} on another PC: {why}" if why else ""
+
+
 def _judge_session(
     ctx: Context, tree: fix_reports.Tree, where: str, journal: fix_findings.Journal, closed: Closed
 ) -> bool:
@@ -429,8 +441,8 @@ def _judge_session(
     # session listed busy in the tree is at work whoever it is, intent or no intent.
     running = bg_sessions.busy_in(closed.working, tree.path)
     present = running or (live is not None and str(live) != transcript)
-    if tree.branch and present and not left_nothing(closed.listing, tree.path, tree.branch):
-        closed.busy[(tree.project, tree.branch)] = str(tree.path)
+    if holder := _held_by(tree, present, closed):
+        closed.busy[(tree.project, tree.branch)] = holder
     at_work = state == fix_reports.WORKING or running
     if state in fix_reports.DEAD:
         closed.lines.extend(judge_dead(ctx, tree, where, state, transcript, journal))
@@ -629,9 +641,12 @@ def still_working(busy: frozenset[str], tree: Path, now: _dt.datetime) -> bool:
 
 def why_held(busy: frozenset[str], tree: Path, now: _dt.datetime) -> str:
     """Why the pass must not ship `tree`'s intent yet, or "": `still_working`, then
-    `outran_intent`."""
+    another PC having gone on with its session, whose newer work this would ship under
+    (`carried_sessions.gone_on`), then `outran_intent`."""
     if still_working(busy, tree, now):
         return "its session is still working in the tree"
+    if gone := carried_sessions.gone_on(tree):
+        return gone.text
     if late := outran_intent(tree, now):
         return f"{late} changed after the intent was written, and a session is still at work in the tree"
     return ""

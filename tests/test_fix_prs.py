@@ -177,6 +177,16 @@ def test_a_worktree_already_on_that_branch_is_reused_rather_than_cut(monkeypatch
     assert fix_trees.existing_tree(checkout, "agent/x") == (Path(held), "")
 
 
+def test_a_worktree_another_pc_went_on_with_is_no_fixers(monkeypatch, tmp_path):
+    """agent-terminal carried its session away, so what stands here is the older copy."""
+    held = f"{(tmp_path / 'carameli').as_posix()}/.claude/worktrees/x"
+    checkout = checkout_listing(monkeypatch, tmp_path, (held, "agent/x"))
+    carried = fix_trees.carried_sessions
+    monkeypatch.setattr(carried, "not_for_a_fixer", lambda tree: "away went on")
+    tree, refused = fix_trees.existing_tree(checkout, "agent/x")
+    assert tree is None and held in refused and "away went on" in refused
+
+
 @pytest.mark.parametrize("location", ["carameli", "manual", ".worktrees/carameli--x"])
 def test_a_branch_held_outside_the_tier_is_refused_with_the_directory_named(
     monkeypatch, tmp_path, location

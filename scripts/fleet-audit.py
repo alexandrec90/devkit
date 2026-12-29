@@ -211,6 +211,7 @@ def snapshot(root: Path = REPO_ROOT, now: _dt.datetime | None = None) -> dict[st
         "ledger_open": ledger_open(base),
         "failed_jobs": failed_artifacts(logs, now),
         "job_logs": job_logs(logs),
+        "session_sync": fleet.session_sync.last_report(base),
         "scheduled_jobs": schedule_health.report(),
         "friction": tail(logs / "friction.md", 3000),
         "sessions": session_rows(),

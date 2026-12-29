@@ -843,6 +843,31 @@ def test_a_rescue_is_cut_beside_the_main_checkout_not_inside_a_linked_worktree(t
     assert watchdog.home(tmp_path / "not-a-repo") == tmp_path / "not-a-repo"
 
 
+def test_a_rescue_another_pc_went_on_with_is_held(tmp_path, monkeypatch):
+    import carried_sessions
+
+    tree = tmp_path / ".claude" / "worktrees" / "fix-pass-rescue-0926-1200"
+    (tree / "logs").mkdir(parents=True)
+    (tree / watchdog.INTENT).write_text("Stop the pass crashing\n", encoding="utf-8")
+    steps = []
+
+    def git(root, *args):
+        steps.append(args[0])
+        return subprocess.CompletedProcess(args, 0, "agent/r\n", "")
+
+    monkeypatch.setattr(watchdog, "git", git)
+    gone = carried_sessions.Gone(carried_sessions.OLDER, "away went on")
+    monkeypatch.setattr(carried_sessions, "gone_on", lambda tree: gone)
+    assert watchdog.ship_rescues(tmp_path) == ["agent/r: held: away went on"]
+    assert steps == ["rev-parse"]
+
+
+def test_a_module_that_does_not_load_never_stops_a_rescue(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "carried_sessions", None)  # what makes an import raise
+    assert watchdog.carried_on(tmp_path) == ""
+    assert "carried sessions not asked" in capsys.readouterr().out
+
+
 def test_a_rescue_intent_is_shipped_by_the_watchdog_while_the_pass_cannot(tmp_path, monkeypatch):
     tree = tmp_path / ".claude" / "worktrees" / "fix-pass-rescue-0926-1200"
     (tree / "logs").mkdir(parents=True)

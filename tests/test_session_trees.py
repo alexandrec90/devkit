@@ -14,6 +14,7 @@ import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
+import fix_stranded
 import pytest
 from support import load_script
 
@@ -1041,6 +1042,24 @@ def test_an_unlanded_tree_nobody_could_judge_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "agent_sessions", lambda: live)
     [line], removed = _unlanded_sweep(tmp_path, pulls()[0], long_quiet)
     assert "interactive session s1" in line and line.endswith("-- kept") and not removed
+
+
+@pytest.mark.parametrize("kind", ["older", "beside", "busy", "unknown"])
+def test_an_older_copy_of_a_carried_session_is_never_offered_for_rescue(
+    tmp_path, monkeypatch, kind
+):
+    """agent-terminal carries a session's tree between PCs. The copy left behind is quiet,
+    and unsaved or unlanded, and a fixer sent at it would push the older work."""
+    gone = st.carried_sessions.Gone(kind, "desk-away went on with its session")
+    monkeypatch.setattr(st.carried_sessions, "gone_on", lambda path: gone)
+    [unsaved], _calls = _one_tree(tmp_path, tree(tmp_path), LONG_QUIET, " M app.py\n")
+    [unlanded], removed = _unlanded_sweep(tmp_path, pulls()[0], LONG_QUIET)
+    for line in (unsaved, unlanded):
+        assert gone.text in line and not removed
+        assert not fix_stranded.UNSAVED_LINE.match(line)
+        assert not fix_stranded.STRANDED_LINE.match(line)
+        # A settled answer retires a row already filed; one that may change keeps it.
+        assert bool(fix_stranded.UNJUDGED_TREE.match(line)) == (kind in ("busy", "unknown"))
 
 
 def test_a_tree_its_merged_pr_lets_go_spends_no_empty_allowance(tmp_path):

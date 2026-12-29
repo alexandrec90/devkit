@@ -75,6 +75,7 @@ from ._core import (
     run_command,
 )
 from .branch import (
+    carry_ref_decision,
     default_branch,
     evaluate_pre_commit,
     evaluate_pre_push,
@@ -110,6 +111,7 @@ __all__ = [
     "TagUpdate",
     "_core",
     "branch",
+    "carry_ref_decision",
     "console_python",
     "default_branch",
     "dispatch",

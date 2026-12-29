@@ -101,7 +101,9 @@ def test_snapshot_gathers_each_part(monkeypatch, tmp_path):
     monkeypatch.setattr(audit.host_memory, "available_mb", lambda: 4096)
     monkeypatch.setattr(audit.handoff, "this_host", lambda: "desktop-a")
     monkeypatch.setattr(audit.schedule_health, "report", lambda: ["devkit-x: stale"])
+    monkeypatch.setattr(audit.fleet.session_sync, "last_report", lambda base: "store is 5.0 MB")
     found = audit.snapshot(tmp_path, NOW)
+    assert found["session_sync"] == "store is 5.0 MB"
     assert found["host"] == "desktop-a" and found["fix_pass_mode"] == "dispatch"
     # d0cf564c: raw log ages read as stopped jobs; the scheduler's own verdict rides along.
     assert found["scheduled_jobs"] == ["devkit-x: stale"]

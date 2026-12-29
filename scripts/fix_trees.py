@@ -25,6 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import agent_worktrees as aw
+import carried_sessions
 import disposable_tree
 import fix_reports
 import ship_intent
@@ -55,7 +56,9 @@ def existing_tree(project_dir: Path, branch: str) -> tuple[Path | None, str]:
     """Return a reusable tree, an unheld branch `(None, "")`, or `(None, refusal)`.
 
     Git permits only one worktree per branch. Reuse agent worktrees and matching live
-    boxes; name the directory for other holders rather than attempting another cut.
+    boxes; name the directory for other holders rather than attempting another cut. One
+    whose session another PC went on with is refused while it holds work of its own: a
+    fixer there would build on, and push, the older copy (`carried_sessions.py`).
     """
     listed = sweep.git_for(project_dir)("worktree", "list", "--porcelain")
     if listed.returncode != 0:
@@ -63,6 +66,8 @@ def existing_tree(project_dir: Path, branch: str) -> tuple[Path | None, str]:
     held, nested = aw.holder(project_dir, listed.stdout, branch)
     if not held:
         return None, ""
+    if why := carried_sessions.not_for_a_fixer(held):
+        return None, f"{branch} is checked out at {held}, and {why}"
     if not nested:
         # Upgrade PRs already have a box on their head branch. Reuse it just as
         # agent-box attach does, without creating a tree or changing its lease.

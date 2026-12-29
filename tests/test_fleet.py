@@ -680,7 +680,7 @@ def test_known_here_is_nothing_when_devkit_cannot_be_read(
     assert fleet.known_here(tmp_path) == fleet.fleet_ssh.Known()
 
 
-def test_main_dispatches_join(monkeypatch: pytest.MonkeyPatch, here: Path):
+def test_main_dispatches_join(monkeypatch: pytest.MonkeyPatch, capsys, here: Path):
     ran: list[Path] = []
 
     def join(devkit: Path, git: object) -> object:
@@ -688,8 +688,10 @@ def test_main_dispatches_join(monkeypatch: pytest.MonkeyPatch, here: Path):
         return fleet.fleet_ssh.Joined()
 
     monkeypatch.setattr(fleet.fleet_ssh, "join", join)
+    monkeypatch.setattr(fleet.session_sync, "join", lambda git: "sessions are kept on far")
     assert fleet.main(["join"]) == 0
     assert ran == [here]
+    assert "fleet: sessions are kept on far" in capsys.readouterr().out
 
 
 def test_there_is_no_verb_a_person_has_to_run_elevated():
@@ -715,9 +717,10 @@ def test_main_probe_prints_json(monkeypatch: pytest.MonkeyPatch, capsys):
 def test_main_prints_the_table(monkeypatch: pytest.MonkeyPatch, capsys, here: Path):
     monkeypatch.setattr(fleet.config, "declared", lambda root: ([], ["a bad entry"]))
     monkeypatch.setattr(fleet, "survey", lambda: [machine(HERE, 8)])
+    monkeypatch.setattr(fleet.session_sync, "last_report", lambda devkit: "store is 5.0 MB")
     assert fleet.main([]) == 0
     said = capsys.readouterr()
-    assert HERE in said.out
+    assert HERE in said.out and "store is 5.0 MB" in said.out
     assert "a bad entry" in said.err
 
 

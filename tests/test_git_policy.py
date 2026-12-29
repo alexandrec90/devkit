@@ -405,6 +405,30 @@ def test_pre_push_checks_destinations_not_the_current_branch():
     assert not any(call[0] == "gh" for call in runner.calls)
 
 
+@pytest.mark.parametrize(
+    ("local", "remote"),
+    [
+        ("refs/agent-terminal/carry/s1", "refs/agent-terminal/carry/s1"),
+        ("refs/agent-terminal/before/s1", "refs/heads/feature/x"),
+        ("refs/heads/feature/x", "refs/agent-terminal/before/s1"),
+    ],
+)
+def test_pre_push_refuses_agent_terminals_own_refs(local, remote):
+    """They hold a session's uncommitted files; `push --mirror` would publish them."""
+    raw = (
+        f"refs/heads/feature/x {'1' * 40} refs/heads/feature/x {'2' * 40}\n"
+        f"{local} {'3' * 40} {remote} {'0' * 40}\n"
+    )
+    decision = git_policy.evaluate_pre_push("origin", "", raw, FakeRunner(git_responses()))
+    assert not decision.ok and "refs/agent-terminal/" in decision.errors[0]
+
+
+def test_a_carry_ref_that_got_out_can_be_deleted_from_the_remote():
+    raw = f"(delete) {'0' * 40} refs/agent-terminal/carry/s1 {'3' * 40}\n"
+    assert git_policy.carry_ref_decision(raw).ok
+    assert git_policy.carry_ref_decision("").ok
+
+
 def test_pre_push_rejects_recreating_a_merged_remote_branch():
     responses = git_responses()
     responses.update(

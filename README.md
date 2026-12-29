@@ -1430,6 +1430,20 @@ and a move is still `collectors.py move`, run over SSH on the machine that owns 
 collector and picked up by the destination's next pass. A PC that answers but whose
 checkout predates `fleet.py` says so rather than reading as unreachable: pull devkit there.
 
+**Claude sessions carried between PCs.** agent-terminal leaves each PC's sessions on one
+PC that stays on, which it reads from `%LOCALAPPDATA%\AgentTerminal\sync-host.txt`. A PC
+without that file gets it from its peers, over SFTP, from `devkit-after-merge` or from
+`fleet.py join` (`scripts/session_sync.py`). The name is kept in those files alone, since
+this repository is public; set the first PC's by hand. If two peers disagree, or name a PC
+that is not in the fleet, nothing is written and the pass says so. Every pass then looks at
+that PC. A day without an answer, or little disk left, is a finding. `fleet.py` prints the
+size of `~/.agent-terminal-sync` there, which devkit only ever reads.
+
+So one worktree can stand on two PCs, one copy older. `scripts/carried_sessions.py` asks
+agent-terminal's own records which it is, and the older one is never shipped, rescued or
+given to a fixer, nor is any carried tree while those records cannot be read. A ship intent
+in it waits until its tab is opened on this PC and takes the newer version.
+
 An assignment is a file on each PC, so it can outlive what acts on it. A `problem:` line
 names a collector assigned to a PC whose `devkit-collectors` job is disabled or missing,
 as happens when a PC is stood down by hand with its assignment left behind. That

@@ -835,6 +835,19 @@ def rescue(
     )
 
 
+def carried_on(tree: Path) -> str:
+    """Why `tree` is an older copy of a session another PC went on with
+    (`carried_sessions.gone_on`), or "". Imported here and not above: a module that does
+    not load is what this file exists to repair, and must not stop the repair shipping."""
+    try:
+        import carried_sessions
+    except (ImportError, SyntaxError, NameError, AttributeError) as exc:
+        print(f"watchdog: carried sessions not asked: {type(exc).__name__}: {exc}")
+        return ""
+    gone = carried_sessions.gone_on(tree)
+    return gone.text if gone else ""
+
+
 def ship_rescues(root: Path) -> list[str]:
     """Commit, push and open the PR for every rescue tree holding an intent.
 
@@ -847,6 +860,9 @@ def ship_rescues(root: Path) -> list[str]:
         if not intent.is_file():
             continue
         branch = git(tree, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if why := carried_on(tree):
+            shipped.append(f"{branch}: held: {why}")
+            continue
         subject = next(
             (
                 line.strip("# ")

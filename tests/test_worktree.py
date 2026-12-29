@@ -7578,6 +7578,26 @@ def test_survey_rows_carry_the_stranded_flag(workspace, monkeypatch):
     assert rows[0]["reapable"] is False
     assert rows[0]["stranded"] is True
 
+    carried = worktree.carried_sessions
+    gone = carried.Gone(carried.OLDER, "away went on")
+    monkeypatch.setattr(carried, "gone_on", lambda path: gone)
+    [row] = worktree.survey(workspace)
+    assert row["stranded"] is False and "away went on" in row["reason"]
+
+
+def test_reconcile_never_strands_a_box_another_pc_went_on_with(workspace, monkeypatch):
+    """`/triage-boxes` ships or deletes a stranded box, and this one is the older copy."""
+    root = _reconcilable(workspace, monkeypatch, "demo--old-0806", sweep.READY, "2 uncommitted", "")
+    held = box("demo--old-0806", project="demo", created="2026-08-01T00:00:00Z")
+    worktree.write_leases(root, {held.name: held})
+    carried = worktree.carried_sessions
+    gone = carried.Gone(carried.OLDER, "away went on")
+    monkeypatch.setattr(carried, "gone_on", lambda path: gone)
+    _code, report = worktree.reconcile(workspace, apply=True)
+    [row] = report["boxes"]
+    assert row["action"] == worktree.HOLD and row["stranded"] is False
+    assert "away went on" in row["reason"]
+
 
 # --- reap: a branch that is already gone -------------------------------------
 
@@ -7952,6 +7972,29 @@ def test_rescue_end_to_end_moves_the_work_and_ships_it_through_the_sweep(tmp_pat
     assert shipped[0].pr_title == "feat: the real subject"
     assert worktree.read_leases(workspace)[old.name].branch == plan.branch
     assert "opened: https://x/pull/7" in notes
+
+
+def test_rescue_refuses_a_box_another_pc_went_on_with(tmp_path, monkeypatch):
+    workspace, old = _rescue_workspace(tmp_path)
+    before = _rescue_state(branch="agent/x-0801")
+    monkeypatch.setattr(
+        worktree, "inspect_box", lambda *a, **k: (before, sweep.NEEDS_REBRANCH, "retired")
+    )
+    monkeypatch.setattr(worktree, "commits_landed", lambda *a, **k: False)
+    monkeypatch.setattr(worktree, "run_steps", lambda *a, **k: pytest.fail("the box was touched"))
+    carried = worktree.carried_sessions
+    gone = carried.Gone(carried.OLDER, "away went on")
+    monkeypatch.setattr(carried, "gone_on", lambda path: gone)
+    ok, plan, _notes = worktree.rescue(workspace, old.name, apply=True, fetch=False)
+    assert not ok and plan.refusal == "away went on"
+    monkeypatch.setattr(carried, "gone_on", lambda path: pytest.fail("asked of a refused plan"))
+    assert worktree.refuse_carried(plan) is plan
+
+
+def test_unstrand_carried_asks_only_about_a_stranded_box(tmp_path, monkeypatch):
+    rows = [{"box": "a", "stranded": False, "reason": "r"}]
+    monkeypatch.setattr(worktree.carried_sessions, "gone_on", lambda path: pytest.fail("asked"))
+    assert worktree.unstrand_carried(tmp_path, rows) == rows
 
 
 def test_rescue_dry_run_plans_and_touches_nothing(tmp_path, monkeypatch):

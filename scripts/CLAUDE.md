@@ -392,6 +392,17 @@ unset is the memory order. Keep four things when touching it:
   tier and the local e2e record a result only where they ran, so the other PC reads the
   commit as unjudged, and without the mark it broke the claim at the TTL and ran it again.
 
+## A worktree can stand on two PCs, one copy older
+
+agent-terminal carries a session's worktree and branch between PCs, and to git the copy
+left behind is any quiet tree of unpushed work. **Anything new that ships, rescues, reuses
+or files a session's tree asks `carried_sessions.gone_on` first**; its docstring lists
+what does. The lock `agent-terminal tab` is no substitute: the older copy often has none.
+`refs/agent-terminal/*` are never pushed (`git_policy` refuses) and never cleaned up:
+`before/` is the only copy of what a worktree held. The store on the always-on PC is only
+read, and its PC's name goes in no file or ref of this public repository
+(`session_sync.py`).
+
 ## The events ledger: append-only, and that is why resolution is an event
 
 `harness_events.py` is the write half and `harness_triage.py` the read half.
