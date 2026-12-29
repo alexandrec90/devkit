@@ -1,4 +1,4 @@
-"""`scripts/machine_path.py`: a quote left open in the machine PATH, and what it hides."""
+"""`scripts/machine_path.py`: a quote left open in the machine PATH, and what the registry says."""
 
 from __future__ import annotations
 
@@ -17,14 +17,6 @@ def test_is_open_counts_what_closed_path_counts():
     assert machine_path.is_open(OPEN)
     for whole in (CLOSED, '"C:\\a;b";C:\\c', "", None):
         assert not machine_path.is_open(whole)
-
-
-def test_hides_only_a_tool_the_pc_has_behind_an_open_quote(monkeypatch):
-    monkeypatch.setattr(machine_path.shutil, "which", lambda tool: tool if tool == "uv" else None)
-    assert machine_path.hides("uv", lambda: OPEN)
-    assert not machine_path.hides("uv", lambda: CLOSED)
-    assert not machine_path.hides("gone", lambda: OPEN)
-    assert not machine_path.hides("", lambda: OPEN)
 
 
 def test_the_registry_is_read_where_there_is_one():

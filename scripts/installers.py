@@ -107,6 +107,7 @@ HELD_OUT = frozenset({"install-elevated-worker.py"})
 # still registered, and `status` names it.
 RETIRED: dict[str, str] = {
     "devkit-tray": "replaced by devkit's dashboard (scripts/devkit_dashboard.py)",
+    "devkit-fleet-audit": "a daily session that only ever changed devkit; nothing replaced it",
 }
 
 # Per installer. Generous because `install-git-policy.py --yes` reads a tag out of git

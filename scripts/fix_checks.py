@@ -10,7 +10,7 @@ last failed because `gh` had not answered, its rate limit spent.
 
 So the fix pass files one `check-reported` finding for each, which the devkit session
 works with the rest of the ledger, and retires it once the check is no longer reported
-or its file has changed (`stuck`): `acceptance.tend` sends an edited one back to a checker.
+or its file has changed (`stuck`): `acceptance.tend` judges an edited one anew.
 
 **A look older than a resolution files nothing against it** (`findings`), as in
 `fix_stranded.unanswered`: the fix has yet to merge, or to be measured. `acceptance.py`
@@ -70,7 +70,7 @@ class Stuck:
         name = f"{self.project}/checks/{self.ident}.toml"
         return (
             f"on {host} the acceptance check {name} failed twice and its project gets no more "
-            f"fixers for it -- {self.why}: read verdict.why and measured in devkit's "
+            f"fixers for it -- {self.why}: read why and measured in devkit's "
             f"logs/acceptance/{self.project}/{self.ident}/state.json there, then fix the check "
             "where it is at fault (never looser), else the system; a merged edit to the check "
             "has it judged again, and so do numbers that pass"
@@ -88,7 +88,7 @@ def _utc(stamp: str) -> str:
 def stuck(devkit_dir: Path, root: Path) -> list[Stuck]:
     """Each check `acceptance.py` calls reported on this machine whose file, in the
     project's checkout under `root`, is the one that failed and still runs here. A check
-    since edited is a checker's again, and one deleted or moved to another PC is over."""
+    since edited is to be judged anew, and one deleted or moved to another PC is over."""
     host = acceptance.socket.gethostname()
     found = []
     for path in sorted((devkit_dir / acceptance.STATE_DIR).glob(f"*/*/{acceptance.STATE_FILE}")):

@@ -107,8 +107,7 @@ A `timeout` of 590000 does not keep a Bash call in the foreground: Claude Code a
 `Command was moved to the background (ID: …) after running for 180s`, names an output file
 and promises a notice. A top-level session takes the notice and stops. A subagent cannot
 stop: ending its turn is returning, so it reads nothing after that. One `until` loop on
-that file, in the foreground, is the wait left to it, and
-`session_friction.MOVED_TO_BACKGROUND` excuses exactly that loop (ledger `2d4d52ac`).
+that file, in the foreground, is the wait left to it (ledger `2d4d52ac`).
 
 **The notice does reach a subagent that is still working.** A sweep's subagent on Claude
 Code 2.1.322 (ledger `977b93dc`) had a background command's and a `Monitor`'s

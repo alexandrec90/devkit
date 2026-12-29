@@ -497,12 +497,12 @@ def test_a_template_names_its_stems_test_and_every_test_that_reads_it(tmp_path):
 
 def test_an_instruction_file_names_the_tests_that_read_it_and_the_budget(tmp_path):
     """869121b0: `.claude/rules/session-scope.md` alone named no test, though
-    `test_instruction_budget.py`, `test_session_friction.py` and `test_builtin_ship.py`
-    each hold its size or its wording."""
+    `test_instruction_budget.py` and `test_builtin_ship.py` each hold its size or its
+    wording."""
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_instruction_budget.py").write_text("", encoding="utf-8")
-    (tests / "test_session_friction.py").write_text('"session-scope.md"', encoding="utf-8")
+    (tests / "test_builtin_ship.py").write_text('"session-scope.md"', encoding="utf-8")
     (tests / "test_fix_prompts.py").write_text('"fixer.md", "SKILL.md"', encoding="utf-8")
     paths = [
         ".claude/rules/session-scope.md",
@@ -513,7 +513,7 @@ def test_an_instruction_file_names_the_tests_that_read_it_and_the_budget(tmp_pat
     assert run_tests.tests_for(paths, tmp_path) == (
         [
             "tests/test_instruction_budget.py",
-            "tests/test_session_friction.py",
+            "tests/test_builtin_ship.py",
             "tests/test_fix_prompts.py",
         ],
         [".claude/skills/land/SKILL.md"],

@@ -308,7 +308,7 @@ def world(tmp_path, monkeypatch):
         "shipped": [],
         "trees": [],
         "spent": [],
-        "friction": [],
+        "found": [],
         "jobs": [],
         "reopen": [],
         "order": [],
@@ -391,11 +391,11 @@ def world(tmp_path, monkeypatch):
             table["order"].append(("collect", sorted(found))) or list(table["failures"])
         ),
     )
-    # The read-back: the trees, the transcripts and the resolutions are all the machine's
+    # The read-back: the trees, the checks and the resolutions are all the machine's
     # own, so each is a table entry here. The harness-defect ledger is real, under tmp.
     loop = fix_pass.fix_loop
     monkeypatch.setattr(loop.fix_reports, "read_trees", lambda root, projects: list(table["trees"]))
-    monkeypatch.setattr(loop.session_friction, "harvest", lambda *a, **k: list(table["friction"]))
+    monkeypatch.setattr(loop.fix_checks, "findings", lambda *a, **k: list(table["found"]))
     monkeypatch.setattr(loop.schedule_health, "query", lambda *a, **k: list(table["jobs"]))
     # The hand-made tasks no project claims are read off this PC's scheduler, so on a
     # Windows PC with any (D2R Net Logger, 2026-11-21) each became an open finding here.
@@ -409,7 +409,6 @@ def world(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(loop.bg_sessions, "stop_finished", lambda trees, runner: [])
     monkeypatch.setattr(loop, "session_listing", list)
-    monkeypatch.setattr(loop.friction_pending, "detector_fixes", lambda gh, git: [])
     monkeypatch.setattr(loop, "devkit_fixes", lambda ctx: tuple(table["devkit_fixes"]))
     monkeypatch.setattr(fix_pass.gate_evidence, "newest_release", lambda _d: "v0.11.22")
     monkeypatch.setattr(
@@ -3193,7 +3192,7 @@ def test_a_plan_that_raises_sends_only_the_devkit_session(world, monkeypatch):
 
 
 def test_plan_mode_says_what_it_would_file_and_files_nothing(world, tmp_path):
-    world["friction"] = [
+    world["found"] = [
         fix_pass.Finding(
             "poll", "carameli", "sleep N", event=fix_pass.fix_loop.fix_findings.FRICTION
         )
@@ -3205,8 +3204,8 @@ def test_plan_mode_says_what_it_would_file_and_files_nothing(world, tmp_path):
     assert _open_findings(tmp_path) == []
 
 
-def test_friction_is_filed_once_while_it_stays_open(world, tmp_path):
-    world["friction"] = [
+def test_a_finding_is_filed_once_while_it_stays_open(world, tmp_path):
+    world["found"] = [
         fix_pass.Finding(
             "poll", "carameli", "sleep N", event=fix_pass.fix_loop.fix_findings.FRICTION
         )

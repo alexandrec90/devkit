@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Read Claude Code and Codex session transcripts as one stream of events, incrementally.
 
-`session_friction.py` judges what sessions did; this is the reading, split out so the
-two formats and the byte-offset bookkeeping live apart from the detectors.
+For a session or script that has to see what another session did.
 
 - Claude Code writes `~/.claude/projects/<slug>/<session>.jsonl`, one record per content
   block, each carrying the session's `cwd`.
@@ -15,7 +14,7 @@ tool result was a failure. Everything else in a transcript is ignored.
 Run it on a ledger row's `evidence=` (`<transcript>#L<line>`) to read that session as
 audit lines around the line: two sweeps each wrote their own reader for want of this.
 
-Tested in `tests/test_session_friction.py`, through the detectors that read these.
+Tested in `tests/test_session_transcripts.py`.
 """
 
 from __future__ import annotations
@@ -37,7 +36,7 @@ CODEX_PREFIX = "rollout-"
 
 @dataclass(frozen=True)
 class Event:
-    """One thing a session did or was told, reduced to what the detectors read."""
+    """One thing a session did or was told, reduced to what a reader needs."""
 
     kind: str  # "user", "say" (the agent's own text), "call" or "result"
     line: int

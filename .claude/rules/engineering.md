@@ -187,5 +187,5 @@ that would have fixed it everywhere.
 `CLAUDE.md`, a hook or a vendored script sent you into a dead end — blocked a correct
 command, refused an edit it should have allowed, crashed, reported success while doing
 nothing — say so in your report with the file or the exact command, write the same
-line to `logs/friction.md`, and stop there: the pass files each line, and reads your
-transcript for the rest. A workaround leaves the next agent at the same wall.
+line to `logs/friction.md`, and stop there: the pass files each line, and nothing
+reads your transcript for the rest. A workaround leaves the next agent at the same wall.

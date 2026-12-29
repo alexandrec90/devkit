@@ -235,7 +235,7 @@ def test_a_background_session_is_told_at_system_level_to_write_files_with_the_to
 
 
 def test_every_background_launcher_in_scripts_appends_the_file_writes_rule():
-    """9347fab3: `fleet-audit.py` built its own `claude --bg` argv without the rule, and
+    """9347fab3: the fleet audit, since retired, built its own `claude --bg` argv without the rule, and
     its session patched a script through a heredoc. Any script that spells `"--bg"`
     spells `"--append-system-prompt"` too, so a new launcher cannot drop it again."""
     scripts = Path(__file__).resolve().parents[1] / "scripts"

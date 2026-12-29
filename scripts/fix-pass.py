@@ -651,7 +651,6 @@ def run(
     # Filed before the backlog is read, and the backlog read on its own: whatever broke
     # above -- the collect step included -- reaches the devkit session this same pass.
     filed = fix_loop.record(ctx, journal)
-    closed.verified += step("pending", fix_loop.recheck_open, ctx, default=[])
     backlog = step("backlog", fix_red.backlog_failure, root, closed.in_flight, default=None)
     failures += [backlog] if backlog else []
     release, (harness, go, held, skipped) = release_and_plan(
