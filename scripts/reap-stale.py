@@ -10,7 +10,8 @@ agent runs two days earlier. Nothing on the machine had the job of noticing any 
 `reap_machine` names the three kinds and the test each one gets; this is the pass that
 applies them, and the only one of the two the scheduler names. `session_trees` owns the
 fourth kind, a `.claude/worktrees` tree -- and the stack it started -- left standing
-after its PR merged.
+after its PR merged. `idle_chrome` owns the one kind no agent left: a Chrome still running
+after its last window closed.
 
 **Read-only by default, and the record outlives the pass.** `status` reports every
 finding with its verdict and touches nothing; `reap` and `maintain` act. The artifact
@@ -30,6 +31,7 @@ terminal or agent is owned however old it is. The settings live beside
     sessionIdleMinutes = 120
     devServers = true
     dockerClis = true
+    idleChrome = true
 
 Stdlib only, and every decision is an importable function tested in
 `tests/test_reap_stale.py`.
@@ -48,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import elevated_writes
+import idle_chrome
 import project_registry
 import rc_config
 import rc_machine
@@ -93,6 +96,7 @@ class Settings:
     dev_servers: bool = True
     dev_server_pattern: str = reap_machine.DEV_SERVER_PATTERN
     docker_clis: bool = True
+    idle_chrome: bool = True
 
 
 def read_settings(root: Path) -> Settings:
@@ -108,8 +112,8 @@ def read_settings(root: Path) -> Settings:
 
 def settings_of(raw: object) -> Settings:
     """`SETTING`'s value, as stored, as `Settings`; defaults for anything malformed.
-    `devServers` and `dockerClis` are bare bools only, so a string cannot switch a reap
-    off."""
+    `devServers`, `dockerClis` and `idleChrome` are bare bools only, so a string cannot
+    switch a reap off."""
     if not isinstance(raw, dict):
         return Settings()
     idle = raw.get("sessionIdleMinutes")
@@ -125,6 +129,7 @@ def settings_of(raw: object) -> Settings:
             pattern if isinstance(pattern, str) and pattern else reap_machine.DEV_SERVER_PATTERN
         ),
         docker_clis=raw.get("dockerClis") is not False,
+        idle_chrome=raw.get("idleChrome") is not False,
     )
 
 
@@ -168,6 +173,9 @@ class Plan:
     unlinked: str = ""  # why Git Bash's parent links could not be read, "" when they were
     # Which session started a process; `build_plan` asks the machine the table came from.
     session_of: reap_machine.SessionOf = reap_machine.no_session
+    # Which processes have a window open; `build_plan` asks the machine here too.
+    windows: idle_chrome.WindowReader = idle_chrome.no_windows
+    pause: Callable[[float], None] = time.sleep
 
     def table_row(self, pid: int) -> reap_machine.Process:
         for row in self.table:
@@ -271,6 +279,20 @@ def assess_docker_clis(plan: Plan) -> list[Finding]:
     return findings
 
 
+def assess_chrome(plan: Plan) -> list[Finding]:
+    """The person's own Chrome once it has no window open. One whose windows this pass
+    cannot see is reported and kept."""
+    if not plan.settings.idle_chrome:
+        return []
+    findings = []
+    rows = idle_chrome.browsers(plan.table, plan.now)
+    for row, said in idle_chrome.leftovers(rows, plan.windows, plan.pause):
+        minutes = int((plan.now - row.created) // 60)
+        reason = f"{said}, started {minutes} min ago"
+        findings.append(Finding(row, f"chrome pid {row.pid}", reason, said != idle_chrome.UNSEEN))
+    return findings
+
+
 def assess(plan: Plan) -> list[Finding]:
     """Every finding, sessions first so a stray's verdict can read theirs.
 
@@ -283,6 +305,7 @@ def assess(plan: Plan) -> list[Finding]:
         *assess_strays(plan, session_findings),
         *assess_dev_servers(plan),
         *assess_docker_clis(plan),
+        *assess_chrome(plan),
     ]
 
 
@@ -408,6 +431,7 @@ def build_plan(
         root=checkouts,
         projects=rc_config.read_config(root).projects,
         session_of=reap_machine.session_pid,
+        windows=idle_chrome.read_windows,
     )
     if not plan.projects:
         report.say(f"no `{rc_config.RC_SETTING}` projects -- no served projects, no stray servers")

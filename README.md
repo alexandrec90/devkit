@@ -1751,6 +1751,12 @@ same way (`dockerClis`). On 2026-10-08 an orphaned `compose up --wait` spun for 
 against a wedged engine. A CLI whose owner is alive, Docker Desktop's own included, is
 never in scope.
 
+A Chrome that has no window open is ended too (`idleChrome`, `scripts/idle_chrome.py`).
+Closing its last window does not always end it: on 2026-12-29 one ran for hours with none,
+thirteen processes on a PC short of memory. A minimised window counts as open, and a
+Chrome a program drives, with its own profile, headless or with a debugging port, is never
+in scope. Over SSH no window can be seen, so there Chrome is always kept.
+
 The same pass reaps a session worktree (`.claude/worktrees/<name>`, and Codex's) whose PR
 merged at the tree's `HEAD`, once it is clean and no transcript has moved in it for
 twelve hours, taking down the compose project it named in its `.env` with it
@@ -1775,6 +1781,7 @@ permissions and removes it. The settings sit beside
 sessionIdleMinutes = 120
 devServers = true
 dockerClis = true
+idleChrome = true
 ```
 
 ```bash
