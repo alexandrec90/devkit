@@ -30,7 +30,6 @@ projects = [
     "book-scout",
     "sprite-bench",
     "sprite-arena",
-    "wick",
 ]
 
 # Settings every PC shares, keyed by their full name, quoted ("devkit.collectors"). Read
