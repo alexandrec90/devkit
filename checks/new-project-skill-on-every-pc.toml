@@ -1,0 +1,21 @@
+request = """
+"I wanted to invoke "new-project" skill but I realize it only exists at user level on ML5
+desktop. Can you please find it, copy it here, run it and suggest a solution for that."
+Then, to adding the skill to devkit so all four PCs get it: "Yes."
+"""
+symptom = """
+On 2026-12-29 `/new-project` was in `~/.claude/skills` on desktop-ml5f3pj alone. alex-pc,
+desktop-900mt6f and desktop-b9fc8vp had none, and nothing carried it to them.
+"""
+asked = "2026-12-29"
+# Only a PC can say what is in its own user folder, so every PC measures itself.
+run = [
+    "{python} -c \"import pathlib; have=pathlib.Path(r'{home}/.claude/skills/new-project/SKILL.md'); want=pathlib.Path(r'{checkout}/user-skills/new-project/SKILL.md'); print('skill_here =', int(have.is_file())); print('skill_is_devkits =', int(have.is_file() and have.read_text(encoding='utf-8') == want.read_text(encoding='utf-8')))\"",
+]
+
+[measure.skill_here]
+min = 1
+
+# An old copy left on one PC is the same fault a step later.
+[measure.skill_is_devkits]
+min = 1

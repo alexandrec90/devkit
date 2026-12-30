@@ -1112,6 +1112,9 @@ carry it, but a session started at the workspace root loads no project's setting
 its Git Bash then mangles `git show origin/main:<path>`. It also installs and selects the
 `devkit` output style, unless you chose another: Claude Code's defaults plus the rule that
 files are written with the Write and Edit tools, which bypass mode's own prompt contradicts.
+`install-user-skills.py` copies each skill under `user-skills/` to `~/.claude/skills`, so one
+typed anywhere, like `/new-project`, is on every PC. Edit it here: the next pass overwrites a
+copy changed on one PC, and leaves every skill devkit does not ship alone.
 `install-git-policy.py` is another; so is `install-wt-profile.py`, which registers the
 `Agent` Windows Terminal profile that every agent tab is opened under — without it a
 session is drawn as an ordinary shell, and the `+` beside one answers with the default
