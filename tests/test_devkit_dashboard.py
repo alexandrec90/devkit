@@ -859,7 +859,9 @@ def test_every_table_keeps_its_header_on_screen():
     names away. `checks/table_headers_stay.py` sees it work, in a browser."""
     text = dash.PAGE.read_text(encoding="utf-8")
     markup = text.split("<main>", 1)[1].split("</main>", 1)[0]
-    assert markup.count("<table ") == len(re.findall(r'<div class="tablewrap"[^>]*><table ', markup))
+    assert markup.count("<table ") == len(
+        re.findall(r'<div class="tablewrap"[^>]*><table ', markup)
+    )
     rules = dict(re.findall(r"^(\.tablewrap[^{]*) \{([^}]*)\}", text, re.MULTILINE))
     assert "position: sticky" in rules[".tablewrap > table > thead th"]
     # `auto` or `hidden` on the box would make it, not the page, what the header sticks to.
