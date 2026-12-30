@@ -24,6 +24,18 @@ def schedule(every: int = installer.DEFAULT_INTERVAL):
     )
 
 
+@pytest.fixture(autouse=True)
+def _a_pc_with_no_role(monkeypatch):
+    """The default interval follows the PC's role, and this suite runs on both kinds."""
+    monkeypatch.setattr(installer.machine_role, "role_here", lambda root=None: "")
+
+
+def test_a_workstation_fires_less_often_unless_told_otherwise(monkeypatch):
+    monkeypatch.setattr(installer.machine_role, "role_here", lambda root=None: "workstation")
+    assert installer.build_parser().parse_args([]).every == installer.WORKSTATION_INTERVAL == 15
+    assert installer.build_parser().parse_args(["--every", "3"]).every == 3
+
+
 def test_it_fires_every_two_minutes_as_a_delivery_job():
     assert installer.TASK_NAME == "devkit-ship"
     assert installer.GROUP == "delivery"

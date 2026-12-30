@@ -63,6 +63,20 @@ def test_whether_the_fix_pass_dispatches_is_read_beside_the_devkit_root(tmp_path
     assert mr.dispatches_beside(root) is dispatches
 
 
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        ('{"devkit.machineRole": "workstation"}', 60),
+        ('{"devkit.machineRole": "worker"}', 15),
+        ("{}", 15),
+        ("{not json", 15),
+    ],
+)
+def test_only_a_workstation_takes_the_workstation_value(tmp_path, text, minutes):
+    _machine_file(tmp_path).write_text(text, encoding="utf-8")
+    assert mr.by_role(15, 60, tmp_path) == minutes
+
+
 @pytest.mark.parametrize("value", ["laptop", 3, None])
 def test_a_stored_value_that_is_not_a_role_is_unset(value):
     assert mr.role_value(value) == mr.UNSET

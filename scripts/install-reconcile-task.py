@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import installer_cli
 import harness_state
+import machine_role
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,14 @@ TASK_NAME = "devkit-worktree-reconcile"
 GROUP = "delivery"
 
 DEFAULT_INTERVAL_MINUTES = 15
+# On a `workstation` (`machine_role.py`): a typical pass on alex-pc took over four minutes,
+# the longest ten (2026-12-30). Its checkouts can then be this far behind their remotes.
+# `workspace-status.WORKSTATION_STALE_HOURS` is set past it.
+WORKSTATION_INTERVAL_MINUTES = 4 * 60
+
+# The most a pass is budgeted, however far off its next fire is: the task's own time limit
+# (`devkit_schtasks.DEFAULT_TIME_LIMIT`, an hour) ends a pass that ignores it.
+BUDGET_CEILING_S = 60 * 60
 
 # How long before its next fire a pass must have ended (`pass_budget`): a pass still
 # running when the scheduler fires again skips that fire. It covers the one call a
@@ -68,9 +77,10 @@ BUDGET_MARGIN_S = 3 * 60
 
 
 def pass_budget(minutes: int) -> int:
-    """The `--budget` a pass every `minutes` runs with: the interval less
-    `BUDGET_MARGIN_S`, and never less than half of it."""
-    seconds = minutes * 60
+    """The `--budget` a pass every `minutes` runs with: the interval, or
+    `BUDGET_CEILING_S` where that is shorter, less `BUDGET_MARGIN_S`, and never less than
+    half of it."""
+    seconds = min(minutes * 60, BUDGET_CEILING_S)
     return max(seconds // 2, seconds - BUDGET_MARGIN_S)
 
 
@@ -163,7 +173,8 @@ def task_document(python: str, arguments: str, minutes: int, root: Path = REPO_R
 
     Every fifteen minutes rather than hourly: the tier's whole promise is that a merged
     PR stops costing disk within minutes, and an hourly job would leave a box's
-    containers and volumes up for most of an hour after they became garbage.
+    containers and volumes up for most of an hour after they became garbage. A PC a person
+    works at trades that for its memory (`WORKSTATION_INTERVAL_MINUTES`).
 
     Registered from a document rather than `schtasks /SC MINUTE` because the flags that
     spelling supports do not include the ones that decide whether this runs at all on a
@@ -237,7 +248,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="report whether the registered task is the one this checkout would register",
     )
     parser.add_argument("--name", default=TASK_NAME)
-    parser.add_argument("--minutes", type=int, default=DEFAULT_INTERVAL_MINUTES)
+    parser.add_argument(
+        "--minutes",
+        type=int,
+        default=machine_role.by_role(DEFAULT_INTERVAL_MINUTES, WORKSTATION_INTERVAL_MINUTES),
+    )
     parser.add_argument(
         "--merge",
         dest="automerge",
