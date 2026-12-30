@@ -873,6 +873,34 @@ def test_a_pass_with_no_devkit_checkout_joins_nothing(world):
     world.run()
     assert world.joins == []
     assert world.mirrored == []
+    assert world.watched == []
+
+
+@pytest.mark.parametrize("sends", [True, False])
+def test_a_pc_that_sends_no_fixer_files_the_checks_it_gave_up_on(world, monkeypatch, sends):
+    """Its fix pass, which files them elsewhere, is off, so the PC that mirrors this ledger
+    never heard of one."""
+    devkit_world(world)
+    checks = after_merge_pass.fix_checks
+    stuck = [checks.Stuck("carameli", "plays", "missed", "")]
+    monkeypatch.setattr(checks, "stuck", lambda _devkit, _root: list(stuck))
+    seams = {"dispatches": lambda _root: sends}
+    world.run(**seams)
+    world.run(**seams)
+    filed = [line for line in world.findings() if line.startswith(f"{checks.KIND}: ")]
+    assert len(filed) == (0 if sends else 1)
+    stuck.clear()
+    world.run(**seams)
+    open_now = triage.open_items(triage.load(world.devkit), ("fix-pass-finding",))
+    assert not [i for i in open_now if i.fields["detail"].startswith(checks.KIND)]
+
+
+def test_a_pass_looks_at_the_outcome_from_devkits_checkout(world, capsys):
+    """The fix pass cannot report that it sends nobody, so another job on every PC looks."""
+    devkit_world(world)
+    world.run()
+    assert world.watched == [world.ws / "devkit"]
+    assert "outcome: devkit looked at" in capsys.readouterr().out
 
 
 def test_a_pass_mirrors_its_peers_ledgers_from_devkits_checkout(world, capsys):
