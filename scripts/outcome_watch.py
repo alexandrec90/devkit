@@ -181,7 +181,9 @@ def session_start(path: Path) -> str:
                 if not isinstance(row, dict):
                     continue
                 if not started:
-                    said = [e for e in session_transcripts.claude_events(row, n) if e.kind == "user"]
+                    said = [
+                        e for e in session_transcripts.claude_events(row, n) if e.kind == "user"
+                    ]
                     if not said:
                         continue
                     if not said[0].text.lstrip().startswith(OPENINGS):
@@ -357,7 +359,9 @@ def _sessions(fleet_: Fleet) -> list[Problem]:
     if total > session_budget.DAILY:
         where = ", ".join(f"{host} {n}" for host, n in sorted(ran.items()) if n)
         said = f"Counted from the sessions' own transcripts: {where}."
-        title = f"{total} automated Claude sessions in 24 hours; the limit is {session_budget.DAILY}"
+        title = (
+            f"{total} automated Claude sessions in 24 hours; the limit is {session_budget.DAILY}"
+        )
         found.append(Problem(OVER_LIMIT, title, said))
     lines = [
         f"{r.get('host')}: {_count(r, 'sessions')} ran, {_count(r, 'counted')} counted."

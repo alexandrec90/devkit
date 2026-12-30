@@ -64,7 +64,9 @@ CHECK = 'request = "It plays"\non = "{on}"\nrun = ["measure {name}"]\n[measure.g
 
 def git(cwd: Path, *args: str) -> str:
     who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false")
-    done = subprocess.run(["git", *who, *args], cwd=cwd, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ["git", *who, *args], cwd=cwd, capture_output=True, text=True, check=False
+    )
     assert done.returncode == 0, f"git {args}: {done.stderr}"
     return done.stdout.strip()
 
@@ -168,7 +170,9 @@ class Week:
                     ledger, fix_pass.fix_ledger.decision_key(decision), "login refused"
                 )
                 login = fix_loop.fixer_login
-                found = fix_loop.fix_findings.Finding(login.LOGIN_KIND, "devkit", login.LOGIN_DETAIL)
+                found = fix_loop.fix_findings.Finding(
+                    login.LOGIN_KIND, "devkit", login.LOGIN_DETAIL
+                )
                 rows = triage.load(self.sender.devkit)
                 fix_loop.fix_findings.record_all([found], rows, self.sender.devkit, code=())
                 continue

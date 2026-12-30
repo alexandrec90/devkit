@@ -122,7 +122,9 @@ def test_a_session_sent_at_it_since_it_broke_is_somebody():
 # --- this PC's report -----------------------------------------------------------------------------
 
 
-def transcript(root: Path, name: str, prompt: str, *, model: str = "claude-opus-5-6", at="") -> Path:
+def transcript(
+    root: Path, name: str, prompt: str, *, model: str = "claude-opus-5-6", at=""
+) -> Path:
     path = root / "a-project" / f"{name}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [

@@ -18,7 +18,9 @@ def ago(**delta) -> str:
     return (NOW - dt.timedelta(**delta)).isoformat()
 
 
-def deployed(tmp_path: Path, *, signed_out="signed out", seen=ago(hours=5), told="", age=10) -> Path:
+def deployed(
+    tmp_path: Path, *, signed_out="signed out", seen=ago(hours=5), told="", age=10
+) -> Path:
     where = tmp_path / watch.REPORT.parent
     where.mkdir(parents=True)
     report = {"when": ago(minutes=age), "signed_out": signed_out}
