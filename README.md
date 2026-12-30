@@ -1165,7 +1165,7 @@ missing `uv`, an unset git identity and a stranded checkout were all reported to
 It is not an agent
 hook now either, and deliberately: the pass is nine seconds, which as a per-session tax is
 the kind that gets a check disabled. `--notify` keeps the report as a notice on devkit's
-dashboard (the Needs you tab's history) only when there is something to report, so a healthy
+dashboard (the Notices tab) only when there is something to report, so a healthy
 workspace is silent.
 
 The first three are the branch-delivery half, and are the ones
@@ -1533,9 +1533,8 @@ python scripts/install-notify.py --yes    # register the listener (installers.py
 ```
 
 **devkit itself sends nothing here.** Its own jobs -- acceptance checks, robo QA, the
-daily workspace report -- keep a notice in the history on the dashboard's Needs you tab instead
-(`scripts/notices.py`); the owner turned devkit's notifications off on 2026-12-19. Above that
-history the tab lists only what the owner alone can do (`scripts/owner_asks.py`). The one
+daily workspace report -- keep a notice for the dashboard's Notices tab instead
+(`scripts/notices.py`); the owner turned devkit's notifications off on 2026-12-19. The one
 exception is `scripts/outcome_watch.py`: broken apps that nobody is being sent to fix.
 
 An app in a container passes the variable through its compose file, as

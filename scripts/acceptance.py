@@ -677,7 +677,7 @@ def record_measured(project: str, ident: str, result: Measurement, root: Path = 
 
 # --- judging -------------------------------------------------------------------------------
 
-# `(title, message, attention=)`: kept in the dashboard's history, never pushed.
+# `(title, message, attention=)`: kept for the dashboard's Notices tab, never pushed.
 Notify = Callable[..., object]
 
 
@@ -795,14 +795,11 @@ def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
         head = "Passed."
     elif state.status == WAITING:
         title = f"{project}: fix waits for its case ({check.id})"
-        head = (
-            "Not proven yet, and nothing for you to do: it is measured by itself until this "
-            "has happened."
-        )
+        head = "Not proven yet: it is measured by itself until this has happened."
     else:
         times = "once" if state.fails == 1 else f"{state.fails} times"
         title = f"{project}: fix failed its check {times} ({check.id})"
-        head = f"Failed {times}. Nothing for you to do: it is on devkit's own list of defects."
+        head = f"Failed {times}; no more of the project's fixers are sent."
     message = (
         f"{head} Asked: {check.request}\nMeasured: {numbers}"
         f"{f' ({error})' if error else ''}\n{state.why}"
