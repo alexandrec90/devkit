@@ -66,6 +66,7 @@ import elevated_request
 import harness_triage as _triage
 import machine_clock
 import machine_path
+import machine_role
 import notices
 import project_registry
 import schedule_health
@@ -106,6 +107,11 @@ HEADROOM_HISTORY = 400
 # Two reconcile fires (`install-reconcile-task.DEFAULT_INTERVAL_MINUTES`): how long after
 # a boot or wake a stale reconcile log is a catch-up fire not yet run, not a stopped job.
 RECONCILE_GRACE = 30 * 60
+# How old the reconcile log may be before its job counts as stopped. A `workstation`'s
+# fires `install-reconcile-task.WORKSTATION_INTERVAL_MINUTES` apart, so two hours there
+# would call a working job stopped before most fires.
+STALE_HOURS = 2
+WORKSTATION_STALE_HOURS = 6
 
 # What a crash exits with. Findings exit 0 (see the module docstring); a pass that could
 # not check anything is the job failing, and `log-wrap.py --always` around the scheduled
@@ -526,7 +532,7 @@ def previews_line(source: Path = SOURCE_ROOT, loader=None) -> str:
 def scheduler_line(
     source: Path = SOURCE_ROOT,
     now: float = 0.0,
-    stale_hours: float = 2.0,
+    stale_hours: float | None = None,
     resumed: float | None = None,
 ) -> str:
     """Reports an unattended pass that has stopped running; "" while it is running.
@@ -569,6 +575,10 @@ def scheduler_line(
         age = now - log.stat().st_mtime
     except OSError:
         return ""
+    if stale_hours is None:
+        stale_hours = machine_role.by_role(
+            STALE_HOURS, WORKSTATION_STALE_HOURS, sweep.projects_root.projects_root(source)
+        )
     if age < stale_hours * 3600:
         return ""
     if resumed is not None and 0 <= now - resumed < RECONCILE_GRACE:

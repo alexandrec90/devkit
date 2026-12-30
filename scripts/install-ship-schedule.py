@@ -2,7 +2,7 @@
 """Register `ship-pass.py` as a recurring Windows Scheduled Task, on every PC.
 
 `ship-pass.py` explains what the job ships and when. This registers it: a task named
-`devkit-ship`, firing every two minutes, invoking
+`devkit-ship`, firing every two minutes (fifteen on a PC a person works at), invoking
 
     <python> -X utf8 scripts/ship-pass.py --root <projects-root>
 
@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import harness_state
 import installer_cli
+import machine_role
 import projects_root
 import sweep
 
@@ -63,6 +64,9 @@ LABEL = "Scheduled: Ship"
 WINDOWS = os.name == "nt"
 
 DEFAULT_INTERVAL = 2
+# On a `workstation` (`machine_role.py`). A session there ships its own work, so this job is
+# the backstop, and a typical fire on alex-pc took 12 s of every two minutes (2026-12-30).
+WORKSTATION_INTERVAL = 15
 
 # A ship can run minutes on a machine short of memory, but a fire past this has stopped
 # being one; `ship_step.SHIP_LOCK_STALE` is set past it.
@@ -168,8 +172,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--every",
         type=int,
-        default=DEFAULT_INTERVAL,
-        help=f"minutes between fires (default: {DEFAULT_INTERVAL})",
+        default=machine_role.by_role(DEFAULT_INTERVAL, WORKSTATION_INTERVAL),
+        help=(
+            f"minutes between fires (default: {DEFAULT_INTERVAL}, or {WORKSTATION_INTERVAL} "
+            "on a workstation)"
+        ),
     )
     parser.add_argument(
         "--devkit",

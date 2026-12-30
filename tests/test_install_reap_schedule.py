@@ -60,6 +60,13 @@ def test_the_real_checkout_resolves_to_this_ones_runner():
 # --- the interval -----------------------------------------------------------
 
 
+@pytest.mark.parametrize(("role", "every"), [("workstation", 60), ("worker", 15), ("", 15)])
+def test_the_default_interval_follows_the_pcs_role(monkeypatch, role, every):
+    monkeypatch.setattr(installer.machine_role, "role_here", lambda root=None: role)
+    assert installer.build_parser().parse_args([]).every == every
+    assert installer.build_parser().parse_args(["--every", "5"]).every == 5
+
+
 @pytest.mark.parametrize("every", [1, 15, 1440])
 def test_a_usable_interval_is_accepted(every):
     assert installer.valid_interval(every)

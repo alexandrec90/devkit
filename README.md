@@ -931,7 +931,7 @@ is looking. `worktree.py reconcile` is that pass, and
 runner here that outlives a session, a reboot and a closed editor:
 
 ```bash
-python scripts/install-reconcile-task.py --yes      # every 15 minutes
+python scripts/install-reconcile-task.py --yes      # every 15 minutes; 4 hours on a workstation
 python scripts/install-reconcile-task.py --status   # what is installed, and whether it runs
 python scripts/install-reconcile-task.py --check    # is it the task this checkout would register
 python scripts/install-reconcile-task.py --uninstall --yes
@@ -993,11 +993,13 @@ append-only and never rotated; it costs a line per box.
 ### Every scheduled job, and where each one reports
 
 One installer apiece, and the same contract on all of them: registered from XML so a
-laptop actually runs them, and leaving a file to read when one fails.
+laptop actually runs them, and leaving a file to read when one fails. Three jobs that run
+on every PC fire less often where a person works, a `workstation` in
+`scripts/machine_role.py`, because their passes take memory and time from that person.
 
 | Job | Installer | Cadence | Its record |
 | --- | --- | --- | --- |
-| `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min | `logs/reconcile.log` |
+| `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min; every 4 hours on a workstation | `logs/reconcile.log` |
 | `devkit-local-e2e` | `scripts/install-e2e-schedule.py` | every 30 min: deploys and the runtime health check whatever the person is doing, then what moved, only while the PC is idle | `logs/scheduled-local-e2e.log`, results under `logs/e2e/` and `logs/health/` |
 | `devkit-medium-tier` | `scripts/install-tier-schedule.py` | every 15 min, whatever the person is doing, behind `devkit.fixPass` being `dispatch` | `logs/scheduled-medium-tier.log`, results under `logs/medium-tier/` |
 | `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release, at most one a week, from `green`, the newest commit whose gate passed, whatever main's tip is doing (`scripts/fix_release.py`, `RELEASING.md`) | `logs/scheduled-devkit-release.log` |
@@ -1007,12 +1009,12 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-global-tools` | `scripts/install-global-tools.py` | daily 04:30 | `logs/global-tools.log` |
 | `devkit-machine-apps` | `scripts/install-machine-apps.py` | daily from 05:00, retried every 15 minutes until an idle PC lets Docker and WSL move; the per-machine apps through `devkit-elevated` | `logs/machine-apps.log` |
 | `devkit-rc-servers` | `scripts/install-rc-schedule.py` | every 15 min | `logs/rc-servers.log` |
-| `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min | `logs/reap-stale.log` |
+| `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min; hourly on a workstation | `logs/reap-stale.log` |
 | `devkit-installers` | `scripts/install-installers-schedule.py` | daily 08:45, and at logon | `logs/installers.log` |
 | `devkit-workspace-status` | `scripts/install-workspace-status.py` | daily 09:00 | `logs/scheduled-workspace-status.log` |
 | `devkit-fix-pass` | `scripts/install-fix-pass-task.py` | every 30 min, and whenever `devkit-fix-trigger` starts it, behind `devkit.fixPass` | `logs/fix-pass.log` |
 | `devkit-fix-trigger` | `scripts/install-fix-trigger.py` | every 2 min; starts the fix pass when something is newly red or a devkit commit passed, moves `green`, and starts the checkout sync and collectors for what moved (`scripts/fix_trigger.py`) | `logs/scheduled-fix-trigger.log` |
-| `devkit-ship` | `scripts/install-ship-schedule.py` | every 2 min, on every PC; a fire with nothing to ship exits within seconds | `logs/ship-pass.log` |
+| `devkit-ship` | `scripts/install-ship-schedule.py` | every 2 min, on every PC, 15 on a workstation; a fire with nothing to ship exits within seconds | `logs/ship-pass.log` |
 | `devkit-collectors` | `scripts/install-collectors.py` | every 15 min, and at logon; acts only where `run-here`/`stop-here` assigned | `logs/collectors.log` |
 | `devkit-dashboards` | `scripts/install-dashboards.py` | at logon, resident; its 15-min repetition restarts a gateway that died | `logs/dashboards.log` |
 | `devkit-notify` | `scripts/install-notify.py` | at logon, resident, on every PC; follows the alert topic only on the workstation | `logs/notify-listen.log` |
