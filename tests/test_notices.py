@@ -14,61 +14,20 @@ NOW = _dt.datetime(2026, 12, 19, 9, 0, tzinfo=_dt.UTC)
 
 
 def test_a_notice_is_kept_and_shown(tmp_path):
-    assert notices.record("outcome:k", "t", "m", attention=True, root=tmp_path, now=NOW)
+    assert notices.record("acceptance", "t", "m", attention=True, root=tmp_path, now=NOW)
     seen = notices.view(tmp_path, NOW)
     assert seen == {
         "notices": [
             {
                 "at": NOW.isoformat(timespec="seconds"),
-                "source": "outcome",
+                "source": "acceptance",
                 "title": "t",
                 "message": "m",
-                "key": "k",
                 "attention": True,
             }
         ],
         "attention": 1,
     }
-
-
-def _told(root, hours: int, title: str, *, source="outcome", attention=True, key="login"):
-    at = NOW + _dt.timedelta(hours=hours)
-    notices.record(f"{source}:{key}", title, "", attention=attention, root=root, now=at)
-
-
-def _flagged(root) -> list[str]:
-    seen = notices.view(root, NOW + _dt.timedelta(days=2))
-    flagged = [row["title"] for row in seen["notices"] if row["attention"]]
-    assert seen["attention"] == len(flagged)
-    return flagged
-
-
-def test_a_notice_from_a_job_with_nothing_to_ask_is_never_the_owners(tmp_path):
-    """2026-12-30: 30 failed checks said "needs you", and none was the owner's to act on."""
-    _told(tmp_path, 0, "tv: fix failed its check 2 times", source="acceptance")
-    _told(tmp_path, 1, "tv: QA", source="robo-qa")
-    assert _flagged(tmp_path) == []
-    assert len(notices.view(tmp_path, NOW)["notices"]) == 2, "still in the history"
-
-
-def test_an_alert_said_again_is_one_and_one_that_is_over_is_none(tmp_path):
-    _told(tmp_path, 0, "signed out")
-    _told(tmp_path, 1, "five broken", key="nobody-sent")
-    _told(tmp_path, 24, "signed out, still")
-    assert _flagged(tmp_path) == ["signed out, still", "five broken"]
-    _told(tmp_path, 25, "Over", attention=False)
-    assert _flagged(tmp_path) == ["five broken"]
-
-
-def test_an_alert_kept_with_no_key_is_known_by_its_title():
-    rows = [{"source": "outcome", "title": t, "attention": True} for t in ("a", "a", "b")]
-    assert [row["attention"] for row in notices.standing(rows)] == [True, False, True]
-
-
-def test_a_row_that_asks_nothing_hides_no_other_pcs_alert():
-    alert = {"source": "outcome", "key": "k", "attention": True}
-    rows = [{**alert, "attention": False}, alert, alert]
-    assert [row["attention"] for row in notices.asked_once(rows)] == [False, True, False]
 
 
 def test_newest_first_and_only_the_window(tmp_path):

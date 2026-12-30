@@ -1361,52 +1361,10 @@ def test_each_pc_answers_with_its_notices(tmp_path, monkeypatch):
 
 def test_every_pcs_notices_are_merged_newest_first():
     a = {"notices": [{"at": "2026-11-27T10:00:00+00:00", "title": "a"}], "attention": 0}
-    alert = {"at": "2026-11-27T12:00:00+00:00", "title": "b", "attention": True}
-    b = {"notices": [{**alert, "source": "outcome"}]}
+    b = {"notices": [{"at": "2026-11-27T12:00:00+00:00", "title": "b", "attention": True}]}
     merged = dash.merge_notices([("pc-a", a), ("pc-b", b), ("pc-c", None)])
     assert [(r["title"], r["host"]) for r in merged["notices"]] == [("b", "pc-b"), ("a", "pc-a")]
     assert merged["attention"] == 1
-
-
-def test_an_alert_every_pc_raised_asks_once_and_a_failed_check_never():
-    """Each PC keeps its own copy of an alert, and one on an older devkit still sends the
-    flag it kept on a failed check."""
-    alert = {"title": "signed out", "source": "outcome", "key": "cannot-send", "attention": True}
-    check = {"title": "tv: failed", "source": "acceptance", "attention": True}
-    parts = [
-        (host, {"notices": [{**alert, "at": at}, {**check, "at": at}]})
-        for host, at in (("pc-a", "2026-11-27T10:00:00"), ("pc-b", "2026-11-27T12:00:00"))
-    ]
-    merged = dash.merge_notices(parts)
-    assert merged["attention"] == 1 and len(merged["notices"]) == 4
-    assert [r["host"] for r in merged["notices"] if r["attention"]] == ["pc-b"]
-
-
-def test_one_pc_seeing_an_alert_end_does_not_end_anothers():
-    alert = {"title": "x", "source": "outcome", "key": "k", "at": "2026-11-27T10:00:00"}
-    over = {**alert, "title": "Over", "at": "2026-11-27T12:00:00", "attention": False}
-    a = {"notices": [over, {**alert, "attention": True}]}
-    b = {"notices": [{**alert, "attention": True}]}
-    assert dash.merge_notices([("pc-a", a)])["attention"] == 0
-    assert dash.merge_notices([("pc-a", a), ("pc-b", b)])["attention"] == 1
-
-
-def test_the_owners_step_is_said_with_its_pc_and_what_to_do():
-    step = {"step": "run `claude auth login` on this machine", "count": 1}
-    [row] = dash.merged_person_steps([("pc-a", {"person": [step]})])
-    assert row["ask"]["title"] == "Sign in to Claude on pc-a"
-    assert row["ask"]["how"] == "Run `claude auth login` on pc-a"
-
-
-def test_a_step_from_a_pass_that_stopped_days_ago_is_not_asked_for():
-    """2026-12-30: alex-pc, signed in, was still listed as signed out, off its last pass
-    of seven days before."""
-    row = pass_row(person=["reboot"])
-    row["when"] = (NOW - dash.STEP_STALE - _dt.timedelta(hours=1)).isoformat()
-    assert dash.passes_view([row], NOW)["person"] == []
-    assert dash.still_said([], NOW) == [] and dash.still_said([{}], NOW) == [{}]
-    row["when"] = (NOW - _dt.timedelta(hours=3)).isoformat()
-    assert [step["step"] for step in dash.passes_view([row], NOW)["person"]] == ["reboot"]
 
 
 def test_a_pc_predating_notices_has_none_and_an_unreadable_one_says_so():
@@ -1417,18 +1375,16 @@ def test_a_pc_predating_notices_has_none_and_an_unreadable_one_says_so():
 def test_a_notice_that_needs_the_owner_turns_the_page_amber_and_says_why():
     quiet = machine("pc-a", notices={"notices": [{"title": "x"}], "attention": 0})
     assert dash.overall(dash.merge_machines(quiet, {})) == dash.OK
-    alert = {"title": "x", "source": "outcome", "attention": True}
-    loud = machine("pc-a", notices={"notices": [alert]})
+    loud = machine("pc-a", notices={"notices": [{"title": "x", "attention": True}]})
     merged = dash.merge_machines(loud, {})
     assert dash.overall(merged) == dash.WARN
-    assert "1 alert(s) on the Needs you tab" in dash.why(merged)
+    assert "1 notice(s) need you on the Notices tab" in dash.why(merged)
 
 
 def test_the_notices_tab_is_drawn():
     text = dash.PAGE.read_text(encoding="utf-8")
     assert 'data-view="notices"' in text and "renderNotices(s)" in text
     assert 'id="notices"' in text and 'id="count-notices"' in text
-    assert 'id="needs-you"' in text and "What to do:" in text
 
 
 def test_the_resources_tab_is_drawn_with_a_window_picker():

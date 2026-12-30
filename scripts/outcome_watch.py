@@ -477,8 +477,7 @@ def tell(root: Path, problems: list[Problem], state: dict, seams: Seams) -> list
     for kind in set(first) - current - standing:
         del first[kind]
         if told.pop(kind, None):
-            over = f"Over: {kind.replace('-', ' ')}"
-            seams.notice(f"outcome:{kind}", over, "", root=root, now=now)
+            seams.notice("outcome", f"Over: {kind.replace('-', ' ')}", "", root=root, now=now)
             # Given back by the PC that pushed it, or the next outage today is never pushed.
             job_claims.release(seams.git_for(root), f"alert-{kind}", handoff.this_host())
             lines.append(f"outcome: {kind} is over")
@@ -490,8 +489,7 @@ def tell(root: Path, problems: list[Problem], state: dict, seams: Seams) -> list
         if problem.kind in told and not _older(told[problem.kind], now, TELL_AGAIN):
             continue
         told[problem.kind] = stamp
-        about = f"outcome:{problem.kind}"
-        seams.notice(about, problem.title, problem.message, attention=True, root=root, now=now)
+        seams.notice("outcome", problem.title, problem.message, attention=True, root=root, now=now)
         lines.append(f"outcome: {problem.title}")
         # Its cause is already pushed, and a second push at the same minute says nothing.
         if problem.kind == NOBODY_SENT and CANNOT_SEND in current:
