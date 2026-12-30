@@ -1,0 +1,5 @@
+# `devkit-installers` runs the new installer on every PC, but only at its next daily pass or
+# logon. This puts `/new-project` there as soon as the merge reaches each one.
+when = "merged"
+on = "every-machine"
+run = "python scripts/install-user-skills.py --yes"
