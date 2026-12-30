@@ -408,8 +408,8 @@ well as on write, because from a box those differ and the log is append-only. **
 is part of `Item.signature`** so the same hook failing under two runtimes is two items —
 a hook that misbehaves under one routinely behaves under the other — while **`host=`
 deliberately is not**, since one defect hit on two machines is one defect. The fix pass
-(`fix-pass.py`) sends its devkit session the open rows that lose work, stop delivery or hold a project
-(`fix_backlog.sends`; the rest stay open and send nobody), and the `/triage-harness` skill is the same sweep run by hand; both are
+(`fix-pass.py`) sends its devkit session the open rows that lose work, stop delivery, hold a project or
+keep a dashboard down (`fix_backlog.sends`; the rest stay open and send nobody), and the `/triage-harness` skill is the same sweep run by hand; both are
 devkit-only on purpose: devkit is what reads this ledger, whatever project the session
 that hit a row was scoped to. That does not make every cause devkit's -- a
 `scheduled-job-failed` row from `collectors.py fire <project>` ran that project's code
