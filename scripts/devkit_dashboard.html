@@ -92,7 +92,17 @@ details.tech summary { cursor: pointer; width: fit-content; }
 .legend { display: flex; gap: 14px; color: var(--text-secondary); font-size: 12px; margin: 4px 0 6px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 svg text { fill: var(--text-tertiary); font-size: 10px; }
-.tablewrap { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.tablewrap { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px;
+  /* `clip`, not `hidden` or `auto`: those make this box what a sticky header sticks to, and
+     the header then scrolls off with the page. */
+  overflow: clip; }
+/* A table wider than its box has to scroll sideways, and a box that scrolls is what a
+   sticky header sticks to: `pinHeaders` moves this one's down with the page instead. */
+.tablewrap.wide { overflow-x: auto; overflow-y: hidden; }
+.tablewrap > table > thead th { position: sticky; top: var(--top, 0px); z-index: 1;
+  /* A collapsed border stays behind with the rows; a shadow moves with the cell. */
+  border-bottom: none; box-shadow: inset 0 -1px var(--line); }
+.tablewrap.wide > table > thead th { position: relative; top: var(--shift, 0px); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-weight: 600; color: var(--text-secondary); font-size: 12px; padding: 9px 12px;
   border-bottom: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
@@ -851,6 +861,26 @@ $("refresh").onclick = async () => {
   }
 };
 window.addEventListener("resize", () => last && render(last));
+
+// Column headers stick just below the page's bar, whose height changes as its pills wrap,
+// and a table too wide for its box has its headers moved there (`.tablewrap.wide`), never
+// past its own last row.
+function pinHeaders() {
+  const edge = document.querySelector(".top").offsetHeight;
+  document.querySelectorAll(".tablewrap.wide").forEach((box) => {
+    const table = box.firstElementChild, room = table.offsetHeight - (table.tHead?.offsetHeight || 0);
+    const past = edge - table.getBoundingClientRect().top;
+    box.style.setProperty("--shift", Math.max(0, Math.min(past, room)) + "px");
+  });
+}
+const layout = new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--top", document.querySelector(".top").offsetHeight + "px");
+  document.querySelectorAll(".tablewrap").forEach((box) =>
+    box.classList.toggle("wide", box.firstElementChild.offsetWidth > box.clientWidth));
+  pinHeaders();
+});
+window.addEventListener("scroll", pinHeaders, {passive: true});
+document.querySelectorAll(".top, .tablewrap, .tablewrap > table").forEach((el) => layout.observe(el));
 show(view);
 poll();
 setInterval(poll, 60000);
