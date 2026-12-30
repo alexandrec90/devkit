@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import socket
 import threading
@@ -104,7 +105,7 @@ def test_the_waking_tab_is_judged_and_waited_for(monkeypatch, tmp_path, tab, mis
     monkeypatch.delenv("DEVKIT_ACCEPTANCE_SINCE", raising=False)
     monkeypatch.setattr(measure, "code_replaced_at", lambda *_: None)
     monkeypatch.setattr(measure, "starting_tab", lambda *_: tab)
-    monkeypatch.setattr(measure, "awake_handovers", lambda _log: [(ago(1), 1.0)])
+    monkeypatch.setattr(measure, "awake_handovers", lambda *_: [(ago(1), 1.0)])
     found = measure.measured(tmp_path, ago(5), NOW)
     assert (found["starting_tabs_mistitled"], found["awake_handovers"]) == (mistitled, handovers)
 
@@ -125,13 +126,46 @@ def test_only_a_merge_first_seen_in_use_is_an_awake_handover():
             ("04:00", measure.IN_USE),  # still waiting
         ]
     )
-    [(at, hours)] = measure.awake_handovers(f"noise\n{log}")
+    [(at, hours)] = measure.awake_handovers(f"noise\n{log}", lambda *_: False)
     assert (at, hours) == (measure.when("2026-12-27T02:33:00-05:00"), 1.0)
+
+
+@pytest.mark.parametrize(
+    ("moves", "waited"),
+    [
+        ([(9, "a1"), (4, "b1"), (3, "a2"), (2, "b2")], 1.0),  # reverted, and landed again
+        ([(9, "a1"), (4, "b1"), (3, "c1"), (2, "b2")], 3.0),  # never the old code: one wait
+        ([(9, "a1"), (4, "b1"), (1.5, "a2")], 3.0),  # back only after it was seen again
+        ([(4, "b1"), (3, "a2"), (2, "b2")], 3.0),  # what the gateway ran is not known
+    ],
+)
+def test_a_merge_seen_twice_is_one_wait_unless_git_shows_it_reverted(
+    monkeypatch, tmp_path, moves, waited
+):
+    """2026-12-28: #1419 was reverted and landed again, and an hour's wait read as 2.1."""
+    history = [(ago(hours), sha) for hours, sha in moves]
+    monkeypatch.setattr(measure, "code_history", lambda _checkout: (history, by_name))
+    said = [
+        (5, "gateway 3844 starting"),
+        (4, measure.IN_USE),
+        (2, measure.IN_USE),
+        (1, measure.HANDS_OVER),
+    ]
+    log = "\n".join(f"{ago(hours).isoformat()} {line}" for hours, line in said)
+    reverted = functools.partial(measure.taken_back, tmp_path)
+    assert measure.awake_handovers(log, reverted) == [(ago(1), waited)]
+    # With no start in the log, nothing says what the gateway ran.
+    unstarted = log.partition("\n")[2]
+    assert measure.awake_handovers(unstarted, reverted) == [(ago(1), 3.0)]
 
 
 def test_the_lines_it_reads_are_the_ones_the_gateway_logs():
     assert dashboards.HANDOVER_LINE == measure.HANDS_OVER
-    assert f'"{measure.IN_USE}"' in Path(dashboards.__file__).read_text(encoding="utf-8")
+    source = Path(dashboards.__file__).read_text(encoding="utf-8")
+    assert f'"{measure.IN_USE}"' in source
+    assert 'log(f"gateway {os.getpid()} starting")' in source
+    assert measure.STARTING.match("gateway 3844 starting")
+    assert not measure.STARTING.match("starting the merged gateway")
 
 
 def test_the_promised_dashboard_is_read_first_and_only_one_asleep_here():

@@ -261,6 +261,23 @@ def closed_path(
     return {**source, name: source[name].replace('"', "")}
 
 
+# Where Windows' sshd tells the shell of a login which kind each of its own handles is.
+SSHD_HANDLES = "_POSIX_FD_STATE"
+
+
+def child_env(env: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """`env` as a command devkit starts may have it: `closed_path`, less `SSHD_HANDLES`.
+
+    An `ssh` started anywhere under an SSH login believes that variable of its own handles,
+    and where they are a pipe or a file instead it hangs once the far end writes twice. So
+    a command that ran `ssh` was fine from the scheduler and hung for a fixer who ran it
+    over SSH (2367be02)."""
+    source = os.environ if env is None else env
+    if any(key.endswith(SSHD_HANDLES) for key in source):
+        env = {key: value for key, value in source.items() if not key.endswith(SSHD_HANDLES)}
+    return closed_path(env)
+
+
 def run_bounded(
     argv: list[str], timeout: float | None, **kwargs
 ) -> subprocess.CompletedProcess[str]:
@@ -282,7 +299,7 @@ def run_bounded(
         said = "not started: past the caller's deadline"
         return subprocess.CompletedProcess(argv, TIMED_OUT, "", said)
     kwargs = {"encoding": "utf-8", "errors": "replace", **kwargs}
-    kwargs["env"] = closed_path(kwargs.get("env"))
+    kwargs["env"] = child_env(kwargs.get("env"))
     # ORed like `run_windowless`'s: a caller's own flags (a priority class) are kept.
     flags = kwargs.pop("creationflags", 0)
     try:
@@ -328,7 +345,7 @@ def run_to_files(
     a success a failure. `kwargs` go to `Popen`; a process still running at `timeout` is
     ended with its tree, returncode `TIMED_OUT`.
     """
-    kwargs["env"] = closed_path(kwargs.get("env"))
+    kwargs["env"] = child_env(kwargs.get("env"))
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(
             argv,
