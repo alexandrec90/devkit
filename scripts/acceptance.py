@@ -24,10 +24,11 @@ work was also the one judging it. So the judging moves out of that session:
 3. **Only the numbers close it.** A pass is every bound held. A missing number or a step
    that failed is a fail. Some silences say nothing about the fix, so they are none: a
    checkout off origin's tip, which would measure other code (801fca17), and a check whose
-   own step could not reach the PC it reads over `ssh`, or GitHub (`github_away`), which is
-   measured again on the next run, a fail only after `UNREACHED_DEADLINE`
-   (`_hold_unreached`). So is one that missed while a container it `needs` was down, which
-   is another project's to bring back (`needs_down`). A fail goes back to the project's
+   own step could not reach the PC it reads over `ssh`, had no answer from it in time
+   (`never_connected`), or could not reach GitHub (`github_away`), which is measured again
+   on the next run, a fail only after `UNREACHED_DEADLINE` (`_hold_unreached`). So
+   is one that missed while a container it `needs` was down, which is another project's to
+   bring back (`needs_down`). A fail goes back to the project's
    fixer as a runtime health red, with the numbers and the commit judged in its output.
    Once origin's tip moves (the fixer's fix merged and deployed), a miss is a second fail;
    a pass closes it at any tip, since what broke it can be put right without a merge. A
@@ -120,6 +121,9 @@ UNREACHED_DEADLINE = _dt.timedelta(days=1)
 # Both are asked for: a refused key or host key is 255 too, and waiting mends neither.
 SSH_FAILED = 255
 NEVER_CONNECTED = re.compile(r"^ssh: (?:connect to host|Could not resolve hostname) ", re.MULTILINE)
+# What `sweep`'s runner says of a step it ended, last, beside the exit `sweep.TIMED_OUT`: a
+# remote command may exit with that code for reasons of its own.
+STOPPED_WAITING = re.compile(r"^timed out after \d\S*s; ended it.*\s*\Z", re.MULTILINE)
 # GitHub's own refusal of a step that asked it: this account's hour is spent, whatever the
 # check is about, and the same step answers once the hour is over.
 RATE_LIMITED = re.compile(r"API rate limit (?:already )?exceeded")
@@ -519,9 +523,17 @@ def installed_at(project: str, root: Path = REPO_ROOT) -> str:
 
 
 def never_connected(command: str, code: int, output: str) -> bool:
-    """Whether `command` is an ssh that never reached its host, so nothing was measured."""
-    is_ssh = command.split(maxsplit=1)[:1] in (["ssh"], ["ssh.exe"])
-    return is_ssh and code == SSH_FAILED and bool(NEVER_CONNECTED.search(output))
+    """Whether `command` is an ssh that never reached its host, or that its host never
+    answered in the check's own time, so nothing was measured.
+
+    2367be02: one `docker logs` over ssh hung for its 300 seconds on 2026-12-30, on a log
+    that takes half a second, and the check was written off as a fix that failed twice. A
+    host that never answers is still a fail after `UNREACHED_DEADLINE`."""
+    if command.split(maxsplit=1)[:1] not in (["ssh"], ["ssh.exe"]):
+        return False
+    if code == sweep.TIMED_OUT:
+        return bool(STOPPED_WAITING.search(output))
+    return code == SSH_FAILED and bool(NEVER_CONNECTED.search(output))
 
 
 def _outage_words(output: str) -> bool:
@@ -957,8 +969,10 @@ def _reported(
     since = _time(state.retried or state.concluded)
     if since is not None and now - since < REPORTED_RETRY:
         return state
-    state = replace(state, retried=now_stamp(now))
     result = _measured(project, check, checkout, seams)
+    if result.unreached:
+        return state  # nothing was looked at, so the next run asks again
+    state = replace(state, retried=now_stamp(now))
     if not closes(result, state):
         return state
     return _settle(project, check, replace(state, fails=0), tip, result, seams)[0]
