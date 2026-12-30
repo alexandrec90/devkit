@@ -465,7 +465,7 @@ def report(project: str, state: State, why: str, seams: Seams) -> State:
         return state
     numbers = ", ".join(f"#{pr.get('number')}" for pr in state.prs) or "no PRs"
     entry = {"at": _stamp(seams.now()), "target": state.target, "prs": state.prs, "why": why}
-    seams.notify(f"{project}: robo QA needs you ({numbers})", why[:600])
+    seams.notify(f"{project}: robo QA found a problem ({numbers})", why[:600])
     return replace(state, reports=[*state.reports, entry])
 
 

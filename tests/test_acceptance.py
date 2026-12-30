@@ -638,6 +638,7 @@ def test_the_owner_hears_the_numbers_never_a_fixers_account():
     title, message = ac.owner_message("tvshell", speaker(), failed)
     assert title == "tvshell: fix failed its check 2 times (speaker-levels)"
     assert "Measured: nothing measured (step 2 exited 1: no device)" in message
+    assert "Nothing for you to do" in message, "2026-12-25: twenty of these read as chores"
 
 
 def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it():
