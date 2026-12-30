@@ -97,6 +97,7 @@ import host_resources
 import change_fleet
 import claude_login
 import notices
+import owner_asks
 import qa_state
 import schedule_health
 import utf8_console
@@ -222,6 +223,17 @@ def fixers_verdict(history: list[dict]) -> tuple[str, str]:
     return OK, "clean"
 
 
+# How old a PC's newest pass may be and still say what the owner owes. Passes run every half
+# hour; a PC whose passes were moved elsewhere asked for a sign-in it had had for a week.
+STEP_STALE = _dt.timedelta(days=2)
+
+
+def still_said(history: list[dict], now: _dt.datetime) -> list[dict]:
+    """`history`, or none of it once its newest pass is older than `STEP_STALE`."""
+    when = parse_stamp(history[-1].get("when")) if history else None
+    return history if when is None or now - when <= STEP_STALE else []
+
+
 def person_steps(history: list[dict]) -> list[dict]:
     """Each distinct step the newest pass awaits a person for, with how many ledger groups
     await it and the command that retires it."""
@@ -284,7 +296,7 @@ def passes_view(history: list[dict], now: _dt.datetime, days: int = DAYS) -> dic
         "last": last,
         "last_sent": str(sends[-1].get("when", "")) if sends else "",
         "waiting": dict(judged[-1].get("waiting") or {}) if judged else {},
-        "person": person_steps(judged),
+        "person": person_steps(still_said(judged, now)),
         "recent": [pass_row(row) for row in reversed(history[-PASSES_SHOWN:])],
         "days": [{"day": day, **per_day[day]} for day in axis],
         "record": FIX_RECORD.as_posix(),
@@ -903,7 +915,7 @@ def merged_person_steps(readable: Parts) -> list[dict]:
             entry = steps.setdefault(said, {**step, "step": said, "count": 0, "hosts": []})
             entry["count"] = max(entry["count"], int(step.get("count") or 0))
             entry["hosts"] = sorted({*entry["hosts"], *owed})
-    return list(steps.values())
+    return [{**s, "ask": owner_asks.ask(s["step"], s["hosts"])} for s in steps.values()]
 
 
 def merge_passes(parts: Parts) -> Any:
@@ -1012,12 +1024,15 @@ def merge_notices(parts: Parts) -> Any:
     if not readable:
         errors = [part for _host, part in parts if isinstance(part, dict) and "error" in part]
         return errors[0] if errors else {"notices": [], "attention": 0}
-    rows = sorted(
-        (row for host, part in readable for row in tagged(part.get("notices"), host)),
-        key=lambda row: str(row.get("at", "")),
-        reverse=True,
+    each = (notices.standing(tagged(part.get("notices"), host)) for host, part in readable)
+    rows = notices.asked_once(
+        sorted(
+            (row for told in each for row in told),
+            key=lambda row: str(row.get("at", "")),
+            reverse=True,
+        )
     )
-    return {"notices": rows, "attention": sum(bool(row.get("attention")) for row in rows)}
+    return {"notices": rows, "attention": sum(row["attention"] for row in rows)}
 
 
 def merge_assignment(parts: Parts) -> dict[str, dict[str, str]]:
@@ -1358,7 +1373,7 @@ def judged(state: dict) -> list[Verdict]:
         verdicts.append((WARN, f"robo QA: {len(qa['reports'])} report(s) to read"))
     notes = state.get("notices")
     if isinstance(notes, dict) and notes.get("attention"):
-        verdicts.append((WARN, f"{notes['attention']} notice(s) need you on the Notices tab"))
+        verdicts.append((WARN, f"{notes['attention']} alert(s) on the Needs you tab"))
     changes = state.get("changes")
     if isinstance(changes, dict) and changes.get("attention"):
         verdicts.append((WARN, f"{changes['attention']} change(s) need a look on the Changes tab"))

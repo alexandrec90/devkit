@@ -154,7 +154,7 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
   <button type="button" data-view="issues">Issues<span class="count" id="count-issues"></span></button>
   <button type="button" data-view="jobs">Scheduled jobs<span class="count" id="count-jobs"></span></button>
   <button type="button" data-view="qa">Robo QA<span class="count" id="count-qa"></span></button>
-  <button type="button" data-view="notices">Notices<span class="count" id="count-notices"></span></button>
+  <button type="button" data-view="notices">Needs you<span class="count" id="count-notices"></span></button>
   <button type="button" data-view="resources">Resources<span class="count" id="count-resources"></span></button>
   <button type="button" data-view="logins">Claude logins<span class="count" id="count-logins"></span></button>
   <button type="button" data-view="dashboards">Dashboards<span class="count" id="count-dashboards"></span></button>
@@ -228,9 +228,14 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
   </section>
 
   <section data-view="notices">
-    <h2>Notices</h2>
-    <p class="sub">What devkit's own jobs have to tell you, kept here instead of sent to a phone or a toast (<span class="mono">notices.py</span>): an acceptance check that passed, waits for its case or was handed back to you, a robo QA report, the daily workspace report. Every PC's, newest first, for the last 14 days. One marked <b>needs you</b> keeps the page amber until it ages out.</p>
-    <div class="tablewrap"><table id="notices"></table></div>
+    <h2>Needs you</h2>
+    <p class="sub">Only what nobody but you can do, such as signing in, paying or turning on a PC. Each goes away by itself some time after it is done, unless it says otherwise.</p>
+    <div class="alerts" id="needs-you"></div>
+    <details>
+      <summary>History<span id="history-size"></span></summary>
+      <p class="sub">A log of what devkit's jobs did on every PC in the last 14 days: fixes that passed or failed their test, test sessions, daily reports. There is nothing to do here.</p>
+      <div class="tablewrap"><table id="notices"></table></div>
+    </details>
   </section>
 
   <section data-view="resources">
@@ -373,14 +378,14 @@ function renderTop(s) {
   $("tiles").innerHTML = tiles.map(([k, v, note]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${note?.html ?? esc(note)}</div></div>`).join("");
   const p = s.passes || {}, alerts = [];
   for (const step of p.person || [])
-    alerts.push(`<div class="alert">${pill("fail", "your step")} <span class="what">${esc(step.step)}</span>${step.count > 1 ? ` <span class="muted">(×${step.count})</span>` : ""}${(step.hosts || []).length ? ` <span class="muted">on</span> ${pcNames(step.hosts)}` : ""}${step.then ? `<br><code>then: ${esc(step.then)}</code>` : ""}</div>`);
+    alerts.push(`<div class="alert">${pill("fail", "needs you")} <span class="what">${esc(step.ask.title)}</span> <span class="muted">(Needs you tab)</span></div>`);
   if (p.state && p.state !== "ok") alerts.push(`<div class="alert warn">${pill("warn", "fixers")} <span class="what">${esc(p.verdict)}</span></div>`);
   for (const m of pcs.filter((m) => m.error && !m.offline))
     alerts.push(`<div class="alert warn">${pill("warn", m.host)} <span class="what">${esc(m.error)}</span>${m.generated ? ` <span class="muted">(showing its answer from ${esc(ago(m.generated))})</span>` : ""}</div>`);
   for (const h of (s.resources?.hosts || []).filter((h) => h.state === "warn" || h.state === "fail"))
     alerts.push(`<div class="alert ${h.state === "fail" ? "" : "warn"}">${pill(h.state, h.host)} <span class="what">${esc(h.detail)}</span> <span class="muted">(Resources tab)</span></div>`);
   for (const r of (s.notices?.notices || []).filter((r) => r.attention).slice(0, 5))
-    alerts.push(`<div class="alert warn">${pill("warn", r.source)} <span class="what">${esc(r.title)}</span> <span class="muted">(${esc(ago(r.at))}, Notices tab)</span></div>`);
+    alerts.push(`<div class="alert warn">${pill("warn", "needs you")} <span class="what">${esc(r.title)}</span> <span class="muted">(${esc(ago(r.at))}, Needs you tab)</span></div>`);
   for (const c of (s.changes?.changes || []).filter((c) => c.flags.length).slice(0, 8))
     alerts.push(`<div class="alert warn">${pill("warn", c.project)} <span class="what">${esc(c.title)}: ${esc(c.flags[0].text)}</span>${c.flags.length > 1 ? ` <span class="muted">(+${c.flags.length - 1} more on the Changes tab)</span>` : ""}</div>`);
   $("alerts").innerHTML = alerts.join("");
@@ -697,18 +702,34 @@ function renderQa(s) {
     : `<tr><td colspan="5" class="muted">No project has been QA'd yet.</td></tr>`) + "</tbody>";
 }
 
+// What only the owner can do: the steps the fix passes await, then the outcome watch's
+// alerts. Said to be nothing only once both were read.
+function renderNeedsYou(s) {
+  const p = s.passes || {}, q = s.notices || {};
+  const ask = (level, title, why, how) => `<div class="alert ${level}"><b class="what">${esc(title)}</b>${why ? `<div class="muted">${esc(why)}</div>` : ""}<div style="white-space:pre-wrap"><b>What to do:</b> ${esc(how)}</div></div>`;
+  const asks = [
+    // A step with a `then` stays on the ledger until somebody closes it there.
+    ...(p.person || []).map(({ask: a, then}) => ask("", a.title, a.why, a.how + (then ? "\nThen tell Claude in devkit that you did it, so it is taken off this list." : ""))),
+    ...(q.notices || []).filter((r) => r.attention).map((r) => ask("warn", r.title, r.message, "If a sign-in is listed here, do that first. Otherwise ask Claude in devkit to look into this alert.")),
+  ];
+  const unread = [p, q].map((part) => pending(part) ? pendingOf(part) : part.error ? errorOf(part) : "").join("");
+  $("count-notices").textContent = asks.length ? `(${asks.length})` : "";
+  $("needs-you").innerHTML = asks.join("") + unread || `<p>Nothing needs you right now.</p>`;
+}
+
 // What devkit's jobs used to push to a phone or a toast, every PC's, newest first.
 function renderNotices(s) {
+  renderNeedsYou(s);
   const q = s.notices || {};
-  if (pending(q) || q.error) { $("notices").innerHTML = pendingOf(q) || errorOf(q); $("count-notices").textContent = ""; return; }
+  if (pending(q) || q.error) { $("notices").innerHTML = pendingOf(q) || errorOf(q); $("history-size").textContent = ""; return; }
   const rows = q.notices || [];
-  $("count-notices").textContent = q.attention ? `(${q.attention} need you)` : rows.length ? `(${rows.length})` : "";
+  $("history-size").textContent = `: ${rows.length}`;
   $("notices").innerHTML = `<thead><tr><th>When</th><th>PC</th><th>From</th><th>Notice</th></tr></thead><tbody>` +
     (rows.length ? rows.map((r) => `<tr>
       <td class="when">${when(r.at)}<div class="muted">${esc(ago(r.at))}</div></td>
       <td class="host">${esc(r.host || "")}</td>
       <td>${esc(r.source)}</td>
-      <td class="wrap">${r.attention ? pill("warn", "needs you") + " " : ""}<b>${esc(r.title)}</b><div class="muted" style="white-space:pre-wrap">${esc(r.message)}</div></td></tr>`).join("")
+      <td class="wrap"><b>${esc(r.title)}</b><div class="muted" style="white-space:pre-wrap">${esc(r.message)}</div></td></tr>`).join("")
     : `<tr><td colspan="4" class="muted">No notices in the last 14 days.</td></tr>`) + "</tbody>";
 }
 

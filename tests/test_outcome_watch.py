@@ -370,6 +370,7 @@ def test_a_signed_out_pc_is_told_within_the_hour_once_a_day_and_when_it_is_over(
     owner.fleet = watch.Fleet((report(), off()))
     owner.look(hours=1)
     assert owner.notices()[0]["title"].startswith("Over") and len(owner.pushed) == 2
+    assert not any(row["attention"] for row in owner.notices()), "over, so it asks nothing"
 
 
 def test_a_pc_that_restarts_is_no_outage(owner):
