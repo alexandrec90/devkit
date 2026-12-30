@@ -34,19 +34,23 @@ decision of 2026-12-19 that devkit pushes nothing: they asked for this one on 20
 a red dashboard had gone unread for two days. A push goes through a public server, so it
 names no PC, project or account, and one PC sends it (`job_claims.ALERT`).
 
-A PC that cannot be judged is no alarm: one whose checkout has no report yet stops
-`cannot-send`, and a PC that reaches no other cannot tell the others are off from itself
-being offline. Tested in `tests/test_outcome_watch.py`, and in a simulated week of the real
-dispatch code in `tests/test_simulated_week.py`.
+A PC that cannot be judged is no alarm, and it hides none: with no PC that sends fixers heard
+from, one with no report yet may be it, and a PC that reaches no other cannot tell the others
+are off from itself being offline. A sending PC that says it cannot is told whatever the rest
+say: held back for them, it told nobody for 16 hours on 2026-12-30.
+
+Tested in `tests/test_outcome_watch.py`, and in a simulated week of the real dispatch code in
+`tests/test_simulated_week.py`.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import itertools
 import json
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -165,39 +169,41 @@ def _write(path: Path, data: dict) -> None:
     part.replace(path)
 
 
+def _records(lines: Iterable[str]) -> Iterator[dict]:
+    """Each line's record; an empty one for a line that holds none, so a count still counts it."""
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        yield row if isinstance(row, dict) else {}
+
+
+def _opened(records: Iterator[dict]) -> str:
+    """When the session whose first prompt is next in `records` started, if devkit opened it."""
+    for n, row in enumerate(itertools.islice(records, HEAD_RECORDS)):
+        said = [e for e in session_transcripts.claude_events(row, n) if e.kind == "user"]
+        if said:
+            ours = said[0].text.lstrip().startswith(OPENINGS)
+            return str(row.get("timestamp") or "") if ours else ""
+    return ""
+
+
+def _answered(row: dict) -> bool:
+    message = row.get("message") if row.get("type") == "assistant" else None
+    return isinstance(message, dict) and message.get("model") != NO_REPLY
+
+
 def session_start(path: Path) -> str:
     """When the automated session in transcript `path` started, or "" when it is not one or
     Claude never answered it."""
-    started = ""
     try:
         with path.open(encoding="utf-8", errors="replace") as lines:
-            for n, line in enumerate(lines):
-                if not started and n >= HEAD_RECORDS:
-                    return ""
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                if not started:
-                    said = [
-                        e for e in session_transcripts.claude_events(row, n) if e.kind == "user"
-                    ]
-                    if not said:
-                        continue
-                    if not said[0].text.lstrip().startswith(OPENINGS):
-                        return ""
-                    started = str(row.get("timestamp") or "")
-                    if not started:
-                        return ""
-                elif row.get("type") == "assistant":
-                    message = row.get("message")
-                    if isinstance(message, dict) and message.get("model") != NO_REPLY:
-                        return started
+            records = _records(lines)
+            started = _opened(records)
+            return started if started and any(map(_answered, records)) else ""
     except OSError:
         return ""
-    return ""
 
 
 def sessions_since(since: _dt.datetime, claude_root: Path | None = None) -> int:
@@ -333,13 +339,15 @@ def cannot(report: dict, now: _dt.datetime) -> str:
 
 
 def _sending(fleet_: Fleet, now: _dt.datetime) -> Problem | None:
-    if fleet_.alone or fleet_.unknown:
-        return None
     dispatching = [r for r in fleet_.reports if r.get("dispatches")]
+    if not dispatching and (fleet_.alone or fleet_.unknown):
+        return None  # the one that sends may be one of those not heard from
     reasons = {str(r.get("host")): cannot(r, now) for r in dispatching}
     if any(not why for why in reasons.values()):
         return None
     lines = [f"{host}: {why}." for host, why in sorted(reasons.items())]
+    if fleet_.unknown:
+        lines.append(f"No report yet from: {', '.join(sorted(fleet_.unknown))}.")
     if not dispatching:
         lines.append('No PC that answered has devkit.fixPass set to "dispatch".')
         if fleet_.silent:
