@@ -269,6 +269,14 @@ as a `fix_plan.LOCAL` failure. Keep the job's non-zero exit for the pass itself 
 `e2e_results.py` carries the rest, including why a run older than the tip is held
 rather than sent.
 
+## A change to who gets sent is tried in the simulated week
+
+`tests/test_simulated_week.py` runs the real fix pass, daily limit, claims, ledgers and
+outcome watch on two PCs with a stand-in for Claude. Each part had its own green tests while,
+together, they sent nobody for two days (2026-12-27). So a change to any of them that can
+hold, count or hand over a send adds its case there. `outcome_watch.py` is the same question
+asked of the real PCs: keep it out of the fix pass, and keep its counts off the logs it checks.
+
 ## The test tiers
 
 CI is Linux, so a check that must also hold on Windows needs a job on a PC. Each tier

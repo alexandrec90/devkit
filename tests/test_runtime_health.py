@@ -304,6 +304,7 @@ def _check_with(tmp_path: Path, runner: Runner, contract: bool, status: str):
         now=lambda: NOON,
         host="TVPC",
         behind=lambda _checkout, _tip: "",
+        dispatches=lambda _root: True,
     )
     return rh.check_project(
         "tvshell",

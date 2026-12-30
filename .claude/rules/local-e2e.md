@@ -118,7 +118,7 @@ loosens the check. Where the fault is the check itself, it repairs the command t
 broke, or makes the check measure the request, every bound kept or tightened.
 A check red only over an event older than the fix's install has its start moved to that
 install, and nothing else.
-The second fail goes on the harness ledger. A passed check is measured again on every fire. Measuring the symptom before the
+A second fail, once a fixer really ran at the first, goes on the harness ledger. A passed check is measured again on every fire. Measuring the symptom before the
 fix is research, and allowed. "Should work" is not a result.
 
 **Measure the symptom on the owner's real content, never on a stand-in.** A speaker fix

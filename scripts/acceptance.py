@@ -31,7 +31,9 @@ work was also the one judging it. So the judging moves out of that session:
    fixer as a runtime health red, with the numbers and the commit judged in its output.
    Once origin's tip moves (the fixer's fix merged and deployed), a miss is a second fail;
    a pass closes it at any tip, since what broke it can be put right without a merge. A
-   tip moved by a devkit adoption alone is no fix (`adoption_only`). The `MAX_FAILS`th fail
+   tip moved by a devkit adoption alone is no fix (`adoption_only`), and neither is any
+   merge while no session has been sent at the fail (`fixer_sent`). The `MAX_FAILS`th fail,
+   or the first on a PC that sends no fixers,
    leaves the check `reported`: no more of the project's fixers are sent, and
    `fix_checks.py` files it on the harness ledger. An edit to the check has it measured
    with a fresh count, and numbers that pass when it is measured again, once a day
@@ -83,6 +85,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collector_tasks
 import deploy_merged
+import fix_ledger
+import machine_role
 import notices
 import projects_root
 import sweep
@@ -633,6 +637,8 @@ class State:
     unreached: str = ""
     # When a `REPORTED` check was last looked at again (`_reported`), "" before the first.
     retried: str = ""
+    # When a fail was last counted: a session sent since is what makes the next one count.
+    failed_at: str = ""
 
 
 def check_dir(project: str, ident: str, root: Path = REPO_ROOT) -> Path:
@@ -748,6 +754,18 @@ def adoption_only(checkout: Path, judged: str, tip: str) -> bool:
     return left <= vendored | ADOPTION_PATHS
 
 
+def fixer_sent(root: Path, finding: str, since: str = "") -> bool:
+    """Whether this PC's dispatch ledger has a live session sent at `finding`, at or after
+    the local time `since` when given. `root` is the devkit checkout.
+
+    ibkr_trader's questrade-every-pc failed on 2026-12-29 with this PC's login gone, two
+    unrelated merges landed within the half hour, and it was written off as failed twice
+    with no fixer ever sent."""
+    boxes = projects_root.projects_root(root) / projects_root.BOXES_DIR_NAME
+    ledger = fix_ledger.read_ledger(boxes / fix_ledger.LEDGER_NAME)
+    return fix_ledger.sent_at_finding(ledger, finding, _time(since))
+
+
 @dataclass(frozen=True)
 class Seams:
     """What one health run's acceptance step reaches outside itself."""
@@ -761,6 +779,10 @@ class Seams:
     behind: Callable[[Path, str], str] = behind_tip
     # `(checkout, judged, tip)`: whether only a devkit adoption lies between the two.
     adopted: Callable[[Path, str, str], bool] = adoption_only
+    # `(devkit checkout, finding id, local time)`: whether a session was sent at it since.
+    sent: Callable[[Path, str, str], bool] = fixer_sent
+    # Whether this PC sends fixers. Where it does not, only the harness ledger reaches one.
+    dispatches: Callable[[Path], bool] = machine_role.dispatches_beside
 
 
 def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
@@ -775,8 +797,9 @@ def owner_message(project: str, check: Check, state: State) -> tuple[str, str]:
         title = f"{project}: fix waits for its case ({check.id})"
         head = "Not proven yet: it is measured by itself until this has happened."
     else:
-        title = f"{project}: fix failed its check {state.fails} times ({check.id})"
-        head = f"Failed {state.fails} times; no more of the project's fixers are sent."
+        times = "once" if state.fails == 1 else f"{state.fails} times"
+        title = f"{project}: fix failed its check {times} ({check.id})"
+        head = f"Failed {times}; no more of the project's fixers are sent."
     message = (
         f"{head} Asked: {check.request}\nMeasured: {numbers}"
         f"{f' ({error})' if error else ''}\n{state.why}"
@@ -848,9 +871,17 @@ def _close(
 def _fail(
     project: str, check: Check, state: State, why: str, seams: Seams
 ) -> tuple[State, list[str]]:
-    """One more fail of `check`: a red for its fixer, or `REPORTED` at `MAX_FAILS`."""
-    state = replace(state, fails=state.fails + 1, why=why)
-    if state.fails >= MAX_FAILS:
+    """A fail of `check`: a red for its fixer, or `REPORTED` at `MAX_FAILS`, or at once on a
+    PC that sends no fixers. A fail after the first counts only once a session has been sent
+    at the one before (`fixer_sent`): a merge alone is nobody's attempt."""
+    state = replace(state, why=why)
+    sends = seams.dispatches(seams.root)
+    finding = finding_id(project, check.id)
+    if state.fails and sends and not seams.sent(seams.root, finding, state.failed_at):
+        state = replace(state, status=FAILED)
+        return state, failed_lines(project, check, state, why)
+    state = replace(state, fails=state.fails + 1, failed_at=now_stamp(seams.now()))
+    if state.fails >= MAX_FAILS or not sends:
         # Stamped here too: a wait that ends in a fail began at the `concluded` it carries.
         state = replace(state, status=REPORTED, concluded=now_stamp(seams.now()), retried="")
         seams.notify(*owner_message(project, check, state))
@@ -905,6 +936,8 @@ def _settle(
     project: str, check: Check, state: State, tip: str, result: Measurement, seams: Seams
 ) -> tuple[State, list[str]]:
     """Close `check` on `result`, or count a fail, judged at `tip`."""
+    # A state written before `failed_at` was kept: its fail was at `concluded`.
+    state = replace(state, failed_at=state.failed_at or state.concluded)
     state = replace(state, tip=tip, measured=asdict(result), concluded=now_stamp(seams.now()))
     if result.passed or result.waiting:
         return _close(project, check, state, PASSED if result.passed else WAITING, seams)
@@ -939,9 +972,14 @@ def tend(
         return load_state(project, check.id, seams.root), [line, *rest]
     state = load_state(project, check.id, seams.root)
     if state.status == REPORTED:
-        if state.digest == check.digest:
+        finding = finding_id(project, check.id)
+        if state.digest != check.digest:
+            state = replace(state, fails=0)  # its fix, judged as `reopen` would have it
+        elif seams.dispatches(seams.root) and not seams.sent(seams.root, finding, ""):
+            # Written off with nobody ever sent at it from here, so its first fixer is owed.
+            state = replace(state, status=FAILED, fails=1)
+        else:
             return _reported(project, checkout, check, state, tip, seams), []
-        state = replace(state, fails=0)  # its fix, so it is judged as `reopen` would have it
     if state.digest != check.digest:
         # New, or edited since it was judged, so a pass under the old text does not carry
         # over. The fail count does.

@@ -2,11 +2,13 @@
 """Acceptance checks nobody is working on, on the harness ledger, so a session is sent.
 
 `acceptance.py` sends a project's fixer at a check that failed, and at the second fail
-calls it `reported` and sends no more: two fixers could not move it. It then stood until
-the owner ran `reopen`, which nothing told them was theirs. At the fleet audit of
-2026-12-27 fifteen stood so on two PCs, the oldest since 2026-12-14. Seven had been
-failed for not measuring the request, which is a rewrite any session can make, and three
-last failed because `gh` had not answered, its rate limit spent.
+calls it `reported` and sends no more: its fixer could not move it. On a PC that sends no
+fixers (`devkit.fixPass`) the first fail is reported, since its red would reach nobody, and
+`after-merge-pass.py` files it there. It once stood until the owner ran `reopen`, which
+nothing told them was theirs. At the fleet audit of 2026-12-27 fifteen stood so on two PCs,
+the oldest since 2026-12-14. Seven had been failed for not measuring the request, which is a
+rewrite any session can make, and three last failed because `gh` had not answered, its rate
+limit spent.
 
 So the fix pass files one `check-reported` finding for each, which the devkit session
 works with the rest of the ledger, and retires it once the check is no longer reported
@@ -69,7 +71,7 @@ class Stuck:
         host = fix_findings.harness_events.host_name()
         name = f"{self.project}/checks/{self.ident}.toml"
         return (
-            f"on {host} the acceptance check {name} failed twice and its project gets no more "
+            f"on {host} the acceptance check {name} failed and its project gets no more "
             f"fixers for it -- {self.why}: read why and measured in devkit's "
             f"logs/acceptance/{self.project}/{self.ident}/state.json there, then fix the check "
             "where it is at fault (never looser), else the system; a merged edit to the check "

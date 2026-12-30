@@ -75,7 +75,13 @@ SAID_WIDTH = 300
 # the detector that files friction. devkit's own red gate is no row and sends as ever.
 LOSES_WORK = ("unsaved-tree", "stranded-tree", "stranded-box", "stranded-checkout")
 STOPS_DELIVERY = ("pass-step-crashed", "ship-refused")
-HOLDS_A_PROJECT = ("fixers-exhausted", "blind-evidence", "fixer-blocked", "after-merge-failed")
+HOLDS_A_PROJECT = (
+    "fixers-exhausted",
+    "blind-evidence",
+    "fixer-blocked",
+    "after-merge-failed",
+    fix_checks.KIND,
+)
 SENDING_KINDS = frozenset(LOSES_WORK + STOPS_DELIVERY + HOLDS_A_PROJECT)
 DELIVERY_JOBS = re.compile(r"Scheduled: (Ship|Devkit Release|Upgrade Projects|After Merge)\b")
 

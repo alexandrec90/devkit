@@ -7,7 +7,7 @@ back (`acceptance.py`), a robo QA report (`robo_qa.py`), and the daily workspace
 on the workstation. The owner turned all of that off on 2026-12-19: everything is on the
 dashboard instead. So each of those calls `record` here, which appends one line to
 `NOTICES` on the PC that ran it, and devkit's dashboard reads them back (`view`) as the
-Notices tab, every PC's merged.
+Notices tab, every PC's merged. One caller pushes as well, `outcome_watch.py`, which says why.
 
 A notice that says the owner must act (`attention`) colours the page amber while it is
 younger than `DAYS`. Everything else is shown and nothing more, a check that failed twice
