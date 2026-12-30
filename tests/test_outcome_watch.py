@@ -68,6 +68,15 @@ def test_the_one_pc_that_sends_fixers_unable_to_is_told(wrong, said):
     assert "pc-b" in problem.message
 
 
+@pytest.mark.parametrize("fleet", [{"unknown": ("pc-a", "pc-c")}, {"alone": True}])
+def test_it_is_told_whatever_the_other_pcs_have_to_say(fleet):
+    """2026-12-30: the PC knew it was signed out and told nobody for 16 hours, since the
+    others, held at the last green commit, had no report yet."""
+    [problem] = watch.judge(watch.Fleet((report(signed_out="signed out"),), **fleet), NOW)
+    assert problem.kind == watch.CANNOT_SEND
+    assert all(host in problem.message for host in fleet.get("unknown", ()))
+
+
 def test_a_second_pc_that_can_send_is_enough():
     assert kinds(report(signed_out="signed out"), report("pc-c")) == []
 

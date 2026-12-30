@@ -79,6 +79,7 @@ class Pc:
         self.devkit = root / "devkit"
         self.claude = root / "claude-projects"
         self.online = True
+        self.behind = False  # on a devkit from before the outcome watch, so with no report
         (root / ".devkit-machine.json").write_text(
             json.dumps({"devkit.fixPass": mode}), encoding="utf-8"
         )
@@ -249,6 +250,8 @@ class Week:
 
     def look(self, devkit: Path) -> list[str]:
         pc = next(pc for pc in self.pcs if pc.devkit == devkit)
+        if pc.behind:
+            return []
         login = {"loggedIn": self.signed_in or pc is not self.sender}
 
         def report(root: Path, now: _dt.datetime) -> dict:
@@ -257,11 +260,12 @@ class Week:
                 root, now, host=pc.host, login=lambda: login, claude_root=pc.claude, projects=names
             )
 
-        def ask(_root: Path, mine: dict) -> watch.Fleet:
+        def ask(_root: Path, mine: dict):
             peers = [p for p in self.pcs if p is not pc]
-            read = [watch._read(p.devkit / watch.REPORT) for p in peers if p.online]
+            read = {p.host: watch._read(p.devkit / watch.REPORT) for p in peers if p.online}
             off = tuple(p.host for p in peers if not p.online)
-            return watch.Fleet((mine, *[r for r in read if r]), silent=off)
+            none = tuple(host for host, said in read.items() if not said)
+            return watch.Fleet((mine, *filter(None, read.values())), silent=off, unknown=none)
 
         def push(_title: str, message: str, **_kwargs) -> bool:
             self.pushes.append((self.now, message))
@@ -404,7 +408,9 @@ def test_several_apps_break_at_once_and_a_check_fails_where_nobody_is_sent(week)
 
 def test_the_login_goes_and_comes_back(week):
     """2026-12-27 to 12-29 again: signed out, with other work merging all the while, a check
-    used up its attempts on fixers that never ran, and nobody was told."""
+    used up its attempts on fixers that never ran, and nobody was told. As on 12-30, the other
+    PC has no report yet when it starts."""
+    week.other.behind = True
     week.merge("radio", "checks/pc-plays.toml", CHECK.format(on=SENDER, name="pc-plays"))
     week.tick()
     assert week.state("radio", "pc-plays", week.sender).status == acceptance.PASSED
@@ -413,7 +419,8 @@ def test_the_login_goes_and_comes_back(week):
     lost = week.now
     week.looks(60)
     assert [at - lost <= HOUR for at, _ in week.pushes] == [True], "one push, within the hour"
-    assert week.alerts(week.sender) and week.alerts(week.other), "and on every dashboard"
+    assert week.alerts(week.sender)
+    week.other.behind = False
     week.failing, week.broken = {"pc-plays"}, {"carameli"}
     edited = CHECK.format(on=SENDER, name="pc-plays").replace("It plays", "It plays well")
     week.merge("radio", "checks/pc-plays.toml", edited)
@@ -426,6 +433,8 @@ def test_the_login_goes_and_comes_back(week):
     held = week.state("radio", "pc-plays", week.sender)
     assert (held.status, held.fails) == (acceptance.FAILED, 1), "nobody tried, so no attempt"
     assert any("nobody sent" in title for title in week.alerts(week.sender))
+    assert week.alerts(week.other), "on every dashboard"
+    assert len(week.pushes) == 2, "and pushed again a day on, from one PC"
 
     # Signed in again: both are fixed with nothing else asked of the owner.
     week.signed_in = True
