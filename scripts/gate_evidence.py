@@ -19,6 +19,7 @@ Stdlib plus this repo's modules. Tested in `tests/test_gate_evidence.py`.
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
 import re
 import shutil
@@ -595,7 +596,21 @@ def evidence_slot(failure: fix_plan.Failure) -> str:
     return f"{failure.project}-{kind}-{where}"
 
 
-def pr_failure(project: str, pr: dict) -> fix_plan.Failure:
+# How long after a PR last moved its red is left to the session that opened it. Longer than
+# a gate plus a fix, and short enough that a session that left costs the red one pass.
+SETTLES_AFTER = _dt.timedelta(minutes=30)
+
+
+def is_settling(pr: dict, now: _dt.datetime) -> bool:
+    """Whether `pr` moved within `SETTLES_AFTER`; a time nobody can read is a no."""
+    try:
+        moved = _dt.datetime.fromisoformat(str(pr.get("updatedAt") or "").replace("Z", "+00:00"))
+        return now - moved < SETTLES_AFTER
+    except (TypeError, ValueError):
+        return False
+
+
+def pr_failure(project: str, pr: dict, now: _dt.datetime | None = None) -> fix_plan.Failure:
     return fix_plan.Failure(
         kind=fix_plan.PR,
         project=project,
@@ -608,6 +623,7 @@ def pr_failure(project: str, pr: dict) -> fix_plan.Failure:
         reason=menu.broken_reason(pr),
         check_runs=run_ids_from_rollup(pr.get("statusCheckRollup")),
         outside_checks=outside_checks(pr.get("statusCheckRollup")),
+        settling=is_settling(pr, now or _dt.datetime.now(_dt.UTC)),
     )
 
 

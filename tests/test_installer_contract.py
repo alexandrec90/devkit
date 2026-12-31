@@ -59,6 +59,7 @@ def test_there_are_installers_to_hold_to_this():
         "install-ssh-path.py",
         "install-ssh-python.py",
         "install-ssh-user-path.py",
+        "install-user-skills.py",
         "install-wt-profile.py",
     }
     assert {name for name, module in MODULES if not getattr(module, "TASK_NAME", "")} == (

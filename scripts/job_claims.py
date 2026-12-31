@@ -117,6 +117,7 @@ E2E = "e2e"  # one local end-to-end run of one project at one commit (`e2e-pass.
 REVERT = "revert"  # one commit's one revert off a red default branch (`fix_revert.py`)
 RELEASE = "release"  # one version's release, start to tag (`release-pipeline.py`)
 ADOPT = "adopt"  # one project's adoption of one release (`upgrade-project.py`)
+ALERT = "alert"  # one push to the owner about one kind of problem (`outcome_watch.py`)
 TTL: dict[str, _dt.timedelta] = {
     # Past `after-merge-pass.RUN_TIMEOUT` and its fast-forward, or a live run is broken.
     RUN: _dt.timedelta(hours=2),
@@ -146,6 +147,8 @@ TTL: dict[str, _dt.timedelta] = {
     # From the edit to its merge, a ship and a gate away. Once it merges the registry
     # answers, so only an edit whose PC died before shipping it waits this out.
     REGISTRY: _dt.timedelta(hours=2),
+    # `outcome_watch.TELL_AGAIN`, held equal by a test: a problem that lasts is pushed daily.
+    ALERT: _dt.timedelta(days=1),
 }
 DEFAULT_TTL = _dt.timedelta(hours=1)
 

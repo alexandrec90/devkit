@@ -2,10 +2,12 @@
 """Which delivery flow a project is in: `[delivery] flow` in its `.devkit.toml`.
 
 `direct` is every project's flow by the owner's decision, and what the template writes:
-a PR merges as it opens -- Claude Code's built-in `/ship`'s unlabelled, `ship-pass.py`'s
-labelled `merge-now` -- and every check runs after the merge and repairs what it finds.
-`gated` is the fix pass running the commit-stage fixers and a PR the gate decides, kept
-for code that moves real money.
+nobody stands between a finished session and the default branch, and a red one is
+reverted. A PR there merges as it opens unless it touches a `[delivery] guarded` path,
+and `guarded = ["*"]` is every path (`is_checked`): each PR is formatted before its push
+and merges itself once CI passes. The owner chose that on 2026-12-30, because every merge
+that had to be undone cost another Claude session. `gated` is the older flow, where the
+fix pass ships and nothing is reverted.
 
 **Anything that cannot be read is `gated`.** A missing file, a broken one, a misspelt
 value: the direct flow takes a gate away, so it is only ever entered on a clear yes.
@@ -26,6 +28,10 @@ from pathlib import Path
 MANIFEST = ".devkit.toml"
 GATED = "gated"
 DIRECT = "direct"
+# The `[delivery] guarded` entry that covers every path, and the branches it leaves out:
+# `merge-dependabot-prs.py`'s own, which is vendored and cannot import this.
+EVERYTHING = "*"
+REVERT_PREFIX = "agent/revert-"
 
 
 def flow(root: Path) -> str:
@@ -44,6 +50,26 @@ def flow(root: Path) -> str:
 def is_direct(root: Path) -> bool:
     """Whether the project at `root` is in the direct flow."""
     return flow(root) == DIRECT
+
+
+def is_checked(root: Path) -> bool:
+    """Whether every PR of the project at `root` waits for its gate: `EVERYTHING` in its
+    `[delivery] guarded`. Unreadable is no: `flow` already reads that as gated."""
+    try:
+        with (root / MANIFEST).open("rb") as manifest:
+            table = tomllib.load(manifest).get("delivery")
+    except (OSError, ValueError):
+        return False
+    guarded = table.get("guarded") if isinstance(table, dict) else None
+    return isinstance(guarded, list) and EVERYTHING in guarded
+
+
+def checks_branch(root: Path, branch: str) -> bool:
+    """`is_checked`, for a PR from `branch`: a revert the fix pass wrote never waits.
+
+    Each commit of a red range is reverted on its own branch, so its gate stays red until
+    the others have landed too, and one that waited would keep the red it takes off."""
+    return is_checked(root) and not branch.startswith(REVERT_PREFIX)
 
 
 def direct_projects(root: Path, projects: Iterable[str]) -> frozenset[str]:

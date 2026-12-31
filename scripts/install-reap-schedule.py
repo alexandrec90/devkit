@@ -12,8 +12,8 @@ is under them, and the dev servers whose agent has gone.
 
 **Frequent rather than daily**, at `devkit-rc-servers`' interval and for a related
 reason: what it reclaims is memory a working machine is short of *now*, and the cost of
-a late reap is a desk that pages for the rest of the afternoon. The pass is cheap on a
-tick that finds nothing -- one process listing and a `stat` per transcript.
+a late reap is a desk that pages for the rest of the afternoon. On a PC a person works at
+it is hourly (`WORKSTATION_INTERVAL`), since there the pass itself is what the desk feels.
 
 **Read-only by default.** `--yes` installs, `--check` reports what is registered and
 whether it still points at this checkout, and the bare invocation prints the plan. Same
@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import installer_cli
 import harness_state
+import machine_role
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +63,9 @@ LABEL = "Scheduled: Reap Stale"
 WINDOWS = os.name == "nt"
 
 DEFAULT_INTERVAL = 15
+# On a `workstation` (`machine_role.py`): a typical pass on alex-pc took a minute, and the
+# longest four and a half (2026-12-30).
+WORKSTATION_INTERVAL = 60
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
@@ -221,8 +225,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--every",
         type=int,
-        default=DEFAULT_INTERVAL,
-        help=f"minutes between fires (default: {DEFAULT_INTERVAL})",
+        default=machine_role.by_role(DEFAULT_INTERVAL, WORKSTATION_INTERVAL),
+        help=(
+            f"minutes between fires (default: {DEFAULT_INTERVAL}, or {WORKSTATION_INTERVAL} "
+            "on a workstation)"
+        ),
     )
     parser.add_argument(
         "--devkit",

@@ -75,7 +75,13 @@ SAID_WIDTH = 300
 # the detector that files friction. devkit's own red gate is no row and sends as ever.
 LOSES_WORK = ("unsaved-tree", "stranded-tree", "stranded-box", "stranded-checkout")
 STOPS_DELIVERY = ("pass-step-crashed", "ship-refused")
-HOLDS_A_PROJECT = ("fixers-exhausted", "blind-evidence", "fixer-blocked", "after-merge-failed")
+HOLDS_A_PROJECT = (
+    "fixers-exhausted",
+    "blind-evidence",
+    "fixer-blocked",
+    "after-merge-failed",
+    fix_checks.KIND,
+)
 # A dashboard that has failed to start for half an hour, Docker being down included
 # (`dashboard_failures.KIND`): the owner asked for a fixer at it on 2026-12-29.
 KEEPS_A_PAGE_DOWN = ("dashboard-down",)

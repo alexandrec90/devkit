@@ -30,7 +30,15 @@ in CI's `pre-commit` job (`--all-files`, on the default branch), and the tidy jo
 only because projects generated while it was wired name it, and pre-commit refuses a
 config naming an id its rev lacks; it is push-stage only, so no CI run reaches it.
 
-**Nor does a PR that merges with no gate run CI.** Each job of a PR gate carries
+**The merge is what waits, for CI on the PR**, wherever `[delivery] guarded` holds `"*"`
+(2026-12-30), which each adoption writes (`template_refresh.adopt_checks`). Two things keep
+that from costing sessions: a change is formatted before its push (`land.format_change`,
+`ship_intent.commit_intent`), and a red PR is left to the session that opened it for
+`gate_evidence.SETTLES_AFTER`. Keep a revert out of the wait (`delivery.checks_branch`,
+`merge-dependabot-prs.globs_for`): each commit of a red range is reverted on its own
+branch, whose gate stays red until the others land.
+
+**A PR that merges with no gate runs no CI.** Each job of a PR gate carries
 `sync-devkit.PR_GATE_RUNS_IF`: true off `pull_request`, and on it only for the PRs that
 wait for a gate before they merge. A consumer's gate is a template, so `--pull` writes the
 condition onto each job with no `if:` of its own (`gate_pr_runs`); a job that has one keeps
@@ -268,6 +276,14 @@ as `logs/e2e/<project>/result.json`, and `e2e_results.collect` hands it to the f
 as a `fix_plan.LOCAL` failure. Keep the job's non-zero exit for the pass itself breaking.
 `e2e_results.py` carries the rest, including why a run older than the tip is held
 rather than sent.
+
+## A change to who gets sent is tried in the simulated week
+
+`tests/test_simulated_week.py` runs the real fix pass, daily limit, claims, ledgers and
+outcome watch on two PCs with a stand-in for Claude. Each part had its own green tests while,
+together, they sent nobody for two days (2026-12-27). So a change to any of them that can
+hold, count or hand over a send adds its case there. `outcome_watch.py` is the same question
+asked of the real PCs: keep it out of the fix pass, and keep its counts off the logs it checks.
 
 ## The test tiers
 

@@ -951,6 +951,40 @@ def test_an_unreadable_file_list_refuses_rather_than_merges(tmp_path):
     assert merged_numbers(run) == []
 
 
+def checked_queue(run, tmp_path, guarded='"*"') -> int:
+    (tmp_path / ".devkit.toml").write_text(
+        f'[delivery]\nflow = "direct"\nguarded = [{guarded}]\n', encoding="utf-8"
+    )
+    return merger.main(env(MERGE_QUEUE="yes"), run, root=tmp_path)
+
+
+@pytest.mark.parametrize("opened", [shipped, merge_now], ids=["unlabelled", "merge-now"])
+@pytest.mark.parametrize(("gate", "merged"), [("", []), ("failure", []), ("success", [15])])
+def test_where_everything_is_guarded_no_pr_merges_before_its_gate(tmp_path, opened, gate, merged):
+    run = FakeRun(files_world(["README.md"], prs=[opened()], gate=gate))
+    assert checked_queue(run, tmp_path) == 0
+    assert merged_numbers(run) == merged
+
+
+def reverted(**head) -> dict:
+    return shipped(head={"sha": SHA, "ref": "agent/revert-1234567", "repo": HERE, **head})
+
+
+def test_a_revert_does_not_wait_for_a_gate_that_stays_red_until_it_lands(tmp_path):
+    run = FakeRun(files_world(["README.md"], prs=[reverted()], gate="failure"))
+    assert checked_queue(run, tmp_path) == 0
+    assert merged_numbers(run) == [15]
+
+
+def test_a_revert_of_money_or_from_a_fork_still_waits(tmp_path):
+    run = FakeRun(files_world(["pay/a.py"], prs=[reverted()], gate=""))
+    assert checked_queue(run, tmp_path, '"*", "pay/"') == 0
+    assert merged_numbers(run) == []
+    fork = reverted(repo={"full_name": "other/fork"})
+    assert merger.globs_for(fork, ("*",)) == ("*",)
+    assert merger.globs_for(reverted(), ("*", "pay/")) == ("pay/",)
+
+
 def test_a_project_with_nothing_guarded_never_lists_files(tmp_path):
     run = FakeRun(world(prs=[shipped()], gate=""))
     assert in_the_queue(run, tmp_path) == 0

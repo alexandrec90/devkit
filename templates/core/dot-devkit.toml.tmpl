@@ -26,16 +26,17 @@ unit_tests = "{{ unit_tests }}"
 [python]
 version = "{{ python_version }}"
 
-# How a finished session's work reaches the default branch. `direct` merges first: a PR
-# from `/land` (or Claude Code's built-in `/ship`) merges as soon as it opens, no hook
-# gates its commit or push, and every check runs after the merge and repairs what it
-# finds. `gated`, what an absent or unreadable value means, is a PR the gate decides.
-# `guarded` lists the paths that transact money -- order placement, a bet slip: a PR
-# touching one waits for its gate, then merges itself. A glob where `*` crosses `/`, or a
-# directory ending in `/`. Everything else in the project stays direct.
+# How a finished session's work reaches the default branch. `direct`: a PR from `/land`
+# (or Claude Code's built-in `/ship`) merges itself, no hook gates its commit or push, and
+# a default branch that stays red is reverted. `gated`, what an absent or unreadable value
+# means, has no revert.
+# `guarded` lists the paths whose PR waits for CI before it merges itself: a glob where `*`
+# crosses `/`, or a directory ending in `/`. "*" is every path, and is every project's.
+# Name the paths that transact money -- order placement, a bet slip -- beside it: even a
+# revert waits for CI on those.
 [delivery]
 flow = "direct"
-guarded = []
+guarded = ["*"]
 
 # The Bash output cap `invoke-capped.py` applies. `enforce-capped-bash.py` (vendored,
 # not wired as a hook) quotes the same `max_bytes`, so one field feeds both.

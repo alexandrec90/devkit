@@ -76,6 +76,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivery
 import fix_cycle
 import fix_findings
 import fix_ledger
@@ -98,7 +99,8 @@ RED_CEILING = red_seen.REVERT_CEILING
 # The branch the post-merge job fast-forwards to each commit whose gate passed. Missing means
 # no commit has been judged green yet: with no floor there is no range, so nothing is reverted.
 GREEN_REF = "refs/remotes/origin/green"
-BRANCH_PREFIX = "agent/revert-"
+# Named by `delivery`, which exempts these branches from waiting for CI.
+BRANCH_PREFIX = delivery.REVERT_PREFIX
 QUEUE_DIR = Path(".devkit-queue")
 # The post-merge job's commit, exactly: `tidy-main.py`'s subject and author.
 TIDY_SUBJECT = "Tidy: formatters, baselines and mirrors"

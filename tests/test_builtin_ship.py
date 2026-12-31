@@ -138,10 +138,11 @@ def test_a_generated_project_is_in_the_direct_flow(tmp_path, features):
     """Rendered by the generator itself, so a template branch cannot hide a gated one."""
     root = generate(tmp_path, features)
     assert delivery.is_direct(root), (root / ".devkit.toml").read_text(encoding="utf-8")
+    assert delivery.is_checked(root), "and every PR waits for CI (2026-12-30)"
 
 
-def test_devkit_itself_is_in_the_direct_flow():
-    assert delivery.is_direct(ROOT)
+def test_devkit_itself_is_in_the_direct_flow_and_checked_before_each_merge():
+    assert delivery.is_direct(ROOT) and delivery.is_checked(ROOT)
 
 
 def test_a_held_intent_writes_the_line_the_merger_reads():

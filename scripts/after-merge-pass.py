@@ -75,6 +75,7 @@ import bg_sessions
 import devkit_project
 import elevated_request
 import fix_budget
+import fix_checks
 import fix_cycle
 import fix_delivery
 import fix_findings
@@ -89,6 +90,7 @@ import host_memory
 import job_claims
 import ledger_mirror
 import machine_role
+import outcome_watch
 import project_registry
 import session_budget
 import ship_intent
@@ -280,6 +282,9 @@ class Seams:
     # Each online peer's own ledger shard copied into `logs/peers/` (`ledger_mirror.pull`).
     # A seam because the real one asks Tailscale and SSHes to every peer.
     mirror: Callable[[Path], list[str]] = ledger_mirror.pull
+    # Whether broken apps are getting fixed, across the PCs (`outcome_watch.look`). A seam
+    # for the same reason, and because it tells the owner.
+    watch: Callable[[Path], list[str]] = outcome_watch.look
     # `tailscale status --json`, read only to word a reroute (`after_merge.unreachable`).
     # A seam because the real one asks this machine's Tailscale.
     tailnet: Callable[[], str] = tailnet_peers.status
@@ -746,6 +751,9 @@ def _read_back(task: Task, board: Board, cycle: Cycle) -> None:
     if _waits(task, held, result, board, cycle):
         return
     if (state := outcome.removeprefix("its session ")) in NOT_THE_TASKS:
+        tree = Path(str(result["tree"])) if result.get("tree") else None
+        if state == fix_reports.LOGGED_OUT and not fix_loop.fixer_login.refused_again(tree):
+            cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
         _machine_died(task, held, board, state, cycle)
     else:
         _spent_attempt(task, held, board, outcome, cycle)
@@ -756,10 +764,9 @@ def _machine_died(
     task: Task, held: after_merge.Handed, board: Board, state: str, cycle: Cycle
 ) -> None:
     """A session the machine killed: offered again with this attempt given back. A lapsed
-    login is filed as the fix pass files it (`fix_loop.LOGIN_KIND`), one group awaiting a
-    person, which also holds every agent task here until a session works again."""
-    if state == fix_reports.LOGGED_OUT:
-        cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
+    login with no fixer token to go on is filed first, as the fix pass files it
+    (`fix_loop.LOGIN_KIND`): one group awaiting a person, which also holds every agent
+    task here until a session works again."""
     _offer(task, max(held.attempts - 1, 0), board, f"its session {state}", cycle)
 
 
@@ -1140,6 +1147,29 @@ def _mirror(boards: dict[str, Board], cycle: Cycle) -> None:
         print(line, flush=True)
 
 
+def _given_up(boards: dict[str, Board], cycle: Cycle) -> None:
+    """The acceptance checks this PC gave up on, filed where its own fix pass is off: that
+    pass files them, and switched off it reads nothing, so the PC that sends fixers and
+    mirrors this ledger never heard of one (found by `tests/test_simulated_week.py`)."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None or cycle.seams.dispatches(cycle.seams.root):
+        return
+    where, root = cycle.journal.devkit_dir, devkit.path.parent
+    for line in fix_checks.retire(where, root):
+        print(f"after-merge: {line}", flush=True)
+    cycle.journal.add(*fix_checks.findings(where, root))
+
+
+def _watch(boards: dict[str, Board], cycle: Cycle) -> None:
+    """Whether broken apps are getting fixed, looked at from every PC (`outcome_watch`).
+    Here and not in the fix pass, since what it watches for is that pass sending nobody."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None:
+        return
+    for line in cycle.seams.watch(devkit.path):
+        print(line, flush=True)
+
+
 def _unread_clock(names: list[str], errors: dict[str, str], since: dict, cycle: Cycle) -> None:
     """A project's fetch failing is a state with a clock like any other."""
     now = cycle.seams.now()
@@ -1178,6 +1208,8 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
     cycle.journal.step("fleet", _fleet, boards, cycle)
     cycle.journal.step("mirror", _mirror, boards, cycle)
+    cycle.journal.step("given-up", _given_up, boards, cycle)
+    cycle.journal.step("watch", _watch, boards, cycle)
     for board in boards.values():
         cycle.journal.step("queue", _run_board, board, cycle, boards, seen)
         cycle.journal.step("tidy", after_merge_tidy.daily, board, cycle, tidied)

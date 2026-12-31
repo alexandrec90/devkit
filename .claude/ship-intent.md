@@ -44,9 +44,10 @@ it: the pass sets the intent aside and opens no PR. A session that ends with no 
 ## What happens next
 
 The ship task (`scripts/ship-pass.py` in devkit, every two minutes) commits whatever is
-left with your message, pushes, and opens the PR if there is none, which merges with no
-gate in a direct project (`[delivery] flow` in `.devkit.toml`). Every check runs after
-the merge; a red one comes back to a fresh fixer, and a conflict to a resolver. So there
+left with your message, pushes, and opens the PR if there is none. It merges itself: once
+CI passes where `[delivery] guarded` in `.devkit.toml` covers the change (`"*"` covers
+all), as it opens otherwise. A red check comes back to a fresh fixer, which is one of the
+few sessions there are in a day, and a conflict to a resolver. There
 is nothing to wait for: no `gh pr checks --watch`, no "let me run the tests once more".
 
 **Leave the worktree alone.** Do not reap a box, delete the branch or stop a stack:

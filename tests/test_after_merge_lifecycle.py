@@ -224,6 +224,20 @@ def test_a_logged_out_session_spends_no_attempt_and_holds_agents_until_the_login
     assert world.result(task)["attempt"] == 1, "the logged-out session gave its attempt back"
 
 
+def test_a_logged_out_session_is_offered_again_when_a_fixer_token_is_next(world):
+    task = world.queue('agent = "x"\nwhen = "merged"\n')
+    world.run()
+    after_merge_pass.fix_loop.fixer_login.fixer_token.save("sk-ant-oat01-" + "x" * 40)
+    world.session = fix_reports.LOGGED_OUT
+    world.run()
+    world.session = fix_reports.WORKING
+    world.run()
+    assert len(world.launches) == 2 and world.result(task)["attempt"] == 1
+    marker = f"{after_merge_pass.fix_loop.LOGIN_KIND}: "
+    details = [item.fields.get("detail", "") for item in triage.load(world.devkit)]
+    assert not [said for said in details if said.startswith(marker)], "no step for the owner"
+
+
 def test_login_refused_here_reads_this_machines_open_login_row(tmp_path):
     fl = after_merge_pass.fix_loop
     assert not after_merge_pass.login_refused_here(tmp_path)
@@ -873,6 +887,34 @@ def test_a_pass_with_no_devkit_checkout_joins_nothing(world):
     world.run()
     assert world.joins == []
     assert world.mirrored == []
+    assert world.watched == []
+
+
+@pytest.mark.parametrize("sends", [True, False])
+def test_a_pc_that_sends_no_fixer_files_the_checks_it_gave_up_on(world, monkeypatch, sends):
+    """Its fix pass, which files them elsewhere, is off, so the PC that mirrors this ledger
+    never heard of one."""
+    devkit_world(world)
+    checks = after_merge_pass.fix_checks
+    stuck = [checks.Stuck("carameli", "plays", "missed", "")]
+    monkeypatch.setattr(checks, "stuck", lambda _devkit, _root: list(stuck))
+    seams = {"dispatches": lambda _root: sends}
+    world.run(**seams)
+    world.run(**seams)
+    filed = [line for line in world.findings() if line.startswith(f"{checks.KIND}: ")]
+    assert len(filed) == (0 if sends else 1)
+    stuck.clear()
+    world.run(**seams)
+    open_now = triage.open_items(triage.load(world.devkit), ("fix-pass-finding",))
+    assert not [i for i in open_now if i.fields["detail"].startswith(checks.KIND)]
+
+
+def test_a_pass_looks_at_the_outcome_from_devkits_checkout(world, capsys):
+    """The fix pass cannot report that it sends nobody, so another job on every PC looks."""
+    devkit_world(world)
+    world.run()
+    assert world.watched == [world.ws / "devkit"]
+    assert "outcome: devkit looked at" in capsys.readouterr().out
 
 
 def test_a_pass_mirrors_its_peers_ledgers_from_devkits_checkout(world, capsys):

@@ -386,6 +386,31 @@ def test_a_dead_session_frees_its_key_at_once_and_is_marked_once(tmp_path):
     assert fix_ledger.already_sent(decision, fix_ledger.read_ledger(path), NOW) == ""
 
 
+def test_a_live_send_is_found_by_the_id_and_the_project_it_was_sent_at(tmp_path):
+    path = tmp_path / "dispatch.json"
+    one = failure(number=1, signature=("health::check::radio::a",))
+    two = failure(number=2, signature=("health::check::radio::b",), claims=("ledger-x",))
+    three = failure(number=3, project="tvshell", signature=("tests/t.py::c",))
+    alone = fix_plan.Decision(fix_plan.DISPATCH, "n", (one,))
+    group = fix_plan.Decision(fix_plan.UPSTREAM, "n", (two, three))
+    update = fix_plan.Decision(fix_plan.UPDATE, "n", (failure(number=4, signature=("u",)),))
+    for decision in (alone, group, update):
+        fix_ledger.record_sent(path, decision, NOW)
+    ledger = fix_ledger.read_ledger(path)
+    for name in ("health::check::radio::a", "health::check::radio::b", "tests/t.py::c"):
+        assert fix_ledger.sent_at_finding(ledger, name)
+        assert fix_ledger.sent_at_finding(ledger, name, NOW)
+        assert not fix_ledger.sent_at_finding(ledger, name, NOW + _dt.timedelta(seconds=1))
+    assert not fix_ledger.sent_at_finding(ledger, "u"), "an update opens no session"
+    live = fix_ledger.live_sends({**ledger, "junk": "x", "bad": {"when": "never"}})
+    assert len(live) == 2
+    assert {p for _, key, e in live for p in fix_ledger.projects_of(key, e)} >= {"tvshell"}
+    assert [e["claims"] for _, _, e in live if "claims" in e] == [["ledger-x"]]
+    fix_ledger.mark_dead(path, fix_ledger.decision_key(alone), "never started")
+    ledger = fix_ledger.read_ledger(path)
+    assert not fix_ledger.sent_at_finding(ledger, "health::check::radio::a")
+
+
 def test_never_sent_reads_a_session_sent_alone_in_a_group_or_dead(tmp_path):
     path = tmp_path / "dispatch.json"
     alone, one, two = (failure(number=n) for n in (1, 2, 3))

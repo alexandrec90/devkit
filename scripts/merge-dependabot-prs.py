@@ -51,7 +51,8 @@ there: `automerge` waits for its gate here as everywhere.
 transact money -- order placement, a bet slip. A PR touching one waits for a green gate
 however it is labelled, and still merges itself once it has one (`guarded_paths`). The
 PR gate cannot read those paths, so it skips a money PR nothing labelled, and the queue
-labels it and starts its gate instead (`request_gate`).
+labels it and starts its gate instead (`request_gate`). `guarded = ["*"]` is every path:
+no PR merges before its gate, bar the fix pass's reverts (`globs_for`).
 
 **Everything it merges it also gets checked.** A merge made with `GITHUB_TOKEN` raises no
 `push`, so without `dispatch_gate` the only run a bot merge ever got was the fix pass's
@@ -94,6 +95,10 @@ HOLD_LINE = re.compile(r"hold:\s*yes", re.IGNORECASE)
 # `release.py`'s branch. Its PR fails the newest-tag test until the tag exists, and the
 # release pipeline is what merges it, after reading that the failure is that test alone.
 RELEASE_BRANCH_PREFIX = "release/"
+# The `[delivery] guarded` entry that makes every PR wait for its gate, and the branches
+# the fix pass writes its reverts on, which that entry alone does not hold (`globs_for`).
+EVERYTHING = "*"
+REVERT_PREFIX = "agent/revert-"
 
 # `green-ref.py`'s branch, which a PR's head must never be deleted as.
 GREEN_BRANCH = "green"
@@ -476,6 +481,18 @@ def guarded_paths(paths: list[str], globs: tuple[str, ...]) -> list[str]:
     return sorted(hits)
 
 
+def globs_for(pr: dict, globs: tuple[str, ...]) -> tuple[str, ...]:
+    """`globs` as they bind `pr`: a revert the fix pass wrote is not held to `EVERYTHING`.
+
+    Each commit of a red range is reverted on its own branch, so its gate stays red until
+    the others land too, and one that waited would keep the red it takes off. A path named
+    on its own -- the money -- still waits, and so does a fork's branch of that name."""
+    ref = str((pr.get("head") or {}).get("ref") or "")
+    if not (ref.startswith(REVERT_PREFIX) and _same_repo(pr)):
+        return globs
+    return tuple(glob for glob in globs if glob != EVERYTHING)
+
+
 def pr_files(repo: str, number: int, run) -> list[str]:
     """Every path `number` changes, both sides of a rename. A `GhError` propagates, so a
     list nobody could read refuses the merge rather than reading as "nothing guarded"."""
@@ -523,6 +540,7 @@ def verdict(
     if not (queue and (MERGE_NOW_LABEL in labels or unlabelled)):
         return gate_verdict(repo, pr, run, env_sha)
     number = int(pr.get("number") or 0)
+    guarded = globs_for(pr, guarded)
     touched = guarded_paths(pr_files(repo, number, run), guarded) if guarded else []
     if touched:
         should_merge, why = gate_verdict(repo, pr, run, env_sha)

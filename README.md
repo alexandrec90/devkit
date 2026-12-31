@@ -101,6 +101,19 @@ set by hand when you want to: **check only** (`status`), **install or repair**
 drifted, deleting any job devkit retired) or **remove** (`uninstall`, dry unless
 `--yes`).
 
+**Claude needs you twice.** `claude auth login` signs a PC in for about a month, and
+Remote Control needs it. The sessions devkit starts by itself run on a token of their own
+instead, good for a year, so a lapsed login stops no fixer. Make one per PC, with one
+browser approval each, all from the PC you are at:
+
+```bash
+python scripts/setup-fixer-token.py --pc desktop-b9fc8vp --pc alex-pc   # no --pc: this one
+python scripts/fixer_token.py status                                    # this PC's
+```
+
+It is kept in `~/.devkit/fixer-login/`, and a token Claude refuses is set aside for the
+stored login. The dashboard's Claude logins tab shows when each PC's login and token end.
+
 To take it all off again:
 
 ```bash
@@ -560,9 +573,12 @@ A person ships by typing `/land` (`.claude/skills/land/SKILL.md`, vendored). It 
 `scripts/land.py`, which commits, pushes, opens the PR labelled `merge-now`, waits for the
 merge queue to land it (merging it itself if the queue has not within three minutes),
 and fast-forwards the checkout the worktrees hang off, when that is clean on the default
-branch. A PR touching a path `[delivery] guarded` names -- the code that transacts money
--- is labelled `automerge` instead, and merges itself once its gate is green; the queue
-holds every such PR to that whatever its label (`merge-dependabot-prs.guarded_paths`). A
+branch. A PR touching a path `[delivery] guarded` names is formatted and labelled
+`automerge` instead, and merges itself once its gate is green; the queue holds every such
+PR to that whatever its label (`merge-dependabot-prs.guarded_paths`), and `land.py` waits,
+so a red gate goes back to the session that wrote the change. `guarded = ["*"]` is every
+path, the owner's choice for every project (2026-12-30): undoing a bad merge cost a
+second session. Each project takes it with its next devkit release. A
 conflict is left labelled for the fix pass's resolver. `/land hold` keeps the PR for a
 person. Claude Code's built-in `/ship` never merges, so devkit takes no skill of that
 name, and the queue merges the unlabelled PR it opens anyway. `tests/test_builtin_ship.py`
@@ -731,6 +747,13 @@ entry older than `fix_ledger.RESEND_AFTER` frees it regardless. An open adoption
 only its own project's other PRs. Every pass appends a line to
 `logs/fix-pass.history.jsonl`. A scheduled pass always uses `claude-bg`.
 
+**Whether any of it works is watched from outside the pass** (`scripts/outcome_watch.py`).
+Every PC's after-merge pass reports whether that PC can start Claude, how many automated
+sessions really ran there by their own transcripts, and what is broken since when, and
+judges every PC's report. The owner gets a dashboard notice and one push a day when no PC can
+start a fixer, when more sessions ran than the budget allows, or when something has been
+broken for a day with nobody sent. `outcome_watch.py look` does it now.
+
 The scheduled task runs the pass through `scripts/fix-pass-watchdog.py`, which shares no
 code with it: it fast-forwards the checkout the pass runs from, so a merged fix to the
 pass takes effect, and when the pass itself crashes or hangs it files that and sends one
@@ -750,12 +773,14 @@ non-interactive but streams into the terminal that started it and leaves nothing
 reattach to. Every PR is re-read live before anything is spawned, so one that went green,
 was closed or was merged since the scan is reported and skipped.
 
-### The direct flow: nothing between a finished session and `main`
+### The direct flow: nobody between a finished session and `main`
 
 Every project is in it, by the owner's decision (2026-11-23): `flow = "direct"` under
 `[delivery]` in its `.devkit.toml`, which the template writes (`scripts/delivery.py`
-reads it; absent, or anything else, is `gated`, kept for code that moves real money).
-Every check then runs after the merge and repairs what it finds, and the `local` tier of
+reads it; absent, or anything else, is `gated`).
+With `guarded = ["*"]` beside it, a PR waits for CI and merges itself; what this section
+says of a PR that merges as it opens holds for a project without that, and for the fix
+pass's reverts everywhere. Every other check runs after the merge, and the `local` tier of
 `tests/test_builtin_ship.py` fails any project whose default branch says otherwise, or
 whose GitHub rules require a check before a merge.
 
@@ -782,7 +807,8 @@ the condition onto each of its jobs that has no `if:` of its own (`sync-devkit.g
 `scripts/ship-pass.py` (`devkit-ship`, every two minutes, on every PC) ships the intents
 of sessions nobody typed `/ship` for: it commits with no `ship.py --fix` and no pre-commit
 framework, pushes, and opens the PR labelled `merge-now`, which means merge now with no
-gate consulted, where `automerge` means once the gate passes. An intent with `Hold: yes`
+gate consulted, where `automerge` means once the gate passes. Under `guarded = ["*"]` it
+runs the fixers first and labels it `automerge`. An intent with `Hold: yes`
 on a line of its own gets no merge label: it waits for you, and a resolver sent at it
 leaves it waiting. Any doubt reads as held: if `gh` cannot say, no `merge-now` goes on. The task
 holds where the fix pass holds, sends no one, and never runs beside a dispatching pass's
@@ -924,7 +950,7 @@ is looking. `worktree.py reconcile` is that pass, and
 runner here that outlives a session, a reboot and a closed editor:
 
 ```bash
-python scripts/install-reconcile-task.py --yes      # every 15 minutes
+python scripts/install-reconcile-task.py --yes      # every 15 minutes; 4 hours on a workstation
 python scripts/install-reconcile-task.py --status   # what is installed, and whether it runs
 python scripts/install-reconcile-task.py --check    # is it the task this checkout would register
 python scripts/install-reconcile-task.py --uninstall --yes
@@ -986,11 +1012,13 @@ append-only and never rotated; it costs a line per box.
 ### Every scheduled job, and where each one reports
 
 One installer apiece, and the same contract on all of them: registered from XML so a
-laptop actually runs them, and leaving a file to read when one fails.
+laptop actually runs them, and leaving a file to read when one fails. Three jobs that run
+on every PC fire less often where a person works, a `workstation` in
+`scripts/machine_role.py`, because their passes take memory and time from that person.
 
 | Job | Installer | Cadence | Its record |
 | --- | --- | --- | --- |
-| `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min | `logs/reconcile.log` |
+| `devkit-worktree-reconcile` | `scripts/install-reconcile-task.py` | every 15 min; every 4 hours on a workstation | `logs/reconcile.log` |
 | `devkit-local-e2e` | `scripts/install-e2e-schedule.py` | every 30 min: deploys and the runtime health check whatever the person is doing, then what moved, only while the PC is idle | `logs/scheduled-local-e2e.log`, results under `logs/e2e/` and `logs/health/` |
 | `devkit-medium-tier` | `scripts/install-tier-schedule.py` | every 15 min, whatever the person is doing, behind `devkit.fixPass` being `dispatch` | `logs/scheduled-medium-tier.log`, results under `logs/medium-tier/` |
 | `devkit-release` | `scripts/install-release-schedule.py` | daily 02:00, the backstop: a fix pass cuts an owed release, at most one a week, from `green`, the newest commit whose gate passed, whatever main's tip is doing (`scripts/fix_release.py`, `RELEASING.md`) | `logs/scheduled-devkit-release.log` |
@@ -1000,12 +1028,12 @@ laptop actually runs them, and leaving a file to read when one fails.
 | `devkit-global-tools` | `scripts/install-global-tools.py` | daily 04:30 | `logs/global-tools.log` |
 | `devkit-machine-apps` | `scripts/install-machine-apps.py` | daily from 05:00, retried every 15 minutes until an idle PC lets Docker and WSL move; the per-machine apps through `devkit-elevated` | `logs/machine-apps.log` |
 | `devkit-rc-servers` | `scripts/install-rc-schedule.py` | every 15 min | `logs/rc-servers.log` |
-| `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min | `logs/reap-stale.log` |
+| `devkit-reap-stale` | `scripts/install-reap-schedule.py` | every 15 min; hourly on a workstation | `logs/reap-stale.log` |
 | `devkit-installers` | `scripts/install-installers-schedule.py` | daily 08:45, and at logon | `logs/installers.log` |
 | `devkit-workspace-status` | `scripts/install-workspace-status.py` | daily 09:00 | `logs/scheduled-workspace-status.log` |
 | `devkit-fix-pass` | `scripts/install-fix-pass-task.py` | every 30 min, and whenever `devkit-fix-trigger` starts it, behind `devkit.fixPass` | `logs/fix-pass.log` |
 | `devkit-fix-trigger` | `scripts/install-fix-trigger.py` | every 2 min; starts the fix pass when something is newly red or a devkit commit passed, moves `green`, and starts the checkout sync and collectors for what moved (`scripts/fix_trigger.py`) | `logs/scheduled-fix-trigger.log` |
-| `devkit-ship` | `scripts/install-ship-schedule.py` | every 2 min, on every PC; a fire with nothing to ship exits within seconds | `logs/ship-pass.log` |
+| `devkit-ship` | `scripts/install-ship-schedule.py` | every 2 min, on every PC, 15 on a workstation; a fire with nothing to ship exits within seconds | `logs/ship-pass.log` |
 | `devkit-collectors` | `scripts/install-collectors.py` | every 15 min, and at logon; acts only where `run-here`/`stop-here` assigned | `logs/collectors.log` |
 | `devkit-dashboards` | `scripts/install-dashboards.py` | at logon, resident; its 15-min repetition restarts a gateway that died | `logs/dashboards.log` |
 | `devkit-notify` | `scripts/install-notify.py` | at logon, resident, on every PC; follows the alert topic only on the workstation | `logs/notify-listen.log` |
@@ -1105,6 +1133,9 @@ carry it, but a session started at the workspace root loads no project's setting
 its Git Bash then mangles `git show origin/main:<path>`. It also installs and selects the
 `devkit` output style, unless you chose another: Claude Code's defaults plus the rule that
 files are written with the Write and Edit tools, which bypass mode's own prompt contradicts.
+`install-user-skills.py` copies each skill under `user-skills/` to `~/.claude/skills`, so one
+typed anywhere, like `/new-project`, is on every PC. Edit it here: the next pass overwrites a
+copy changed on one PC, and leaves every skill devkit does not ship alone.
 `install-git-policy.py` is another; so is `install-wt-profile.py`, which registers the
 `Agent` Windows Terminal profile that every agent tab is opened under — without it a
 session is drawn as an ordinary shell, and the `+` beside one answers with the default
@@ -1522,7 +1553,8 @@ python scripts/install-notify.py --yes    # register the listener (installers.py
 
 **devkit itself sends nothing here.** Its own jobs -- acceptance checks, robo QA, the
 daily workspace report -- keep a notice for the dashboard's Notices tab instead
-(`scripts/notices.py`); the owner turned devkit's notifications off on 2026-12-19.
+(`scripts/notices.py`); the owner turned devkit's notifications off on 2026-12-19. The one
+exception is `scripts/outcome_watch.py`: broken apps that nobody is being sent to fix.
 
 An app in a container passes the variable through its compose file, as
 `DEVKIT_NTFY_TOPIC: ${DEVKIT_NTFY_TOPIC:-}` under `environment:`. A process started
@@ -2181,7 +2213,7 @@ ten minutes (an hour, for a tier that opens windows), and a red one reaches the 
 | `scripts/e2e-pass.py status` | Each project's last result. |
 | `scripts/e2e-pass.py health [<project>...]` | The runtime health check alone, now, idle or not: no deploy and no test tier, recorded as the scheduled run records it. |
 | `scripts/health.py` in a project | **The runtime health contract**, optional: what the project's installed programs crashed on or logged as an error since this PC last installed them, one `FAILED <id>` line per cause. `scripts/runtime_health.py` runs it on every fire, after the deploy and before the idle wait, in a tree at origin's tip, and records it under `logs/health/<project>/`; a red one sends the project's fixer to write the test that should have failed. A Python program gets the whole contract from the vendored `scripts/hooks/runtime_errors.py`. `.claude/rules/local-e2e.md` has the contract. |
-| `checks/<id>.toml` in a project | **An acceptance check**, written from the owner's request before its fix: the request, the commands that measure it on this machine, and a pass condition in numbers. `scripts/acceptance.py`, run inside the health check, measures it and starts no Claude session. Only numbers inside every bound close it, and the owner is sent them. A fail is a `health::check::<project>::<id>` red for the project's fixer, and the second fail is filed on the harness ledger instead (`scripts/fix_checks.py`); the check is judged again once its file is edited, or its numbers pass at a daily look. A passed check is measured again on every fire. One that names in `case` the count of something only the owner's use brings about is `waiting`, not failed, until that has happened. `python scripts/acceptance.py list` shows each one; `reopen <project> <id>` has a reported one judged anew. |
+| `checks/<id>.toml` in a project | **An acceptance check**, written from the owner's request before its fix: the request, the commands that measure it on this machine, and a pass condition in numbers. `scripts/acceptance.py`, run inside the health check, measures it and starts no Claude session. Only numbers inside every bound close it, and the owner is sent them. A fail is a `health::check::<project>::<id>` red for the project's fixer, and a second fail once a fixer really ran is filed on the harness ledger instead, where a devkit session takes it (`scripts/fix_checks.py`); on a PC that sends no fixers the first is; the check is judged again once its file is edited, or its numbers pass at a daily look. A passed check is measured again on every fire. One that names in `case` the count of something only the owner's use brings about is `waiting`, not failed, until that has happened. `python scripts/acceptance.py list` shows each one; `reopen <project> <id>` has a reported one judged anew. |
 | `scripts/robo_qa.py` | **Robo QA**, run after the health check on a PC whose `devkit.fixPass` is `dispatch`. When the PR Gate and every local tier with a result have passed a commit past the last one QA'd, it sends one session per project a day, never at devkit, and none for a batch of only tests, checks and prose. That session is given each merged PR's description, less tidy, release, adoption and Dependabot PRs. It uses the change for real on this machine, measuring on real content, and records `verdict <project> pass\|fail --why`. On a fail it writes the acceptance check, fixes, and leaves a ship intent. The fix goes back through every tier, and once a green commit holds it a fresh session QAs the batch again; a fix with no merged PR after a day is waited for no longer. A second failed round is reported on devkit's dashboard (the Robo QA tab) and to the owner's phone, and QA moves on. A promise that only shows over time (a scheduled run, logs from real use) is deferred rather than failed: the session writes and ships `checks/<id>.toml` and records `verdict <project> defer --check <id> --why`. The batch is QA'd through, so later merges carry on, and it passes once every check passes in `acceptance.py`. It fails, reported, when a check fails twice, never reaches the PC within two days, or the wait runs past three weeks. `list` shows where each project stands; `dismiss <project>` clears its reports. |
 | `scripts/owner_presence.py` | **Whether somebody is using this PC now**: keyboard or mouse, a controller, a program keeping the display on (a film), or a full-screen program. Exit 0 is free, 1 in use, with each sign printed. `--wait-minutes N` waits for five free minutes. A session told it is free has the desktop (`scripts/desktop_lease.py`, a file under `logs/`): every other session, and the scheduled end-to-end run, reads it as in use until that session's `--done`, or half an hour after its last look. Every robo QA session is told to ask it before a step that shows a window, raises a notice or starts a game, and to defer what the owner's presence left unproven; an after-merge task's session is told the same, and queues the rest for later instead. |
 | `scripts/detached.py start NAME -- <command>` | **A long command that outlives the session that ran it.** Claude Code stops a session's background task when the PC runs low on memory; this runs the command outside the session, its output and exit code under `logs/detached/NAME/`, and keeps the PC from idling to sleep until it ends. `wait NAME` blocks until it ends and exits with its code, and can be stopped and given again. Every after-merge task's session is told to use it (`detached.rule`). |

@@ -47,7 +47,7 @@ def row(event: str, fields: str) -> fix_backlog.triage.Item:
         ("fix-pass-finding", "detail=dashboard-down: radio's dashboard does not start", True),
         ("scheduled-job-failed", "message=unattended task 'Scheduled: Ship' failed", True),
         ("scheduled-job-failed", "message=unattended task 'Scheduled: Reap Stale' failed", False),
-        ("fix-pass-finding", "detail=check-reported: on h the acceptance check x failed", False),
+        ("fix-pass-finding", "detail=check-reported: on h the acceptance check x failed", True),
         ("fix-pass-finding", "detail=tripwire: homelab #1 open past 4h", False),
         ("session-friction", "detail=poll: a session waited in a sleep", False),
         ("agent-report", "message=lint cannot pass on the pinned Node", False),
@@ -55,7 +55,8 @@ def row(event: str, fields: str) -> fix_backlog.triage.Item:
 )
 def test_only_lost_work_stopped_delivery_and_a_held_project_send_a_session(event, fields, sent):
     """The held projects were missed at first (#1422): a problem escalated to this session
-    is held until its row is resolved, so with nobody sent it was held for good."""
+    is held until its row is resolved, so with nobody sent it was held for good. So was a
+    reported check until 2026-12-29: `acceptance.py` had stopped sending at it too."""
     assert REAL_SENDS(row(event, fields)) is sent
 
 

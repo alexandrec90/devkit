@@ -854,6 +854,20 @@ def test_the_parent_is_watched_only_where_no_job_object_ends_the_child(monkeypat
     assert started == [True, "started"]
 
 
+def test_every_table_keeps_its_header_on_screen():
+    """The header sticks through `.tablewrap`, so a table outside one scrolls its column
+    names away. `checks/table_headers_stay.py` sees it work, in a browser."""
+    text = dash.PAGE.read_text(encoding="utf-8")
+    markup = text.split("<main>", 1)[1].split("</main>", 1)[0]
+    assert markup.count("<table ") == len(
+        re.findall(r'<div class="tablewrap"[^>]*><table ', markup)
+    )
+    rules = dict(re.findall(r"^(\.tablewrap[^{]*) \{([^}]*)\}", text, re.MULTILINE))
+    assert "position: sticky" in rules[".tablewrap > table > thead th"]
+    # `auto` or `hidden` on the box would make it, not the page, what the header sticks to.
+    assert "overflow: clip" in rules[".tablewrap"]
+
+
 def test_every_tab_has_its_section_and_every_section_its_tab():
     """A tab with no section shows an empty page; a section with no tab is unreachable."""
     text = dash.PAGE.read_text(encoding="utf-8")

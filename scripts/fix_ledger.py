@@ -215,13 +215,16 @@ def record_sent(
 
     In words, because the key holds only their digest, which cannot say that a later red
     is part of this one (`last_wait`). A group's key is a digest too, so its members' own
-    keys are kept beside it (`never_sent`).
+    keys are kept beside it (`never_sent`), with every id they fail on (`covers`), and the
+    ledger groups it was sent at under `claims`.
     """
     key = decision_key(decision)
     record(path, key, decision.note, now, problem_key(decision), source)
     kept = {"signature": list(sent_signature(decision))}
     if len(decision.failures) > 1:
         kept["members"] = sorted(failure_key(f) for f in decision.failures)
+        kept["covers"] = sorted({name for f in decision.failures for name in f.signature})
+    kept["claims"] = sorted({claim for f in decision.failures for claim in f.claims})
     if kept := {name: value for name, value in kept.items() if value}:
         ledger = read_ledger(path)
         ledger[key].update(kept)
@@ -239,6 +242,41 @@ def never_sent(failure: fix_plan.Failure, ledger: dict[str, dict]) -> bool:
         and (key.startswith(f"{mine}:") or mine in (entry.get("members") or ()))
         for key, entry in ledger.items()
     )
+
+
+def live_sends(ledger: dict[str, dict]) -> list[tuple[_dt.datetime, str, dict]]:
+    """`(when, key, entry)` for each entry whose session opened and is not known to have
+    died; a branch update or a rerun opened none."""
+    found = []
+    for key, entry in ledger.items():
+        if not isinstance(entry, dict) or entry.get("dead") or not sends(entry):
+            continue
+        if key.rsplit(":", 1)[-1] in fix_plan.NO_SESSION:
+            continue
+        try:
+            when = _dt.datetime.fromisoformat(str(entry.get("when")))
+        except ValueError:
+            continue
+        found.append((when if when.tzinfo else when.replace(tzinfo=_dt.UTC), key, entry))
+    return found
+
+
+def sent_at_finding(
+    ledger: dict[str, dict], finding: str, since: _dt.datetime | None = None
+) -> bool:
+    """Whether a live session was sent at the failing id `finding`, alone or in a group, at
+    or after `since`. A naive `since` is this machine's local time."""
+    return any(
+        finding in (*(entry.get("signature") or ()), *(entry.get("covers") or ()))
+        and (since is None or when >= since.astimezone(_dt.UTC))
+        for when, _, entry in live_sends(ledger)
+    )
+
+
+def projects_of(key: str, entry: dict) -> set[str]:
+    """The projects whose failures the session under `key` was sent at."""
+    keys = entry.get("members") or [key]
+    return {parts[1] for parts in (str(k).split(":") for k in keys) if len(parts) >= 5}
 
 
 # How many send times a sourced entry keeps: more than one key can be sent in any day.

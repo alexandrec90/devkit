@@ -2,8 +2,8 @@
 """Land the work in this checkout: commit it, open its PR, get it merged, sync the checkout.
 
 What the `/land` skill runs, so a session ends with its change on the default branch and
-in the person's own checkout, with nobody asked to merge anything. The owner's decision
-(2026-11-24): a PR merges as it opens, except one touching the code that transacts money.
+in the person's own checkout, with nobody asked to merge anything. Whether a PR waits for
+its checks first is the project's `[delivery] guarded`.
 
 1. Commit everything with the given message, on a fresh branch when the checkout is on
    the default one. No local hook gates it: `git_policy` runs no framework at all.
@@ -13,8 +13,11 @@ in the person's own checkout, with nobody asked to merge anything. The owner's d
    `harness_config.py` does not know would redden its contract test until a release, so
    the PR opens with `hold`, `land_check.SKEW_LABEL` and a line naming the keys, and the
    fix pass releases it once an adopted release knows them (`fix_release`).
-3. **Money.** A change to a path `[delivery] guarded` names (`.devkit.toml`) is labelled
-   `automerge`: it merges itself once its gate is green, and this script does not wait.
+3. **Checked first.** A change to a path `[delivery] guarded` names (`.devkit.toml`) --
+   the code that transacts money, or every path where it says `"*"` -- is formatted, then
+   labelled `automerge`: it merges itself once its gate is green. This waits `GATE_WAIT`
+   for that, and a red gate is this run's failure, while the session that can fix it is
+   still open (2026-12-30: each merge that had to be undone had cost another session).
 4. **Everything else** is labelled `merge-now`, which the merge queue
    (`merge-dependabot-prs.py`, started by that very label) merges with no gate. This
    waits for it, `QUEUE_WAIT` at most, then merges the PR itself if it is still open and
@@ -51,6 +54,15 @@ CHECK_PATH = HERE / "land_check.py"
 # starts in tens of seconds, and merges one PR at a time per repository.
 QUEUE_WAIT = 180.0
 POLL_EVERY = 5.0
+# How long a gate is waited for: past the slowest project's (agent-terminal's eleven
+# minutes). `/land` runs this in the background, and a gate slower still, or a wait that
+# was stopped, costs nothing: the PR merges itself.
+GATE_WAIT = 900.0
+GATE_POLL = 15.0
+# The conclusions of a gate run that mean the change is at fault.
+RED = ("failure", "timed_out", "startup_failure")
+# How much of the fixers' objection is printed: its end, which names what is left.
+FIXERS_SHOWN = 3000
 # What git says when another fetch holds the ref this one would move, and how many
 # fetches `fetch` makes before that refusal is the run's.
 REF_LOCKED = "cannot lock ref"
@@ -307,6 +319,73 @@ def merge_it(repo: Repo, number: int, merger, run, sleep, clock) -> str:
     return LANDED
 
 
+def format_change(repo: Repo, files: list[str], run) -> str:
+    """Run the commit-stage fixers over `files` and commit what they rewrote; what they
+    still object to, or "".
+
+    A change that waits for its gate has no tidy behind it, so CI would refuse it over
+    formatting alone. `ship.py --fix` is what an intent's ship runs too. Said, never
+    raised: CI judges the PR either way, and a tree with no pre-commit must still land.
+    Staged between the two tries, because detect-secrets refuses an unstaged baseline."""
+    script = repo.root / "scripts" / "ship.py"
+    present = [name for name in files if (repo.root / name).is_file()]
+    if not script.is_file() or not present:
+        return ""
+    said = ""
+    for _attempt in (1, 2):
+        done = run(
+            [sys.executable, str(script), "--fix", *present],
+            cwd=repo.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        git(["add", "-A"], run, repo.root)
+        said = f"{done.stdout or ''}{done.stderr or ''}".strip()
+        if done.returncode == 0:
+            said = ""
+            break
+    if git(["diff", "--cached", "--name-only"], run, repo.root):
+        git(["commit", "--quiet", "-m", "Apply the commit-stage fixers"], run, repo.root)
+    return said[-FIXERS_SHOWN:]
+
+
+def red_gate(repo: Repo, sha: str, merger, run) -> str:
+    """The URL of the gate run that failed on `sha`, or "" while none has: a run whose
+    jobs all skipped, one cancelled by a newer one and one still going all say nothing."""
+    listed = merger.gh_json(f"repos/{repo.slug}/actions/runs?head_sha={sha}&per_page=100", run)
+    for entry in (listed or {}).get("workflow_runs") or []:
+        if entry.get("name") == merger.GATE_WORKFLOW and entry.get("conclusion") in RED:
+            return str(entry.get("html_url") or "its PR's checks")
+    return ""
+
+
+def await_gate(repo: Repo, number: int, merger, run, sleep, clock) -> str:
+    """Wait for the PR's gate, `GATE_WAIT` at most, then for the merge that follows it.
+
+    A red gate raises `LandError` naming the run: the session that wrote the change is
+    still here, and the fix pass would have to send another one at it. Still going at the
+    end is `GATED`: the PR merges itself, and nothing here is needed for that."""
+    sha = git(["rev-parse", "HEAD"], run, repo.root)
+    deadline = clock() + GATE_WAIT
+    while True:
+        pr = merger.gh_json(f"repos/{repo.slug}/pulls/{number}", run) or {}
+        if pr.get("merged"):
+            return LANDED
+        if pr.get("mergeable") is False:
+            return CONFLICT
+        if merger.gate_verdict(repo.slug, pr, run, sha)[0]:
+            return merge_it(repo, number, merger, run, sleep, clock)
+        if url := red_gate(repo, sha, merger, run):
+            raise LandError(
+                f"#{number} did not merge: its checks failed ({url}). Fix what they name and "
+                "run this again; the same PR is reused."
+            )
+        if pr.get("state") == "closed" or clock() >= deadline:
+            return GATED
+        sleep(GATE_POLL)
+
+
 def main_checkout(repo: Repo, run) -> Path:
     """The checkout every worktree of this repository hangs off: the first one listed."""
     listing = git(["worktree", "list", "--porcelain"], run, repo.root)
@@ -375,8 +454,10 @@ def needs_gate(repo: Repo, files: list[str], merger, run) -> str:
     globs = merger.guarded_globs(base) + merger.guarded_globs(
         settings_at(repo, "HEAD", merger, run)
     )
-    money = merger.guarded_paths(files, globs)
-    return f"touches {', '.join(money)}" if money else ""
+    money = merger.guarded_paths(files, tuple(g for g in globs if g != merger.EVERYTHING))
+    if money:
+        return f"touches {', '.join(money)}"
+    return "is checked first, like every change here" if merger.EVERYTHING in globs else ""
 
 
 def land(
@@ -396,6 +477,9 @@ def land(
     check = check or load_beside("land_check", CHECK_PATH)
     refuse_unreadable(repo, files, run, check)
     skew = skew_keys(repo, files, merger, run, check)
+    gate_for = needs_gate(repo, files, merger, run)
+    if gate_for and (objections := format_change(repo, files, run)):
+        print(f"The commit-stage checks object, and CI will too:\n{objections}")
     body = check.with_skew_line(args.body, skew) if skew else args.body
     git(["push", "--quiet", "-u", "origin", f"HEAD:refs/heads/{branch}"], run, repo.root)
     number = open_pr(repo, branch, args.title, body, merger, run)
@@ -404,7 +488,6 @@ def land(
     if merger.held({"body": args.body, "labels": []}) or merger.held(pr) or pr.get("draft"):
         print(f"#{number} is held or a draft: it waits for the person.")
         return HELD
-    gate_for = needs_gate(repo, files, merger, run)
     if skew:
         # Merged now, it reddens the project's vendored contract test until a release
         # carrying the keys is adopted; held, the fix pass releases it at that adoption.
@@ -418,10 +501,17 @@ def land(
         return HELD
     if gate_for:
         label(repo, number, merger.AUTOMERGE_LABEL, merger, run)
-        print(f"#{number} {gate_for}: it merges itself once its gate is green.")
-        return GATED
-    label(repo, number, merger.MERGE_NOW_LABEL, merger, run)
-    outcome = merge_it(repo, number, merger, run, sleep, clock)
+        print(f"#{number} {gate_for}: waiting for its checks before it merges.", flush=True)
+        outcome = await_gate(repo, number, merger, run, sleep, clock)
+    else:
+        label(repo, number, merger.MERGE_NOW_LABEL, merger, run)
+        outcome = merge_it(repo, number, merger, run, sleep, clock)
+    report(repo, number, branch, outcome, run)
+    return outcome
+
+
+def report(repo: Repo, number: int, branch: str, outcome: str, run) -> None:
+    """Say how it ended, and once merged bring the main checkout to it."""
     url = f"https://github.com/{repo.slug}/pull/{number}"
     if outcome == LANDED:
         synced = sync_checkout(repo, run, branch)
@@ -429,9 +519,10 @@ def land(
         print(f"{url} merged. {synced}.\n{next_change}")
     elif outcome == CONFLICT:
         print(f"{url} conflicts: the fix pass resolves it, and it merges itself after.")
+    elif outcome == GATED:
+        print(f"{url} merges itself once its gate is green; its checks are still running.")
     else:
-        print(f"{url} is labelled merge-now and the queue merges it.")
-    return outcome
+        print(f"{url} is labelled to merge and the queue merges it.")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

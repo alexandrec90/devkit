@@ -92,7 +92,17 @@ details.tech summary { cursor: pointer; width: fit-content; }
 .legend { display: flex; gap: 14px; color: var(--text-secondary); font-size: 12px; margin: 4px 0 6px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 svg text { fill: var(--text-tertiary); font-size: 10px; }
-.tablewrap { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.tablewrap { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px;
+  /* `clip`, not `hidden` or `auto`: those make this box what a sticky header sticks to, and
+     the header then scrolls off with the page. */
+  overflow: clip; }
+/* A table wider than its box has to scroll sideways, and a box that scrolls is what a
+   sticky header sticks to: `pinHeaders` moves this one's down with the page instead. */
+.tablewrap.wide { overflow-x: auto; overflow-y: hidden; }
+.tablewrap > table > thead th { position: sticky; top: var(--top, 0px); z-index: 1;
+  /* A collapsed border stays behind with the rows; a shadow moves with the cell. */
+  border-bottom: none; box-shadow: inset 0 -1px var(--line); }
+.tablewrap.wide > table > thead th { position: relative; top: var(--shift, 0px); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-weight: 600; color: var(--text-secondary); font-size: 12px; padding: 9px 12px;
   border-bottom: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
@@ -232,7 +242,7 @@ button.switch:disabled, select.runs-on:disabled { cursor: progress; color: var(-
 
   <section data-view="logins">
     <h2>Claude logins</h2>
-    <p class="sub">Each PC's Claude Code sign-in, as <span class="mono">claude auth status</span> reports it there, asked at most every 5 minutes (<span class="mono">claude_login.py</span>). A PC that is signed out runs no fixers. <b>Last renewed</b> is the last sign-in or token refresh, which is when the credentials file was last written; a healthy login renews itself and pushes its expiry forward. Red: signed out or expired, so sign in there with <span class="mono">ssh -t &lt;pc&gt; claude auth login</span>. Amber: expiring within 3 days without having refreshed, or not readable.</p>
+    <p class="sub">Each PC's Claude Code sign-in, as <span class="mono">claude auth status</span> reports it there, asked at most every 5 minutes (<span class="mono">claude_login.py</span>). A login ends about a month after the sign-in however much it is used; signing in again is the only thing that extends it. <b>Fixer token</b> is the year-long token that PC's fixers run on, made with <span class="mono">python scripts/setup-fixer-token.py</span>; with one, they keep running while the PC is signed out. Remote Control and connectors always need the login. <b>Last renewed</b> is when the credentials file was last written. Red: signed out or expired, so sign in there with <span class="mono">ssh -t &lt;pc&gt; claude auth login</span>. Amber: the login ends within a week or could not be read, or the token is ending, ended or refused.</p>
     <div class="tablewrap"><table id="logins"></table></div>
   </section>
 
@@ -754,7 +764,7 @@ function renderLogins(s) {
   $("count-logins").textContent = bad ? `(${bad} need attention)` : "";
   const cell = (v) => v ? esc(v) : '<span class="muted">—</span>';
   const stamp = (iso, rel) => iso ? `${when(iso)}<div class="muted">${esc(rel(iso))}</div>` : '<span class="muted">—</span>';
-  $("logins").innerHTML = `<thead><tr><th>PC</th><th>Status</th><th>Account</th><th>Plan</th><th>Last renewed</th><th>Expires</th><th>Checked</th></tr></thead><tbody>` +
+  $("logins").innerHTML = `<thead><tr><th>PC</th><th>Status</th><th>Account</th><th>Plan</th><th>Last renewed</th><th>Expires</th><th>Fixer token</th><th>Checked</th></tr></thead><tbody>` +
     (rows.length ? rows.map((h) => `<tr>
       <td>${pill(h.state, h.host)}</td>
       <td class="wrap">${h.status ? esc(h.status) : ""}${h.logged_in && h.method ? ` <span class="muted">(${esc(h.method)})</span>` : ""}${h.detail ? `<div class="muted">${esc(h.detail)}</div>` : ""}</td>
@@ -762,8 +772,9 @@ function renderLogins(s) {
       <td>${cell(h.plan)}</td>
       <td class="when">${stamp(h.renewed, ago)}</td>
       <td class="when">${stamp(h.expires, until)}</td>
+      <td class="when">${h.token?.expires ? stamp(h.token.expires, until) : cell(h.token?.state)}</td>
       <td class="when">${stamp(h.checked, ago)}</td></tr>`).join("")
-    : `<tr><td colspan="7" class="muted">No PC has answered yet.</td></tr>`) + "</tbody>";
+    : `<tr><td colspan="8" class="muted">No PC has answered yet.</td></tr>`) + "</tbody>";
 }
 
 function renderCounts(s) {
@@ -851,6 +862,26 @@ $("refresh").onclick = async () => {
   }
 };
 window.addEventListener("resize", () => last && render(last));
+
+// Column headers stick just below the page's bar, whose height changes as its pills wrap,
+// and a table too wide for its box has its headers moved there (`.tablewrap.wide`), never
+// past its own last row.
+function pinHeaders() {
+  const edge = document.querySelector(".top").offsetHeight;
+  document.querySelectorAll(".tablewrap.wide").forEach((box) => {
+    const table = box.firstElementChild, room = table.offsetHeight - (table.tHead?.offsetHeight || 0);
+    const past = edge - table.getBoundingClientRect().top;
+    box.style.setProperty("--shift", Math.max(0, Math.min(past, room)) + "px");
+  });
+}
+const layout = new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--top", document.querySelector(".top").offsetHeight + "px");
+  document.querySelectorAll(".tablewrap").forEach((box) =>
+    box.classList.toggle("wide", box.firstElementChild.offsetWidth > box.clientWidth));
+  pinHeaders();
+});
+window.addEventListener("scroll", pinHeaders, {passive: true});
+document.querySelectorAll(".top, .tablewrap, .tablewrap > table").forEach((el) => layout.observe(el));
 show(view);
 poll();
 setInterval(poll, 60000);

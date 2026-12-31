@@ -92,6 +92,10 @@ class World:
         self.attention: list[bool] = []
         self.behind = ""
         self.adopted = False
+        # Whether a fixer is sent at each fail before the next run, as the dispatch ledger
+        # beside this devkit has it, and whether this PC sends fixers at all.
+        self.fixers = True
+        self.dispatching("dispatch")
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
@@ -106,7 +110,21 @@ class World:
         self.told.append((title, message))
         self.attention.append(attention)
 
+    def dispatching(self, mode: str) -> None:
+        machine = self.root.parent / ".devkit-machine.json"
+        machine.write_text(json.dumps({"devkit.fixPass": mode}), encoding="utf-8")
+
+    def send(self, check: ac.Check, **fields) -> None:
+        """One session sent at `check` now, as `fix_ledger.record_sent` keeps it."""
+        ledger = self.root.parent / ".worktrees" / "dispatch.json"
+        ledger.parent.mkdir(exist_ok=True)
+        when = self.clock().astimezone(_dt.timezone.utc).isoformat(timespec="seconds")
+        entry = {"when": when, "sent": 1, "signature": [ac.finding_id("tvshell", check.id)]}
+        ledger.write_text(json.dumps({"k": {**entry, **fields}}), encoding="utf-8")
+
     def tend(self, check: ac.Check, tip: str = TIP) -> tuple[ac.State, list[str]]:
+        if self.fixers:
+            self.send(check)
         state, lines = ac.tend("tvshell", self.checkout, check, tip, self.seams)
         ac.save_state("tvshell", check.id, state, self.root)
         return state, lines
@@ -507,6 +525,64 @@ def test_the_second_fail_is_reported_and_sends_no_further_fixer(tmp_path):
     assert "failed its check 2 times" in title and "step_gap_db=28.5" in message
     state, lines = world.tend(speaker(), tip="f" * 24)
     assert (state.status, lines) == (ac.REPORTED, [])
+
+
+def test_a_merge_with_no_fixer_sent_is_no_attempt(tmp_path):
+    """ibkr_trader's questrade-every-pc, 2026-12-29: two unrelated merges landed half an hour
+    after its first fail, on a PC whose login was gone, and it was written off as failed
+    twice with no fixer ever sent."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.fixers = False
+    world.tend(speaker())
+    world.clock.advance(minutes=30)
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.fails) == (ac.FAILED, 1)
+    assert any(line.startswith("FAILED ") for line in lines), "still red, so one is sent"
+    world.clock.advance(minutes=30)
+    world.send(speaker(), dead="ended without an outcome")
+    assert world.tend(speaker(), tip="d" * 24)[0].fails == 1, "a session that died is none"
+    world.send(speaker())
+    world.clock.advance(hours=1)
+    assert world.tend(speaker(), tip="e" * 24)[0].status == ac.REPORTED
+
+
+def test_a_session_sent_before_the_fail_is_no_attempt_at_it(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.fixers = False
+    world.send(speaker())
+    world.clock.advance(hours=1)
+    world.tend(speaker())
+    world.clock.advance(hours=1)
+    assert world.tend(speaker(), tip=LATER_TIP)[0].status == ac.FAILED
+
+
+def test_a_session_sent_at_another_check_is_none_at_this_one(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    finding = ac.finding_id("tvshell", speaker().id)
+    assert not ac.fixer_sent(world.root, finding), "no ledger yet"
+    world.send(speaker())
+    assert ac.fixer_sent(world.root, finding)
+    assert not ac.fixer_sent(world.root, ac.finding_id("tvshell", "another"))
+
+
+def test_a_check_written_off_with_no_fixer_ever_sent_is_red_again(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    assert _twice_failed(world).status == ac.REPORTED
+    world.fixers = False
+    (tmp_path / ".worktrees" / "dispatch.json").unlink()
+    state, lines = world.tend(speaker(), tip="f" * 24)
+    assert (state.status, state.fails) == (ac.FAILED, 1) and lines
+
+
+def test_a_pc_that_sends_no_fixer_reports_a_check_at_its_first_fail(tmp_path):
+    """Its reds are its own to send at and it sends nobody, so the one road to a session is
+    the harness ledger, which the PC that does send reads."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.fixers = False
+    world.dispatching("off")
+    state, lines = world.tend(speaker())
+    assert (state.status, state.fails, lines) == (ac.REPORTED, 1, [])
+    assert world.tend(speaker())[0].status == ac.REPORTED
 
 
 def test_an_edited_reported_check_is_judged_again_with_a_fresh_count(tmp_path):
