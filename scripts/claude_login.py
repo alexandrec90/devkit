@@ -2,15 +2,13 @@
 """Whether Claude Code on this PC is signed in, to which account, and until when.
 
 The dashboard's Claude logins tab (`devkit_dashboard.merge_logins`) shows one row per PC.
-A PC whose login lapses runs no Remote Control, and no fixer either unless it has a token
-for them (`fixer_token.py`). Before this tab, the only sign was a "your step" row filed
-after a fixer had already been refused. On 2026-12-22 alex-pc's login "could not be
-refreshed", and nothing said when it had last worked.
+A PC whose login lapses runs no fixer at all. Before this tab, the only sign was a "your
+step" row filed after a fixer had already been refused. On 2026-12-22 alex-pc's login
+"could not be refreshed", and nothing said when it had last worked.
 
-Read from `claude auth status`, which prints JSON. `loginExpiresAt` is fixed at the
-sign-in: using Claude does not move it, and only signing in again does (desktop-ml5f3pj's
-was the same on 2026-12-25 and 12-30, its token refreshed daily). The credentials file is
-rewritten on every sign-in and refresh, so its modified time is the last of either. The email and plan
+Read from `claude auth status`, which prints JSON. `loginExpiresAt` moves forward each
+time the CLI refreshes its token. The credentials file is rewritten on every sign-in and
+refresh, so its modified time is the last time the login was renewed. The email and plan
 are the owner's own, shown on a page served only to this machine (`devkit_dashboard.HOST`).
 """
 
@@ -25,14 +23,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-import fixer_token
 import rc_machine
 import sweep
 
 CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
 STATUS_TIMEOUT = 60
-# Every login ends about a month after the sign-in, so the owner gets a week to do it again.
-EXPIRING_DAYS = 7
+# A login refreshes itself long before this, so one this close to its end is no longer
+# refreshing.
+EXPIRING_DAYS = 3
 OK, WARN, FAIL, IDLE = "ok", "warn", "fail", "idle"
 SIGN_IN = "run `claude auth login` on this PC"
 
@@ -121,8 +119,8 @@ def _iso(when: _dt.datetime | None) -> str:
 
 
 def judge(said: dict, now: _dt.datetime) -> tuple[str, str]:
-    """`(state, detail)`. Signed out or expired is red, since nothing that needs the login
-    runs on that PC. Close to expiry, or unreadable, is amber."""
+    """`(state, detail)`. Signed out or expired is red, since no fixer runs on that PC.
+    Close to expiry, or unreadable, is amber."""
     if "error" in said:
         return WARN, str(said["error"])
     if not said.get("loggedIn"):
@@ -133,23 +131,8 @@ def judge(said: dict, now: _dt.datetime) -> tuple[str, str]:
     if expires <= now:
         return FAIL, f"login expired: {SIGN_IN}"
     if expires - now <= _dt.timedelta(days=EXPIRING_DAYS):
-        return WARN, f"login expires soon, and only signing in again extends it: {SIGN_IN}"
+        return WARN, "login expires soon and has not refreshed itself"
     return OK, ""
-
-
-def with_token(state: str, detail: str, token: str) -> tuple[str, str]:
-    """`judge`'s answer with the fixer token's state (`fixer_token.view`) added. A login that
-    is out stays red with a good token: Remote Control and connectors are still down."""
-    said = {
-        fixer_token.EXPIRING_SOON: f"the fixer token ends soon: {fixer_token.SETUP}",
-        fixer_token.EXPIRED: f"the fixer token has ended: {fixer_token.SETUP}",
-        fixer_token.REFUSED: f"Claude refused the fixer token: {fixer_token.SETUP}",
-    }.get(token, "")
-    if state == FAIL and token in (fixer_token.OK, fixer_token.EXPIRING_SOON):
-        said = "; ".join(filter(None, ["fixers still run, on their token", said]))
-    if not said:
-        return state, detail
-    return WARN if state == OK else state, "; ".join(filter(None, [detail, said]))
 
 
 def signed_out(status: Status = read_status, now: _dt.datetime | None = None) -> bool:
@@ -168,11 +151,9 @@ def view(
     time so a test can stand in for the CLI."""
     now = now or _dt.datetime.now(_dt.timezone.utc)
     said = (status or cached_status)()
-    token = fixer_token.view(now)
-    state, detail = with_token(*judge(said, now), token["state"])
+    state, detail = judge(said, now)
     return {
         "state": state,
-        "token": token,
         "detail": detail,
         "logged_in": bool(said.get("loggedIn")),
         "method": str(said.get("authMethod") or ""),

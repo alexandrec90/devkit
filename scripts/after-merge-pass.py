@@ -751,9 +751,6 @@ def _read_back(task: Task, board: Board, cycle: Cycle) -> None:
     if _waits(task, held, result, board, cycle):
         return
     if (state := outcome.removeprefix("its session ")) in NOT_THE_TASKS:
-        tree = Path(str(result["tree"])) if result.get("tree") else None
-        if state == fix_reports.LOGGED_OUT and not fix_loop.fixer_login.refused_again(tree):
-            cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
         _machine_died(task, held, board, state, cycle)
     else:
         _spent_attempt(task, held, board, outcome, cycle)
@@ -764,9 +761,10 @@ def _machine_died(
     task: Task, held: after_merge.Handed, board: Board, state: str, cycle: Cycle
 ) -> None:
     """A session the machine killed: offered again with this attempt given back. A lapsed
-    login with no fixer token to go on is filed first, as the fix pass files it
-    (`fix_loop.LOGIN_KIND`): one group awaiting a person, which also holds every agent
-    task here until a session works again."""
+    login is filed as the fix pass files it (`fix_loop.LOGIN_KIND`), one group awaiting a
+    person, which also holds every agent task here until a session works again."""
+    if state == fix_reports.LOGGED_OUT:
+        cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
     _offer(task, max(held.attempts - 1, 0), board, f"its session {state}", cycle)
 
 

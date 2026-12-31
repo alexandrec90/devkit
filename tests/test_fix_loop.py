@@ -581,21 +581,6 @@ def test_a_session_refused_at_login_is_sent_again_and_filed_once_for_a_person(ct
     assert fix_ledger.sent_since(fix_ledger.read_ledger(ctx.ledger_path), "dependabot", sent) == 0
 
 
-def test_a_session_refused_at_login_asks_nobody_when_a_fixer_token_is_next(ctx, monkeypatch):
-    fix_loop.fixer_login.fixer_token.save("sk-ant-oat01-" + "x" * 40)
-    sent = NOW - _dt.timedelta(minutes=10)
-    fix_ledger.record(ctx.ledger_path, KEY, "n", sent)
-    path = tree(ctx, monkeypatch, sent=sent, transcript_age=_dt.timedelta(minutes=9))
-    refused = {"type": "assistant", "timestamp": sent.isoformat(), "isApiErrorMessage": True}
-    with (fix_reports.transcript_dir(path) / "s.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({**refused, "error": fix_reports.LOGIN_REFUSED}) + "\n")
-    closed, journal = close(ctx)
-    [line] = closed.lines
-    assert line.endswith("logged out; sent again: the fixer token is next")
-    assert journal.findings == []
-    assert fix_ledger.sends(fix_ledger.read_ledger(ctx.ledger_path)[KEY]) == 0
-
-
 def test_a_session_a_hook_refused_is_sent_again_and_filed_once_for_a_person(ctx, monkeypatch):
     """2a1ea923, 31ba56f2 and 18 more: on 2026-12-01 a user-level UserPromptSubmit hook
     naming an unreadable script refused every dispatched prompt, and each fixer was filed

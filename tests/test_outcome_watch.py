@@ -206,8 +206,6 @@ def test_a_report_says_what_this_pc_can_do_and_did(devkit):
     assert list(said["broken"]) == ["radio: its tests on GitHub"]
     assert "claude auth login" in here(devkit, said={"loggedIn": False})["signed_out"]
     assert here(devkit, said={"error": "timed out"})["signed_out"] == "", "not known is not out"
-    watch.fixer_token.save("sk-ant-oat01-" + "x" * 40)
-    assert here(devkit, said={"loggedIn": False})["signed_out"] == "", "fixers run on the token"
 
 
 def test_what_is_broken_keeps_the_time_it_was_first_seen(devkit):
