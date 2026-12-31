@@ -1105,6 +1105,7 @@ def test_cmd_measure_says_waiting_and_exits_on_neither_pass_nor_fail(tmp_path, m
 # after-merge-trees-let-go (2026-12-24): its one command reads desktop-b9fc8vp over ssh,
 # and that PC was off, so the fix was failed on a run that measured nothing.
 AWAY = "ssh: connect to host 100.64.0.1 port 22: Connection timed out"
+HUNG = "timed out after 300s; ended it and its children"
 REMOTE = WAITS.replace(
     """'{python} "{checkout}/checks/desk_media.py" report'""", "'ssh peer report'"
 )
@@ -1138,6 +1139,9 @@ def _peer_check() -> ac.Check:
         ("me@peer: Permission denied (publickey).", 255, False),
         ("Host key verification failed.", 255, False),
         ("the remote command's own 255", 255, False),
+        (HUNG, 124, True),
+        (f"{HUNG}\nand more", 124, False),
+        ("the remote command's own 124", 124, False),
     ],
 )
 def test_only_sshs_own_failure_to_connect_reads_as_unreached(tmp_path, said, code, unreached):
@@ -1152,6 +1156,25 @@ def test_a_step_that_is_not_ssh_is_never_unreached(tmp_path):
     assert not result.unreached
     assert ac.never_connected("ssh.exe peer report", 255, AWAY)
     assert not ac.never_connected("", 255, AWAY)
+    assert not ac.never_connected("python slow.py", 124, HUNG)
+
+
+def test_the_runner_says_what_a_hung_ssh_is_told_by(tmp_path):
+    """The words `never_connected` waits for are the ones the real runner prints."""
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    done = ac.sweep.run_bounded(slow, 1, cwd=str(tmp_path))
+    assert ac.never_connected("ssh peer report", done.returncode, f"{done.stdout}{done.stderr}")
+
+
+def test_a_reported_check_whose_peer_hangs_is_asked_again_and_not_filed_again(tmp_path):
+    """2367be02: `retried` is what files a reported check again as a fix that did not hold."""
+    world = World(tmp_path, Peer(HUNG, 124))
+    held = ac.State(ac.REPORTED, _peer_check().digest, fails=2, concluded="2020-01-01T00:00:00")
+    ac.save_state("tvshell", "desk-media", held, world.root)
+    for calls in (1, 2):
+        state, lines = world.tend(_peer_check())
+        assert (state.status, state.retried, lines) == (ac.REPORTED, "", [])
+        assert world.runner.calls == calls
 
 
 @pytest.mark.parametrize(

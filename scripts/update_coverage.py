@@ -757,6 +757,8 @@ def failure(source: Source, root: Path, state: dict, now: _dt.datetime) -> fix_p
     left = [gap for gap in gaps if not any(names(gap, pr) for pr in prs)]
     if not left:
         return None
+    first = state["projects"][project]
+    opened = [_moment(first[gap.key]) or now for gap in left]
     made = fix_plan.Failure(
         kind=fix_plan.DEPENDABOT,
         project=project,
@@ -766,6 +768,7 @@ def failure(source: Source, root: Path, state: dict, now: _dt.datetime) -> fix_p
         base=base,
         workflow="update coverage",
         signature=tuple(gap.entry for gap in left),
+        days_waiting=(now - min(opened)) / _dt.timedelta(days=1),
     )
     where = root / gate_evidence.evidence_slot(made)
     where.mkdir(parents=True, exist_ok=True)

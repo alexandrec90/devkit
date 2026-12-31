@@ -663,6 +663,19 @@ def test_the_gaps_are_one_failure_with_the_files_on_disk(tmp_path):
     assert uc.evidence_text("p", []) == "# What no updater moves in p\n\n"
 
 
+def test_a_failure_says_how_long_its_oldest_unanswered_gap_has_waited(tmp_path):
+    files = {".nvmrc": "24", "package.json": PACKAGE, ".github/dependabot.yml": CONFIG}
+    seen = {"node": (NOW - 5 * DAY).isoformat(), "npm /": (NOW - 2 * DAY).isoformat()}
+    state = {"newest": LATEST, "projects": {"roguelike": seen}}
+    failure = made(tmp_path, files, state=state)
+    assert failure is not None and failure.days_waiting == 5.0
+    moved = {"title": "Move Node to 26", "body": ""}
+    failure = made(tmp_path, files, [moved], state)
+    assert failure is not None and failure.days_waiting == 2.0, "the older one has its PR"
+    fresh = made(tmp_path, files)
+    assert fresh is not None and fresh.days_waiting == 0.0
+
+
 def test_an_open_pr_that_says_so_answers_its_gap_alone(tmp_path):
     files = {".nvmrc": "24", "package.json": PACKAGE, ".github/dependabot.yml": CONFIG}
     pr = {"title": "Move Node to 26", "body": ""}
