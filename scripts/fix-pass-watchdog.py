@@ -756,6 +756,18 @@ def is_elevated() -> bool:
         return False
 
 
+def token_flags() -> list[str]:
+    """`fixer_token.flags`, spelled here for the same reason: a rescue is owed most on a PC
+    whose login lapsed. `test_fix_pass_watchdog` holds the two equal."""
+    given = os.environ.get("DEVKIT_FIXER_TOKEN_FILE")
+    file = Path(given) if given else Path.home() / ".devkit" / "fixer-login" / "settings.json"
+    try:
+        fresh = time.time() - file.stat().st_mtime < 365 * 24 * 3600
+    except OSError:
+        return []
+    return ["--settings", str(file)] if fresh else []
+
+
 class Lag(NamedTuple):
     """How far the pass's checkout trails `origin/<base>`: `behind_base`'s count, "" for
     none, and the base, "" for the rescue tree's own default branch."""
@@ -810,6 +822,7 @@ def rescue(
         [
             claude,
             "--bg",
+            *token_flags(),
             "--name",
             f"{root.name}/{tree.name}",
             "--append-system-prompt",

@@ -14,6 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_findings
+import fix_reports
+import fixer_token
 import harness_triage as triage
 
 # Stable across every tree it hits, and naming the step no fixer can take, so its group
@@ -30,12 +32,25 @@ def login_refused(history: list[triage.Item] | None, host: str) -> bool:
     """Whether `host` has an open `LOGIN_KIND` row in `history`, the ledger as
     `triage.load` reads it (None reads as empty): its dispatched sessions die at their
     first reply, so a send from it may not hold a claim another PC waits behind
-    (`fix_claims.Turn.held`)."""
+    (`fix_claims.Turn.held`).
+
+    `host` is always this PC, so a fixer token here answers no: its sessions run on that
+    and not on the login the row is about, and no such row is filed while they do
+    (`refused_again`)."""
+    if fixer_token.usable():
+        return False
     marker = f"{LOGIN_KIND}: "
     return any(
         item.fields.get("detail", "").startswith(marker) and item.host == host
         for item in triage.open_items(history or [], (fix_findings.FINDING,))
     )
+
+
+def refused_again(tree: Path | None, writes: bool = True) -> str:
+    """For a session in `tree` that ended on a refused login: what its re-send runs on
+    instead (`fixer_token.after_refusal`), or "" when the owner has to sign in."""
+    argv = fix_reports.launch_argv(tree) if tree else []
+    return fixer_token.after_refusal(fixer_token.used(argv), writes)
 
 
 def login_refused_here(devkit_dir: Path) -> bool:
