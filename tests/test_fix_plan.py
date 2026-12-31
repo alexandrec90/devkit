@@ -761,9 +761,7 @@ def test_a_red_pr_that_just_moved_is_left_to_the_session_that_opened_it():
     answers -- an update, a resolver for what cannot merge -- do not wait."""
     red = failure(number=1, head="agent/a", signature=("tests/t.py::a",), settling=True)
     behind = failure(number=2, head="agent/b", behind=True, settling=True)
-    conflicted = failure(
-        number=3, head="agent/c", signature=(fix_plan.CONFLICT,), settling=True
-    )
+    conflicted = failure(number=3, head="agent/c", signature=(fix_plan.CONFLICT,), settling=True)
     decisions = fix_plan.plan([red, behind, conflicted], "v0-11-23", PREFIXES)
     assert sorted(actions(decisions)) == sorted(
         [

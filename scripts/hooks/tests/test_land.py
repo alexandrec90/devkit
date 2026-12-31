@@ -131,7 +131,10 @@ class FakeGitHub:
         self.prs[number]["merged"] = True
 
     def read(self, number: int) -> dict:
-        pr = {**self.prs[number], "head": {"sha": sh(["git", "rev-parse", "HEAD"], self.world.tree)}}
+        pr = {
+            **self.prs[number],
+            "head": {"sha": sh(["git", "rev-parse", "HEAD"], self.world.tree)},
+        }
         labels = self.labels.get(number, [])
         cleared = "merge-now" in labels or ("automerge" in labels and self.gate == "success")
         if cleared and not pr.get("merged"):
