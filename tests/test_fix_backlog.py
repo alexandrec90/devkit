@@ -44,6 +44,7 @@ def row(event: str, fields: str) -> fix_backlog.triage.Item:
         ("fix-pass-finding", "detail=blind-evidence: radio main: names nothing", True),
         ("fix-pass-finding", "detail=fixer-blocked: radio: the fix is in devkit", True),
         ("fix-pass-finding", "detail=after-merge-failed: radio: task x failed", True),
+        ("fix-pass-finding", "detail=dashboard-down: radio's dashboard does not start", True),
         ("scheduled-job-failed", "message=unattended task 'Scheduled: Ship' failed", True),
         ("scheduled-job-failed", "message=unattended task 'Scheduled: Reap Stale' failed", False),
         ("fix-pass-finding", "detail=check-reported: on h the acceptance check x failed", True),

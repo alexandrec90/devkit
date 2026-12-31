@@ -82,7 +82,10 @@ HOLDS_A_PROJECT = (
     "after-merge-failed",
     fix_checks.KIND,
 )
-SENDING_KINDS = frozenset(LOSES_WORK + STOPS_DELIVERY + HOLDS_A_PROJECT)
+# A dashboard that has failed to start for half an hour, Docker being down included
+# (`dashboard_failures.KIND`): the owner asked for a fixer at it on 2026-12-29.
+KEEPS_A_PAGE_DOWN = ("dashboard-down",)
+SENDING_KINDS = frozenset(LOSES_WORK + STOPS_DELIVERY + HOLDS_A_PROJECT + KEEPS_A_PAGE_DOWN)
 DELIVERY_JOBS = re.compile(r"Scheduled: (Ship|Devkit Release|Upgrade Projects|After Merge)\b")
 
 

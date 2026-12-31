@@ -54,6 +54,10 @@ its `.devkit.toml`, run with a button and its output followed on the page. The g
 answers it itself and never wakes the dashboard for it; `script_runs.py` says how a run is
 started and who may start one.
 
+**A dashboard that fails to start is not left at that** (`dashboard_failures.py`). A page
+load that finds Docker down waits for it and goes on by itself; any other failure is tried
+again on the gateway's clock, and one that lasts is put on the ledger for a fixer.
+
 A host command runs under the Node its checkout's frontend asks for
 (`node_toolchain.ensure`): PATH's when it satisfies the pin or `engines.node`, else a
 per-user copy, fetched once. When none can be had the 503 says `node <have> < <need>`.
@@ -121,6 +125,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as _dt
+import functools
 import hashlib
 import html
 import http.client
@@ -142,6 +147,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app_views
 import collector_handoff
+import dashboard_failures
 import devkit_ports
 import machine_path
 import node_toolchain
@@ -779,7 +785,8 @@ async function poll() {
     $("status").innerHTML = '<span class="bad"></span>';
     $("status").firstChild.textContent = "Could not start: " + s.error;
     $("bar").hidden = true; $("hint").hidden = true; $("retry").hidden = false;
-    return;
+    // The gateway tries it again by itself, and this page then loads.
+    return setTimeout(poll, 15000);
   }
   if (!s.waking) return location.reload();
   $("status").textContent = `Starting… ${s.seconds}s` + (s.limit ? ` (allowed ${s.limit}s)` : "");
@@ -1027,6 +1034,10 @@ class NoPage(WakeError):
     its log line is not the "could not wake" that counts as one."""
 
 
+class EngineDown(WakeError):
+    """A dashboard whose start failed because Docker's engine is not there."""
+
+
 # How much of a failed wake's output `build_cause` reads, from the end.
 CAUSE_TAIL_BYTES = 64 * 1024
 # Lines that say why a build died, strongest first: an engine refusal names the Node
@@ -1039,6 +1050,17 @@ _CAUSE_PATTERNS = (
 _NOISE = re.compile(r"A complete log of this run|npm (?:ERR!|error) *$|^\s*at ", re.IGNORECASE)
 
 
+def output_tail(output: Path) -> str:
+    """The end of a wake's output, "" when there is none to read."""
+    try:
+        with output.open("rb") as source:
+            source.seek(0, os.SEEK_END)
+            source.seek(max(0, source.tell() - CAUSE_TAIL_BYTES))
+            return source.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def build_cause(output: Path) -> str:
     """The line in a failed wake's output that says why, "" when it holds none.
 
@@ -1047,20 +1069,23 @@ def build_cause(output: Path) -> str:
     output was on disk all along, so the cause is read from it rather than left to
     whoever opens the file.
     """
-    try:
-        with output.open("rb") as source:
-            source.seek(0, os.SEEK_END)
-            source.seek(max(0, source.tell() - CAUSE_TAIL_BYTES))
-            text = source.read().decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-    lines = [line.strip() for line in _ESCAPES.sub("", text).splitlines() if line.strip()]
+    text = _ESCAPES.sub("", output_tail(output))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
     lines = [line for line in lines if not _NOISE.search(line)]
     for pattern in _CAUSE_PATTERNS:
         hits = [line for line in lines if pattern.search(line)]
         if hits:
             return hits[0] if pattern is _CAUSE_PATTERNS[0] else hits[-1]
     return lines[-1] if lines else ""
+
+
+def died(code: int | None, output: Path) -> WakeError:
+    """The error for a dashboard that exited with `code` before it served."""
+    if dashboard_failures.engine_down(output_tail(output)):
+        return EngineDown(f"{dashboard_failures.ENGINE_DOWN}; see {output}")
+    cause = build_cause(output)
+    said = f": {cause}" if cause else ""
+    return WakeError(f"exited ({code}) before serving{said}; see {output}")
 
 
 def peer_up(host: str) -> bool | None:
@@ -1076,7 +1101,8 @@ def peer_up(host: str) -> bool | None:
 class Machinery:
     """Everything `Backend` asks of the machine, so a test can stand in for any of it.
     `stop` unset is `kill_tree` through `run`. `node` is the Node a host command runs
-    under (`node_toolchain.ensure`): None for a checkout that asks for none."""
+    under (`node_toolchain.ensure`): None for a checkout that asks for none. `report` is
+    where a start that keeps failing goes, as `dashboard_failures.report` takes it."""
 
     run: Run = run_quiet
     start: Callable[..., subprocess.Popen] = spawn
@@ -1086,6 +1112,8 @@ class Machinery:
     pause: Callable[[float], None] = time.sleep
     node: Callable[[Path], node_toolchain.Provision | None] = node_toolchain.ensure
     peer: Callable[[str], bool | None] = peer_up
+    engine: Callable[[], bool] = dashboard_failures.engine_answers
+    report: Callable[..., None] = lambda *_args, **_kwargs: None
 
 
 @dataclass
@@ -1163,7 +1191,10 @@ def start_container(dashboard: Dashboard, checkout: Path, run: Run) -> int:
         timeout=dashboard.start_seconds,
     )
     if up.returncode:
-        tail = (up.stderr or up.stdout or "").strip().splitlines()[-1:]
+        said = up.stderr or up.stdout or ""
+        if dashboard_failures.engine_down(said):
+            raise EngineDown(dashboard_failures.ENGINE_DOWN)
+        tail = said.strip().splitlines()[-1:]
         raise WakeError(f"docker compose up failed: {' '.join(tail) or up.returncode}")
     return dashboard.backend_port
 
@@ -1222,6 +1253,7 @@ class Backend:
         # When a page of it was last loaded, which an open tab's own traffic is not.
         self.last_used = self.last_activity
         self.error = ""
+        self.recovery = dashboard_failures.Recovery(dashboard.project, output, log, machinery)
         # The wake a page load started (`wake_in_background`), and when, for its page.
         self.kick_lock = threading.Lock()
         self.kicked: threading.Thread | None = None
@@ -1234,6 +1266,8 @@ class Backend:
 
     def wake(self) -> int:
         """The port the dashboard serves on, starting it first if it sleeps."""
+        if self.recovery.waiting and not self.awake:
+            raise WakeError(self.recovery.waiting)
         with self.lock:
             started = self.last_activity = self.clock()
             if self.awake and self._alive():
@@ -1245,9 +1279,12 @@ class Backend:
                 self.error = str(exc)
                 failed = "nothing to show" if isinstance(exc, NoPage) else "could not wake"
                 self.log(f"{self.dashboard.project}: {failed}: {exc}")
+                if not (self.dashboard.app or (self.remote and not self.host.standing_in)):
+                    self.recovery.failed(self.error, engine=isinstance(exc, EngineDown))
                 raise
             self.awake = True
             self.error = ""
+            self.recovery.failures.clear()
             took = f"after {self.clock() - started:.1f}s"
             self.log(f"{self.dashboard.project}: awake on {self.backend_port} {took}")
             return self.backend_port
@@ -1272,7 +1309,7 @@ class Backend:
     def _wake_unwatched(self) -> None:
         with contextlib.suppress(WakeError):  # recorded in `error` by `wake`
             if self.views is None:
-                self.wake()
+                self.recovery.patiently(self.wake, EngineDown)
             else:
                 self.views.start(self, self.wake)
 
@@ -1281,6 +1318,7 @@ class Backend:
         ready = self.ready()
         kicked = self.kicked
         waking = not ready and (self.lock.locked() or (kicked is not None and kicked.is_alive()))
+        output = [] if self._compose else tail_since(self.output, self.kicked_wall)
         return {
             "project": self.dashboard.project,
             "awake": ready,
@@ -1288,7 +1326,7 @@ class Backend:
             "seconds": int(self.clock() - self.kicked_at) if kicked is not None else 0,
             "limit": self.dashboard.start_seconds,
             "error": "" if ready or waking else self.error,
-            "output": [] if self._compose else tail_since(self.output, self.kicked_wall),
+            "output": output + [said for said in [self.recovery.waiting] if said],
         }
 
     @property
@@ -1313,6 +1351,8 @@ class Backend:
                 self.awake = True
                 self.backend_port = dashboard.backend_port
                 self.last_activity = self.clock()
+                self.error = ""
+                self.recovery.failures.clear()
             self.log(f"{dashboard.project}: found awake, adopted")
 
     def tick(self) -> None:
@@ -1320,10 +1360,13 @@ class Backend:
 
         An asleep container is probed too: a `docker compose up -d` of the whole stack,
         by hand or by another job, starts it behind the gateway's back, and unadopted it
-        would never sleep again.
+        would never sleep again. One whose last start failed is tried again when due.
         """
-        if not self.awake and self._compose:
-            self.adopt()
+        if not self.awake:
+            if self._compose:
+                self.adopt()
+            if not self.awake and self.recovery.failures.due():
+                self.wake_in_background()
             return
         with self.lock:
             if not self.awake:
@@ -1357,6 +1400,7 @@ class Backend:
             "awake": self.awake,
             "idleSeconds": idle_for if self.awake else None,
             "error": self.error,
+            "failing": self.recovery.failures.since is not None,
             "host": self.remote,
             "standingIn": self.awake and self.host.standing_in,
         }
@@ -1432,9 +1476,7 @@ class Backend:
             if not self._alive():
                 code = self.process.returncode if self.process else None
                 self.process = None
-                cause = build_cause(self.output)
-                said = f": {cause}" if cause else ""
-                raise WakeError(f"exited ({code}) before serving{said}; see {self.output}")
+                raise died(code, self.output)
             if self.probe(port, path or dashboard.path):
                 self.backend_port = port
                 return
@@ -1456,6 +1498,17 @@ class Backend:
             self.stop(self.process)
         self.process = None
         self.awake = False
+
+
+def resume(backends: Iterable[Backend], state: Mapping[str, Any]) -> None:
+    """Go on trying what the gateway before this one, whose `state` this is, left failing:
+    a handover to merged code would otherwise forget it."""
+    rows = state.get("dashboards")
+    for backend in backends:
+        row = rows.get(backend.dashboard.project) if isinstance(rows, Mapping) else None
+        if isinstance(row, Mapping) and row.get("failing") and not backend.remote:
+            backend.error = str(row.get("error") or "")
+            backend.recovery.failures.failed()
 
 
 def views_of(main: Backend) -> app_views.Views:
@@ -1960,6 +2013,7 @@ def serve(
             python=python,
             log=log,
             output=output,
+            machinery=Machinery(report=functools.partial(dashboard_failures.report, root)),
         )
         backend.remote = remote
         if dashboard.app:
@@ -1976,6 +2030,7 @@ def serve(
         return 0
     own = OwnCode.now(REPO_ROOT, [*own_sources(), project_registry.registry_path(root)])
     gateway = Gateway(backends, log=log, state_path=root / STATE, stale=own.stale)
+    resume(backends, read_state(root / STATE))
     merged = False
     try:
         merged = gateway.run()
