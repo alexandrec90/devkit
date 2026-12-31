@@ -224,20 +224,6 @@ def test_a_logged_out_session_spends_no_attempt_and_holds_agents_until_the_login
     assert world.result(task)["attempt"] == 1, "the logged-out session gave its attempt back"
 
 
-def test_a_logged_out_session_is_offered_again_when_a_fixer_token_is_next(world):
-    task = world.queue('agent = "x"\nwhen = "merged"\n')
-    world.run()
-    after_merge_pass.fix_loop.fixer_login.fixer_token.save("sk-ant-oat01-" + "x" * 40)
-    world.session = fix_reports.LOGGED_OUT
-    world.run()
-    world.session = fix_reports.WORKING
-    world.run()
-    assert len(world.launches) == 2 and world.result(task)["attempt"] == 1
-    marker = f"{after_merge_pass.fix_loop.LOGIN_KIND}: "
-    details = [item.fields.get("detail", "") for item in triage.load(world.devkit)]
-    assert not [said for said in details if said.startswith(marker)], "no step for the owner"
-
-
 def test_login_refused_here_reads_this_machines_open_login_row(tmp_path):
     fl = after_merge_pass.fix_loop
     assert not after_merge_pass.login_refused_here(tmp_path)

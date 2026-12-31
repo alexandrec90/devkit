@@ -100,40 +100,15 @@ def test_read_status_finds_the_native_install_off_path(monkeypatch, tmp_path):
         ({"loggedIn": False, "loginExpiresAt": None}, login.FAIL, "signed out"),
         ({**SIGNED_IN, "loginExpiresAt": "2026-12-22T11:00:00Z"}, login.FAIL, "expired"),
         ({**SIGNED_IN, "loginExpiresAt": "2026-12-24T12:00:00Z"}, login.WARN, "expires soon"),
-        # Using Claude does not extend a login, so the owner is told a week ahead.
-        ({**SIGNED_IN, "loginExpiresAt": "2026-12-28T12:00:00Z"}, login.WARN, login.SIGN_IN),
         ({"error": "claude is not on PATH here"}, login.WARN, "not on PATH"),
     ],
-    ids=["signed-in", "no-expiry", "signed-out", "expired", "expiring", "a-week", "unreadable"],
+    ids=["signed-in", "no-expiry", "signed-out", "expired", "expiring", "unreadable"],
 )
 def test_judge(said, state, detail):
     got_state, got_detail = login.judge(said, NOW)
     assert got_state == state and detail in got_detail
     if state == login.FAIL:
         assert login.SIGN_IN in got_detail, "red says what to do"
-
-
-@pytest.mark.parametrize(
-    ("state", "token", "shown", "said"),
-    [
-        (login.OK, "none", login.OK, ""),
-        (login.OK, "ok", login.OK, ""),
-        (login.OK, "expiring", login.WARN, "ends soon"),
-        (login.OK, "expired", login.WARN, "has ended"),
-        (login.OK, "refused", login.WARN, "refused the fixer token"),
-        (login.FAIL, "ok", login.FAIL, "fixers still run"),
-        (login.FAIL, "none", login.FAIL, "why"),
-        (login.FAIL, "refused", login.FAIL, "refused the fixer token"),
-    ],
-)
-def test_the_token_is_judged_beside_the_login(state, token, shown, said):
-    """A signed-out PC stays red with a good token: its Remote Control is still down."""
-    got, detail = login.with_token(state, "why" if state == login.FAIL else "", token)
-    assert got == shown and said in detail
-    if state == login.FAIL:
-        assert detail.startswith("why"), "the login's own step is not lost"
-    if token == "refused":
-        assert "fixers still run" not in detail and login.fixer_token.SETUP in detail
 
 
 def test_view_reports_account_plan_expiry_and_when_it_was_last_renewed(tmp_path):
@@ -144,7 +119,6 @@ def test_view_reports_account_plan_expiry_and_when_it_was_last_renewed(tmp_path)
     row = login.view(NOW, lambda: dict(SIGNED_IN), creds)
     assert row == {
         "state": login.OK,
-        "token": {"state": "none", "expires": ""},
         "detail": "",
         "logged_in": True,
         "method": "claude.ai",

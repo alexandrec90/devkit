@@ -234,12 +234,6 @@ def _launch_record(tree: Path) -> dict:
     return record if isinstance(record, dict) else {}
 
 
-def launch_argv(tree: Path) -> list[str]:
-    """The command line `tree`'s session was launched with; none where nothing says."""
-    argv = _launch_record(tree).get("argv")
-    return [str(word) for word in argv] if isinstance(argv, list) else []
-
-
 def launch_refused(tree: Path) -> bool:
     """This dispatch's launcher exited non-zero; `stamp` clears an older record."""
     record = _launch_record(tree)
