@@ -1,0 +1,21 @@
+request = """
+"I'm certain I closed chrome's window before I left. [...] Please check [...] how to reliably
+clear up chrome processes." Then: "Do add task but it has to live in a repo so it can be
+ported anywhere."
+"""
+symptom = """
+On 2026-12-29 Chrome was still running on desktop-ml5f3pj hours after its last window was
+closed: thirteen processes and no window, minimised or otherwise, on a PC short of memory.
+"""
+asked = "2026-12-29"
+on = "DESKTOP-ML5F3PJ"
+# Only the owner closing Chrome, and Chrome not ending by itself, brings it about.
+case = "idle_chromes_ended"
+run = ['{python} "{checkout}/checks/idle_chrome_ended.py" "{deployed}"']
+
+[measure.idle_chromes_ended]
+min = 1
+
+# One the job's latest pass found with no window and did not end.
+[measure.idle_chrome_left]
+max = 0

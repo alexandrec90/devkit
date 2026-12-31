@@ -1,0 +1,26 @@
+request = """
+For tables like http://127.0.0.1:8790/#jobs, the column headers should remain visible if I
+scroll down past them
+"""
+symptom = """
+On 2026-12-25 the Scheduled jobs table was longer than the window, and scrolling down it
+took its column names off the screen, leaving columns of numbers with nothing to say what
+they were. Every other table on the page did the same.
+"""
+asked = "2026-12-25"
+# The PC the owner reads the page on.
+on = "DESKTOP-ML5F3PJ"
+# Opens the real page, with its real rows, in a headless Edge and scrolls each tab's tables.
+run = ['{python} "{checkout}/checks/table_headers_stay.py"']
+
+# 1 when the Scheduled jobs table, the one the request names, was scrolled past its header.
+[measure.jobs_table_scrolled]
+min = 1
+
+# Tables scrolled past their header, at a wide and a narrow window: none measured nothing.
+[measure.tables_scrolled]
+min = 2
+
+# Of those, the ones whose column names were then not on the screen.
+[measure.headers_out_of_sight]
+max = 0

@@ -370,7 +370,6 @@ ARTIFACTS: dict[str, str] = {
     "devkit-rc-servers": "logs/rc-servers.log",
     "devkit-reap-stale": "logs/reap-stale.log",
     "devkit-workspace-status": "logs/scheduled-workspace-status.log",
-    "devkit-fleet-audit": "logs/scheduled-fleet-audit.log",
     "devkit-installers": "logs/installers.log",
     "devkit-fix-pass": "logs/fix-pass.log",
     "devkit-fix-trigger": "logs/scheduled-fix-trigger.log",
@@ -382,7 +381,7 @@ ARTIFACTS: dict[str, str] = {
     "devkit-medium-tier": "logs/scheduled-medium-tier.log",
     "devkit-after-merge": "logs/scheduled-after-merge.log",
     "devkit-resources": "logs/scheduled-resources.log",
-    "devkit-secrets": "logs/scheduled-secrets.log",
+    "devkit-secrets": "logs/scheduled-secrets.log",  # pragma: allowlist secret - a log's path
     # Absolute, the one job here that may not write in a checkout (`elevated_worker.py`).
     "devkit-elevated": "C:/ProgramData/devkit/elevated/worker.log",
 }

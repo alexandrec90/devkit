@@ -6,6 +6,7 @@ suite asserts what was asked and what was made of the answer, and never opens a 
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import subprocess
 import sys
@@ -508,6 +509,22 @@ def test_the_evidence_root_sits_in_the_projects_root(tmp_path):
     """Outside every checkout, so no project's tree gains an untracked directory, and
     beside the checkouts so one machine has one place to clear."""
     assert ev.evidence_root(tmp_path) == tmp_path / ".evidence"
+
+
+@pytest.mark.parametrize(
+    ("moved", "settling"),
+    [
+        ("2026-12-30T11:45:00Z", True),
+        ("2026-12-30T11:29:00Z", False),
+        ("2026-12-30T11:45:00", False),  # no zone: cannot be compared, so not held
+        ("", False),
+        (None, False),
+    ],
+)
+def test_a_pr_that_moved_minutes_ago_is_settling(moved, settling):
+    now = dt.datetime(2026, 12, 30, 12, 0, tzinfo=dt.UTC)
+    assert ev.is_settling(pr(updatedAt=moved), now) is settling
+    assert ev.pr_failure("carameli", pr(updatedAt=moved), now).settling is settling
 
 
 def test_a_pr_becomes_a_failure_with_its_branch_sha_and_reason():

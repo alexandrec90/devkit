@@ -22,7 +22,9 @@ fixers, test runs and queue sessions while an idle laptop watched. A role says i
 
 What is heavy is the caller's to say, and listed in `scripts/CLAUDE.md`: the medium tier,
 the local end-to-end tier, a fixer session, and a queue `run` or `agent` task. Everything
-cheap -- the fix trigger, ship, an elevated request, the reconcile -- ignores the role.
+cheap -- the fix trigger, ship, an elevated request, the reconcile -- ignores the role
+when it decides whether to run. Ship, the reconcile and the stale-process reaper do fire
+less often on a `workstation` (`by_role`).
 
 **The setting is this machine's, in `<projects-root>/.devkit-machine.json`**, beside
 `devkit.fixPass` (`project_registry.MACHINE_KEYS`): `"devkit.machineRole"`, read through
@@ -83,6 +85,14 @@ def role_beside(devkit_root: Path) -> str:
     """The role the machine beside the devkit checkout at `devkit_root` has, so a pass
     handed a root in a test reads that root's files and never the live ones."""
     return role_here(projects_root.projects_root(devkit_root))
+
+
+def by_role(usual: int, workstation: int, root: Path | None = None) -> int:
+    """`workstation` on a PC a person works at, `usual` on a worker or one with no role.
+
+    How often a background job fires, for the jobs that run on every PC whatever its
+    role: they are cheap once and not every two minutes, on a desk short of memory."""
+    return workstation if role_here(root) == WORKSTATION else usual
 
 
 def dispatches_beside(devkit_root: Path) -> bool:

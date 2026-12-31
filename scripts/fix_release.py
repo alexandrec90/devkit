@@ -500,6 +500,10 @@ def cut_release(
     sweep.git_for(devkit)("fetch", "--quiet", "--tags", "origin")
     base = release_pipeline.release_base(devkit)
     owed = release_pipeline.release_needed(devkit, tag, base) if tag else []
+    if owed and (why := release_pipeline.not_due(devkit, tag, base, now)):
+        # Most of a week is this, so the last release's adoptions are still seen to.
+        waiting = f"not started -- {len(owed)} change(s) wait: {why}"
+        return retry_adoptions(root, tag, dispatching, now) or waiting
     in_flight = release_pr_in_flight(devkit, now) if owed else 0
     verdict = base_verdict(devkit_green, base)
     if why := release_refusal(owed, tag, verdict, in_flight, last_started(devkit), now):

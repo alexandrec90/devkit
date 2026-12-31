@@ -1,4 +1,4 @@
-"""`scripts/acceptance.py`: a fix is closed by a check a separate checker ran, not by its fixer."""
+"""`scripts/acceptance.py`: a fix is closed by the numbers this script measured, not by its fixer."""
 
 from __future__ import annotations
 
@@ -88,23 +88,20 @@ class World:
         self.checkout = tmp_path / "tvshell"
         self.clock = Clock()
         self.runner = runner or Runner()
-        self.launched: list[tuple[Path, str, str]] = []
         self.told: list[tuple[str, str]] = []
         self.attention: list[bool] = []
-        self.refuse = ""
-        self.stopped: list[Path] = []
-        self.login_refused = False
         self.behind = ""
         self.adopted = False
+        # Whether a fixer is sent at each fail before the next run, as the dispatch ledger
+        # beside this devkit has it, and whether this PC sends fixers at all.
+        self.fixers = True
+        self.dispatching("dispatch")
         self.seams = ac.Seams(
             root=self.root,
             runner=self.runner,
-            launch=self._launch,
-            stop=self._stop,
             notify=self._notify,
             now=self.clock,
             host=host,
-            login_refused=lambda _root: self.login_refused,
             behind=lambda _checkout, _tip: self.behind,
             adopted=lambda _checkout, _judged, _tip: self.adopted,
         )
@@ -113,52 +110,47 @@ class World:
         self.told.append((title, message))
         self.attention.append(attention)
 
-    def _launch(self, cwd: Path, name: str, prompt: str) -> str:
-        self.launched.append((cwd, name, prompt))
-        return self.refuse
+    def dispatching(self, mode: str) -> None:
+        machine = self.root.parent / ".devkit-machine.json"
+        machine.write_text(json.dumps({"devkit.fixPass": mode}), encoding="utf-8")
 
-    def _stop(self, session: Path) -> list[str]:
-        self.stopped.append(session)
-        return []
+    def send(self, check: ac.Check, **fields) -> None:
+        """One session sent at `check` now, as `fix_ledger.record_sent` keeps it."""
+        ledger = self.root.parent / ".worktrees" / "dispatch.json"
+        ledger.parent.mkdir(exist_ok=True)
+        when = self.clock().astimezone(_dt.timezone.utc).isoformat(timespec="seconds")
+        entry = {"when": when, "sent": 1, "signature": [ac.finding_id("tvshell", check.id)]}
+        ledger.write_text(json.dumps({"k": {**entry, **fields}}), encoding="utf-8")
 
     def tend(self, check: ac.Check, tip: str = TIP) -> tuple[ac.State, list[str]]:
+        if self.fixers:
+            self.send(check)
         state, lines = ac.tend("tvshell", self.checkout, check, tip, self.seams)
         ac.save_state("tvshell", check.id, state, self.root)
         return state, lines
 
-    def checker_says(self, check: ac.Check, out: str, measures: bool, why: str = "") -> None:
-        """What a checker leaves: the numbers `measure` recorded, then its verdict."""
-        self.clock.advance(minutes=5)
-        stamp = ac.now_stamp(self.clock())
-        result = ac.judge(check, ac.readings(out), at=stamp)
-        ac.record_measured("tvshell", check.id, result, self.root)
-        said = ac.Verdict(measures, why or "it measures the gap", stamp)
-        ac.record_verdict("tvshell", check.id, said, self.root)
-        self.clock.advance(minutes=30)
 
-
-def test_a_machine_whose_login_is_refused_starts_no_checker_and_counts_no_fail(tmp_path):
-    """A checker sent there records nothing, and three silences hand the check back to
-    the owner as a fix that failed."""
-    world = World(tmp_path)
-    world.login_refused = True
-    state, lines = world.tend(speaker())
-    assert world.launched == [] and lines == []
-    assert state.status == ac.PENDING and state.fails == 0 and "login is refused" in state.why
-    world.login_refused = False
-    assert world.tend(speaker())[0].status == ac.CHECKING
-
-
-def test_a_checkout_off_the_tip_starts_no_checker_and_counts_no_fail(tmp_path):
-    """801fca17: sports_betting's checkout was behind origin, so `measure` refused its
-    checker, and that refusal was counted as a fail of the fix."""
+def test_a_checkout_off_the_tip_is_not_judged_and_counts_no_fail(tmp_path):
+    """801fca17: sports_betting's checkout was behind origin, and a run of its older code
+    was counted as a fail of the fix."""
     world = World(tmp_path)
     world.behind = "the checkout is at 117ff16aa, not origin's tip df7b4e5aa"
     state, lines = world.tend(speaker())
-    assert world.launched == [] and lines == []
+    assert world.runner.calls == [] and lines == []
     assert (state.status, state.fails) == (ac.PENDING, 0) and world.behind in state.why
     world.behind = ""
-    assert world.tend(speaker())[0].status == ac.CHECKING
+    state, _ = world.tend(speaker())
+    assert (state.status, state.why) == (ac.PASSED, "")
+
+
+def test_a_failed_check_is_not_judged_at_a_new_tip_the_checkout_has_not_reached(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.tend(speaker())
+    world.behind = "the checkout is at 117ff16aa, not origin's tip df7b4e5aa"
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.fails, lines) == (ac.PENDING, 1, [])
+    world.behind = ""
+    assert world.tend(speaker(), tip=LATER_TIP)[0].status == ac.REPORTED
 
 
 def test_behind_names_a_checkout_not_at_the_tip(monkeypatch, tmp_path):
@@ -173,44 +165,10 @@ def test_behind_names_a_checkout_not_at_the_tip(monkeypatch, tmp_path):
     assert "an unreadable commit" in ac.behind_tip(tmp_path, "abc")
 
 
-def test_a_checker_that_could_not_measure_an_overtaken_tip_is_sent_again(tmp_path):
-    """45dfce5f: origin moved under a running checker, `measure` refused it from then on,
-    and its silence was one of the two fails that hand the check to the owner."""
+def test_a_passed_check_that_fails_again_names_the_tip_it_was_measured_at(tmp_path):
     world = World(tmp_path)
     world.tend(speaker())
-    world.clock.advance(hours=3)
-    state, lines = world.tend(speaker(), tip=LATER_TIP)
-    assert (state.status, state.tip, state.fails, lines) == (ac.CHECKING, LATER_TIP, 0, [])
-    assert len(world.launched) == 2
-    # A verdict given without a measurement says no more about the fix than silence does.
-    stamp = ac.now_stamp(world.clock())
-    said = ac.Verdict(False, "could not measure", stamp)
-    ac.record_verdict("tvshell", "speaker-levels", said, world.root)
-    state, _ = world.tend(speaker(), tip="f" * 24)
-    assert (state.status, state.fails, len(world.launched)) == (ac.CHECKING, 0, 3)
-
-
-def test_a_silent_checkers_fail_is_measured_again_at_the_same_tip(tmp_path):
-    """45dfce5f: only a fail on its numbers was, so a silence waited for a merge nobody
-    owed. The fail stays counted, so a checker that never speaks still reaches the owner."""
-    world = World(tmp_path, Runner(LOUDMAX))
-    world.tend(speaker())
-    world.clock.advance(hours=3)
-    state, lines = world.tend(speaker())
-    assert (state.status, state.why, state.fails) == (ac.FAILED, ac.NO_VERDICT, 1)
-    assert f"  judged at {TIP[:9]}" in lines
-    assert world.tend(speaker())[0].status == ac.FAILED, "it still misses its numbers"
-    world.runner.out = GOOD
-    assert world.tend(speaker())[0].status == ac.CHECKING
-    world.clock.advance(hours=3)
-    assert world.tend(speaker())[0].status == ac.REPORTED
-
-
-def test_a_passed_check_that_fails_again_names_the_tip_it_was_measured_at(tmp_path):
-    world = World(tmp_path, Runner(LOUDMAX))
-    world.tend(speaker())
-    world.checker_says(speaker(), GOOD, measures=True)
-    world.tend(speaker())
+    world.runner.out = LOUDMAX
     _state, lines = world.tend(speaker(), tip=LATER_TIP)
     assert f"  judged at {LATER_TIP[:9]}" in lines
 
@@ -397,183 +355,64 @@ def test_a_failed_step_stops_the_run_and_fails_the_check(tmp_path):
     assert len(runner.calls) == 2
 
 
-# --- the checker ---------------------------------------------------------------------------
+# --- judging -------------------------------------------------------------------------------
 
 
-def test_a_new_check_starts_a_checker_told_only_the_request_and_the_check(tmp_path):
+def test_a_new_check_is_closed_by_its_numbers_alone(tmp_path):
+    """No Claude session: one judged each new or edited check until 2026-12-28."""
     world = World(tmp_path)
     state, lines = world.tend(speaker())
-    assert (state.status, state.tip, lines) == (ac.CHECKING, TIP, [])
-    [(cwd, name, prompt)] = world.launched
-    assert cwd == ac.check_dir("tvshell", "speaker-levels", world.root) / ac.SESSION_DIR
-    assert sorted(p.name for p in cwd.iterdir()) == [ac.BRIEF_FILE], "nothing of the fixer's"
-    assert name == "devkit/check-tvshell-speaker-levels"
-    for told in (
-        speaker().request,
-        "Bose Revolve II",
-        "measure tvshell speaker-levels",
-        "verdict tvshell speaker-levels",
-        "read no session transcript",
-        '"Could not verify" and "should work" are fails',
-    ):
-        assert told in prompt, told
-
-
-def test_the_checker_is_told_a_stand_in_for_the_owners_content_measures_nothing():
-    """tvshell 2026-12-11: a compressor took test tones from a 57 dB spread to 34 dB and
-    left music 5.4 LU over dialogue on real Pluto audio. The first checker had judged the
-    tone test to measure exactly what was asked."""
-    prompt = " ".join(ac.brief("tvshell", speaker(), TIP).split())
-    for told in (
-        "Nor does a stand-in for the owner's content: test tones, a synthetic signal",
-        "not that the problem went away",
-        "on what the owner actually watches, hears or uses",
-    ):
-        assert told in prompt, told
-
-
-def test_the_checker_may_not_edit_what_it_judges(tmp_path, monkeypatch):
-    seen: list[list[str]] = []
-    monkeypatch.setattr(ac.shutil, "which", lambda _name: "claude")
-
-    def runner(argv, **_kwargs):
-        seen.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
-    assert ac.launch_checker(tmp_path, "n", "p", runner) == ""
-    assert "AskUserQuestion,Edit,Write,NotebookEdit" in seen[0]
-    # The rule every background launcher appends (`test_agent_tabs`), before the
-    # variadic `--disallowedTools` so that flag cannot swallow it.
-    at = seen[0].index("--append-system-prompt")
-    assert seen[0][at + 1] == ac.agent_tabs.FILE_WRITES
-    assert at < seen[0].index("--disallowedTools")
-    monkeypatch.setattr(ac.shutil, "which", lambda _name: None)
-    assert ac.launch_checker(tmp_path, "n", "p", runner) == "claude is not on PATH"
-
-
-def test_a_checker_still_within_time_is_waited_for(tmp_path):
-    world = World(tmp_path)
-    world.tend(speaker())
-    world.clock.advance(minutes=30)
-    state, lines = world.tend(speaker())
-    assert (state.status, lines, len(world.launched)) == (ac.CHECKING, [], 1)
-
-
-def test_only_a_measured_pass_the_checker_says_fits_the_request_closes_it(tmp_path):
-    world = World(tmp_path)
-    world.tend(speaker())
-    world.checker_says(speaker(), GOOD, measures=True, why="It measures the speech-music gap.")
-    state, lines = world.tend(speaker())
-    assert (state.status, lines) == (ac.PASSED, [])
+    assert (state.status, state.tip, state.fails, lines) == (ac.PASSED, TIP, 0, [])
+    assert len(world.runner.calls) == 3, "the check's own commands and nothing else"
     [(title, message)] = world.told
     assert world.attention == [False], "a pass is shown, and needs nothing of the owner"
     assert "passed its check" in title
     assert "step_gap_db=14.3 (needs <= 16) ok" in message
-    assert "It measures the speech-music gap." in message
+    recorded = ac.check_dir("tvshell", "speaker-levels", world.root) / ac.MEASURED_FILE
+    assert json.loads(recorded.read_text(encoding="utf-8"))["passed"] is True
 
 
-def test_a_checker_is_stopped_once_its_verdict_is_read_and_not_before(tmp_path):
-    """A `claude --bg` checker idles as a process after its verdict, and nothing else
-    stops it: four were alive 7.5 hours after launch on desktop-b9fc8vp (2026-12-20)."""
-    world = World(tmp_path)
-    world.tend(speaker())
-    session = world.launched[0][0]
-    world.clock.advance(minutes=30)
-    world.tend(speaker())
-    assert world.stopped == [session], "only the dispatch's own clear-out, never mid-check"
-    world.checker_says(speaker(), GOOD, measures=True)
-    world.tend(speaker())
-    assert world.stopped == [session, session]
-
-
-def test_a_silent_checker_is_stopped_when_its_time_is_up(tmp_path):
-    world = World(tmp_path)
-    world.tend(speaker())
-    world.clock.advance(hours=3)
-    world.tend(speaker())
-    assert world.stopped[-1] == world.launched[0][0]
-
-
-def test_stop_checker_stops_only_an_idle_background_session_in_its_folder(monkeypatch, tmp_path):
-    session = tmp_path / "check" / "session"
-    rows = [
-        {"id": "a", "kind": "background", "pid": 1, "state": "done", "cwd": str(session)},
-        {"id": "b", "kind": "background", "pid": 2, "state": "working", "cwd": str(session)},
-        {"id": "c", "kind": "background", "pid": 3, "state": "done", "cwd": str(tmp_path)},
-    ]
-    calls: list[list[str]] = []
-
-    def run(command, **_kwargs):
-        calls.append(command)
-        out = json.dumps(rows) if command[1] == "agents" else ""
-        return subprocess.CompletedProcess(command, 0, out, "")
-
-    monkeypatch.setattr(ac.sweep, "run_windowless", run)
-    assert ac.stop_checker(session) == [f"a in {session}"]
-    assert calls[1:] == [["claude", "stop", "a"]]
-
-
-def test_a_pass_on_the_wrong_question_is_a_fail(tmp_path):
-    """The 20261209 mark's audio-sync fix was real, and was not the volume problem."""
-    world = World(tmp_path)
-    world.tend(speaker())
-    world.checker_says(speaker(), GOOD, measures=False, why="It measures sync, not volume.")
+def test_a_new_check_whose_step_broke_is_a_fail_naming_the_step(tmp_path):
+    world = World(tmp_path, Runner(fail_at=2))
     state, lines = world.tend(speaker())
-    assert (state.status, state.fails) == (ac.FAILED, 1)
-    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels - the checker judged")
-    assert "  checker: It measures sync, not volume." in lines
+    assert (state.status, state.fails, state.why) == (ac.FAILED, 1, ac.MISSED)
+    assert "  stopped: step 2 exited 3: device not found" in lines
 
 
-def test_a_checker_that_never_says_is_a_fail_once_its_time_is_up(tmp_path):
+def test_a_check_left_mid_checker_by_an_older_devkit_is_measured(tmp_path):
+    """The states on disk when the checker session went: `checking`, with fields gone."""
     world = World(tmp_path)
-    world.tend(speaker())
-    world.clock.advance(hours=3)
-    state, lines = world.tend(speaker())
-    assert (state.status, state.why) == (ac.FAILED, "the checker recorded no verdict")
-    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels")
-
-
-def test_files_from_an_earlier_checker_say_nothing_about_this_one(tmp_path):
-    world = World(tmp_path)
-    check = speaker()
-    old = ac.now_stamp(NOON - _dt.timedelta(days=1))
-    ac.record_measured("tvshell", check.id, ac.judge(check, ac.readings(GOOD), at=old), world.root)
-    ac.record_verdict("tvshell", check.id, ac.Verdict(True, "old", old), world.root)
-    world.tend(check)
-    assert not (ac.check_dir("tvshell", check.id, world.root) / ac.VERDICT_FILE).exists()
-    world.clock.advance(hours=3)
-    state, _ = world.tend(check)
-    assert state.status == ac.FAILED
+    path = ac.check_dir("tvshell", "speaker-levels", world.root) / ac.STATE_FILE
+    path.parent.mkdir(parents=True)
+    old = {"status": "checking", "digest": speaker().digest, "fails": 1, "verdict": {}}
+    path.write_text(json.dumps({**old, "dispatched": "2026-12-28T04:00:00"}), encoding="utf-8")
+    state, _ = world.tend(speaker())
+    assert (state.status, state.fails) == (ac.PASSED, 1)
 
 
 def test_a_fail_goes_to_the_fixer_with_the_numbers_until_the_tip_moves(tmp_path):
     world = World(tmp_path, Runner(LOUDMAX))
-    world.tend(speaker())
-    world.checker_says(speaker(), LOUDMAX, measures=True)
     _state, first = world.tend(speaker())
     _state, again = world.tend(speaker())
     assert first == again
     assert "  measured: step_gap_db=28.5 (needs <= 16) FAIL; peak_dbfs=-0.2 (needs < 0) ok" in again
     assert "  owner asked: " + speaker().request in again
-    assert len(world.launched) == 1, "no second checker while the fix has not moved"
     state, lines = world.tend(speaker(), tip=LATER_TIP)
-    assert (state.status, state.tip, lines, len(world.launched)) == (ac.CHECKING, LATER_TIP, [], 2)
+    assert (state.status, state.fails, state.tip, lines) == (ac.REPORTED, 2, LATER_TIP, [])
 
 
 def test_a_devkit_adoption_is_no_attempt_at_a_failed_check(tmp_path):
-    """82be234e: an adoption merged after d2-trader's first fail, a second checker was sent
-    at its tip, and the check was reported as failed twice with no fixer ever sent."""
-    world = World(tmp_path)
-    world.tend(speaker())
-    world.checker_says(speaker(), GOOD, measures=False)
+    """82be234e: an adoption merged after d2-trader's first fail, the check was judged
+    at its tip, and reported as failed twice with no fixer ever sent."""
+    world = World(tmp_path, Runner(LOUDMAX))
     world.tend(speaker())
     world.adopted = True
     state, lines = world.tend(speaker(), tip=LATER_TIP)
     assert (state.status, state.fails, state.tip) == (ac.FAILED, 1, TIP)
-    assert lines and len(world.launched) == 1, "still red for the project's fixer"
+    assert lines, "still red for the project's fixer"
     world.adopted = False
     state, _ = world.tend(speaker(), tip=LATER_TIP)
-    assert (state.status, state.tip) == (ac.CHECKING, LATER_TIP)
+    assert (state.status, state.tip) == (ac.REPORTED, LATER_TIP)
 
 
 @pytest.mark.parametrize(
@@ -646,42 +485,34 @@ def test_a_diff_git_cannot_make_is_not_an_empty_one(monkeypatch, tmp_path):
     assert not ac.adoption_only(tmp_path, TIP, LATER_TIP)
 
 
-def test_a_fail_that_measures_as_passing_at_the_same_tip_goes_back_to_a_checker(tmp_path):
-    """5a96047f: pathswitch's checker read the old tray minutes before a fixer installed
-    the new one over SSH, and the red at that tip kept sending fixers at a check that now
-    measured PASS. Measured again, it goes to a checker, never closed here."""
+def test_a_fail_that_measures_as_passing_at_the_same_tip_is_closed(tmp_path):
+    """5a96047f: pathswitch's old tray was read minutes before a fixer installed the new
+    one over SSH, and the red at that tip kept sending fixers at a check that now
+    measured PASS."""
     world = World(tmp_path, Runner(LOUDMAX))
-    world.tend(speaker())
-    world.checker_says(speaker(), LOUDMAX, measures=True)
     state, lines = world.tend(speaker())
     assert (state.status, state.why) == (ac.FAILED, ac.MISSED) and lines
-    assert not ac.now_passes("tvshell", speaker(), world.checkout, state, world.seams)
+    state, again = world.tend(speaker())
+    assert (state.status, state.fails, again) == (ac.FAILED, 1, lines), "one fail a tip"
     world.runner.out = GOOD  # the install landed without a merge
-    assert ac.now_passes("tvshell", speaker(), world.checkout, state, world.seams)
     state, lines = world.tend(speaker())
-    assert (state.status, state.tip, lines) == (ac.CHECKING, TIP, [])
-    assert len(world.launched) == 2 and state.fails == 1
-    assert world.told == [], "only a checker's pass closes the request"
+    assert (state.status, state.tip, lines) == (ac.PASSED, TIP, [])
+    assert "passed its check" in world.told[-1][0]
 
 
-def test_a_fail_not_on_its_numbers_is_not_measured_again_at_the_same_tip(tmp_path):
-    world = World(tmp_path)
+def test_a_wait_does_not_end_the_fail_of_a_case_never_seen():
+    """Or the wait would begin again at once, a fail and a notice every two weeks for good."""
+    short = ac.judge(waits(), ac.readings(NOT_YET))
+    held = ac.judge(waits(), ac.readings(HELD_ON))
+    missed = ac.judge(waits(), ac.readings(WENT_DARK))
+    never, on_numbers = ac.State(why=ac.CASE_NEVER_SEEN), ac.State(why=ac.MISSED)
+    assert not ac.closes(short, never) and ac.closes(short, on_numbers)
+    assert ac.closes(held, never) and not ac.closes(missed, on_numbers)
+
+
+def _twice_failed(world: World) -> ac.State:
+    """`speaker()` failed twice, at two tips."""
     world.tend(speaker())
-    world.checker_says(speaker(), GOOD, measures=False, why="It measures sync, not volume.")
-    world.tend(speaker())
-    runs = len(world.runner.calls)
-    state, lines = world.tend(speaker())
-    assert (state.status, len(world.runner.calls)) == (ac.FAILED, runs)
-    assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels - the checker judged")
-
-
-def _twice_failed(world: World, out: str = LOUDMAX, measures: bool = True) -> ac.State:
-    """`speaker()` failed by two checkers in a row, at two tips."""
-    for tip in (TIP, LATER_TIP):
-        if tip == LATER_TIP:
-            world.tend(speaker())
-        world.tend(speaker(), tip=tip)
-        world.checker_says(speaker(), out, measures=measures)
     return world.tend(speaker(), tip=LATER_TIP)[0]
 
 
@@ -690,23 +521,80 @@ def test_the_second_fail_is_reported_and_sends_no_further_fixer(tmp_path):
     state = _twice_failed(world)
     assert (state.status, state.fails) == (ac.REPORTED, 2)
     [(title, message)] = world.told
-    assert world.attention == [False], "a devkit session takes it, not the owner"
+    assert world.attention == [False], "it is on the harness ledger, not the owner's"
     assert "failed its check 2 times" in title and "step_gap_db=28.5" in message
     state, lines = world.tend(speaker(), tip="f" * 24)
-    assert (state.status, lines, len(world.launched)) == (ac.REPORTED, [], 2)
+    assert (state.status, lines) == (ac.REPORTED, [])
 
 
-def test_an_edited_reported_check_goes_back_to_a_checker_with_a_fresh_count(tmp_path):
-    """The fleet audit of 2026-12-27: seven checks were reported for not measuring the
-    request, and a rewrite of one would never have been read."""
-    world = World(tmp_path)
-    assert _twice_failed(world, GOOD, measures=False).status == ac.REPORTED
+def test_a_merge_with_no_fixer_sent_is_no_attempt(tmp_path):
+    """ibkr_trader's questrade-every-pc, 2026-12-29: two unrelated merges landed half an hour
+    after its first fail, on a PC whose login was gone, and it was written off as failed
+    twice with no fixer ever sent."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.fixers = False
+    world.tend(speaker())
+    world.clock.advance(minutes=30)
+    state, lines = world.tend(speaker(), tip=LATER_TIP)
+    assert (state.status, state.fails) == (ac.FAILED, 1)
+    assert any(line.startswith("FAILED ") for line in lines), "still red, so one is sent"
+    world.clock.advance(minutes=30)
+    world.send(speaker(), dead="ended without an outcome")
+    assert world.tend(speaker(), tip="d" * 24)[0].fails == 1, "a session that died is none"
+    world.send(speaker())
+    world.clock.advance(hours=1)
+    assert world.tend(speaker(), tip="e" * 24)[0].status == ac.REPORTED
+
+
+def test_a_session_sent_before_the_fail_is_no_attempt_at_it(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.fixers = False
+    world.send(speaker())
+    world.clock.advance(hours=1)
+    world.tend(speaker())
+    world.clock.advance(hours=1)
+    assert world.tend(speaker(), tip=LATER_TIP)[0].status == ac.FAILED
+
+
+def test_a_session_sent_at_another_check_is_none_at_this_one(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    finding = ac.finding_id("tvshell", speaker().id)
+    assert not ac.fixer_sent(world.root, finding), "no ledger yet"
+    world.send(speaker())
+    assert ac.fixer_sent(world.root, finding)
+    assert not ac.fixer_sent(world.root, ac.finding_id("tvshell", "another"))
+
+
+def test_a_check_written_off_with_no_fixer_ever_sent_is_red_again(tmp_path):
+    world = World(tmp_path, Runner(LOUDMAX))
+    assert _twice_failed(world).status == ac.REPORTED
+    world.fixers = False
+    (tmp_path / ".worktrees" / "dispatch.json").unlink()
+    state, lines = world.tend(speaker(), tip="f" * 24)
+    assert (state.status, state.fails) == (ac.FAILED, 1) and lines
+
+
+def test_a_pc_that_sends_no_fixer_reports_a_check_at_its_first_fail(tmp_path):
+    """Its reds are its own to send at and it sends nobody, so the one road to a session is
+    the harness ledger, which the PC that does send reads."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    world.fixers = False
+    world.dispatching("off")
+    state, lines = world.tend(speaker())
+    assert (state.status, state.fails, lines) == (ac.REPORTED, 1, [])
+    assert world.tend(speaker())[0].status == ac.REPORTED
+
+
+def test_an_edited_reported_check_is_judged_again_with_a_fresh_count(tmp_path):
+    """The fleet audit of 2026-12-27: a rewrite of a reported check was never read."""
+    world = World(tmp_path, Runner(LOUDMAX))
+    assert _twice_failed(world).status == ac.REPORTED
     edited = speaker(SPEAKER.replace("max = 16", "max = 12"))
     state, _ = world.tend(edited, tip="f" * 24)
-    assert (state.status, state.fails, state.digest) == (ac.CHECKING, 0, edited.digest)
+    assert (state.status, state.fails, state.digest) == (ac.FAILED, 1, edited.digest)
 
 
-def test_a_reported_check_is_measured_again_once_a_day_and_a_pass_reopens_it(tmp_path):
+def test_a_reported_check_is_measured_again_once_a_day_and_a_pass_closes_it(tmp_path):
     """Three checks last failed because `gh` had not answered, one naming its rate limit,
     and stood three days with nothing asking again."""
     world = World(tmp_path, Runner(LOUDMAX))
@@ -726,16 +614,8 @@ def test_a_reported_check_is_measured_again_once_a_day_and_a_pass_reopens_it(tmp
     world.runner.out = GOOD
     world.clock.at += ac.REPORTED_RETRY
     state, _ = world.tend(speaker(), tip=LATER_TIP)
-    assert (state.status, state.fails) == (ac.PENDING, 0)
-    assert world.tend(speaker(), tip=LATER_TIP)[0].status == ac.CHECKING
-
-
-def test_a_reported_check_at_fault_is_not_reopened_by_its_own_numbers(tmp_path):
-    world = World(tmp_path)
-    _twice_failed(world, GOOD, measures=False)
-    world.clock.at += ac.REPORTED_RETRY
-    state, _ = world.tend(speaker(), tip=LATER_TIP)
-    assert (state.status, bool(state.retried)) == (ac.REPORTED, True)
+    assert (state.status, state.fails) == (ac.PASSED, 0)
+    assert "passed its check" in world.told[-1][0]
 
 
 def test_reopen_sends_a_reported_check_back_with_a_fresh_count(monkeypatch):
@@ -747,18 +627,17 @@ def test_reopen_sends_a_reported_check_back_with_a_fresh_count(monkeypatch):
     assert (saved[0].status, saved[0].fails, saved[0].digest) == (ac.PENDING, 0, "")
 
 
-def test_the_owner_hears_the_checkers_verdict_and_the_numbers_never_a_fixers_account():
+def test_the_owner_hears_the_numbers_never_a_fixers_account():
     measured = {"lines": ["step_gap_db=14.3 (needs <= 16) ok"], "error": ""}
-    passed = ac.State(ac.PASSED, measured=measured, verdict={"why": "it measures the gap"})
+    passed = ac.State(ac.PASSED, measured=measured)
     title, message = ac.owner_message("tvshell", speaker(), passed)
     assert title == "tvshell: fix passed its check (speaker-levels)"
     assert message.startswith("Passed. Asked: Even out the speaker volume")
-    assert "Measured: step_gap_db=14.3" in message and "Checker: it measures the gap" in message
+    assert "Measured: step_gap_db=14.3" in message
     failed = ac.State(ac.REPORTED, fails=2, measured={"error": "step 2 exited 1: no device"})
     title, message = ac.owner_message("tvshell", speaker(), failed)
     assert title == "tvshell: fix failed its check 2 times (speaker-levels)"
     assert "Measured: nothing measured (step 2 exited 1: no device)" in message
-    assert "the checker recorded no verdict" in message
 
 
 def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it():
@@ -766,17 +645,16 @@ def test_failed_lines_give_the_fixer_the_request_numbers_and_never_to_loosen_it(
         ac.FAILED,
         fails=1,
         measured={"lines": ["step_gap_db=28.5 (needs <= 16) FAIL"], "error": "step 3 exited 2"},
-        verdict={"why": "it measures the gap"},
     )
     lines = ac.failed_lines("tvshell", speaker(), state, "the numbers miss")
     assert lines[0] == "FAILED health::check::tvshell::speaker-levels - the numbers miss"
     assert "  measured: step_gap_db=28.5 (needs <= 16) FAIL" in lines
-    assert "  stopped: step 3 exited 2" in lines and "  checker: it measures the gap" in lines
+    assert "  stopped: step 3 exited 2" in lines
     assert "never loosen the check" in lines[-1]
-    assert "repairing that command is the fix" in lines[-1], "a re-measured red has no checker"
+    assert "repairing that command is the fix" in lines[-1]
     bare = ac.failed_lines("tvshell", speaker(), ac.State(ac.FAILED, fails=1), "why")
     assert "  measured: nothing measured" in bare
-    assert not any(line.startswith(("  stopped", "  checker")) for line in bare)
+    assert not any(line.startswith("  stopped") for line in bare)
 
 
 def test_failed_lines_carry_what_the_check_printed_for_its_reader():
@@ -796,76 +674,6 @@ def test_failed_lines_carry_what_the_check_printed_for_its_reader():
     assert "  also printed: delayed_by = syncthing.exe, tvshell.exe; starts = 3" in lines
     silent = ac.failed_lines("tvshell", speaker(), ac.State(ac.FAILED, fails=1), "why")
     assert not any(line.startswith("  also printed") for line in silent)
-
-
-def test_a_check_the_checker_says_mismeasures_sends_its_fixer_at_the_check():
-    """tvshell's dell-wake, 2026-12-14: both numbers passed, the checker said the check
-    could not see the symptom, and "fix the system, never the check" left no one to act."""
-    state = ac.State(
-        ac.FAILED,
-        fails=1,
-        measured={"lines": ["tv_fixes=0 (needs <= 0) ok"], "error": "", "passed": True},
-        verdict={"why": "passed with nothing to test: tv_fixes=0"},
-    )
-    lines = ac.failed_lines("tvshell", speaker(), state, ac.MISMEASURED)
-    assert lines[0] == f"FAILED health::check::tvshell::speaker-levels - {ac.MISMEASURED}"
-    assert "  checker: passed with nothing to test: tv_fixes=0" in lines
-    assert lines[-1] == ac.REWRITE_THE_CHECK
-    assert "Fix the system" not in "\n".join(lines)
-    assert "never loosen or drop" in lines[-1]
-
-
-def _broken(world: World, out: str) -> tuple[ac.State, list[str]]:
-    """What the next run makes of a checker that said the check's own commands broke."""
-    world.tend(speaker())
-    world.checker_says(speaker(), out, measures=True)
-    stamp = ac.now_stamp(world.clock())
-    why = "ssh to this PC by name was refused before any command ran"
-    said = ac.Verdict(True, why, stamp, broken=True)
-    ac.record_verdict("tvshell", "speaker-levels", said, world.root)
-    return world.tend(speaker())
-
-
-def test_a_check_whose_own_commands_broke_sends_its_fixer_at_the_check(tmp_path):
-    """3308672c: ibkr_trader's app-log check could not log in, its checker said so, and
-    the red said "Fix the system" and "never loosen the check" all the same."""
-    world = World(tmp_path, Runner(LOUDMAX))
-    state, lines = _broken(world, LOUDMAX)
-    assert (state.status, state.fails, state.why) == (ac.FAILED, 1, ac.BROKEN)
-    assert lines[0] == f"FAILED health::check::tvshell::speaker-levels - {ac.BROKEN}"
-    assert lines[-1] == ac.REPAIR_THE_CHECK and "never loosen or drop" in lines[-1]
-    assert "The fault is the check, not the system" in lines[-1]
-    assert "Fix the system" not in "\n".join(lines)
-    assert world.tend(speaker())[1] == lines, "red until it is repaired"
-    world.runner.out = GOOD  # what broke was put right on the machine, with no merge
-    state, lines = world.tend(speaker())
-    assert (state.status, lines, len(world.launched)) == (ac.CHECKING, [], 2)
-
-
-def test_numbers_that_pass_from_broken_commands_never_close_a_request(tmp_path):
-    state, lines = _broken(World(tmp_path), GOOD)
-    assert (state.status, state.why) == (ac.FAILED, ac.MISMEASURED)
-    assert lines[-1] == ac.REWRITE_THE_CHECK
-
-
-def test_a_fault_is_named_unless_the_numbers_and_the_verdict_both_hold():
-    yes, no = {"measures_request": True}, {"measures_request": False}
-    assert ac.fault({"passed": True}, yes) == ac.fault({"waiting": True}, yes) == ""
-    assert ac.fault({"passed": True}, no) == ac.MISMEASURED
-    assert ac.fault({"passed": False}, yes) == ac.MISSED
-    assert ac.fault({"passed": False}, yes | {"broken": True}) == ac.BROKEN
-    assert ac.fault({}, yes) == ac.NO_MEASUREMENT
-    assert ac.fault({"passed": True}, {}) == ac.NO_VERDICT
-
-
-def test_a_checker_can_say_the_checks_own_commands_broke(monkeypatch):
-    assert "--broken" in ac.brief("tvshell", speaker(), TIP)
-    said: list[bool] = []
-    monkeypatch.setattr(ac, "record_verdict", lambda _p, _i, v: said.append(v.broken))
-    base = ["verdict", "tvshell", "speaker-levels", "--measures", "yes", "--why", "no login"]
-    for command in (base, [*base, "--broken"]):
-        assert ac.cmd_verdict(ac.build_parser().parse_args(command)) == 0
-    assert said == [False, True]
 
 
 def test_a_measurement_summary_names_what_stopped_it():
@@ -941,10 +749,6 @@ def test_off_tip_is_empty_only_when_head_and_origin_name_one_commit():
     assert ac.off_tip(git_at("", ""), "main") != ""
 
 
-def test_the_checker_brief_says_what_an_off_tip_refusal_means():
-    assert ac.OFF_TIP_RETRY in ac.brief("photolab", speaker(), "5d994d4aaaa")
-
-
 def test_cmd_measure_records_the_numbers_itself_and_exits_on_the_verdict(
     tmp_path, monkeypatch, capsys
 ):
@@ -961,7 +765,7 @@ def test_cmd_measure_records_the_numbers_itself_and_exits_on_the_verdict(
     assert ac.cmd_measure(args) == 0
     assert ac.cmd_measure(args) == 1
     assert [r.passed for r in recorded] == [True, False]
-    assert since == ["installed tvshell"] * 2, "the checker counts from what the module does"
+    assert since == ["installed tvshell"] * 2, "by hand counts from what the health run does"
     assert "FAIL: a=9 FAIL" in capsys.readouterr().out
     broken = ac.parse("speaker-levels", 'request = "x"\n')
     monkeypatch.setattr(ac, "check_on_origin", lambda _p, _i: (tmp_path, broken))
@@ -996,19 +800,6 @@ def test_cmd_measure_of_a_tree_runs_its_own_check_there_and_records_nothing(
         ac.check_in_tree(tree, "missing")
 
 
-def test_cmd_verdict_records_the_judgement_and_refuses_one_with_no_reason(monkeypatch):
-    said: list[tuple] = []
-    monkeypatch.setattr(ac, "record_verdict", lambda *a: said.append(a))
-    parse = ac.build_parser().parse_args
-    yes = parse(["verdict", "tvshell", "speaker-levels", "--measures", "yes", "--why", "gap"])
-    assert ac.cmd_verdict(yes) == 0
-    project, ident, verdict = said[0]
-    assert (project, ident) == ("tvshell", "speaker-levels")
-    assert (verdict.measures_request, verdict.why, verdict.broken) == (True, "gap", False)
-    blank = parse(["verdict", "tvshell", "speaker-levels", "--measures", "no", "--why", " "])
-    assert ac.cmd_verdict(blank) == 2 and len(said) == 1
-
-
 def test_cmd_list_prints_every_check_on_this_machine(tmp_path, monkeypatch, capsys):
     ac.save_state("tvshell", "speaker-levels", ac.State(ac.FAILED, fails=1, why="missed"), tmp_path)
     real = ac.load_state
@@ -1018,37 +809,21 @@ def test_cmd_list_prints_every_check_on_this_machine(tmp_path, monkeypatch, caps
     assert capsys.readouterr().out.strip() == "tvshell/speaker-levels: failed (fails 1)  missed"
 
 
-def test_a_checker_that_cannot_start_is_tried_again_next_run(tmp_path):
-    world = World(tmp_path)
-    world.refuse = "claude is not on PATH"
-    state, _ = world.tend(speaker())
-    assert (state.status, state.why) == (ac.PENDING, "checker not started: claude is not on PATH")
-    world.refuse = ""
-    state, _ = world.tend(speaker())
-    assert state.status == ac.CHECKING and len(world.launched) == 2
-
-
 # --- after the pass ------------------------------------------------------------------------
 
 
-def _passed(world: World) -> None:
-    world.tend(speaker())
-    world.checker_says(speaker(), GOOD, measures=True)
-    world.tend(speaker())
-
-
-def test_a_passed_check_is_measured_again_on_every_run_with_no_agent(tmp_path):
+def test_a_passed_check_is_measured_again_on_every_run(tmp_path):
     world = World(tmp_path)
-    _passed(world)
+    world.tend(speaker())
     state, lines = world.tend(speaker())
-    assert (state.status, lines, len(world.launched)) == (ac.PASSED, [], 1)
-    assert len(world.runner.calls) == 3
+    assert (state.status, lines) == (ac.PASSED, [])
+    assert len(world.runner.calls) == 6 and len(world.told) == 1, "told once"
     assert state.measured["values"] == {"step_gap_db": 14.3, "peak_dbfs": -1.5}
 
 
 def test_a_passed_check_that_breaks_later_is_red_under_its_id(tmp_path):
     world = World(tmp_path)
-    _passed(world)
+    world.tend(speaker())
     world.runner.out = LOUDMAX
     state, lines = world.tend(speaker())
     assert state.status == ac.PASSED, "a regression is a health red, not a reopened request"
@@ -1057,17 +832,14 @@ def test_a_passed_check_that_breaks_later_is_red_under_its_id(tmp_path):
     )
 
 
-def test_an_edited_check_goes_back_to_the_checker_and_keeps_its_fail_count(tmp_path):
-    """An edit may loosen the check, so a pass under the old text does not carry over;
-    and an edit cannot buy a fixer a fresh count."""
-    world = World(tmp_path)
+def test_an_edited_check_is_judged_again_and_keeps_its_fail_count(tmp_path):
+    """A pass under the old text does not carry over, and an edit cannot buy a fixer a
+    fresh count."""
+    world = World(tmp_path, Runner(LOUDMAX))
     world.tend(speaker())
-    world.checker_says(speaker(), LOUDMAX, measures=True)
-    world.tend(speaker())
-    looser = speaker(SPEAKER.replace("max = 16", "max = 30"))
-    state, lines = world.tend(looser)
-    assert (state.status, state.fails, state.digest) == (ac.CHECKING, 1, looser.digest)
-    assert lines == [] and len(world.launched) == 2
+    edited = speaker(SPEAKER.replace("max = 16", "max = 20"))
+    state, _ = world.tend(edited)
+    assert (state.status, state.fails, state.digest) == (ac.REPORTED, 2, edited.digest)
 
 
 def test_an_unusable_check_is_red_naming_what_is_wrong(tmp_path):
@@ -1078,7 +850,7 @@ def test_an_unusable_check_is_red_naming_what_is_wrong(tmp_path):
         "FAILED health::check::tvshell::speaker-levels - check file unusable: "
         "no [measure.<name>] table: a pass needs a condition with numbers"
     ]
-    assert world.launched == []
+    assert world.runner.calls == []
 
 
 def test_tend_project_passes_over_a_check_another_machine_measures(tmp_path):
@@ -1093,7 +865,7 @@ def test_tend_project_passes_over_a_check_another_machine_measures(tmp_path):
         False,
         [],
     )
-    assert world.launched == []
+    assert world.runner.calls == []
 
 
 def test_checks_here_on_a_pc_not_the_project_s_takes_only_the_checks_pinned_to_it():
@@ -1118,9 +890,7 @@ def test_tend_checks_tends_each_check_handed_it_and_says_whether_there_was_any(t
     assert ac.tend_checks("tvshell", world.checkout, [], TIP, world.seams) == (False, [])
     has, _ = ac.tend_checks("tvshell", world.checkout, [speaker(PINNED)], TIP, world.seams)
     assert has
-    assert [name for _cwd, name, _prompt in world.launched] == [
-        "devkit/check-tvshell-speaker-levels"
-    ]
+    assert ac.load_state("tvshell", "speaker-levels", world.root).status == ac.PASSED
 
 
 # --- the owner's switch --------------------------------------------------------------------
@@ -1155,10 +925,8 @@ def test_only_a_switch_that_ran_and_printed_on_0_reads_as_off(tmp_path):
 
 
 def test_a_check_the_owner_switched_off_is_neither_red_nor_measured(tmp_path):
-    world = World(tmp_path)
+    world = World(tmp_path, Runner(LOUDMAX))
     check = speaker(SWITCHED)
-    world.tend(check)
-    world.checker_says(check, LOUDMAX, measures=True)
     state, lines = world.tend(check)
     assert state.status == ac.FAILED and lines[0].startswith("FAILED ")
     world.runner.switch = "on = 0\n"
@@ -1173,29 +941,15 @@ def test_a_check_the_owner_switched_off_is_neither_red_nor_measured(tmp_path):
     assert lines[0].startswith("FAILED health::check::tvshell::speaker-levels")
 
 
-def test_no_checker_is_started_for_a_check_switched_off(tmp_path):
+def test_a_new_check_switched_off_stays_pending(tmp_path):
     world = World(tmp_path)
     world.runner.switch = "on = 0\n"
     state, lines = world.tend(speaker(SWITCHED))
-    assert (state.status, world.launched) == (ac.PENDING, [])
+    assert state.status == ac.PENDING
     assert lines[0].endswith("switched off by the owner -- not measured")
 
 
-def test_a_running_checker_is_read_back_even_once_switched_off(tmp_path):
-    world = World(tmp_path)
-    check = speaker(SWITCHED)
-    world.tend(check)
-    world.runner.switch = "on = 0\n"
-    world.checker_says(check, GOOD, measures=True)
-    state, _lines = world.tend(check)
-    assert state.status == ac.PASSED
-
-
-def test_the_fixer_and_the_checker_are_told_what_an_owner_switch_is_for(tmp_path):
-    world = World(tmp_path)
-    world.tend(speaker())
-    [(_cwd, _name, prompt)] = world.launched
-    assert "owner_switch" in prompt and "quiets the check" in prompt
+def test_the_fixer_is_told_what_an_owner_switch_is_for():
     said = " ".join(ac.failed_lines("tvshell", speaker(), ac.State(fails=1), "missed"))
     assert "owner_switch" in said and "never loosen the check" in said
 
@@ -1228,8 +982,6 @@ def waits(text: str = WAITS) -> ac.Check:
 
 def _waiting(world: World) -> ac.State:
     world.runner.out = NOT_YET
-    world.tend(waits())
-    world.checker_says(waits(), NOT_YET, measures=True, why="It counts real idle video.")
     return world.tend(waits())[0]
 
 
@@ -1273,7 +1025,7 @@ def test_a_case_that_has_not_happened_is_shown_waiting_and_counts_no_fail(tmp_pa
         assert (state.status, state.fails) == (ac.WAITING, 0)
         [line] = lines
         assert line.startswith("acceptance tvshell/desk-media: waiting for its case")
-    assert (len(world.launched), len(world.told)) == (1, 1), "one checker, one notice"
+    assert len(world.told) == 1, "one notice"
 
 
 def test_a_waiting_check_closes_by_itself_once_the_case_happens(tmp_path):
@@ -1281,9 +1033,8 @@ def test_a_waiting_check_closes_by_itself_once_the_case_happens(tmp_path):
     _waiting(world)
     world.runner.out = HELD_ON
     state, lines = world.tend(waits())
-    assert (state.status, lines, len(world.launched)) == (ac.PASSED, [], 1)
+    assert (state.status, lines) == (ac.PASSED, [])
     assert "passed its check" in world.told[-1][0]
-    assert "It counts real idle video." in world.told[-1][1]
     world.runner.out = NOT_YET
     state, lines = world.tend(waits())
     assert (state.status, lines) == (ac.PASSED, []), "no new case is no regression"
@@ -1298,8 +1049,8 @@ def test_the_symptom_seen_while_waiting_is_a_fail_for_the_fixer(tmp_path):
     state, lines = world.tend(waits(), tip=LATER_TIP)
     assert (state.status, state.fails, state.tip) == (ac.FAILED, 1, LATER_TIP)
     assert lines[0].startswith("FAILED health::check::tvshell::desk-media - the measured numbers")
-    world.tend(waits(), tip=LATER_TIP)
-    assert len(world.launched) == 1, "no checker until a fix moves the tip"
+    state, _ = world.tend(waits(), tip=LATER_TIP)
+    assert (state.status, state.fails) == (ac.FAILED, 1), "one fail until a fix moves the tip"
 
 
 def test_a_case_never_seen_is_a_fail_at_the_check_after_its_deadline(tmp_path):
@@ -1315,8 +1066,6 @@ def test_a_rarer_case_is_waited_for_as_long_as_its_check_says(tmp_path):
     rare = waits("case_days = 45\n" + WAITS)
     world = World(tmp_path)
     world.runner.out = NOT_YET
-    world.tend(rare)
-    world.checker_says(rare, NOT_YET, measures=True, why="It counts real idle video.")
     assert world.tend(rare)[0].status == ac.WAITING
     world.clock.at += ac.CASE_DEADLINE
     assert world.tend(rare)[0].status == ac.WAITING
@@ -1333,36 +1082,12 @@ def test_case_days_is_capped_and_a_bad_one_is_a_problem():
         assert bad.case_days == ac.CASE_DEADLINE.days
 
 
-def test_a_check_found_wanting_is_judged_and_rewritten_for_every_fault_at_once():
-    """agent-terminal's update and removed-worktree checks (5279f843, 95730372) were each
-    refused twice, for a different fault each time, and only two fails are allowed."""
-    prompt = " ".join(ac.brief("tvshell", waits(), TIP).split())
-    assert "name in --why each way it could pass with the symptom present" in prompt
-    assert "one or two sentences" not in prompt
-    assert "any other way the check could pass with the symptom present" in ac.REWRITE_THE_CHECK
-
-
-def test_a_checker_that_refuses_the_check_fails_it_though_its_case_has_not_happened(tmp_path):
-    world = World(tmp_path)
-    world.tend(waits())
-    world.checker_says(waits(), NOT_YET, measures=False, why="It cannot see a muted video.")
-    state, _lines = world.tend(waits())
-    assert (state.status, state.why) == (ac.FAILED, ac.MISMEASURED)
-
-
-def test_a_second_short_count_of_the_case_fails_and_the_fixer_is_told_so():
+def test_a_second_short_count_of_the_case_fails():
     """f21e2f1e: pathswitch's fixer added a `min` on `logins_seen` beside the `case`, and
     the check went from WAITING to FAIL -- only the one measure `case` names waits."""
     second = waits(WAITS + "\n[measure.videos_seen]\nmin = 1\n")
     judged = ac.judge(second, ac.readings(NOT_YET + "videos_seen = 0\n"))
     assert judged.verdict() == "FAIL"
-    assert "Only that one measure waits" in ac.REWRITE_THE_CHECK
-
-
-def test_the_fixer_and_the_checker_are_told_what_a_case_is_for():
-    assert "`case`" in ac.REWRITE_THE_CHECK
-    prompt = " ".join(ac.brief("tvshell", waits(), TIP).split())
-    assert "WAITING is not a fail" in prompt and "could never happen" in prompt
 
 
 def test_cmd_measure_says_waiting_and_exits_on_neither_pass_nor_fail(tmp_path, monkeypatch, capsys):
@@ -1402,18 +1127,6 @@ def _peer_check() -> ac.Check:
     check = waits(REMOTE)
     assert check.run == ("ssh peer report",)
     return check
-
-
-def _checked_while_away(world: World) -> tuple[ac.State, list[str]]:
-    """A checker that ran the check while the peer was away, and said it could not verify."""
-    world.tend(_peer_check())
-    world.clock.advance(minutes=5)
-    result = ac.measure(_peer_check(), world.checkout, world.root / "w", world.runner, world.clock)
-    ac.record_measured("tvshell", "desk-media", result, world.root)
-    stamp = ac.now_stamp(world.clock())
-    said = ac.Verdict(True, "Could not verify.", stamp)
-    ac.record_verdict("tvshell", "desk-media", said, world.root)
-    return world.tend(_peer_check())
 
 
 @pytest.mark.parametrize(
@@ -1548,29 +1261,23 @@ def test_a_pc_that_cannot_run_gh_does_not_read_github_as_away(tmp_path):
     assert not ac.github_away(SWALLOWED, tmp_path, runner)
 
 
-def test_a_checker_that_ran_while_the_peer_was_away_counts_no_fail(tmp_path):
+def test_a_new_check_whose_peer_is_away_counts_no_fail(tmp_path):
     world = World(tmp_path, Peer())
-    state, lines = _checked_while_away(world)
-    assert (state.status, state.fails) == (ac.PENDING, 0)
-    assert not any(line.startswith("FAILED") for line in lines)
-    world.clock.advance(minutes=30)
-    state, [line] = world.tend(_peer_check())
-    assert (state.status, len(world.launched)) == (ac.PENDING, 1), "no checker while it is away"
-    assert "not measured" in line and AWAY in line
+    for _ in range(2):
+        state, [line] = world.tend(_peer_check())
+        assert (state.status, state.fails) == (ac.PENDING, 0)
+        assert "not measured" in line and AWAY in line and not line.startswith("FAILED")
+        world.clock.advance(minutes=30)
     world.runner.code = 0
-    state, lines = world.tend(_peer_check())
-    assert (state.status, state.unreached, lines) == (ac.CHECKING, "", [])
-    assert len(world.launched) == 2
+    state, _ = world.tend(_peer_check())
+    assert (state.status, state.unreached) == (ac.WAITING, "")
 
 
 @pytest.mark.parametrize("status", [ac.PASSED, ac.WAITING])
 def test_a_peer_away_reddens_neither_a_passed_check_nor_a_waiting_one(tmp_path, status):
     peer = Peer(code=0)
     world = World(tmp_path, peer)
-    world.tend(_peer_check())
-    out = HELD_ON if status == ac.PASSED else NOT_YET
-    peer.out = out
-    world.checker_says(_peer_check(), out, measures=True)
+    peer.out = HELD_ON if status == ac.PASSED else NOT_YET
     assert world.tend(_peer_check())[0].status == status
     peer.code = 255
     state, lines = world.tend(_peer_check())
@@ -1664,8 +1371,6 @@ def test_a_container_back_within_the_runs_first_second_is_noticed(tmp_path, into
 def test_a_passed_check_is_held_while_what_it_needs_is_off_and_red_after_a_day(tmp_path):
     runner = Containers(out=GOOD, up=LONG_UP)
     world, check = World(tmp_path, runner), speaker(NEEDY)
-    world.tend(check)
-    world.checker_says(check, GOOD, measures=True)
     assert world.tend(check)[0].status == ac.PASSED
     runner.out, runner.up = LOUDMAX, STOPPED
     state, [line] = world.tend(check)
@@ -1686,21 +1391,11 @@ def test_every_check_devkit_commits_parses_clean():
         assert check.run and check.bounds, path.name
 
 
-def test_the_session_test_runs_check_waits_on_sessions_and_holds_both_wastes_at_zero():
-    """The owner let project sessions test again (2026-12-17) on condition it is supervised.
-    The check's case is sessions that tested; the two wastes it watches allow none."""
-    path = Path(__file__).resolve().parents[1] / ac.CHECKS_DIR / "session-test-runs.toml"
-    check = ac.parse("session-test-runs", path.read_text(encoding="utf-8"))
-    assert check.case == "sessions_tested"
-    names = {bound.name for bound in check.bounds}
-    assert names == {"sessions_tested", "hand_provisions", "broken_test_runs"}
-    readings = "sessions_tested = 4\nhand_provisions = 0\nbroken_test_runs = 0\n"
-    assert ac.judge(check, ac.readings(readings)).passed
-    for waste in ("hand_provisions = 1", "broken_test_runs = 1"):
-        failed = ac.judge(check, ac.readings(f"{readings}{waste}\n"))
-        assert not failed.passed and not failed.waiting, waste
-    assert ac.judge(check, ac.readings(readings.replace("= 4", "= 1"))).waiting
-    assert "--measure" in check.run[0] and "session_friction.py" in check.run[0]
+def test_record_measured_writes_the_numbers_beside_the_checks_state(tmp_path):
+    path = ac.record_measured("p", "c", ac.judge(speaker(), ac.readings(LOUDMAX)), tmp_path)
+    assert path == ac.check_dir("p", "c", tmp_path) / ac.MEASURED_FILE
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["passed"] is False and written["values"]["step_gap_db"] == 28.5
 
 
 def test_state_round_trips_and_an_unknown_status_reads_as_pending(tmp_path):

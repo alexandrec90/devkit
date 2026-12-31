@@ -422,8 +422,8 @@ def holds_nothing(tree: Tree, run: Run) -> bool:
     the tree never held a commit of its own.
 
     A session that ended with nothing to ship -- a fixer whose work was all ledger
-    resolutions, an auditor that found the fleet in order -- leaves such a tree, and no
-    PR will ever name it: seven of the fleet auditor's stood on desktop-900mt6f on
+    resolutions, a QA that found nothing wrong -- leaves such a tree, and no
+    PR will ever name it: seven stood on desktop-900mt6f on
     2026-12-20, the oldest ten days old. Anything git cannot answer keeps the tree."""
     base = run(["git", "-C", str(tree.path), "rev-parse", "--abbrev-ref", "origin/HEAD"])
     ref = base.stdout.strip() if base.returncode == 0 else ""

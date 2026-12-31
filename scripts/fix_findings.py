@@ -76,7 +76,7 @@ class Finding:
     evidence: str = ""  # a path, a URL, or `transcript#L12`
     command: str = ""
     event: str = FINDING
-    agent: str = ""  # the runtime a harvested transcript ran under; "" for the pass
+    agent: str = ""  # the runtime it was met under; "" for the pass
     # A branch whose merge settles it: the finding is filed already resolved against it,
     # and `fix_verify` reopens it if that branch never lands. Not a ledger field.
     settles_with: str = ""
@@ -84,9 +84,8 @@ class Finding:
     # resolution is held to that branch's merges from then, not from the filing, which
     # follows the ship and can follow the merge (f0308756). Not a ledger field.
     since: str = ""
-    # When the turn a harvested friction reports was taken, or the session that wrote a
-    # `logs/friction.md` line was sent (`stamp_of`), "" when unknown.
-    # The harvest files it minutes later, and a fix resolved in between read as one that
+    # When the session that wrote a `logs/friction.md` line was sent (`stamp_of`), ""
+    # when unknown. The pass files the line later, and a fix resolved in between read as one that
     # did not hold (dc295ae5): `harness_triage.predates` and `fix_verify.ran_from` read
     # this before the row's own stamp, as they do a scheduled job's.
     started: str = ""

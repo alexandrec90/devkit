@@ -48,8 +48,12 @@ class Runner:
     def __init__(self, code: int = 0, out: str = "", evidence: str = "", cut: int = 0):
         self.code, self.out, self.evidence, self.cut = code, out, evidence, cut
         self.calls: list[tuple[list[str], dict]] = []
+        self.checks: list[str] = []
 
     def __call__(self, argv, _timeout, **kwargs):
+        if isinstance(argv, str):  # an acceptance check's own command line
+            self.checks.append(argv)
+            return subprocess.CompletedProcess(argv, 0, self.out, "")
         self.calls.append((list(argv), kwargs))
         if "add" in argv:
             return subprocess.CompletedProcess(argv, self.cut, "", "fatal: no" if self.cut else "")
@@ -293,49 +297,42 @@ def _check_with(tmp_path: Path, runner: Runner, contract: bool, status: str):
     acceptance.save_state("tvshell", "speaker-levels", state, root)
     checkout = tmp_path / "tvshell"
     checkout.mkdir(exist_ok=True)
-    launched: list[str] = []
-
-    def launch(_cwd: Path, name: str, _prompt: str) -> str:
-        launched.append(name)
-        return ""
-
     seams = acceptance.Seams(
         root=root,
         runner=runner,
-        launch=launch,
-        notify=lambda *_a: None,
+        notify=lambda *_a, **_k: None,
         now=lambda: NOON,
         host="TVPC",
         behind=lambda _checkout, _tip: "",
+        dispatches=lambda _root: True,
     )
-    result = rh.check_project(
+    return rh.check_project(
         "tvshell",
         checkout,
         git_for=lambda _p: _with_checks(contract),
         seams=seams,
     )
-    return result, launched
 
 
 def test_a_project_with_checks_and_no_health_script_is_judged_on_its_checks(tmp_path):
-    result, launched = _check_with(tmp_path, Runner(), contract=False, status="failed")
+    result = _check_with(tmp_path, Runner(), contract=False, status="failed")
     assert result is not None and result.status == e2e_results.FAILED
     assert result.signature == ("health::check::tvshell::speaker-levels",)
-    assert launched == [], "no second checker while the tip has not moved"
     output = e2e_results.result_dir("tvshell", tmp_path / "devkit", rh.TIER) / "output.log"
     assert "owner asked: Even out the speaker volume" in output.read_text(encoding="utf-8")
 
 
 def test_a_failed_check_turns_a_healthy_programs_run_red(tmp_path):
-    result, _ = _check_with(tmp_path, Runner(), contract=True, status="failed")
+    result = _check_with(tmp_path, Runner(), contract=True, status="failed")
     assert result is not None and result.status == e2e_results.FAILED
     assert result.signature == ("health::check::tvshell::speaker-levels",)
 
 
-def test_a_new_check_starts_its_checker_from_the_health_run(tmp_path):
-    result, launched = _check_with(tmp_path, Runner(), contract=False, status="pending")
-    assert launched == ["devkit/check-tvshell-speaker-levels"]
-    assert result is not None and result.status == e2e_results.PASSED, "no verdict yet"
+@pytest.mark.parametrize(("gap", "status"), [(9, e2e_results.PASSED), (30, e2e_results.FAILED)])
+def test_a_new_check_is_judged_by_the_health_run_itself(tmp_path, gap, status):
+    runner = Runner(out=f"step_gap_db = {gap}\n")
+    result = _check_with(tmp_path, runner, contract=False, status="pending")
+    assert result is not None and result.status == status
 
 
 def test_a_red_reaches_the_fix_pass_as_a_local_of_its_own_workflow(tmp_path):
@@ -482,18 +479,11 @@ def _tend_unowned(tmp_path: Path, host: str):
     root = tmp_path / "devkit"
     checkout = tmp_path / "devkit-checkout"
     checkout.mkdir()
-    launched: list[str] = []
-    runner = Runner()
-
-    def launch(_cwd: Path, name: str, _prompt: str) -> str:
-        launched.append(name)
-        return ""
-
+    runner = Runner(out="n = 4\n")
     seams = acceptance.Seams(
         root=root,
         runner=runner,
-        launch=launch,
-        notify=lambda *_a: None,
+        notify=lambda *_a, **_k: None,
         now=lambda: NOON,
         host=host,
         behind=lambda _checkout, _tip: "",
@@ -501,19 +491,19 @@ def _tend_unowned(tmp_path: Path, host: str):
     result = rh.check_project(
         "devkit", checkout, git_for=lambda _p: _two_checks, seams=seams, owned=False
     )
-    return result, launched, runner
+    return result, runner
 
 
 def test_a_check_pinned_here_is_tended_where_its_project_is_not_owned(tmp_path):
-    result, launched, runner = _tend_unowned(tmp_path, host="thispc")
-    assert launched == ["devkit/check-devkit-pinned"], "the pinned check only"
+    result, runner = _tend_unowned(tmp_path, host="thispc")
+    assert runner.checks == ["count"], "the pinned check only"
     assert runner.contract_runs() == [], "the health script is its owner's to run"
-    assert result is not None and result.status == e2e_results.PASSED, "no verdict yet"
+    assert result is not None and result.status == e2e_results.PASSED
 
 
 def test_a_project_not_owned_with_nothing_pinned_here_records_nothing(tmp_path):
-    result, launched, runner = _tend_unowned(tmp_path, host="OTHERPC")
-    assert (result, launched, runner.contract_runs()) == (None, [], [])
+    result, runner = _tend_unowned(tmp_path, host="OTHERPC")
+    assert (result, runner.checks, runner.contract_runs()) == (None, [], [])
     assert not e2e_results.result_dir("devkit", tmp_path / "devkit", rh.TIER).exists()
 
 

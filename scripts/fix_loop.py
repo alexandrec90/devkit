@@ -11,25 +11,22 @@ harness-defect ledger, where the devkit session picks it up on the next pass:
   `logs/friction.md` is filed as friction. A dispatched session that never started,
   or went quiet without an intent or a report, frees its dispatch for an immediate
   re-send and is filed, so *why* sessions die gets fixed too.
-- **What every transcript says** (`session_friction.py`): the turns the harness cost
-  sessions nobody dispatched, which is most of them.
 - **Whether resolutions held** (`fix_verify.py`): a group retired against a fix that
   never merged is reopened, and one whose fix is still in flight sends no session; once
   it merges, the rows filed while it waited are retired against it, not re-sent -- and
   so is a wrapped job's failed run of code the checkout had not yet moved onto
   (`_predates_fix`).
-- **Whether what was filed still stands** (`session_friction.outdated`): a friction row
-  the detectors on the default branch no longer file is retired, with that reason, and
-  one an open PR's detector no longer files is resolved against that PR
-  (`friction_pending`).
 - **What has sat too long** (`fix_stall.py`): a hold, a cap or a skip past a day.
 - **What the machine's own jobs say**: a scheduled job the scheduler reports failing
   (`job_findings`), and an ingestion collector the dashboard shows as anything but OK
   (`collector_findings`). The dashboard is the only other reader of either, and a row only a
   person sees is the ending the pass exists to rule out.
 
-Outside `dispatch` mode nothing is written -- not the ledger, not a tree, not the
-harvest cursor -- and what would be filed is only listed.
+Transcripts are not read for wasted turns (dropped 2026-12-28): the detectors took more
+fixes than any other file here, and each finding cost a session to verify.
+
+Outside `dispatch` mode nothing is written -- not the ledger, not a tree -- and what
+would be filed is only listed.
 
 Tested in `tests/test_fix_loop.py`, and through the pass in `tests/test_fix_pass.py`.
 """
@@ -41,8 +38,6 @@ import json
 import os
 import re
 import sys
-import shutil
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -64,7 +59,6 @@ import fix_stranded
 import fix_tripwires
 import fix_verify
 import fixer_login
-import friction_pending
 import job_claims
 import ship_intent
 import harness_triage as triage
@@ -72,7 +66,6 @@ import project_tasks
 import red_seen
 import schedule_health
 import self_retiring
-import session_friction
 import sweep
 import tailnet_peers
 
@@ -164,15 +157,12 @@ def close(ctx: Context, journal: fix_findings.Journal) -> Closed:
     trees = journal.step("trees", fix_reports.read_trees, ctx.root, ctx.projects, default=[])
     for tree in trees:
         journal.step("tree", _one_tree, ctx, tree, journal, closed)
-    cursor = ctx.ledger_path.parent / session_friction.CURSOR_NAME
-    journal.add(*journal.step("harvest", _harvest, ctx, cursor, default=[]))
     journal.add(*journal.step("jobs", job_findings, ctx, default=[]))
     journal.add(*journal.step("collectors", collector_findings, ctx, default=[]))
     journal.add(*journal.step("stranded", fix_stranded.findings, ctx.devkit_dir, default=[]))
     journal.add(*journal.step("checks", fix_checks.findings, ctx.devkit_dir, ctx.root, default=[]))
     if ctx.writes:
         closed.verified += journal.step("verify", _verify, ctx, default=[])
-        closed.verified += journal.step("recheck", _recheck, ctx, default=[])
         closed.verified += journal.step("predates-fix", _predates_fix, ctx, default=[])
         closed.verified += journal.step(
             "signed-in", retire_login, ctx, closed.signed_in, default=[]
@@ -519,6 +509,8 @@ def judge_machine_death(
     if ctx.writes:
         fix_ledger.mark_interrupted(ctx.ledger_path, str(tree.stamp.get("key", "")), state)
     if state == fix_reports.LOGGED_OUT:
+        if instead := fixer_login.refused_again(tree.path, ctx.writes):
+            return [f"{where} -- {state}; sent again: {instead}"]
         # The machine's login, not the fixer: one group whichever tree it hit, awaiting
         # a person -- the re-send is what shows the login is back.
         journal.add(Finding(LOGIN_KIND, "devkit", LOGIN_DETAIL, evidence=transcript))
@@ -1223,18 +1215,6 @@ def _resolved_since(finding: Finding, items: list[triage.Item], when: _dt.dateti
     )
 
 
-def _harvest(ctx: Context, cursor: Path) -> list[Finding]:
-    if ctx.writes:
-        return session_friction.harvest(ctx.root, cursor, ctx.now)
-    with tempfile.TemporaryDirectory() as scratch:
-        # A plan pass must not move the cursor, so it reads from a copy of it: from an
-        # empty one, every rehearsal listed three days already filed as "would file".
-        copy = Path(scratch) / cursor.name
-        if cursor.is_file():
-            shutil.copyfile(cursor, copy)
-        return session_friction.harvest(ctx.root, copy, ctx.now)
-
-
 # How long a merged devkit PR goes on holding the consumer failures it names: the release
 # and the adoption that carry its fix there, which the pass and the daily upgrade job each
 # drive within a day. Past it, a failure still red is one the fix did not reach.
@@ -1294,16 +1274,6 @@ def _verify(ctx: Context) -> list[str]:
     for ref, note, pr in outcome.covered:
         triage.resolve([ref], note, pr=pr, root=ctx.devkit_dir)
         lines.append(f"retired [{ref}] -- {note}")
-    return lines
-
-
-def _recheck(ctx: Context) -> list[str]:
-    """Retire every open friction row today's detectors no longer file (`outdated`)."""
-    items = triage.open_items(triage.load(ctx.devkit_dir))
-    lines = []
-    for ref, why in session_friction.outdated(items):
-        triage.resolve([ref], why, root=ctx.devkit_dir)
-        lines.append(f"retired [{ref}] -- {why}")
     return lines
 
 
@@ -1604,24 +1574,6 @@ def owed(ctx: Context) -> int:
     items = triage.open_items(triage.load(ctx.devkit_dir, peers=True))
     awaiting = triage.awaiting_person(items)
     return sum(1 for signature, _ in triage.groups(items) if signature not in awaiting)
-
-
-def recheck_open(ctx: Context) -> list[str]:
-    """Retire each open friction row an open PR's detector no longer files, against it.
-
-    Called after `record`, not inside `close`: the rows this pass's harvest filed are the
-    likeliest to be ones a detector fix in review already stops (`friction_pending`).
-    """
-    items = triage.open_items(triage.load(ctx.devkit_dir))
-    fixes = friction_pending.detector_fixes(
-        sweep.gh_for(ctx.devkit_dir), sweep.git_for(ctx.devkit_dir)
-    )
-    lines = []
-    for ref, note, pr in friction_pending.pending(items, fixes):
-        if ctx.writes:
-            triage.resolve([ref], note, pr=pr, root=ctx.devkit_dir)
-        lines.append(f"{'pending' if ctx.writes else 'would hold'} [{ref}] on #{pr}")
-    return lines
 
 
 def in_flight(ctx: Context) -> dict[str, str]:

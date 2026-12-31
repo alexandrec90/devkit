@@ -366,10 +366,11 @@ def test_a_refused_delete_is_a_failure_naming_why(monkeypatch):
     assert installers.exit_code([outcome]) == 2
 
 
-def test_the_tray_is_retired():
+@pytest.mark.parametrize("job", ["tray", "fleet-audit"])
+def test_a_job_devkit_stopped_shipping_is_retired(job):
     """Its installer and scripts are gone; the task they registered is this list's."""
-    assert "devkit-tray" in SHIPPED_RETIRED
-    assert not (REPO_ROOT / "scripts" / "install-tray.py").exists()
+    assert f"devkit-{job}" in SHIPPED_RETIRED
+    assert not (REPO_ROOT / "scripts" / f"install-{job}.py").exists()
 
 
 def task_document(arguments: str) -> str:

@@ -17,6 +17,7 @@ Stdlib only, no `gh`. Tested in `tests/test_fix_prompts.py`.
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -122,9 +123,9 @@ TEST_RUNS_SENTENCE = (
 HOT_BUDGET = "scripts/hot-budget.py"
 HOT_BUDGET_CLAUSE = f" and, where the tree has it, python {HOT_BUDGET} for the instruction files"
 
-# The checks a session runs before it ships. Apart from `FINISH` because the daily audit
-# (`fleet-audit.py`) ships on its own prompt, which named no check: #1230 merged with two
-# functions no test named, and every PR against main was red until a fixer came.
+# The checks a session runs before it ships. #1230 was shipped by a session whose prompt named
+# none: it merged with two functions no test named, and every PR against main was red
+# until a fixer came.
 CHECKS = (
     "When it is done, run each of these with this tree's own .venv interpreter, not the "
     "python on PATH, which can lack ruff and mypy, and a project's older lint runner then "
@@ -205,7 +206,9 @@ LEDGER_STEPS = (
     "with python scripts/agent-worktree.py new from this tree: it carries over this "
     "tree's logs/fix-origin, so that PR merges once green too. Leave its intent in that "
     "tree's logs/ship-intent.md exactly as here, and pass that tree's branch as --pr -- "
-    "any repository's branch is accepted."
+    "any repository's branch is accepted. "
+    "devkit releases weekly: where a project stays broken until it has your devkit fix, and "
+    "only there, end the intent's body with a line reading Release: now."
 )
 
 # Every prompt's one exit short of a fix. It used to read "if it cannot be fixed, stop
@@ -293,6 +296,23 @@ def for_ship_doc(prompt: str, tree: Path) -> str:
     if (tree / SHIP_INTENT_DOC).is_file() or not (tree / OLD_SHIP_DOC).is_file():
         return prompt
     return prompt.replace(SHIP_INTENT_DOC, OLD_SHIP_DOC)
+
+
+# A runner that declares `--all` picks the tests for what changed when it is run bare.
+RUNNER = Path("scripts") / "run-tests.py"
+TARGETED_RUNNER = re.compile(r"add_argument\(\s*[\"']--all[\"']")
+
+
+def runs_suite_bare(tree: Path) -> bool:
+    """Whether `tree`'s own runner, run bare, is the whole suite: what a fixer there is told
+    as a fact (`for_runner`). No runner is not one; an unreadable one counts as the suite."""
+    path = tree / RUNNER
+    if not path.is_file():
+        return False
+    try:
+        return not TARGETED_RUNNER.search(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return True
 
 
 def for_runner(prompt: str, suite_bare: bool) -> str:
@@ -949,15 +969,14 @@ ACCEPTANCE_MARK = "health::check::"
 # No quotes or backticks, for the reason `health_body` gives.
 ACCEPTANCE_NOTE = (
     "A health::check:: finding is an acceptance check: a request of the owner, measured on "
-    "this machine by a checker that never saw the fix, and missed. Its output.log lines "
+    "this machine by a scheduled script, and missed. Its output.log lines "
     "carry the request and the measured numbers. The defect is in the system the numbers "
-    "measure, not in the check: never edit the check file to pass, since an edit sends it "
-    "back to the checker, which judges it against the words of the owner. There are two "
+    "measure, not in the check: never edit the check file to pass, since nothing after you "
+    "judges whether an edit still measures what the owner asked. There are two "
     "exceptions. One "
-    "is a line in output.log saying the fault is the check, not the system: the checker "
-    "judged that the check does not measure the request, or that its own commands broke "
-    "before they measured anything, so do what that line says: make the check measure it, "
-    "keeping or tightening every bound. The other is a check that counts events in a log and "
+    "is a check whose own commands broke before they measured anything, or that cannot see "
+    "the symptom the owner described: make the check measure it, on the real content of the "
+    "owner, keeping or tightening every bound. The other is a check that counts events in a log and "
     "is red only over an event from before the fix was installed: no fix can turn that green, "
     "so move where it starts counting and nothing else. Make it count from "
     "DEVKIT_ACCEPTANCE_SINCE, or, where the fix is installed by another project, from the "
@@ -970,11 +989,11 @@ ACCEPTANCE_NOTE = (
     "command, not {checkout}, which is this worktree there: correct the command, never copy "
     "the file in. A fix that has "
     "to be installed first shows there only once it is. Put the numbers in the intent. Your intent is not "
-    "the verdict; the next checker gives that. One red is no defect of the system: the "
+    "the verdict; the next scheduled measurement gives that. One red is no defect of the system: the "
     "owner switched off what the check measures, on purpose (a tray switch, a setting). "
     "Then give the check an owner_switch, commands printing on = 0 while that switch is "
-    "off and on = 1 while it is on, read from the switch itself; the checker judges that "
-    "edit, and while the switch is off the check is neither measured nor red. "
+    "off and on = 1 while it is on, read from the switch itself; "
+    "while the switch is off the check is neither measured nor red. "
 )
 
 
@@ -1161,8 +1180,7 @@ def service_prompt(failure: Failure, branch: str, move: str) -> str:
 
 # A runtime is read by every test, so FINISH's targeted run cannot check one: skinamp's
 # fixer, told both to test the result and that a whole suite is not its to run, ran it
-# whole once and then in hand-picked halves (817904fc). `session_friction.RUNTIME_MOVE`
-# reads the prompt that carries this, so the runs it asks for are not filed as the habit.
+# whole once and then in hand-picked halves (817904fc).
 RUNTIME_TESTS = (
     " A new runtime changes what every test reads, so in this session the whole suite is "
     "yours to run, whatever is said below of whole suites: once before you change anything "

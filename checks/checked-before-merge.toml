@@ -1,0 +1,25 @@
+request = """
+"yes" to: "Should I add those checks before merging now, or wait until the week is over? I'd do it
+now, because every undone merge uses up another of your 5 daily sessions."
+"""
+symptom = """
+On 2026-12-30 three merges (devkit #1438 and #1440, sprite-bench #39) failed CI after landing and
+were undone by the fix pass, each queued to be landed again by another session.
+"""
+asked = "2026-12-30"
+on = "DESKTOP-B9FC8VP"
+run = ['{python} "{checkout}/checks/checked_before_merge.py"']
+# Until something has merged since the switch, there is nothing to judge.
+case = "merged_checked"
+
+[measure.merged_checked]
+min = 1
+
+# PRs merged into devkit in the last week with no green CI on what was merged, bar reverts and
+# releases. Counted from the merge that turned the wait on.
+[measure.merged_unchecked]
+max = 0
+
+# How long the slowest of them stood open after its CI passed: the wait must end by itself.
+[measure.slowest_merge_after_green_minutes]
+max = 90

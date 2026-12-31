@@ -234,6 +234,12 @@ def _launch_record(tree: Path) -> dict:
     return record if isinstance(record, dict) else {}
 
 
+def launch_argv(tree: Path) -> list[str]:
+    """The command line `tree`'s session was launched with; none where nothing says."""
+    argv = _launch_record(tree).get("argv")
+    return [str(word) for word in argv] if isinstance(argv, list) else []
+
+
 def launch_refused(tree: Path) -> bool:
     """This dispatch's launcher exited non-zero; `stamp` clears an older record."""
     record = _launch_record(tree)
@@ -485,9 +491,8 @@ def friction_lines(tree: Path) -> tuple[str, ...]:
     second filing reopened a group already retired with its fix as a recurrence.
 
     The guard is not devkit's (`.claude/rules/engineering.md` says so, and carries the
-    spellings that pass it), which is why `session_friction` never files its refusals
-    from a transcript. Written into a friction file, one still became a group a sweep
-    could retire only with that same note (ced1c085).
+    spellings that pass it). Written into a friction file, one still became a group a
+    sweep could retire only with that same note (ced1c085).
     """
     seen = set(_entries(tree / filed(FRICTION_FILE)))
     return tuple(

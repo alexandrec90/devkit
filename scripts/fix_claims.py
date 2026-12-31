@@ -81,12 +81,13 @@ GIVE_BACK_SECONDS = 20
 # The file a workstation keeps its first sight of each send in (`job_claims.Sightings`).
 SIGHTINGS = "fix"
 # Why a send from a machine whose login is refused went unclaimed (`Turn.held`).
-LOGIN_UNCLAIMED = "this machine's Claude Code login is refused, so another PC may take it"
+LOGIN_UNCLAIMED = "this machine's Claude Code login is refused, so the claim is left free"
 # Why a send that opens a session is not sent at all: the ledger says the login is refused
 # and `claude auth status` agrees (`claude_login.signed_out`), so a session would only die.
+# It said "another PC may take it" for two days of 2026-12 in which no other PC sent any.
 SIGNED_OUT = (
     "held: this machine's Claude Code login is refused and `claude auth status` agrees; "
-    "another PC may take it"
+    "it waits here until the login is back or another PC set to dispatch takes it"
 )
 
 host_name = fix_findings.harness_events.host_name

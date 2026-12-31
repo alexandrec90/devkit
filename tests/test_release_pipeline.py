@@ -1087,6 +1087,19 @@ def test_what_is_owed_is_what_green_carries_and_never_what_main_alone_does(tmp_p
     assert rp.release_needed(tmp_path, "v0.0.1") == [], "a green behind the release owes nothing"
 
 
+def test_a_release_waits_a_week_unless_a_commit_asks_for_it_now(tmp_path):
+    run = _a_repo(tmp_path)
+    run("commit", "--allow-empty", "-m", "Release v0.0.1")
+    run("tag", "v0.0.1")
+    now = _dt.datetime.now(_dt.UTC)
+    run("commit", "--allow-empty", "-m", "Tidy\n\nNo Release: now in a sentence counts.")
+    assert "weekly" in rp.not_due(tmp_path, "v0.0.1", "HEAD", now)
+    assert rp.not_due(tmp_path, "v0.0.1", "HEAD", now + rp.RELEASE_EVERY) == ""
+    run("commit", "--allow-empty", "-m", "Fix the gate\n\nradio is red on it.\n\nRelease: now")
+    assert rp.not_due(tmp_path, "v0.0.1", "HEAD", now) == ""
+    assert rp.not_due(tmp_path, "v9.9.9", "HEAD", now) == "", "an unreadable tag holds nothing"
+
+
 # --- what a failed prepare leaves behind --------------------------------------
 #
 # A release branch that survives a run nobody can see is a wall, not a resumption

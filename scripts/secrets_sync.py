@@ -726,7 +726,7 @@ def seed(root: Path, run: Runner = fleet.spawn, facts: Any = None) -> tuple[int,
 def offered(answers: Mapping[str, Any]) -> list[tuple[float, str, str, str, str, str]]:
     """Every PC's `edits` as `(mtime, host, project, key, value, base)`, the newest `.env`
     first. What is not that shape is left out: each lands in the store (`valid`)."""
-    found = []
+    found: list[tuple[float, str, str, str, str, str]] = []
     for host, answer in answers.items():
         projects = answer.get("edits") if isinstance(answer, dict) else None
         for project, keys in projects.items() if isinstance(projects, dict) else ():
@@ -734,7 +734,7 @@ def offered(answers: Mapping[str, Any]) -> list[tuple[float, str, str, str, str,
                 if not isinstance(edit, dict) or not isinstance(edit.get("base"), str):
                     continue
                 value, mtime = edit.get("value"), edit.get("mtime")
-                if isinstance(valid({project: {key: value}}), str):
+                if not isinstance(value, str) or isinstance(valid({project: {key: value}}), str):
                     continue
                 stamp = float(mtime) if isinstance(mtime, (int, float)) else 0.0
                 found.append((stamp, host, project, key, value, edit["base"]))

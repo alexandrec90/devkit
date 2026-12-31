@@ -285,13 +285,14 @@ class WorktreeConfig:
 class DeliveryConfig:
     """How a finished session's work reaches the default branch.
 
-    `flow` is `gated` -- a PR the gate decides -- or `direct`, which merges first and
-    runs every check after the merge. Devkit's fix pass and ship task are what read it,
-    from each project's checkout; the field is here so the manifest's schema names it.
+    `flow` is `gated` -- a PR the gate decides -- or `direct`, where a PR merges as it
+    opens unless `guarded` covers it, and a red default branch is reverted. Devkit's fix
+    pass and ship task are what read it, from each project's checkout; the field is here
+    so the manifest's schema names it.
 
-    `guarded` names the paths that transact money -- order placement, a bet slip. A
-    change to one waits for its gate and then merges itself; nothing else does. A glob
-    where `*` crosses `/`, or a directory with a trailing `/`. Read by
+    `guarded` names the paths whose change waits for its gate and then merges itself: the
+    ones that transact money, or `"*"` for every one, which a fix-pass revert alone does
+    not wait for. A glob where `*` crosses `/`, or a directory with a trailing `/`. Read by
     `merge-dependabot-prs.guarded_paths`, which `land.py` shares.
 
     `e2e` is `ci` when no test of the end-to-end tier needs this PC: the `PR Gate`'s `E2E`

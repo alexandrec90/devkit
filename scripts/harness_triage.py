@@ -742,10 +742,10 @@ def predates(bucket: list[Item], resolution: Item) -> bool:
     a628005c: a release run began at 20:08, the fix was resolved at 20:29 and merged at
     20:31, and the run failed at 20:48 on the code it started with; the group read
     `RECURRED ... that fix did not hold`, which no run that old can show. A row's start is
-    its `started=` (`log-wrap.record_failure`, a harvested session's turn,
-    `session_friction.session_findings`, or the dispatch of the session that wrote a
-    friction line, `fix_loop._file_friction`), else when it was filed; an unreadable time is never old enough. `fix_verify.covered` retires such rows once it sees the
-    merge; this is what the backlog says before it has.
+    its `started=` (`log-wrap.record_failure`, or the dispatch of the session that wrote a
+    friction line, `fix_loop._file_friction`), else when it was filed; an unreadable time
+    is never old enough. `fix_verify.covered` retires such rows once it sees the merge;
+    this is what the backlog says before it has.
     """
     written = _moment(resolved_at(resolution))
     if not bucket or written is None or written.tzinfo is None:
@@ -840,8 +840,8 @@ def peers_dir(root: Path | None = None) -> Path | None:
 # fetched b5cea047's transcript and every `logs/failed/` artifact over `ssh` by hand
 # (65830821). `ledger_mirror.py` copies them beside the shard, under
 # `PEER_FILES/<shard stem>/<cited_key>`, and `peer_items` names the copy in `MIRROR_FIELD`.
-# `evidence` stays as the peer wrote it: `session_friction.outdated` re-judges a row from
-# its whole transcript, and a mirrored window of one must never pass for it.
+# `evidence` stays as the peer wrote it: a mirrored window of a transcript must never pass
+# for the whole one.
 CITED_FIELDS = ("evidence", "artifact")
 PEER_FILES = "files"
 MIRROR_FIELD = "mirror"

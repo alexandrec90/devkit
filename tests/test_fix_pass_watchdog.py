@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import subprocess
 import sys
 import time
@@ -1343,3 +1344,17 @@ def test_the_marks_spelled_here_are_the_ones_the_pass_reads():
     assert watchdog.AUTOMERGE_LABEL == sweep.AUTOMERGE_LABEL
     # 9347fab3: a rescue is a background session like any other, told the same rule.
     assert watchdog.FILE_WRITES == load_script("scripts/agent_tabs.py").FILE_WRITES
+
+
+def test_a_rescue_runs_on_the_token_the_pass_hands_its_fixers(monkeypatch):
+    fixer_token = load_script("scripts/fixer_token.py")
+    assert watchdog.token_flags() == fixer_token.flags() == []
+    fixer_token.save("sk-ant-oat01-" + "x" * 40)
+    assert watchdog.token_flags() == fixer_token.flags() != []
+    old = NOW.timestamp() - 366 * 24 * 3600
+    os.utime(fixer_token.path(), (old, old))
+    assert watchdog.token_flags() == fixer_token.flags() == [], "a year is all it is good for"
+    monkeypatch.delenv(fixer_token.FILE_ENV)
+    monkeypatch.setattr(watchdog.time, "time", lambda: 0.0)
+    monkeypatch.setattr(watchdog.Path, "stat", lambda _p: os.stat_result([0] * 10))
+    assert watchdog.token_flags() == ["--settings", str(fixer_token.path())], "the same file"

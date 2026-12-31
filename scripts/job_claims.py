@@ -114,10 +114,10 @@ COLLECTOR_CLAIM = "collector-"  # how a collector's claim id starts, before its 
 REGISTRY = "registry"  # one project's edit to `projects.toml` (`plug-projects.py`)
 TIER = "tier"  # one medium-tier run of one project at one commit (`tier-pass.py`)
 E2E = "e2e"  # one local end-to-end run of one project at one commit (`e2e-pass.py`)
-AUDIT = "audit"  # the day's fleet audit, on one PC (`fleet-audit.py`)
 REVERT = "revert"  # one commit's one revert off a red default branch (`fix_revert.py`)
 RELEASE = "release"  # one version's release, start to tag (`release-pipeline.py`)
 ADOPT = "adopt"  # one project's adoption of one release (`upgrade-project.py`)
+ALERT = "alert"  # one push to the owner about one kind of problem (`outcome_watch.py`)
 TTL: dict[str, _dt.timedelta] = {
     # Past `after-merge-pass.RUN_TIMEOUT` and its fast-forward, or a live run is broken.
     RUN: _dt.timedelta(hours=2),
@@ -135,9 +135,6 @@ TTL: dict[str, _dt.timedelta] = {
     TIER: _dt.timedelta(hours=1, minutes=15),
     # Past `e2e-pass.DEFAULT_TIMEOUT_MINUTES` and its fast-forward, held by a test.
     E2E: _dt.timedelta(hours=1, minutes=30),
-    # Gathering every PC over SSH and cutting the tree take minutes; a claim still
-    # unfinished after this is a run that died before its launch, and another PC retries.
-    AUDIT: _dt.timedelta(hours=2),
     # Once the ship task pushes the winner's branch, `fix_revert.reverted_before` answers
     # for good; a claim still bare after this is a winner that died before its push.
     REVERT: _dt.timedelta(hours=6),
@@ -150,6 +147,8 @@ TTL: dict[str, _dt.timedelta] = {
     # From the edit to its merge, a ship and a gate away. Once it merges the registry
     # answers, so only an edit whose PC died before shipping it waits this out.
     REGISTRY: _dt.timedelta(hours=2),
+    # `outcome_watch.TELL_AGAIN`, held equal by a test: a problem that lasts is pushed daily.
+    ALERT: _dt.timedelta(days=1),
 }
 DEFAULT_TTL = _dt.timedelta(hours=1)
 

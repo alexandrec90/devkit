@@ -326,7 +326,7 @@ def test_the_health_prompt_crosses_a_wt_command_line(tmp_path):
 
 def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_check():
     """tvshell 2026-12-10: a session judged its own volume fix and called a limiter a
-    leveller. A fixer sent at the checker's fail is told the check is not its to loosen,
+    leveller. A fixer sent at a check's fail is told the check is not its to loosen,
     and that its own intent is not the verdict."""
     red = local_red(
         project="tvshell",
@@ -340,18 +340,19 @@ def test_a_failed_acceptance_check_tells_its_fixer_to_fix_the_system_not_the_che
         "never edit the check file",
         # f3c2b614: without the tree it measured origin's check in the main checkout.
         "scripts/acceptance.py measure PROJECT ID --checkout TREE",
-        "the next checker gives that",
+        "the next scheduled measurement gives that",
         # 1c5032c4: a check reading the installed program's log found none in the tree.
         "that is {deployed} in its command, not {checkout}",
         # 6977cdae: a red because the owner switched it off had no way out but a no-change
         # intent while the check stayed red.
         "owner switched off what the check measures",
         "give the check an owner_switch",
-        # fea7f503: every red was the checker's does-not-measure kind, and the general
-        # never-edit rule pointed the fixer the wrong way until it read output.log.
-        "the fault is the check, not the system",
+        # fea7f503: every red was a check that did not measure the request, and the general
+        # never-edit rule pointed the fixer the wrong way.
+        "cannot see the symptom the owner described",
         "make the check measure it",
-        "its own commands broke before they measured anything",
+        "own commands broke before they measured anything",
+        "keeping or tightening every bound",
         # 58b86fae: a check counting from a fixed date stayed red over an event its fix had
         # ended, and the never-edit rule kept the fixer from moving that date.
         "an event from before the fix was installed",
@@ -1219,6 +1220,17 @@ def test_every_prompt_says_a_runner_that_runs_the_suite_bare_is_given_files():
         assert "where its --help says so" in text
         assert "given the test files for what you changed" in text
         assert "a whole test directory is the gate's to run" in text
+
+
+def test_only_a_runner_with_no_targeted_mode_runs_the_suite_bare(tmp_path):
+    assert not fix_prompts.runs_suite_bare(tmp_path), "no runner is not one"
+    runner = tmp_path / fix_prompts.RUNNER
+    runner.parent.mkdir(parents=True)
+    runner.write_text('subprocess.run(["docker", "compose", "exec"])\n', encoding="utf-8")
+    assert fix_prompts.runs_suite_bare(tmp_path)
+    runner.write_bytes(b"\xff\xfe\x00bad")
+    assert fix_prompts.runs_suite_bare(tmp_path), "one that cannot be read counts as the suite"
+    assert not fix_prompts.runs_suite_bare(REPO_ROOT)
 
 
 def test_a_tree_whose_runner_runs_the_suite_bare_is_told_so_as_a_fact():

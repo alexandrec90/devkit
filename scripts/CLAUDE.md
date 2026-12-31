@@ -30,7 +30,15 @@ in CI's `pre-commit` job (`--all-files`, on the default branch), and the tidy jo
 only because projects generated while it was wired name it, and pre-commit refuses a
 config naming an id its rev lacks; it is push-stage only, so no CI run reaches it.
 
-**Nor does a PR that merges with no gate run CI.** Each job of a PR gate carries
+**The merge is what waits, for CI on the PR**, wherever `[delivery] guarded` holds `"*"`
+(2026-12-30), which each adoption writes (`template_refresh.adopt_checks`). Two things keep
+that from costing sessions: a change is formatted before its push (`land.format_change`,
+`ship_intent.commit_intent`), and a red PR is left to the session that opened it for
+`gate_evidence.SETTLES_AFTER`. Keep a revert out of the wait (`delivery.checks_branch`,
+`merge-dependabot-prs.globs_for`): each commit of a red range is reverted on its own
+branch, whose gate stays red until the others land.
+
+**A PR that merges with no gate runs no CI.** Each job of a PR gate carries
 `sync-devkit.PR_GATE_RUNS_IF`: true off `pull_request`, and on it only for the PRs that
 wait for a gate before they merge. A consumer's gate is a template, so `--pull` writes the
 condition onto each job with no `if:` of its own (`gate_pr_runs`); a job that has one keeps
@@ -269,6 +277,14 @@ as a `fix_plan.LOCAL` failure. Keep the job's non-zero exit for the pass itself 
 `e2e_results.py` carries the rest, including why a run older than the tip is held
 rather than sent.
 
+## A change to who gets sent is tried in the simulated week
+
+`tests/test_simulated_week.py` runs the real fix pass, daily limit, claims, ledgers and
+outcome watch on two PCs with a stand-in for Claude. Each part had its own green tests while,
+together, they sent nobody for two days (2026-12-27). So a change to any of them that can
+hold, count or hand over a send adds its case there. `outcome_watch.py` is the same question
+asked of the real PCs: keep it out of the fix pass, and keep its counts off the logs it checks.
+
 ## The test tiers
 
 CI is Linux, so a check that must also hold on Windows needs a job on a PC. Each tier
@@ -281,8 +297,12 @@ runs after the last, and none stands between a change and `main`.
 | end-to-end, CI half | each project's `scripts/e2e.py --ci` | CI | each default-branch commit, the newest of a burst | the gate's `E2E` job |
 | heavy | each project's `scripts/e2e.py`, may take focus | the PC `devkit.localE2e` assigns | every half hour, what moved, only while the PC is idle; never a project whose `[delivery] e2e` is `ci` | `devkit-local-e2e` |
 | runtime health | each project's `scripts/health.py`, where it has one: what its installed programs crashed on; and its `checks/*.toml` (`acceptance.py`) | the same PC; a check whose `on` names another PC runs there | every half hour, after the deploy, idle or not | `devkit-local-e2e` |
-| robo QA | a session that uses what merged, as a QA would, against each PR's description (`robo_qa.py`); what only time can show it defers to an acceptance check | the same PC, where `devkit.fixPass` is `dispatch` | once every tier above has passed a commit past the last QA'd one | `devkit-local-e2e` |
+| robo QA | a session that uses what merged, as a QA would, against each PR's description (`robo_qa.py`); what only time can show it defers to an acceptance check | the same PC, where `devkit.fixPass` is `dispatch` | at most once a day a project, once every tier above has passed a commit past the last QA'd one that a user could see; never devkit | `devkit-local-e2e` |
 | full | the `Nightly` workflow | CI | nightly | `.github/workflows/nightly.yml` |
+
+**Whatever starts a Claude session asks `session_budget.py` first and records the start
+there**, beside its login check, or the day's limit is not one. A hold from it is on purpose:
+it files nothing, and it stops any clock that would file the wait.
 
 Every tier's verdict also lands in **the trail of every change** (`change_audit.py`, the
 dashboard's Changes tab), which is the only history they have: each result file is
@@ -306,8 +326,8 @@ differences a change must keep (`runtime_health.py` says why): it is **optional*
 project with no script has no result rather than a missing-tier red, and each id it
 records is **prefixed with its project**, since `fix_cycle.shared_signatures` folds one
 id seen in two projects into a devkit session. **An acceptance check's verdict is never
-the fixer's** (`acceptance.py` says why): keep the checker's inputs to the request and the
-check, the numbers recorded by `measure` rather than by the agent, and every missing
+the fixer's** (`acceptance.py` says why): keep the numbers
+recorded by the health run rather than by any session, and every missing
 reading a fail, at once or, where the PC or GitHub it reads was out of reach, after
 `acceptance.UNREACHED_DEADLINE`. The heavy tier's skip of a checkout off
 its default branch is a status line for a day and a failure of the job after
@@ -415,15 +435,15 @@ well as on write, because from a box those differ and the log is append-only. **
 is part of `Item.signature`** so the same hook failing under two runtimes is two items —
 a hook that misbehaves under one routinely behaves under the other — while **`host=`
 deliberately is not**, since one defect hit on two machines is one defect. The fix pass
-(`fix-pass.py`) sends the open backlog to its devkit session with everything else
-harness-shaped, and the `/triage-harness` skill is the same sweep run by hand; both are
+(`fix-pass.py`) sends its devkit session the open rows that lose work, stop delivery or hold a project
+(`fix_backlog.sends`; the rest stay open and send nobody), and the `/triage-harness` skill is the same sweep run by hand; both are
 devkit-only on purpose: devkit is what reads this ledger, whatever project the session
 that hit a row was scoped to. That does not make every cause devkit's -- a
 `scheduled-job-failed` row from `collectors.py fire <project>` ran that project's code
 (e0301529) -- so `fix_prompts.LEDGER_STEPS` sends the sweep to find the cause first.
 
 **The ledger is also the fix pass's own sink** (`fix_findings.py`): every outcome it cannot
-turn green -- a step that raised, a fixer that died or gave up, transcript friction, a
+turn green -- a step that raised, a fixer that died or gave up, a `logs/friction.md` line, a
 stale wait -- is a `fix-pass-finding` or `session-friction` there, and nothing it does
 ends at a person. The one exception is a step only the owner can take, and
 `harness_triage.PERSON_ONLY` is the closed list of them: a browser sign-in, a PC that is

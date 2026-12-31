@@ -114,7 +114,7 @@ Mover = Callable[[Sequence[str]], int]
 def spawn(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     """Exit code and stdout. Stderr joins it only on failure, where it is the reason.
 
-    Window-less, because a scheduled job reaches it: `fleet-audit.py` gathers every PC
+    Window-less, because a scheduled job reaches it: `secrets_sync.py` asks every PC
     through it under the scheduler (`windowless-jobs.md`), where each `tailscale` and
     `ssh` would otherwise flash a console. It captures, so the flag costs no output."""
     try:

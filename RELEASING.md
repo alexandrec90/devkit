@@ -27,7 +27,13 @@ does, the fix is a release, not a re-run.
 ## Nobody cuts a release
 
 **`devkit-release` fires nightly at 02:00 and cuts one when, and only when, `green`
-carries something a consumer cannot otherwise reach.** That is the intended path now.
+carries something a consumer cannot otherwise reach and the last release is a week old**
+(`release-pipeline.RELEASE_EVERY`). That is the intended path now.
+
+**A fix a broken project waits for does not wait for the week.** A line `Release: now` on
+its own in the commit's message, which is the PR's description, releases everything `green`
+carries as soon as it does. Use it for nothing else: every release opens an adoption PR in
+every project. Running `scripts/release-pipeline.py` by hand never waits either.
 
 ## A release is cut from `green`, not from main's tip
 
@@ -56,8 +62,8 @@ carries them (`adoption_outcome`).
 is its account of every night, including the quiet ones.
 
 **The fix pass starts the same run between nights** (`scripts/fix_release.py`), once
-`green` carries something owed and no release PR is already up, so a merged vendored fix
-does not wait for 02:00 while consumers stay red on it. Main's tip being red holds it
+`green` carries something owed that is due and no release PR is already up, so a fix marked
+`Release: now` does not wait for 02:00 while consumers stay red on it. Main's tip being red holds it
 only in a checkout with no `green` (`fix_release.base_verdict`). It never waits for the run;
 the `release` line in `logs/fix-pass.log` says what it did, and
 `logs/fix-pass-devkit-release.log` is the run's own record.

@@ -189,8 +189,8 @@ def ship_each(
         # mid-ship otherwise leaves the watchdog no line saying where it was.
         print(f"fix-pass: shipping {where}", flush=True)
         base = intent.base or "main"
-        # A direct-flow commit runs no framework, so a tree with no toolchain ships as it is.
-        if not intent.direct and (provisioned := provision_for_ship(intent.tree)):
+        # An ungated commit runs no fixers, so a tree with no toolchain ships as it is.
+        if not intent.ungated and (provisioned := provision_for_ship(intent.tree)):
             lines.append(f"{where} -- {provisioned}")
         # Read after provisioning, so the commit stage runs with the `.venv` just made.
         python = push_gate.interpreter(intent.tree)

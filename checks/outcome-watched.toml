@@ -1,0 +1,32 @@
+request = """
+"Do 1 and 2": count only attempts where a fixer really ran, send someone when a check is given
+up on, and "alert you clearly within an hour if b9f can't start sessions"; and a daily check of
+the outcome, which counts "the sessions that really ran on every PC from their transcripts, not
+from the budget's own log" and alerts "if there were more than 5".
+"""
+symptom = """
+From 2026-12-27 to 12-29 desktop-b9fc8vp, the one PC that sends fixers, was signed out of
+Claude. No app was fixed, its passes said another PC would take the work, and nothing told the
+owner.
+"""
+asked = "2026-12-29"
+on = "DESKTOP-B9FC8VP"
+run = ['{python} "{checkout}/checks/outcome_watched.py" "{deployed}"']
+# It waits for the next look when the first is not due yet.
+timeout = 2400
+
+# How long ago this PC last wrote what it can do and did: every 20 minutes.
+[measure.report_age_minutes]
+max = 60
+
+# 1 when Claude is signed out here, by its own CLI, and no alert says so an hour on.
+[measure.signed_out_untold]
+max = 0
+
+# 1 when the report says this PC can start Claude and its CLI says it is signed out.
+[measure.report_wrong_about_login]
+max = 0
+
+# Automated sessions Claude answered here in the last day, read from the transcripts.
+[measure.sessions_in_a_day]
+max = 5

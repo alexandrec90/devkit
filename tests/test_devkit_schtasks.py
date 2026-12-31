@@ -657,6 +657,28 @@ def test_the_scheduler_s_spelling_of_the_same_triggers_is_not_drift():
     assert len(expected.triggers) == 2
 
 
+@pytest.mark.parametrize(
+    ("minutes", "held"),
+    [(60, "PT1H"), (240, "PT4H"), (90, "PT1H30M"), (1440, "P1D"), (15, "PT15M")],
+)
+def test_the_scheduler_s_spelling_of_an_interval_is_not_drift(minutes, held):
+    """Read off alex-pc on 2026-12-30: registered as `PT60M` and `PT240M`, the scheduler
+    handed back `PT1H` and `PT4H`, so `--check` was stale the moment `--yes` returned."""
+    expected = schtasks.task_xml(
+        r"C:\py\pythonw.exe", "script.py --all", schtasks.repeating_trigger(minutes)
+    )
+    registered = expected.replace(f"PT{minutes}M", held)
+    code, message = schtasks.run_check(
+        "devkit-x", expected, _answering(0, as_the_scheduler_returns_it(registered))
+    )
+    assert code == schtasks.CHECK_CURRENT, message
+
+
+@pytest.mark.parametrize("duration", ["PT30S", "PT1M30S", "PT", "P", "P1M", "soon"])
+def test_a_duration_that_is_not_whole_minutes_is_left_as_written(duration):
+    assert schtasks.in_minutes(duration) == duration
+
+
 def test_when_it_fires_reads_each_trigger_kind_the_builders_write():
     assert schtasks.when_it_fires(
         schtasks.daily_trigger("05:00") + schtasks.logon_trigger("PT1M")

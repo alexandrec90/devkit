@@ -824,6 +824,20 @@ def test_a_pass_that_stopped_days_ago_is_reported(tmp_path):
     assert "install-reconcile-task.py" in line
 
 
+def test_a_workstations_four_hourly_pass_is_not_called_stopped(tmp_path):
+    """The limit follows the interval the installer registers there."""
+    source = tmp_path / "devkit"
+    _logged(source, 4.5)
+    assert ws.failure_kind(ws.scheduler_line(source, now=NOW)) == "reconcile-stopped"
+    machine = tmp_path / ws.project_registry.MACHINE_FILE_NAME
+    machine.write_text('{"devkit.machineRole": "workstation"}', encoding="utf-8")
+    assert ws.scheduler_line(source, now=NOW) == ""
+    _logged(source, 7)
+    assert ws.failure_kind(ws.scheduler_line(source, now=NOW)) == "reconcile-stopped"
+    installer = load_script("scripts/install-reconcile-task.py")
+    assert ws.WORKSTATION_STALE_HOURS * 60 > installer.WORKSTATION_INTERVAL_MINUTES + 60
+
+
 def test_a_workstation_that_never_installed_the_task_is_left_alone(tmp_path):
     """Absent is silence here: a standing demand to install a
     Windows-only convenience is a line you learn to skim, which is the failure this one

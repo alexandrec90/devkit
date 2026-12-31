@@ -76,12 +76,28 @@ def test_the_root_is_named_not_inferred():
         (15, 15 * 60 - installer.BUDGET_MARGIN_S),
         (60, 60 * 60 - installer.BUDGET_MARGIN_S),
         (4, 120),
+        # Never past the task's own one-hour limit, however far off the next fire is.
+        (240, 60 * 60 - installer.BUDGET_MARGIN_S),
     ],
 )
 def test_a_pass_is_budgeted_to_end_before_its_next_fire(minutes, budget):
     """3fa66640: the 00:30 pass of 2026-11-07 was still going at 00:45, so the scheduler
     skipped that fire: each call the pass made was bounded, the pass was not."""
     assert installer.pass_budget(minutes) == budget
+
+
+@pytest.fixture(autouse=True)
+def _a_pc_with_no_role(monkeypatch):
+    """The default interval follows the PC's role, and this suite runs on both kinds."""
+    monkeypatch.setattr(installer.machine_role, "role_here", lambda root=None: "")
+
+
+def test_a_workstation_passes_every_four_hours_unless_told_otherwise(monkeypatch):
+    assert installer.devkit_schtasks.DEFAULT_TIME_LIMIT == "PT1H", "BUDGET_CEILING_S follows it"
+    monkeypatch.setattr(installer.machine_role, "role_here", lambda root=None: "workstation")
+    parser = installer.build_parser()
+    assert parser.parse_args([]).minutes == installer.WORKSTATION_INTERVAL_MINUTES == 240
+    assert parser.parse_args(["--minutes", "30"]).minutes == 30
 
 
 def test_with_budget_appends_the_intervals_budget():

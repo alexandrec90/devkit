@@ -469,6 +469,17 @@ _TRIGGER = re.compile(r"<(\w+Trigger)>(.*?)</\1>", re.S)
 # What says when a trigger fires. `<UserId>` is left out: `secured` writes the SID and the
 # scheduler hands back `PC\user`. So is `<Enabled>`, which the scheduler drops when true.
 _WHEN = ("StartBoundary", "Interval", "DaysInterval", "Delay")
+_DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?")
+
+
+def in_minutes(value: str) -> str:
+    """The duration `value` as `PT<n>M`, or unchanged when it is not whole minutes or not
+    a duration. The scheduler rewrites the `PT60M` it is handed as `PT1H`."""
+    match = _DURATION.fullmatch(value)
+    if match is None or not any(match.groups()):
+        return value
+    days, hours, minutes = (int(part or 0) for part in match.groups())
+    return f"PT{(days * 24 + hours) * 60 + minutes}M"
 
 
 def when_it_fires(text: str) -> tuple[str, ...]:
@@ -480,7 +491,9 @@ def when_it_fires(text: str) -> tuple[str, ...]:
     read a trigger: no PC re-registered it (QA, 2026-12-19)."""
     fires = []
     for kind, body in _TRIGGER.findall(text):
-        fields = [f"{tag}={value.strip()}" for tag in _WHEN if (value := _field(body, tag))]
+        fields = [
+            f"{tag}={in_minutes(value.strip())}" for tag in _WHEN if (value := _field(body, tag))
+        ]
         fires.append(" ".join([kind, *fields]))
     return tuple(sorted(fires))
 

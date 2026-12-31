@@ -32,7 +32,6 @@ REAL_VERIFY = fix_loop.fix_verify.verify  # and this
 def ctx(tmp_path, monkeypatch):
     (tmp_path / "devkit").mkdir()
     monkeypatch.setattr(fix_reports, "CLAUDE_PROJECTS", tmp_path / "projects")
-    monkeypatch.setattr(fix_loop.session_friction, "harvest", lambda *a, **k: [])
     # The machine's own Task Scheduler, which `close` would otherwise read and file.
     monkeypatch.setattr(fix_loop.schedule_health, "query", lambda *a, **k: [])
     # Nor the machine's own boot clock, which excuses a catch-up's overlap.
@@ -59,7 +58,6 @@ def ctx(tmp_path, monkeypatch):
         fix_loop.bg_sessions, "stop_finished", lambda trees, runner: [f"x in {t}" for t in trees]
     )
     monkeypatch.setattr(fix_loop, "session_listing", list)
-    monkeypatch.setattr(fix_loop.friction_pending, "detector_fixes", lambda gh, git: [])
     monkeypatch.setattr(fix_loop, "devkit_fixes", lambda ctx: ())  # GitHub's devkit PRs
     # And every project's open PRs and default-branch runs, which the tripwires read.
     monkeypatch.setattr(
@@ -581,6 +579,21 @@ def test_a_session_refused_at_login_is_sent_again_and_filed_once_for_a_person(ct
     entry = fix_ledger.read_ledger(ctx.ledger_path)[KEY]
     assert entry["dead"] == fix_reports.LOGGED_OUT and fix_ledger.sends(entry) == 0
     assert fix_ledger.sent_since(fix_ledger.read_ledger(ctx.ledger_path), "dependabot", sent) == 0
+
+
+def test_a_session_refused_at_login_asks_nobody_when_a_fixer_token_is_next(ctx, monkeypatch):
+    fix_loop.fixer_login.fixer_token.save("sk-ant-oat01-" + "x" * 40)
+    sent = NOW - _dt.timedelta(minutes=10)
+    fix_ledger.record(ctx.ledger_path, KEY, "n", sent)
+    path = tree(ctx, monkeypatch, sent=sent, transcript_age=_dt.timedelta(minutes=9))
+    refused = {"type": "assistant", "timestamp": sent.isoformat(), "isApiErrorMessage": True}
+    with (fix_reports.transcript_dir(path) / "s.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**refused, "error": fix_reports.LOGIN_REFUSED}) + "\n")
+    closed, journal = close(ctx)
+    [line] = closed.lines
+    assert line.endswith("logged out; sent again: the fixer token is next")
+    assert journal.findings == []
+    assert fix_ledger.sends(fix_ledger.read_ledger(ctx.ledger_path)[KEY]) == 0
 
 
 def test_a_session_a_hook_refused_is_sent_again_and_filed_once_for_a_person(ctx, monkeypatch):
@@ -1239,35 +1252,6 @@ def test_the_session_listing_is_read_from_claude_agents(monkeypatch):
     assert seen == [["claude", "agents", "--json"]]
 
 
-def test_a_row_an_open_prs_detector_no_longer_files_is_resolved_against_that_pr(ctx, monkeypatch):
-    """fc786188 was filed by main's detector while open #420 already stopped it, and a
-    sweep was sent at it (20fe4a86)."""
-    fix_findings.record_all(
-        [fix_findings.Finding("environment", "devkit", "d", event=fix_findings.FRICTION)],
-        [],
-        ctx.devkit_dir,
-    )
-    [row] = triage.open_items(triage.load(ctx.devkit_dir))
-    fix = fix_loop.friction_pending.Fix("420", "worktree-hazy", "src")
-    monkeypatch.setattr(fix_loop.friction_pending, "detector_fixes", lambda gh, git: [fix])
-    monkeypatch.setattr(
-        fix_loop.friction_pending, "outdated_on", lambda f, items: [(i.id, "gone") for i in items]
-    )
-    plan = fix_loop.Context(
-        *[getattr(ctx, n) for n in ("root", "projects", "devkit_dir")],
-        ctx.ledger_path,
-        ctx.history_path,
-        fix_cycle.PLAN,
-        NOW,
-    )
-    assert fix_loop.recheck_open(plan) == [f"would hold [{row.id}] on #420"]
-    assert triage.open_items(triage.load(ctx.devkit_dir)) != []
-    assert fix_loop.recheck_open(ctx) == [f"pending [{row.id}] on #420"]
-    assert triage.open_items(triage.load(ctx.devkit_dir)) == []
-    [resolved] = [i for i in triage.load(ctx.devkit_dir) if i.event == triage.RESOLVED_EVENT]
-    assert resolved.fields["pr"] == "420" and "#420 (worktree-hazy)" in resolved.fields["note"]
-
-
 def test_plan_mode_reads_back_and_writes_nothing(ctx, monkeypatch, tmp_path):
     plan = fix_loop.Context(
         *[
@@ -1365,20 +1349,6 @@ def test_verify_names_the_merged_pr_that_held_a_fix_its_branch_never_landed(ctx,
     assert triage.resolved_at(resolution) == made
 
 
-def test_a_friction_row_todays_detectors_would_not_file_is_retired(ctx, monkeypatch):
-    """d677ea57: once a detector's fix merges, its open rows retire themselves on the next
-    pass, with the reason, instead of waiting for a sweep to re-prove each one."""
-    monkeypatch.setattr(fix_loop.fix_reports, "read_trees", lambda root, projects: [])
-    row = f"{NOW.isoformat()}\tevent=session-friction\tproject=devkit\tdetail=poll: x"
-    (ctx.devkit_dir / "logs").mkdir(parents=True)
-    (ctx.devkit_dir / "logs" / "harness-events.log").write_text(row + "\n", encoding="utf-8")
-    ref = triage.item_id(row)
-    monkeypatch.setattr(fix_loop.session_friction, "outdated", lambda items: [(ref, "gone")])
-    closed, _ = close(ctx)
-    assert f"retired [{ref}] -- gone" in closed.verified
-    assert triage.open_items(triage.load(ctx.devkit_dir)) == []
-
-
 def test_a_fix_not_merged_yet_is_in_flight_off_the_cache_verify_keeps(ctx, monkeypatch):
     """What the pass hands the backlog step, so a group waiting on a merge sends nothing."""
     monkeypatch.setattr(fix_loop.fix_reports, "read_trees", lambda root, projects: [])
@@ -1399,9 +1369,9 @@ def test_a_step_that_raises_costs_that_step_only(ctx, monkeypatch):
     monkeypatch.setattr(fix_loop.fix_reports, "read_trees", lambda root, projects: [])
 
     def broken(*_a, **_k):
-        raise OSError("transcripts unreadable")
+        raise OSError("checks unreadable")
 
-    monkeypatch.setattr(fix_loop.session_friction, "harvest", broken)
+    monkeypatch.setattr(fix_loop.fix_checks, "findings", broken)
     history = [
         {
             "when": (NOW - _dt.timedelta(days=2)).isoformat(),
@@ -1415,34 +1385,7 @@ def test_a_step_that_raises_costs_that_step_only(ctx, monkeypatch):
     )
     _, journal = close(ctx)
     assert kinds(journal) == ["pass-step-crashed", "stalled"]
-    assert journal.crashed == ["harvest"]
-
-
-def test_a_plan_harvest_reads_from_the_real_cursor_and_leaves_it_where_it_was(ctx, monkeypatch):
-    """A plan pass harvested from an empty cursor, so every rehearsal listed the whole
-    three-day window -- 17 "would file" lines, nearly all filed and resolved hours before
-    -- and the supervisor's "is any filed line noise?" had nothing it could read."""
-    cursor = ctx.ledger_path.parent / fix_loop.session_friction.CURSOR_NAME
-    cursor.parent.mkdir(parents=True, exist_ok=True)
-    cursor.write_text('{"t.jsonl": {"offset": 40, "line": 3, "cwd": "x"}}\n', encoding="utf-8")
-    seen = []
-
-    def harvest(root, path, now):
-        seen.append(path.read_text(encoding="utf-8"))
-        path.write_text("{}\n", encoding="utf-8")  # a harvest moves the cursor it is given
-        return []
-
-    monkeypatch.setattr(fix_loop.session_friction, "harvest", harvest)
-    plan = fix_loop.Context(
-        *[getattr(ctx, n) for n in ("root", "projects", "devkit_dir")],
-        ctx.ledger_path,
-        ctx.history_path,
-        fix_cycle.PLAN,
-        NOW,
-    )
-    assert fix_loop._harvest(plan, cursor) == []
-    assert seen == ['{"t.jsonl": {"offset": 40, "line": 3, "cwd": "x"}}\n']
-    assert cursor.read_text(encoding="utf-8").startswith('{"t.jsonl"'), "the cursor did not move"
+    assert journal.crashed == ["checks"]
 
 
 def _job(name: str, result: int, ran: _dt.datetime) -> fix_loop.schedule_health.Job:

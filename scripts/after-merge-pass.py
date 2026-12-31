@@ -75,6 +75,7 @@ import bg_sessions
 import devkit_project
 import elevated_request
 import fix_budget
+import fix_checks
 import fix_cycle
 import fix_delivery
 import fix_findings
@@ -89,7 +90,9 @@ import host_memory
 import job_claims
 import ledger_mirror
 import machine_role
+import outcome_watch
 import project_registry
+import session_budget
 import session_sync
 import ship_intent
 import sweep
@@ -219,6 +222,10 @@ def session_state(tree: Path, now: float) -> str:
 login_refused_here = fix_loop.login_refused_here
 
 
+def over_budget_here(devkit_dir: Path, pinned: bool) -> str:
+    return session_budget.refusal(devkit_dir, session_budget.TASK, pinned=pinned)
+
+
 # Why an agent waits on a machine whose login is refused (`_held_here`, `_note`). Its clock
 # stops and files nothing (`_clock`): the hold exists only while this host's `fix_loop.LOGIN_KIND`
 # row is open, and that row already awaits the person's `claude auth login`. Filed as
@@ -280,11 +287,16 @@ class Seams:
     # Each online peer's own ledger shard copied into `logs/peers/` (`ledger_mirror.pull`).
     # A seam because the real one asks Tailscale and SSHes to every peer.
     mirror: Callable[[Path], list[str]] = ledger_mirror.pull
+    # Whether broken apps are getting fixed, across the PCs (`outcome_watch.look`). A seam
+    # for the same reason, and because it tells the owner.
+    watch: Callable[[Path], list[str]] = outcome_watch.look
     # `tailscale status --json`, read only to word a reroute (`after_merge.unreachable`).
     # A seam because the real one asks this machine's Tailscale.
     tailnet: Callable[[], str] = tailnet_peers.status
     # Read off the devkit checkout's ledger, so a test's is never the live one.
     login_refused: Callable[[Path], bool] = login_refused_here
+    # `(devkit checkout, whether only this PC can run it)`: why no session may start today.
+    over_budget: Callable[[Path, bool], str] = over_budget_here
 
 
 # --- what is kept on this machine ---------------------------------------------------------------
@@ -441,6 +453,8 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
     """
     if task.kind == after_merge.AGENT and cycle.seams.login_refused(cycle.journal.devkit_dir):
         return LOGIN_HELD
+    if task.kind == after_merge.AGENT and (why := _over_budget(task, cycle)):
+        return why
     needs = job_claims.Needs(
         docker=task.on == after_merge.DOCKER,
         checkout=board.project,
@@ -462,6 +476,14 @@ def _held_here(task: Task, board: Board, cycle: Cycle) -> str:
         if tree := task_trees.removed_in(board.path, task.path, board.base, now, git_for):
             return f"the session in {tree} has already removed its file"
     return ""
+
+
+def _over_budget(task: Task, cycle: Cycle) -> str:
+    """Why no session may start for `task` today, or "" (`session_budget.py`). A task that
+    names a machine, or every one, can run nowhere else, so it may go from a PC that does
+    not dispatch."""
+    pinned = task.on not in (after_merge.ANY, after_merge.DOCKER)
+    return cycle.seams.over_budget(cycle.journal.devkit_dir, pinned)
 
 
 def _left_to_a_worker(task: Task, cycle: Cycle) -> str:
@@ -501,16 +523,23 @@ def _untrusted(task: Task, board: Board, cycle: Cycle) -> str:
     return f"Claude Code does not trust {board.path.name}"
 
 
+def _count(task: Task, cycle: Cycle) -> None:
+    what = f"{task.project}/{task.name}"
+    session_budget.record(cycle.journal.devkit_dir, session_budget.TASK, what)
+
+
 def _hand_over(task: Task, board: Board, prompt: str, cycle: Cycle) -> tuple[str, str]:
     """A session at `prompt`: `(HANDED, "")`, or `("", why not)` with nothing written, so the
     next cycle tries again."""
-    if why := _untrusted(task, board, cycle):
+    # Again here: a failed command's session comes this way with no `_held_here` for one.
+    if why := _over_budget(task, cycle) or _untrusted(task, board, cycle):
         return "", why
     session = Session(*cycle.seams.launch(task, board, prompt))
     if session.code != 0:
         words = session.said.strip().splitlines()
         return "", f"the launch was refused: {words[-1] if words else session.code}"
     cycle.spent_session()
+    _count(task, cycle)
     _write_result(task, cycle.seams, status=HANDED, tree=session.tree, branch=session.branch)
     return HANDED, ""
 
@@ -727,6 +756,9 @@ def _read_back(task: Task, board: Board, cycle: Cycle) -> None:
     if _waits(task, held, result, board, cycle):
         return
     if (state := outcome.removeprefix("its session ")) in NOT_THE_TASKS:
+        tree = Path(str(result["tree"])) if result.get("tree") else None
+        if state == fix_reports.LOGGED_OUT and not fix_loop.fixer_login.refused_again(tree):
+            cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
         _machine_died(task, held, board, state, cycle)
     else:
         _spent_attempt(task, held, board, outcome, cycle)
@@ -737,10 +769,9 @@ def _machine_died(
     task: Task, held: after_merge.Handed, board: Board, state: str, cycle: Cycle
 ) -> None:
     """A session the machine killed: offered again with this attempt given back. A lapsed
-    login is filed as the fix pass files it (`fix_loop.LOGIN_KIND`), one group awaiting a
-    person, which also holds every agent task here until a session works again."""
-    if state == fix_reports.LOGGED_OUT:
-        cycle.journal.add(Finding(fix_loop.LOGIN_KIND, "devkit", fix_loop.LOGIN_DETAIL))
+    login with no fixer token to go on is filed first, as the fix pass files it
+    (`fix_loop.LOGIN_KIND`): one group awaiting a person, which also holds every agent
+    task here until a session works again."""
     _offer(task, max(held.attempts - 1, 0), board, f"its session {state}", cycle)
 
 
@@ -891,6 +922,8 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
     seams, git = cycle.seams, cycle.git(board)
     if seams.login_refused(cycle.journal.devkit_dir):
         return LOGIN_HELD
+    if hold := _over_budget(task, cycle):
+        return hold
     due = after_merge.noted(task, why)
     if hold := job_claims.refusal(job_claims.Needs(), cycle.machine(board.project)):
         return hold
@@ -903,6 +936,7 @@ def _note(task: Task, board: Board, why: str, cycle: Cycle) -> str:
         job_claims.release(git, claim_id, seams.host)
         return "the launch was refused"
     cycle.spent_session()
+    _count(task, cycle)
     ref = job_claims.rerouted_ref(task.id)
     subject = f"rerouted {task.project}/{task.name} by {seams.host}"
     job_claims.stamp(git, ref, subject, _ref_sha(board, ref), seams.now())
@@ -966,7 +1000,7 @@ def _clock(task: Task, why: str | None, board: Board, cycle: Cycle) -> None:
     key = after_merge.seen_key(task)
     if why:
         cycle.say(f"{task.project} {task.name}: not started: {why}")
-    if not why or why == LOGIN_HELD:
+    if not why or why == LOGIN_HELD or session_budget.held(why):
         cycle.due.pop(key, None)
         cycle.held.pop(key, None)
         return
@@ -1131,6 +1165,29 @@ def _mirror(boards: dict[str, Board], cycle: Cycle) -> None:
         print(line, flush=True)
 
 
+def _given_up(boards: dict[str, Board], cycle: Cycle) -> None:
+    """The acceptance checks this PC gave up on, filed where its own fix pass is off: that
+    pass files them, and switched off it reads nothing, so the PC that sends fixers and
+    mirrors this ledger never heard of one (found by `tests/test_simulated_week.py`)."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None or cycle.seams.dispatches(cycle.seams.root):
+        return
+    where, root = cycle.journal.devkit_dir, devkit.path.parent
+    for line in fix_checks.retire(where, root):
+        print(f"after-merge: {line}", flush=True)
+    cycle.journal.add(*fix_checks.findings(where, root))
+
+
+def _watch(boards: dict[str, Board], cycle: Cycle) -> None:
+    """Whether broken apps are getting fixed, looked at from every PC (`outcome_watch`).
+    Here and not in the fix pass, since what it watches for is that pass sending nobody."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None:
+        return
+    for line in cycle.seams.watch(devkit.path):
+        print(line, flush=True)
+
+
 def _unread_clock(names: list[str], errors: dict[str, str], since: dict, cycle: Cycle) -> None:
     """A project's fetch failing is a state with a clock like any other."""
     now = cycle.seams.now()
@@ -1170,6 +1227,8 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     cycle.journal.step("fleet", _fleet, boards, cycle)
     cycle.journal.step("sessions", _sessions, boards, cycle)
     cycle.journal.step("mirror", _mirror, boards, cycle)
+    cycle.journal.step("given-up", _given_up, boards, cycle)
+    cycle.journal.step("watch", _watch, boards, cycle)
     for board in boards.values():
         cycle.journal.step("queue", _run_board, board, cycle, boards, seen)
         cycle.journal.step("tidy", after_merge_tidy.daily, board, cycle, tidied)

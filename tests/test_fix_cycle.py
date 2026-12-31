@@ -351,6 +351,21 @@ def test_what_dependabot_cannot_do_is_the_projects_even_when_two_share_it():
     assert {fix_cycle.classify(f, shared) for f in red} == {fix_cycle.PROJECT}
 
 
+def test_what_is_broken_goes_before_an_out_of_date_dependency():
+    """On 2026-12-28 desktop-b9fc8vp listed eight update sessions ahead of data-lake's
+    failing dashboard, with five sessions a day to give."""
+    update = decision(fix_plan.DISPATCH, failure(kind=fix_plan.DEPENDABOT, number=0))
+    its_pr = decision(fix_plan.RESOLVE, failure(head="dependabot/pip/ruff"))
+    broken = decision(fix_plan.DISPATCH, failure(kind=fix_plan.BRANCH))
+    free = decision(fix_plan.UPDATE, failure(head="dependabot/pip/ruff"))
+    assert sorted([update, its_pr, broken, free], key=fix_cycle.send_rank) == [
+        free,
+        broken,
+        update,
+        its_pr,
+    ]
+
+
 def test_a_gate_refused_over_billing_is_not_the_harness_even_when_shared():
     """productivity-tracker #3 and social-scraper #108 shared four unstarted jobs, were
     folded into a devkit session as harness, and held every project fixer behind it."""
