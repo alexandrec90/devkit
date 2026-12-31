@@ -8,8 +8,8 @@ after a fixer had already been refused. On 2026-12-22 alex-pc's login "could not
 refreshed", and nothing said when it had last worked.
 
 Read from `claude auth status`, which prints JSON. `loginExpiresAt` is fixed at the
-sign-in: using Claude does not move it, and only signing in again does (desktop-ml5f3pj's
-was the same on 2026-12-25 and 12-30, its token refreshed daily). The credentials file is
+sign-in: using Claude does not move it, and only signing in again does (desktop-900mt6f's
+was the same on 2026-12-25 and 12-30). The credentials file is
 rewritten on every sign-in and refresh, so its modified time is the last of either. The email and plan
 are the owner's own, shown on a page served only to this machine (`devkit_dashboard.HOST`).
 """
