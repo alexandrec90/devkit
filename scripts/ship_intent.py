@@ -840,7 +840,7 @@ def _commit_direct(intent: Intent, runner: Runner) -> tuple[str, str]:
     stopped = _staged(intent, runner, readable=True)
     if stopped[0]:
         return stopped
-    commit =["git", "commit", "-F", str(INTENT_FILE)]
+    commit = ["git", "commit", "-F", str(INTENT_FILE)]
     committed = run_git(commit, intent.tree, runner, _without_framework())
     if committed.returncode != 0:
         return "commit", (committed.stdout or "") + (committed.stderr or "")
@@ -865,7 +865,7 @@ def commit_intent(intent: Intent, python: str, runner: Runner) -> tuple[str, str
         stopped = _staged(intent, runner, readable=intent.checked)
         if stopped[0]:
             return stopped
-        fixed =runner([python, "scripts/ship.py", "--fix"], cwd=intent.tree)
+        fixed = runner([python, "scripts/ship.py", "--fix"], cwd=intent.tree)
         output = (fixed.stdout or "") + (fixed.stderr or "")
         if fixed.returncode == 0:
             break
