@@ -81,9 +81,7 @@ def peer_host(record: fleet_ssh.Record, run: carried.Run | None = None) -> str:
     with tempfile.TemporaryDirectory(prefix="devkit-carry-") as scratch:
         target = Path(scratch) / carried.HOST_FILE
         try:
-            carried.sftp(
-                record.host, f'-get {PEER_FILE} "{target.as_posix()}"\n', run, record.user
-            )
+            carried.sftp(record.host, f'-get {PEER_FILE} "{target.as_posix()}"\n', run, record.user)
             return target.read_text(encoding="utf-8-sig").strip()
         except (OSError, UnicodeDecodeError):
             return ""
@@ -228,7 +226,9 @@ def watch(
     state = carried.read_state(devkit_dir)
     where = carried.sync_host(data)
     sessions, unread = carried.mine(data)
-    wrong = [f"which copy of a carried worktree is newer cannot be told: {unread}"] if unread else []
+    wrong = (
+        [f"which copy of a carried worktree is newer cannot be told: {unread}"] if unread else []
+    )
     lines: list[str] = []
     if where:
         reading = read(where)

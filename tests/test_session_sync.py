@@ -207,7 +207,7 @@ def test_the_state_is_replaced_whole(tmp_path):
 
 
 def test_a_pc_off_the_network_judges_nothing(tmp_path):
-    offline = lambda: tailnet(online=False, me=False)  # noqa: E731 - a one-line stand-in
+    offline = lambda: tailnet(online=False, me=False)
     watched = sync.watch(tmp_path, NOW, data(tmp_path), lambda where: DOWN, offline)
     assert watched.findings == [] and "off the tailnet" in watched.lines[0]
     assert carried.read_state(tmp_path) == {}
