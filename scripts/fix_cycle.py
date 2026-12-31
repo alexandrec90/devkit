@@ -532,14 +532,25 @@ def is_devkit_pr(decision: fix_plan.Decision) -> bool:
 RANK = {fix_plan.UPDATE: 0, fix_plan.RERUN: 0, fix_plan.RESOLVE: 1}
 
 
-def send_rank(decision: fix_plan.Decision) -> int:
+# How long a gap no updater moves waits behind what is broken before it goes ahead of it.
+# `checks/runtimes-stay-current.toml` allows a gap seven days, and `fix_budget.COVERAGE_DAILY`
+# two sessions a day, so four days are left for the projects whose gaps opened together.
+UPDATE_WAITS_DAYS = 3
+
+
+def send_rank(decision: fix_plan.Decision) -> tuple[int, float]:
     """`RANK`, with a session for an out-of-date dependency after everything that is broken:
-    the day has room for a few (`session_budget.DAILY`), and what goes first gets them."""
-    if decision.action not in fix_plan.NO_SESSION and all(
+    the day has room for a few (`session_budget.DAILY`), and what goes first gets them.
+
+    A gap open for `UPDATE_WAITS_DAYS` goes ahead of the broken, right after the conflicts,
+    the oldest first. Always last, none was sent from 2026-12-28 to 12-31, while red
+    projects took every session of the day, and three projects passed the week."""
+    if decision.action in fix_plan.NO_SESSION or not all(
         fix_plan.is_dependabot(f) for f in decision.failures
     ):
-        return 3
-    return RANK.get(decision.action, 2)
+        return RANK.get(decision.action, 2), 0.0
+    waited = max((f.days_waiting for f in decision.failures), default=0.0)
+    return (2 if waited >= UPDATE_WAITS_DAYS else 3), -waited
 
 
 def _harness_first(harness_ones: list[fix_plan.Decision]) -> list[fix_plan.Decision]:

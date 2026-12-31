@@ -366,6 +366,24 @@ def test_what_is_broken_goes_before_an_out_of_date_dependency():
     ]
 
 
+def test_a_gap_left_open_for_days_goes_before_what_is_broken_the_oldest_first():
+    """From 2026-12-28 to 12-31 red projects took every session of the day, so no update got
+    one, and three projects passed the week `runtimes-stay-current` allows."""
+
+    def gap(project: str, days: float) -> fix_plan.Decision:
+        entry = (f"{fix_plan.RUNTIME_ENTRY}python 3.12 -> 3.14",)
+        fields = {"kind": fix_plan.DEPENDABOT, "number": 0, "signature": entry}
+        return decision(fix_plan.DISPATCH, failure(project=project, days_waiting=days, **fields))
+
+    fresh, due, oldest = gap("a", 2.9), gap("b", fix_cycle.UPDATE_WAITS_DAYS), gap("c", 7.3)
+    broken = decision(fix_plan.DISPATCH, failure(kind=fix_plan.BRANCH))
+    conflict = decision(fix_plan.RESOLVE, failure())
+    plan = [fresh, broken, due, conflict, oldest]
+    clean = fix_cycle.harness_state({}, True, [])
+    go, held = fix_cycle.phase(plan, {}, clean)
+    assert not held and go == [conflict, oldest, due, broken, fresh]
+
+
 def test_a_gate_refused_over_billing_is_not_the_harness_even_when_shared():
     """productivity-tracker #3 and social-scraper #108 shared four unstarted jobs, were
     folded into a devkit session as harness, and held every project fixer behind it."""

@@ -346,6 +346,9 @@ class Failure:
     # LOCAL, runtime health only: the tip origin moved to since a red that names only
     # acceptance checks (`runtime_health.rechecked`); "" when any finding is not one.
     overtaken: str = ""
+    # DEPENDABOT coverage only: how many days its oldest gap has been open
+    # (`update_coverage`), which `fix_cycle.send_rank` orders by.
+    days_waiting: float = 0.0
     # LOCAL, medium tier only: why this machine's tier cannot re-test the tip, in fixed
     # text (`tier_state.disk_held` -> `RETEST_HELD_FOR_DISK`); "" when nothing holds it.
     retest_held: str = ""

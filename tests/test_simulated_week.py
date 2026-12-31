@@ -93,6 +93,7 @@ class Week:
         self.broken: set[str] = set()  # apps whose end-to-end tests fail
         self.failing: set[str] = set()  # acceptance checks that miss
         self.updates: set[str] = set()  # apps Dependabot waits in
+        self.gap_days = 0.0  # how long what waits there has been open
         self.sessions: list[tuple[_dt.datetime, tuple[str, ...], str]] = []
         self.unread: list = []  # sessions sent this tick, whose work lands before the next
         self.pushes: list[tuple[_dt.datetime, str]] = []
@@ -301,6 +302,7 @@ class Week:
                 url="https://example.com",
                 base="main",
                 signature=(f"pip in {name}",),
+                days_waiting=self.gap_days,
             )
             for name in sorted(self.updates)
         ]
@@ -404,6 +406,16 @@ def test_several_apps_break_at_once_and_a_check_fails_where_nobody_is_sent(week)
     assert week.state("photolab", "tv-plays", week.other).status == acceptance.PASSED
     assert week.pushes == [] and not week.alerts(week.sender) and not week.alerts(week.other)
     week.kept_the_limit()
+
+
+@pytest.mark.parametrize(("days", "kind"), [(1.0, fix_plan.LOCAL), (4.0, fix_plan.DEPENDABOT)])
+def test_a_gap_open_for_days_gets_the_days_last_session(week, days, kind):
+    """2026-12-28 to 12-31: something was always broken, so no update was ever sent."""
+    for _ in range(budget.DAILY - 1):
+        budget.record(week.sender.devkit, budget.FIXER, "an earlier red", week.now)
+    week.broken, week.updates, week.gap_days = set(APPS), {"radio"}, days
+    week.tick()
+    assert [sent for _, _, sent in week.sessions] == [kind]
 
 
 def test_the_login_goes_and_comes_back(week):

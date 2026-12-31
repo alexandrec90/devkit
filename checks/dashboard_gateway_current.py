@@ -14,7 +14,8 @@ the gateway runs from. Prints:
 - `starting_tabs_mistitled`: 1 when the page the gateway shows while a dashboard wakes is
   not titled "<project> (starting)";
 - `longest_awake_handover_hours`: the longest a merge waited for a gateway whose dashboards
-  were in use, over the handovers in its log since `DEVKIT_ACCEPTANCE_SINCE`;
+  were in use, over the handovers in its log since `DEVKIT_ACCEPTANCE_SINCE`; a merge git
+  shows was reverted and landed again waits from when it landed again;
 - `awake_handovers`: how many such handovers its log holds, 0 until the page above has been
   read under the gateway running now. The check waits for one.
 
@@ -29,6 +30,7 @@ Stdlib only: `acceptance.py` runs it with the machine's Python.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import html
 import http.client
 import json
@@ -51,6 +53,7 @@ TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 # What the gateway logs on seeing merged code while something is in use, and on going.
 IN_USE = "gateway code merged; it takes over once what is in use allows"
 HANDS_OVER = "gateway code merged; handing over to the merged code"
+STARTING = re.compile(r"gateway \d+ starting$")
 
 
 def said_by(argv: Sequence[str], cwd: Path) -> str:
@@ -154,15 +157,30 @@ def gateway_files(checkout: Path) -> list[str]:
     return [str(path) for path in dashboards.own_sources()] + [str(checkout / "projects.toml")]
 
 
-def code_replaced_at(checkout: Path, started: dt.datetime) -> dt.datetime | None:
-    """When a move of CHECKOUT replaced the code of the gateway that started at `started`."""
+def code_history(checkout: Path) -> tuple[list[Move], Callable[[str, str], bool]]:
+    """CHECKOUT's moves, and whether the gateway's code differs between two commits."""
     files = gateway_files(checkout)
 
     def changed(old: str, new: str) -> bool:
         return bool(git_said(["diff", "--name-only", old, new, "--", *files], checkout).strip())
 
     log = git_said(["reflog", "--format=%gd %H", "--date=iso-strict", "HEAD"], checkout)
-    return replaced_at(moves(log), started, changed)
+    return moves(log), changed
+
+
+def code_replaced_at(checkout: Path, started: dt.datetime) -> dt.datetime | None:
+    """When a move of CHECKOUT replaced the code of the gateway that started at `started`."""
+    history, changed = code_history(checkout)
+    return replaced_at(history, started, changed)
+
+
+def taken_back(checkout: Path, started: dt.datetime, seen: dt.datetime, again: dt.datetime) -> bool:
+    """Whether, between `seen` and `again`, CHECKOUT moved back to the code the gateway that
+    started at `started` ran: the merge seen first was reverted, and nothing waited on it."""
+    history, changed = code_history(checkout)
+    ran = [sha for stamp, sha in history if stamp <= started]
+    between = [sha for stamp, sha in history if seen < stamp <= again]
+    return bool(ran) and any(not changed(ran[-1], sha) for sha in between)
 
 
 def asleep_here(state: Mapping) -> list[tuple[str, str]]:
@@ -210,18 +228,28 @@ def starting_tab(checkout: Path, started: dt.datetime) -> tuple[str, str] | None
     return None
 
 
-def awake_handovers(log: str) -> list[tuple[dt.datetime, float]]:
+def awake_handovers(
+    log: str, reverted: Callable[[dt.datetime, dt.datetime, dt.datetime], bool]
+) -> list[tuple[dt.datetime, float]]:
     """`(when, the hours the merge had waited)` for each time the gateway handed over to
-    merged code it had first seen while something was in use."""
+    merged code it had first seen while something was in use.
+
+    A merge seen again before the gateway went is the same wait, unless git shows the first
+    was `reverted` in between (`taken_back`). On 2026-12-28 #1419 merged at 16:54, was
+    reverted at 17:40 and landed again at 18:00: one hour's wait read as 2.1."""
     found = []
+    started: dt.datetime | None = None
     seen: dt.datetime | None = None
     for line in log.splitlines():
         stamp, _, said = line.partition(" ")
         at = when(stamp)
         if at is None:
             continue
-        if said == IN_USE:
-            seen = seen or at
+        if STARTING.match(said):
+            started = at
+        elif said == IN_USE:
+            if seen is None or (started is not None and reverted(started, seen, at)):
+                seen = at
         elif said == HANDS_OVER:
             if seen is not None:
                 found.append((at, (at - seen).total_seconds() / 3600))
@@ -247,7 +275,7 @@ def measured(checkout: Path, started: dt.datetime, now: dt.datetime) -> dict[str
         log = (checkout / LOG).read_text(encoding="utf-8", errors="replace")
     except OSError:
         log = ""
-    handovers = awake_handovers(log)
+    handovers = awake_handovers(log, functools.partial(taken_back, checkout))
     return {
         "hours_on_replaced_code": waited,
         "starting_tabs_mistitled": int(tab is not None and tab[1] != f"{tab[0]} (starting)"),
