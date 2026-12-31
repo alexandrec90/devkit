@@ -55,7 +55,8 @@ def read(lines: list[str], since: dt.datetime | None = None) -> tuple[int, list[
     """How often a dashboard of this PC failed to start, and those still failing."""
     parsed = [found for line in lines if (found := LINE.match(line))]
     away = {found["who"] for found in parsed if ELSEWHERE.match(found["said"])}
-    failures, failing = 0, {}
+    failures = 0
+    failing: dict[str, Failing] = {}
     for found in parsed:
         who, said, stamp = found["who"], found["said"], local_time(found["when"])
         if stamp is None or who in away or (since and stamp < since):
