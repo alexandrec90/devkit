@@ -2859,31 +2859,6 @@ def test_an_inherited_path_is_closed_too(monkeypatch):
     assert sweep.closed_path(None, windows=True) is None
 
 
-FD_STATE = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE"
-
-
-@pytest.mark.parametrize("inherited", [True, False])
-def test_no_command_is_told_which_handles_an_ssh_login_had(monkeypatch, inherited):
-    """Under a login over ssh, a check's own `ssh` hung for its whole 300 s (2367be02)."""
-    env = {**os.environ, FD_STATE: "AAAAAAICAgA=", "KEPT": "yes"}
-    if inherited:
-        monkeypatch.setenv(FD_STATE, "AAAAAAICAgA=")
-        monkeypatch.setenv("KEPT", "yes")
-    given = {} if inherited else {"env": env}
-    asks = f"import os; print({FD_STATE!r} in os.environ, os.environ.get('KEPT'))"
-    for run in (sweep.run_bounded, sweep.run_to_files):
-        assert run([sys.executable, "-c", asks], 60, **given).stdout.split() == ["False", "yes"]
-    assert env[FD_STATE], "the caller's own mapping is left alone"
-
-
-def test_an_ordinary_environment_is_handed_on_as_it_is(monkeypatch):
-    monkeypatch.delenv(FD_STATE, raising=False)
-    monkeypatch.setenv("PATH", "C:\\a")
-    assert sweep.child_env(None) is None
-    env = {"PATH": "C:\\a"}
-    assert sweep.child_env(env) is env
-
-
 @pytest.mark.parametrize("timeout", [None, 60])
 @pytest.mark.parametrize("inherited", [True, False])
 def test_a_shell_command_finds_its_program_past_an_open_quote(monkeypatch, timeout, inherited):

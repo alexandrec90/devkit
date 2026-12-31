@@ -44,8 +44,7 @@ resolve through, so a running interpreter keeps its files and a rollback is
 interpreter starting in that moment finds no standard library (social-scraper's 05:00 run,
 2026-12-15: `No module named 'typing'`), so only a minor version that is behind is named.
 
-**So does a Node nvm installed** (`nvm_node.py`), which winget lists nothing for, **and a uv
-its own installer put here** (`upgrade_uv`).
+**So does a Node nvm installed** (`nvm_node.py`), which winget lists nothing for.
 
 **Being offline is not a failure**, for `global-tools.py`'s reason. Neither is a held app,
 nor a worker that is not installed: `elevated_request` notes that request, and
@@ -167,16 +166,6 @@ QUICK_TIMEOUT = 60
 USER_APP_IMAGES = {"astral-sh.uv": frozenset({"uv.exe", "uvx.exe", "uvw.exe"})}
 # Where winget keeps each per-user portable, as `<package id>_<source>`.
 PACKAGES = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
-# Every running program and the file it runs from, a line each.
-RUNNING = (
-    *("powershell", "-NoProfile", "-NonInteractive", "-Command"),
-    'Get-CimInstance Win32_Process | ForEach-Object { "$($_.Name)|$($_.ExecutablePath)" }',
-)
-# What uv's own installer leaves to say where it put uv, and what the uv it put there says of
-# a newer one. winget lists nothing for that uv, so on alex-pc nobody moved it.
-UV_RECEIPT = Path(os.environ.get("LOCALAPPDATA", "")) / "uv" / "uv-receipt.json"
-UV_SELF_UPDATE = ("self", "update")
-UV_WOULD = re.compile(r"update uv from v?(\S+) to v?(\S+)")
 # A command a development session stands on that Windows does not ship and no project
 # provisions, with the per-user package that puts it on PATH: installed here when missing,
 # then upgraded by the Store like any Store app. PowerShell 7: every agent-terminal tab
@@ -235,7 +224,6 @@ class Host:
     # Where `docker_hold` keeps its file: `logs/` of this checkout, which `collectors.py` reads.
     logs: Path = REPO_ROOT / "logs"
     packages: Path = PACKAGES
-    uv_receipt: Path = UV_RECEIPT
 
 
 @dataclass
@@ -466,24 +454,17 @@ def last_line(done: subprocess.CompletedProcess[str]) -> str:
     return lines[-1] if lines else f"exit {done.returncode}"
 
 
-def running_images(run: Runner) -> dict[str, set[str]] | None:
-    """The programs running, by lower-cased image name: the paths each runs from, "" for one
-    Windows would not say. None when the list could not be read."""
-    done = run(RUNNING, QUICK_TIMEOUT)
+def running_images(run: Runner) -> frozenset[str] | None:
+    """The lower-cased image names of every running process, or None when `tasklist`
+    does not answer."""
+    done = run(worker.PROCESSES, QUICK_TIMEOUT)
     if done.returncode != 0 or not (done.stdout or "").strip():
         return None
-    images: dict[str, set[str]] = {}
-    for line in done.stdout.splitlines():
-        name, _, path = line.strip().partition("|")
-        if name:
-            images.setdefault(name.lower(), set()).add(path)
-    return images
-
-
-def runs_from(path: str, root: Path) -> bool:
-    """Whether a program running from `path` is a file under `root`, through a link too. One
-    whose path is not known may be."""
-    return not path or any(root in Path(one).parents for one in (path, os.path.realpath(path)))
+    return frozenset(
+        line.split(",", 1)[0].strip().strip('"').lower()
+        for line in done.stdout.splitlines()
+        if line.strip()
+    )
 
 
 def portable_images(app: str, packages: Path) -> frozenset[str]:
@@ -503,18 +484,15 @@ def portable_images(app: str, packages: Path) -> frozenset[str]:
     return USER_APP_IMAGES.get(app, frozenset()) | found
 
 
-def app_busy(own: frozenset[str], images: dict[str, set[str]] | None, root: Path) -> str:
-    """Why an app blocked by `own` (`portable_images`) running from under `root` may not be
-    upgraded now, or "" when it may. Not knowing what runs reads as busy for an app that
-    anything blocks: a held night costs less than a failed one.
-
-    By path, not name: alex-pc has Claude Code twice, winget's unused, and the other one,
-    which runs all day, held winget's every night (2026-12-29 and 30)."""
+def app_busy(own: frozenset[str], images: frozenset[str] | None) -> str:
+    """Why an app blocked by `own` (`portable_images`) may not be upgraded now, or "" when
+    it may. Not knowing what runs reads as busy for an app that anything blocks: a held
+    night costs less than a failed one."""
     if not own:
         return ""
     if images is None:
         return "the running processes could not be listed"
-    found = [n for n in sorted(own) if any(runs_from(path, root) for path in images.get(n, ()))]
+    found = sorted(own & images)
     return f"{', '.join(found)} is running" if found else ""
 
 
@@ -575,11 +553,10 @@ def upgrade_user_apps(
     refused = []
     slow = []
     own = {app: portable_images(app, host.packages) for app, *_ in plan.upgrades}
-    images = running_images(host.run) if any(own.values()) else {}
+    images = running_images(host.run) if any(own.values()) else frozenset()
     started = host.clock()
     for app, old, new in plan.upgrades:
-        # `Links`, beside `Packages`, is where winget puts the link each portable starts by.
-        busy = app_busy(own[app], images, host.packages.parent)
+        busy = app_busy(own[app], images)
         if not busy and host.clock() - started > USER_BUDGET:
             busy = "out of time, left for the next night"
         if busy:
@@ -693,47 +670,6 @@ def python_moves(before: set[str], after: set[str]) -> list[tuple[str, str]]:
     return moves
 
 
-def self_installed(uv: str, receipt: Path) -> bool:
-    """Whether uv's own installer put `uv` where it is, so `uv self update` is what moves
-    it: any other uv refuses that, and winget or pip moves it."""
-    try:
-        said = json.loads(receipt.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    prefix = said.get("install_prefix") if isinstance(said, dict) else None
-    return isinstance(prefix, str) and Path(prefix) == Path(uv).parent
-
-
-def upgrade_uv(yes: bool, report: Report, host: Host) -> None:
-    """`uv self update` for a uv its own installer put here (`self_installed`), held while
-    that uv runs, since the update replaces its file. Offline is said and not failed."""
-    uv = host.which("uv")
-    if not uv or not self_installed(uv, host.uv_receipt):
-        return
-    asked_uv = host.run([uv, *UV_SELF_UPDATE, "--dry-run"], QUICK_TIMEOUT)
-    newer = UV_WOULD.search(f"{asked_uv.stdout}\n{asked_uv.stderr}")
-    done = asked_uv
-    if asked_uv.returncode == 0:
-        if not newer:
-            return
-        move = f"uv {newer[1]} -> {newer[2]}"
-        if not yes:
-            report.say(f"  would upgrade {move}")
-            return
-        own = USER_APP_IMAGES["astral-sh.uv"]
-        if busy := app_busy(own, running_images(host.run), Path(uv).parent):
-            report.say(f"  held {move}: {busy}")
-            return
-        done = host.run([uv, *UV_SELF_UPDATE, newer[2]], PYTHONS_TIMEOUT)
-        if done.returncode == 0:
-            report.say(f"  upgraded {move}")
-            report.say(f"    roll back with: uv self update {newer[1]}")
-            return
-    offline = not host.online()
-    said = "offline" if offline else "FAILED"
-    report.say(f"  {said}: uv self update: {last_line(done)}", failed=not offline)
-
-
 def upgrade_pythons(yes: bool, report: Report, host: Host) -> None:
     """`uv python upgrade` over each uv-managed Python that is behind, and no other: it
     re-points a current one's junction too, under whatever starts then. Each move is said
@@ -781,7 +717,6 @@ def run_pass(yes: bool, host: Host, windows: bool = WINDOWS) -> Report:
         report.say("  Windows-only; nothing to do here")
         return report
     deadline = host.clock() + PASS_BUDGET
-    upgrade_uv(yes, report, host)
     upgrade_pythons(yes, report, host)
     nvm_node.upgrade(yes, report, host)
     winget = host.which("winget")

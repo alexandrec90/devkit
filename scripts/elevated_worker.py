@@ -372,12 +372,8 @@ WINGET_INSTALL = ("--silent", "--accept-package-agreements")
 WINGET_UNKNOWN = ("--include-unknown",)
 # What winget's own listing may put in an argv: a version and nothing shaped like a flag,
 # and a package id: dotted words, never a leading `-`, nothing a shell or winget parses.
-# A version may carry one note in parentheses: Zoom's `7.3.0 (55624)`. It may open with a
-# letter, as yt-dlp's FFmpeg does (`N-129398-gbfce5ca571-20261129`: its row was dropped, so
-# no night upgraded it or named it), but holds a digit, which a header's word does not.
-VERSION_WORDS = (
-    r"(?=[A-Za-z.+-]{0,63}[0-9])[0-9A-Za-z][0-9A-Za-z.+-]{0,63}(?: \([0-9A-Za-z .+-]{1,32}\))?"
-)
+# A version may carry one note in parentheses: Zoom's `7.3.0 (55624)`.
+VERSION_WORDS = r"[0-9][0-9A-Za-z.+-]{0,63}(?: \([0-9A-Za-z .+-]{1,32}\))?"
 ID_WORD = r"(?=\S{3,128}(?:\s|$))[A-Za-z0-9][A-Za-z0-9+_-]*(?:\.[A-Za-z0-9+_-]+)+"
 VERSION_SHAPE = re.compile(rf"^{VERSION_WORDS}$")
 ID_SHAPE = re.compile(rf"^{ID_WORD}$")

@@ -76,7 +76,7 @@ class Machine:
         request: str = "upgrade-machine-apps requested: the worker takes it within five minutes",
         codes: dict[str, int] | None = None,
         online: bool = True,
-        processes: str | None = "python.exe|C:\\Python\\python.exe\r\n",
+        processes: str | None = '"python.exe","1","Console","1","1 K"\r\n',
         pwsh: bool = True,
         pythons: tuple[str, ...] | None = ("3.14.7",),
         pythons_after: tuple[str, ...] | None = None,
@@ -111,13 +111,9 @@ class Machine:
         if tuple(argv) == worker.DOCKER_RUNNING:
             out = '"com.docker.backend.exe","1","Console","1","1 K"' if self.engine else "INFO:"
             return subprocess.CompletedProcess(argv, 0, out, "")
-        if tuple(argv) == apps.RUNNING:
+        if tuple(argv) == worker.PROCESSES:
             code = 1 if self.processes is None else 0
             return subprocess.CompletedProcess(argv, code, self.processes or "", "")
-        if argv[1:3] == ["self", "update"]:
-            step = "uv-newer" if "--dry-run" in argv else "uv-self"
-            code = self.codes.get(step, 0)
-            return subprocess.CompletedProcess(argv, code, "", self.said.get(step, ""))
         if argv[:3] == [UV, "python", "list"]:
             known = [*self.pythons]
             if tuple(argv[1:]) == apps.UV_AVAILABLE:
@@ -179,7 +175,6 @@ class Machine:
             online=lambda: self.is_online,
             logs=self.logs,
             packages=self.packages,
-            uv_receipt=self.packages.parent / "uv-receipt.json",
         )
 
     def ran(self, *words) -> bool:
@@ -618,8 +613,8 @@ def test_report_upgrade_says_how_each_one_ended():
 @pytest.mark.parametrize(
     ("processes", "why"),
     [
-        ("uv.exe|\r\n", "uv.exe is running"),
-        ("UVX.EXE|\r\n", "uvx.exe is running"),
+        ('"uv.exe","1","Console","1","1 K"\r\n', "uv.exe is running"),
+        ('"UVX.EXE","2","Console","1","1 K"\r\n', "uvx.exe is running"),
         (None, "the running processes could not be listed"),
     ],
 )
@@ -637,27 +632,17 @@ def test_a_running_uv_holds_its_upgrade_rather_than_failing_it(processes, why):
 def test_processes_are_listed_only_when_an_upgrade_could_be_blocked():
     machine = Machine(user_listing=USER_LISTING.replace("0.13.10", "0.12.18"))
     run(machine)
-    assert apps.RUNNING not in [tuple(call) for call in machine.calls]
+    assert worker.PROCESSES not in [tuple(call) for call in machine.calls]
 
 
 @pytest.mark.parametrize(
-    ("runs", "held"),
-    [
-        ("Packages/Syncthing.Sy_x/syncthing.exe", True),
-        ("Links/syncthing.exe", True),
-        ("", True),  # Windows would not say where it runs from
-        ("../syncthing.exe", False),  # alex-pc's second Claude Code, which held winget's
-        (None, False),
-    ],
+    ("running", "held"), [('"Syncthing.exe","1","Console","1","1 K"\r\n', True), (None, False)]
 )
-def test_a_portable_is_held_while_a_program_of_its_package_runs(runs, held):
+def test_a_portable_is_held_while_a_program_of_its_package_runs(running, held):
     """9b3bc281: Syncthing runs all day, and winget deleted the link it is started by
     before failing on the running program."""
     listing = USER_LISTING.replace("astral-sh.uv", "Syncthing.Sy")
-    machine = Machine(user_listing=listing)
-    if runs is not None:
-        path = (machine.packages.parent / runs).resolve() if runs else ""
-        machine.processes = f"Syncthing.exe|{path}\r\n"
+    machine = Machine(user_listing=listing, **({"processes": running} if running else {}))
     folder = machine.packages / "Syncthing.Sy_Microsoft.Winget.Source_8wekyb3d8bbwe" / "v2.1.7"
     folder.mkdir(parents=True)
     (folder / "syncthing.exe").write_bytes(b"")
@@ -677,84 +662,13 @@ def test_portable_images_are_the_programs_in_the_apps_own_package(tmp_path):
     assert "uv.exe" in apps.portable_images("astral-sh.uv", tmp_path)
 
 
-def test_the_busy_questions_answer_directly(tmp_path):
+def test_the_busy_questions_answer_directly():
     uv = apps.USER_APP_IMAGES["astral-sh.uv"]
-    assert apps.app_busy(frozenset(), None, tmp_path) == ""
-    assert apps.app_busy(uv, {"python.exe": {""}}, tmp_path) == ""
-    both = {"uv.exe": {""}, "uvw.exe": {str(tmp_path / "a" / "uvw.exe")}}
-    assert apps.app_busy(uv, both, tmp_path) == "uv.exe, uvw.exe is running"
+    assert apps.app_busy(frozenset(), None) == ""
+    assert apps.app_busy(uv, frozenset({"python.exe"})) == ""
+    assert apps.app_busy(uv, frozenset({"uv.exe", "uvw.exe"})) == "uv.exe, uvw.exe is running"
     assert apps.running_images(Machine(processes="").run) is None
-    assert apps.running_images(Machine(processes="A.exe|x\r\na.EXE|\r\n\r\n").run) == {
-        "a.exe": {"x", ""}
-    }
-    assert apps.runs_from("", tmp_path)
-    assert apps.runs_from(str(tmp_path / "a" / "b.exe"), tmp_path)
-    assert not apps.runs_from(str(tmp_path / "b.exe"), tmp_path / "a")
-
-
-def standalone(machine: Machine, newer: str = "Would update uv from v0.13.14 to v0.14.0") -> Path:
-    """`machine` with a uv its own installer put there, saying `newer` of itself."""
-    folder = machine.packages.parent / "bin"
-    machine.on_path["uv"] = str(folder / "uv.exe")
-    machine.said["uv-newer"] = f"info: Checking for updates...\n{newer}\n"
-    receipt = machine.host.uv_receipt
-    receipt.write_text(json.dumps({"install_prefix": str(folder)}), encoding="utf-8")
-    return folder
-
-
-def uv_night(machine: Machine, yes: bool = True):
-    report = apps.Report()
-    apps.upgrade_uv(yes, report, machine.host)
-    return report, [call[1:] for call in machine.calls if call[1:3] == ["self", "update"]]
-
-
-def test_a_uv_its_own_installer_put_here_updates_itself():
-    """alex-pc's uv is not winget's, so its listing never named it and nothing moved it."""
-    machine = Machine()
-    standalone(machine)
-    report, asked = uv_night(machine)
-    assert asked == [["self", "update", "--dry-run"], ["self", "update", "0.14.0"]]
-    assert report.lines == [
-        "  upgraded uv 0.13.14 -> 0.14.0",
-        "    roll back with: uv self update 0.13.14",
-    ]
-    report, asked = uv_night(machine, yes=False)
-    assert report.lines == ["  would upgrade uv 0.13.14 -> 0.14.0"]
-
-
-def test_a_uv_that_is_current_or_somebody_elses_is_left_alone():
-    machine = Machine()
-    standalone(machine, "You're already on version v0.14.0 of uv (the latest version).")
-    assert uv_night(machine)[0].lines == []
-    machine = Machine()
-    standalone(machine)
-    machine.on_path["uv"] = UV
-    assert uv_night(machine) == (apps.Report(), [])
-    machine.host.uv_receipt.write_text("[]", encoding="utf-8")
-    assert not apps.self_installed(UV, machine.host.uv_receipt)
-    assert not apps.self_installed(UV, machine.packages / "absent.json")
-
-
-@pytest.mark.parametrize(("where", "held"), [("bin", True), ("other", False)])
-def test_a_uv_that_runs_holds_its_own_update_and_no_other_uv_does(where, held):
-    machine = Machine()
-    path = standalone(machine).parent / where / "uv.exe"
-    machine.processes = f"uv.exe|{path}\r\n"
-    report, asked = uv_night(machine)
-    line = "  held uv 0.13.14 -> 0.14.0: uv.exe is running"
-    assert (line in report.lines) is held and not report.failed
-    assert len(asked) == (1 if held else 2)
-
-
-@pytest.mark.parametrize("step", ["uv-newer", "uv-self"])
-@pytest.mark.parametrize(("online", "said"), [(True, "FAILED"), (False, "offline")])
-def test_a_uv_update_that_fails_is_a_failure_unless_offline(step, online, said):
-    machine = Machine(codes={step: 1}, online=online)
-    standalone(machine)
-    machine.said[step] = machine.said.get(step, "") + "error: no route"
-    report, _asked = uv_night(machine)
-    assert report.lines == [f"  {said}: uv self update: error: no route"]
-    assert report.failed is online
+    assert apps.running_images(Machine().run) == frozenset({"python.exe"})
 
 
 def test_winget_saying_no_update_after_all_is_not_a_failure():
