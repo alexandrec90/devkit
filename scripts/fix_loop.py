@@ -497,6 +497,8 @@ def judge_machine_death(
     if ctx.writes:
         fix_ledger.mark_interrupted(ctx.ledger_path, str(tree.stamp.get("key", "")), state)
     if state == fix_reports.LOGGED_OUT:
+        if instead := fixer_login.refused_again(tree.path, ctx.writes):
+            return [f"{where} -- {state}; sent again: {instead}"]
         # The machine's login, not the fixer: one group whichever tree it hit, awaiting
         # a person -- the re-send is what shows the login is back.
         journal.add(Finding(LOGIN_KIND, "devkit", LOGIN_DETAIL, evidence=transcript))

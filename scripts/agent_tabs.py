@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "precommit"))
 import agent_models
 import fix_reports
+import fixer_token
 import sweep
 import tree_provision
 import wt_profile
@@ -256,12 +257,16 @@ def background_argv(
     browser server was ~260 MB of each ~700 MB fixer, which drives no browser, and nine
     of them at once ran the machine out of memory.
 
+    It runs on this PC's year-long token where there is one (`fixer_token.flags`), so a
+    lapsed `claude auth login` stops no fixer.
+
     `name`, when given, is what `claude agents` shows for it (`session_name`), and
     `rules` is its appended system prompt (`system_rules`).
     """
     return [
         exe,
         "--bg",
+        *fixer_token.flags(),
         *launch.flags(),
         *(["--name", name] if name else []),
         "--append-system-prompt",
