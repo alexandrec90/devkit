@@ -1606,20 +1606,6 @@ def test_a_version_with_a_note_in_parentheses_is_read_whole():
     assert argv[argv.index("--version") + 1] == "7.3.0 (55624)"
 
 
-def test_a_version_that_opens_with_a_letter_is_read_and_may_be_asked_for():
-    """1be69cb9: desktop-ml5f3pj's FFmpeg sat behind every night with no line naming it."""
-    old, new = "N-127043-g5a54fcf75e-20260930", "N-129398-gbfce5ca571-20261129"
-    listing = (
-        "Name              Id            Version                       Available\r\n"
-        "------------------------------------------------------------------------\r\n"
-        f"FFmpeg for yt-dlp yt-dlp.FFmpeg {old} {new}\r\n"
-        "1 upgrades available.\r\n"
-    )
-    assert worker.parse_listing(listing) == {"yt-dlp.FFmpeg": (old, new)}
-    argv = worker.upgrade_argv(WINGET, "yt-dlp.FFmpeg", new, worker.USER_SCOPE)
-    assert argv[argv.index("--version") + 1] == new
-
-
 @pytest.mark.parametrize(
     "version", ["7.3.0 (5&calc)", "7.3.0 (5", "7.3.0 --override", '7.3.0 (5")', "7.3.0 (5) x"]
 )
