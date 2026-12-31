@@ -54,6 +54,14 @@ def test_a_direct_intent_ships_with_no_toolchain_provisioned(monkeypatch, tmp_pa
     assert shipped == ["agent/d"] and provisioned == []
 
 
+def test_a_checked_intent_is_provisioned_for_its_fixers(monkeypatch, tmp_path):
+    one = ship_intent.Intent(
+        "roguelike", tmp_path, "agent/c", "S", "B", direct=True, checked=True
+    )
+    provisioned, shipped, _ = _ship(monkeypatch, one)
+    assert shipped == ["agent/c"] and provisioned == [tmp_path]
+
+
 def test_a_gated_intent_is_provisioned_as_it_always_was(monkeypatch, tmp_path):
     one = ship_intent.Intent("carameli", tmp_path, "agent/g", "S", "B")
     provisioned, shipped, _ = _ship(monkeypatch, one)

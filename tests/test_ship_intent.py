@@ -588,7 +588,24 @@ def test_intents_read_the_flow_off_the_projects_checkout(tmp_path):
         return git
 
     [found] = ship_intent.find_intents(tmp_path, ["carameli"], git_for)
-    assert found.direct
+    assert found.direct and found.ungated
+    everything = '[delivery]\nflow = "direct"\nguarded = ["*"]\n'
+    (checkout / ".devkit.toml").write_text(everything, encoding="utf-8")
+    [found] = ship_intent.find_intents(tmp_path, ["carameli"], git_for)
+    assert found.direct and found.checked and not found.ungated
+
+
+def test_a_checked_intent_is_fixed_first_and_waits_for_its_gate(tmp_path, monkeypatch):
+    """The ship task still takes it (`direct`), but CI would refuse it unformatted, and
+    `merge-now` would merge it before CI had said anything."""
+    plans = capture_plans(monkeypatch)
+    one = replace(direct(tmp_path), checked=True)
+    run = Runner()
+    assert ship_intent.ship_one(one, "py", "main", run, gh_no_open_pr, NOW).stage == (
+        ship_intent.SHIPPED
+    )
+    assert any(argv[:3] == ["py", "scripts/ship.py", "--fix"] for argv, _cwd, _env in run.calls)
+    assert [plan.pr_labels for plan in plans] == [(ship_intent.sweep.AUTOMERGE_LABEL,)]
 
 
 def gh_no_open_pr(_tree):

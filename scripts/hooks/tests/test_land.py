@@ -65,11 +65,13 @@ class FakeGitHub:
     """The REST calls `land.py` makes, answered from state; git itself runs for real.
 
     `queue` is what the merge queue does once a PR is labelled `merge-now`: `merges` it
-    by the time the PR is next read, `never` comes, or finds it in `conflict`.
+    by the time the PR is next read, `never` comes, or finds it in `conflict`. `gate` is
+    how the PR's CI concluded, "" while it has not; the queue merges an `automerge` PR
+    once that is `success`.
     """
 
-    def __init__(self, world, queue: str = "merges", existing: int = 0):
-        self.world, self.queue = world, queue
+    def __init__(self, world, queue: str = "merges", existing: int = 0, gate: str = ""):
+        self.world, self.queue, self.gate = world, queue, gate
         self.prs: dict[int, dict] = {}
         self.labels: dict[int, list[str]] = {}
         self.calls: list[list[str]] = []
@@ -81,6 +83,8 @@ class FakeGitHub:
         if argv[0] == "git":
             self.git_envs.append(env or {})
             return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+        if argv[0] == sys.executable:  # `ship.py --fix`
+            return land.utf8_run(argv, cwd=cwd, capture_output=True)
         self.calls.append(list(argv))
         return SimpleNamespace(stdout=self.answer(argv), stderr="", returncode=0)
 
@@ -98,6 +102,12 @@ class FakeGitHub:
             return "{}"
         if method == "DELETE":
             return ""
+        if "/actions/runs" in path:
+            row = {"name": "PR Gate", "event": "pull_request", "html_url": "https://run/1"}
+            skipped = {**row, "conclusion": "skipped"}
+            return json.dumps({"workflow_runs": [skipped, {**row, "conclusion": self.gate}]})
+        if path.split("?")[0].endswith("/check-runs"):
+            return json.dumps({"check_runs": []})
         if "pulls?" in path:
             head = path.split("head=me:", 1)[1].split("&", 1)[0]
             return json.dumps([pr for pr in self.prs.values() if pr["head_ref"] == head])
@@ -121,10 +131,13 @@ class FakeGitHub:
         self.prs[number]["merged"] = True
 
     def read(self, number: int) -> dict:
-        pr = self.prs[number]
-        if "merge-now" in self.labels.get(number, []) and not pr.get("merged"):
+        pr = {**self.prs[number], "head": {"sha": sh(["git", "rev-parse", "HEAD"], self.world.tree)}}
+        labels = self.labels.get(number, [])
+        cleared = "merge-now" in labels or ("automerge" in labels and self.gate == "success")
+        if cleared and not pr.get("merged"):
             if self.queue == "merges":
                 self.merge(number)
+                pr["merged"] = True
             elif self.queue == "conflict":
                 return {**pr, "state": "open", "mergeable": False}
         return {**pr, "state": "closed" if pr.get("merged") else "open", "mergeable": True}
@@ -224,8 +237,7 @@ def test_the_pr_carries_the_why(world):
 
 
 def test_a_change_to_money_waits_for_its_gate_and_is_not_merged(world):
-    """The one exception: it is labelled to merge itself once green, and nothing here
-    merges it or waits for it."""
+    """It is labelled to merge itself once green, and nothing here merges it before."""
     (world.tree / "src" / "execution").mkdir(parents=True)
     (world.tree / "src" / "execution" / "broker.py").write_text("x = 1\n", encoding="utf-8")
     github = FakeGitHub(world)
@@ -233,6 +245,96 @@ def test_a_change_to_money_waits_for_its_gate_and_is_not_merged(world):
     assert github.labels == {100: ["automerge"]}
     assert not github.merged_by_put()
     assert not (world.checkout / "src").exists()
+
+
+def everything_checked(world) -> None:
+    """Origin's default branch says every PR waits, and the session's tree has it."""
+    sh(["git", "switch", "--quiet", "main"], world.checkout)
+    (world.checkout / ".devkit.toml").write_text(
+        '[delivery]\nflow = "direct"\nguarded = ["*"]\n', encoding="utf-8"
+    )
+    sh(["git", "commit", "--quiet", "-am", "check it all"], world.checkout)
+    sh(["git", "push", "--quiet", "origin", "main"], world.checkout)
+    sh(["git", "merge", "--quiet", "--ff-only", "main"], world.tree)
+
+
+@pytest.mark.parametrize("queue", ["merges", "never"])
+def test_every_change_waits_for_green_and_then_reaches_the_checkout(world, queue):
+    everything_checked(world)
+    (world.tree / "notes.md").write_text("n\n", encoding="utf-8")
+    github = FakeGitHub(world, queue=queue, gate="success")
+    assert run_land(world, github) == land.LANDED
+    assert github.labels == {100: ["automerge"]}
+    assert (world.checkout / "notes.md").exists()
+
+
+def test_a_red_gate_is_handed_back_to_the_session_and_nothing_merges(world):
+    """2026-12-30: three merges went red on `main` and each cost a second session to land."""
+    everything_checked(world)
+    (world.tree / "bad.py").write_text("x = 1\n", encoding="utf-8")
+    github = FakeGitHub(world, gate="failure")
+    with pytest.raises(land.LandError, match="https://run/1"):
+        run_land(world, github)
+    assert not github.merged_by_put() and not (world.checkout / "bad.py").exists()
+    (world.tree / "bad.py").write_text("x = 2\n", encoding="utf-8")
+    github.gate = "success"
+    assert run_land(world, github) == land.LANDED
+    assert len(github.prs) == 1, "the same PR is reused"
+
+
+def test_red_gate_reads_no_skipped_cancelled_or_unfinished_run_as_red(world):
+    repo = repo_of(world)
+    for conclusion in ("", "success", "cancelled", "skipped"):
+        assert land.red_gate(repo, "sha", merger, FakeGitHub(world, gate=conclusion)) == ""
+    assert land.red_gate(repo, "sha", merger, FakeGitHub(world, gate="failure")) == "https://run/1"
+
+
+def test_a_gate_that_outlasts_the_wait_is_left_to_merge_itself(world, capsys):
+    everything_checked(world)
+    (world.tree / "slow.py").write_text("x = 1\n", encoding="utf-8")
+    assert run_land(world, FakeGitHub(world)) == land.GATED
+    assert "merges itself once its gate is green" in capsys.readouterr().out
+
+
+def test_await_gate_says_a_conflict_is_one(world):
+    github = FakeGitHub(world, queue="conflict", existing=7, gate="success")
+    github.labels[7] = ["automerge"]
+    outcome = land.await_gate(repo_of(world), 7, merger, github, lambda _s: None, ticking())
+    assert outcome == land.CONFLICT
+
+
+FIXER = (
+    "import pathlib, sys\n"
+    "for name in sys.argv[2:]:\n"
+    "    path = pathlib.Path(name)\n"
+    "    path.write_text(path.read_text().replace('x=1', 'x = 1'))\n"
+)
+
+
+def test_a_checked_change_is_formatted_before_it_is_pushed(world):
+    """CI refuses unformatted code, and no tidy runs before the merge."""
+    everything_checked(world)
+    (world.tree / "scripts").mkdir()
+    (world.tree / "scripts" / "ship.py").write_text(FIXER, encoding="utf-8")
+    (world.tree / "a.py").write_text("x=1\n", encoding="utf-8")
+    assert run_land(world, FakeGitHub(world, gate="success")) == land.LANDED
+    assert (world.checkout / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_an_objection_the_fixers_cannot_fix_is_said_and_ci_decides(world):
+    repo = repo_of(world)
+    (world.tree / "scripts").mkdir()
+    script = "import sys\nprint('F821 undefined')\nsys.exit(7)\n"
+    (world.tree / "scripts" / "ship.py").write_text(script, encoding="utf-8")
+    assert land.format_change(repo, ["gone.py"], land.utf8_run) == ""
+    assert land.format_change(repo, ["README.md"], land.utf8_run) == "F821 undefined"
+
+
+def test_report_names_each_way_it_can_end(world, capsys):
+    repo = repo_of(world)
+    for outcome, said in ((land.CONFLICT, "conflicts"), (land.QUEUED, "queue merges it")):
+        land.report(repo, 9, "b", outcome, land.utf8_run)
+        assert said in capsys.readouterr().out
 
 
 def test_a_change_that_drops_its_own_guard_still_waits(world):

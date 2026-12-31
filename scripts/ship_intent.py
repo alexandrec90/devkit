@@ -21,6 +21,9 @@ framework, at the commit or the push, because every check now runs after the mer
 `_commit_carrying` depends on that refusal. Its PR is labelled `merge-now` unless the
 intent carries `Hold: yes` on a line of its own (`asks_hold`), and a held PR stays held
 through a resolver's ship (`held_pr`), which is also what any doubt about it reads as.
+Where every PR waits for CI (`Intent.checked`, `[delivery] guarded = ["*"]`), the ship task
+still ships it, but by the longer road: the fixers first, or CI would refuse a PR over
+formatting, and `automerge` as the label.
 
 The outcome is recorded in `logs/ship-state.json` beside the intent. A refused commit is
 recorded too, with the pre-commit output as evidence, so the pass can tell it from a
@@ -137,6 +140,13 @@ class Intent:
     # The project is in the direct flow (`delivery.is_direct`), read off its checkout by
     # `find_intents` so a tree cut before the switch ships the way the project does now.
     direct: bool = False
+    # Its PR waits for CI whatever it touches (`delivery.checks_branch`), read the same way.
+    checked: bool = False
+
+    @property
+    def ungated(self) -> bool:
+        """Whether its PR merges as it opens, with the checks and the formatters after."""
+        return self.direct and not self.checked
 
     @property
     def digest(self) -> str:
@@ -433,7 +443,10 @@ def find_intents(
         adopt = not shippable and hand_named(tree, branch, base)
         blocked = "" if shippable or adopt else why
         direct = delivery.is_direct(root / project)
-        found.append(Intent(project, tree, branch, subject, body, blocked, base, adopt, direct))
+        checked = delivery.checks_branch(root / project, branch)
+        found.append(
+            Intent(project, tree, branch, subject, body, blocked, base, adopt, direct, checked)
+        )
     return found
 
 
@@ -648,8 +661,8 @@ def asks_hold(body: str) -> bool:
 
 def labels_for(direct: bool = False, held: bool = False) -> tuple[str, ...]:
     """What the PR is labelled, which says how it merges and nothing about who owns it
-    (`pass_owned`): nothing when `held`, `merge-now` in the `direct` flow, `automerge`
-    otherwise.
+    (`pass_owned`): nothing when `held`, `merge-now` when `direct` (`Intent.ungated`),
+    `automerge` otherwise.
 
     `automerge` is an authorization the vendored `dependabot-automerge.yml` honours on
     any PR once its gate passes. It used to go only to a tree the pass cut (`pass_cut`)
@@ -689,7 +702,7 @@ def intent_labels(intent: Intent, gh) -> tuple[str, ...]:
     The PR is asked in both flows now that both merge unasked: a resolver's intent says
     nothing of a hold, so read off it alone, its ship would label a held PR to merge."""
     held = asks_hold(intent.body) or held_pr(intent.branch, gh)
-    return labels_for(intent.direct, held)
+    return labels_for(intent.ungated, held)
 
 
 def still_refused(intent: Intent, state: dict, porcelain: str) -> Outcome | None:
@@ -834,15 +847,17 @@ def commit_intent(intent: Intent, python: str, runner: Runner) -> tuple[str, str
     -- so over an unstaged tree both of `ship.py --fix`'s passes failed on "baseline is
     unstaged", a refusal no code change could answer (carameli #395). Staging between
     runs is what a person committing by hand does; the commit takes all of it anyway.
-    In the direct flow this is only `_commit_direct`.
+    An `ungated` intent gets only `_commit_direct`.
     """
-    if intent.direct:
+    if intent.ungated:
         return _commit_direct(intent, runner)
     output = ""
     for _attempt in (1, 2):
         added = run_git(["git", "add", "-A"], intent.tree, runner)
         if added.returncode != 0:
             return "add", (added.stdout or "") + (added.stderr or "")
+        if intent.checked and (broken := unreadable(intent.tree, runner)):
+            return "landing check", "\n".join(f"refused: {line}" for line in broken) + "\n"
         fixed = runner([python, "scripts/ship.py", "--fix"], cwd=intent.tree)
         output = (fixed.stdout or "") + (fixed.stderr or "")
         if fixed.returncode == 0:
@@ -1277,7 +1292,7 @@ def _push(intent: Intent, runner: Runner, when: str) -> Outcome | None:
         record = {"stage": REFUSED, "step": "merge", "output": conflict, "when": when}
         write_state(tree, {**record, "intent": intent.digest, "tree": _digest(after)})
         return Outcome(intent, REFUSED, f"merge: {conflict.strip()[-400:]}")
-    env = _without_framework() if intent.direct else dict(os.environ)
+    env = _without_framework() if intent.ungated else dict(os.environ)
     env["SKIP"] = SKIP_PUSH_GATE
 
     def push() -> str:
@@ -1311,7 +1326,7 @@ def pr_words(intent: Intent, named: str, gh) -> tuple[str, tuple[str, ...]]:
     body, labels = pr_body(intent), intent_labels(intent, gh)
     if intent.branch == named or asks_hold(body) or not held_pr(named, gh):
         return body, labels
-    return f"{body}\n\nHold: yes", labels_for(intent.direct, held=True)
+    return f"{body}\n\nHold: yes", labels_for(intent.ungated, held=True)
 
 
 def ship_one(

@@ -560,9 +560,12 @@ A person ships by typing `/land` (`.claude/skills/land/SKILL.md`, vendored). It 
 `scripts/land.py`, which commits, pushes, opens the PR labelled `merge-now`, waits for the
 merge queue to land it (merging it itself if the queue has not within three minutes),
 and fast-forwards the checkout the worktrees hang off, when that is clean on the default
-branch. A PR touching a path `[delivery] guarded` names -- the code that transacts money
--- is labelled `automerge` instead, and merges itself once its gate is green; the queue
-holds every such PR to that whatever its label (`merge-dependabot-prs.guarded_paths`). A
+branch. A PR touching a path `[delivery] guarded` names is formatted and labelled
+`automerge` instead, and merges itself once its gate is green; the queue holds every such
+PR to that whatever its label (`merge-dependabot-prs.guarded_paths`), and `land.py` waits,
+so a red gate goes back to the session that wrote the change. `guarded = ["*"]` is every
+path, the owner's choice for every project (2026-12-30): undoing a bad merge cost a
+second session. Each project takes it with its next devkit release. A
 conflict is left labelled for the fix pass's resolver. `/land hold` keeps the PR for a
 person. Claude Code's built-in `/ship` never merges, so devkit takes no skill of that
 name, and the queue merges the unlabelled PR it opens anyway. `tests/test_builtin_ship.py`
@@ -757,12 +760,14 @@ non-interactive but streams into the terminal that started it and leaves nothing
 reattach to. Every PR is re-read live before anything is spawned, so one that went green,
 was closed or was merged since the scan is reported and skipped.
 
-### The direct flow: nothing between a finished session and `main`
+### The direct flow: nobody between a finished session and `main`
 
 Every project is in it, by the owner's decision (2026-11-23): `flow = "direct"` under
 `[delivery]` in its `.devkit.toml`, which the template writes (`scripts/delivery.py`
-reads it; absent, or anything else, is `gated`, kept for code that moves real money).
-Every check then runs after the merge and repairs what it finds, and the `local` tier of
+reads it; absent, or anything else, is `gated`).
+With `guarded = ["*"]` beside it, a PR waits for CI and merges itself; what this section
+says of a PR that merges as it opens holds for a project without that, and for the fix
+pass's reverts everywhere. Every other check runs after the merge, and the `local` tier of
 `tests/test_builtin_ship.py` fails any project whose default branch says otherwise, or
 whose GitHub rules require a check before a merge.
 
@@ -789,7 +794,8 @@ the condition onto each of its jobs that has no `if:` of its own (`sync-devkit.g
 `scripts/ship-pass.py` (`devkit-ship`, every two minutes, on every PC) ships the intents
 of sessions nobody typed `/ship` for: it commits with no `ship.py --fix` and no pre-commit
 framework, pushes, and opens the PR labelled `merge-now`, which means merge now with no
-gate consulted, where `automerge` means once the gate passes. An intent with `Hold: yes`
+gate consulted, where `automerge` means once the gate passes. Under `guarded = ["*"]` it
+runs the fixers first and labels it `automerge`. An intent with `Hold: yes`
 on a line of its own gets no merge label: it waits for you, and a resolver sent at it
 leaves it waiting. Any doubt reads as held: if `gh` cannot say, no `merge-now` goes on. The task
 holds where the fix pass holds, sends no one, and never runs beside a dispatching pass's

@@ -7,6 +7,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 from support import REPO_ROOT, load_script
 
 refresh = load_script("scripts/template_refresh.py")
@@ -518,6 +519,45 @@ def test_a_delivery_table_with_no_flow_gains_the_templates_under_its_header(tmp_
     assert flow_of(root) == "direct"
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("guarded = []\n", 'guarded = ["*"]\n'),
+        ("guarded = [ ]  # none\n", 'guarded = ["*"]  # none\n'),
+        # ibkr_trader's shape: the money stays named, which is what a revert waits on.
+        ('guarded = ["src/pay/", "a.py"]\n', 'guarded = ["*", "src/pay/", "a.py"]\n'),
+        ('guarded = [\n  "a/",\n]\n', 'guarded = ["*", \n  "a/",\n]\n'),
+        ('e2e = "ci"\n', 'guarded = ["*"]\ne2e = "ci"\n'),
+    ],
+)
+def test_every_pr_of_a_direct_project_is_made_to_wait_for_ci(tmp_path, before, after):
+    start = '[delivery]\nflow = "direct"\n'
+    if "guarded" not in before:
+        after = after.replace('guarded = ["*"]\n', "")
+        wanted = f'[delivery]\nguarded = ["*"]\nflow = "direct"\n{after}\n[x]\nguarded = []\n'
+    else:
+        wanted = f"{start}{after}\n[x]\nguarded = []\n"
+    root = manifest(tmp_path, f"{start}{before}\n[x]\nguarded = []\n".encode())
+    assert refresh.adopt_checks(root) == f"{refresh.MANIFEST}: {refresh.ADOPTED_CHECKS_LINE}"
+    assert (root / refresh.MANIFEST).read_text(encoding="utf-8") == wanted
+    assert refresh.delivery.is_checked(root)
+    assert refresh.adopt_checks(root) is None, "done once"
+
+
+def test_a_gated_project_and_one_with_no_manifest_are_left_alone(tmp_path):
+    root = manifest(tmp_path, b'[delivery]\nflow = "gated"\nguarded = []\n')
+    assert refresh.adopt_checks(root) is None
+    assert refresh.adopt_checks(tmp_path / "none") is None
+    assert refresh.with_checks("a = 1\n") == "a = 1\n"
+
+
+def test_a_guarded_list_the_edit_cannot_open_is_said_not_broken(tmp_path):
+    text = b'delivery = { flow = "direct", guarded = [] }\n'
+    root = manifest(tmp_path, text)
+    assert "add it by hand" in (refresh.adopt_checks(root) or "")
+    assert (root / refresh.MANIFEST).read_bytes() == text
+
+
 def test_a_manifest_with_no_delivery_table_gains_one_at_its_end(tmp_path):
     """productivity-tracker's shape: no `[delivery]` at all, and no final newline."""
     root = manifest(tmp_path, b'[project]\nname = "p"')
@@ -572,8 +612,11 @@ def test_an_edit_that_would_not_parse_is_refused_and_named(tmp_path):
 def test_the_refresh_adopts_the_flow_and_says_so_last(tmp_path):
     root = manifest(tmp_path, b'[project]\nname = "p"\n')
     lines = refresh.refresh(root, devkit(tmp_path), reconcile=no_reconcile)
-    assert lines[-1] == f"{refresh.MANIFEST}: {refresh.ADOPTED_FLOW_LINE}"
-    assert flow_of(root) == "direct"
+    assert lines[-2:] == [
+        f"{refresh.MANIFEST}: {refresh.ADOPTED_FLOW_LINE}",
+        f"{refresh.MANIFEST}: {refresh.ADOPTED_CHECKS_LINE}",
+    ]
+    assert flow_of(root) == "direct" and refresh.delivery.is_checked(root)
 
 
 def test_the_flow_adopted_is_the_one_the_template_writes():
