@@ -101,19 +101,6 @@ set by hand when you want to: **check only** (`status`), **install or repair**
 drifted, deleting any job devkit retired) or **remove** (`uninstall`, dry unless
 `--yes`).
 
-**Claude needs you twice.** `claude auth login` signs a PC in for about a month, and
-Remote Control needs it. The sessions devkit starts by itself run on a token of their own
-instead, good for a year, so a lapsed login stops no fixer. Make one per PC, with one
-browser approval each, all from the PC you are at:
-
-```bash
-python scripts/setup-fixer-token.py --pc desktop-b9fc8vp --pc alex-pc   # no --pc: this one
-python scripts/fixer_token.py status                                    # this PC's
-```
-
-It is kept in `~/.devkit/fixer-login/`, and a token Claude refuses is set aside for the
-stored login. The dashboard's Claude logins tab shows when each PC's login and token end.
-
 To take it all off again:
 
 ```bash
