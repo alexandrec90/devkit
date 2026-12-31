@@ -39,6 +39,9 @@ version = "3.14"
 # (`RELEASING.md`), while the fix pass runs from `green`, not the tip it might break.
 [delivery]
 flow = "direct"
+# Every PR waits for CI, then merges itself (2026-12-30): a merge that had to be undone cost
+# a second Claude session to land again.
+guarded = ["*"]
 
 # The Bash output cap `invoke-capped.py` applies (the capped-Bash hook that also read it
 # is no longer wired). devkit takes the

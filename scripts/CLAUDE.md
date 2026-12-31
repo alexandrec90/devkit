@@ -30,7 +30,15 @@ in CI's `pre-commit` job (`--all-files`, on the default branch), and the tidy jo
 only because projects generated while it was wired name it, and pre-commit refuses a
 config naming an id its rev lacks; it is push-stage only, so no CI run reaches it.
 
-**Nor does a PR that merges with no gate run CI.** Each job of a PR gate carries
+**The merge is what waits, for CI on the PR**, wherever `[delivery] guarded` holds `"*"`
+(2026-12-30), which each adoption writes (`template_refresh.adopt_checks`). Two things keep
+that from costing sessions: a change is formatted before its push (`land.format_change`,
+`ship_intent.commit_intent`), and a red PR is left to the session that opened it for
+`gate_evidence.SETTLES_AFTER`. Keep a revert out of the wait (`delivery.checks_branch`,
+`merge-dependabot-prs.globs_for`): each commit of a red range is reverted on its own
+branch, whose gate stays red until the others land.
+
+**A PR that merges with no gate runs no CI.** Each job of a PR gate carries
 `sync-devkit.PR_GATE_RUNS_IF`: true off `pull_request`, and on it only for the PRs that
 wait for a gate before they merge. A consumer's gate is a template, so `--pull` writes the
 condition onto each job with no `if:` of its own (`gate_pr_runs`); a job that has one keeps

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
+from support import load_script  # also what puts `scripts/` on the path for the imports below
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import delivery
+import fix_revert
 
 
 def manifest(root: Path, text: str) -> Path:
@@ -50,6 +50,34 @@ def test_a_missing_file_a_directory_and_bad_bytes_are_gated(tmp_path):
     (tmp_path / "bytes").mkdir()
     (tmp_path / "bytes" / delivery.MANIFEST).write_bytes(b"\xff\xfe[delivery]")
     assert delivery.flow(tmp_path / "bytes") == delivery.GATED
+
+
+@pytest.mark.parametrize(
+    ("text", "checked"),
+    [
+        ('[delivery]\nguarded = ["*"]\n', True),
+        ('[delivery]\nguarded = ["*", "pay/"]\n', True),
+        ('[delivery]\nguarded = ["pay/"]\n', False),
+        ('[delivery]\nguarded = "*"\n', False),
+        ('delivery = "*"\n', False),
+        ("[delivery", False),
+    ],
+)
+def test_a_project_is_checked_only_when_everything_is_guarded(tmp_path, text, checked):
+    root = manifest(tmp_path, text)
+    assert delivery.is_checked(root) is checked
+    assert delivery.checks_branch(root, "agent/x") is checked
+    assert not delivery.checks_branch(root, "agent/revert-1234567")
+
+
+def test_no_manifest_is_not_checked(tmp_path):
+    assert not delivery.is_checked(tmp_path)
+
+
+def test_the_queue_exempts_the_branches_the_revert_step_writes():
+    merger = load_script("scripts/merge-dependabot-prs.py")
+    assert merger.EVERYTHING == delivery.EVERYTHING
+    assert merger.REVERT_PREFIX == delivery.REVERT_PREFIX == fix_revert.BRANCH_PREFIX
 
 
 def test_direct_projects_names_only_the_direct_ones(tmp_path):

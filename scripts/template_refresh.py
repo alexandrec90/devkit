@@ -45,7 +45,8 @@ so a project generated before the template wrote `flow` read as `gated` forever:
 productivity-tracker, skinamp, photolab and homelab sat outside the direct flow on origin
 and reddened devkit's `test_every_project_is_direct_on_its_default_branch`. Only an
 absent key is written, as one line under the project's own `[delivery]`; any value the
-project wrote, `gated` or a misspelling, is its choice and stays.
+project wrote, `gated` or a misspelling, is its choice and stays. A direct project's
+`guarded` is given `"*"` the same way (`adopt_checks`).
 
 **A lint allowance the `ruff.toml` template gained is added to the project's own**
 (`ruff_allowances.adopt`, which says why), and so is a rule code it switched off or made
@@ -65,6 +66,7 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
+import delivery
 import devkit_manifest
 import env_ignores
 import ruff_allowances
@@ -159,6 +161,49 @@ def adopt_flow(project: Path) -> str | None:
         return f"{MANIFEST}: {FLOW_LINE} would not parse in place -- add it by hand"
     path.write_bytes(edited.encode("utf-8"))
     return f"{MANIFEST}: {ADOPTED_FLOW_LINE}"
+
+
+GUARDED_LIST = re.compile(r"^(guarded[ \t]*=[ \t]*\[)([ \t]*\]?)", re.M)
+ADOPTED_CHECKS_LINE = '[delivery] guarded covers "*": every PR now waits for CI before it merges'
+
+
+def with_checks(text: str) -> str:
+    """Manifest `text` with `delivery.EVERYTHING` first in `[delivery] guarded`, the paths
+    it names kept: the list is opened in place, or written under the header."""
+    header = DELIVERY_HEADER.search(text)
+    if header is None:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    end = header.end()
+    after = re.search(r"^\[", text[end:], re.M)
+    stop = end + after.start() if after else len(text)
+    entry = f'"{delivery.EVERYTHING}"'
+    table, found = GUARDED_LIST.subn(
+        lambda m: f"{m[1]}{entry}{']' if m[2].endswith(']') else ', '}", text[end:stop], count=1
+    )
+    if not found:
+        sep = "" if header.group(2) else newline
+        table = f"{sep}guarded = [{entry}]{newline}{text[end:stop]}"
+    return text[:end] + table + text[stop:]
+
+
+def adopt_checks(project: Path) -> str | None:
+    """Make every PR of a direct project wait for CI: the owner's decision of 2026-12-30
+    for all of them, brought with the release whose `land.py` formats first. A project
+    that takes the entry out gets it back at its next adoption, so undo it here.
+
+    None when it already does, or is not in the direct flow. An edit that would not leave
+    the manifest saying it, with every path it named, is not written, and is said."""
+    path = project / MANIFEST
+    if not delivery.is_direct(project) or delivery.is_checked(project):
+        return None
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    before = (_delivery(text) or {}).get("guarded") or []
+    edited = with_checks(text)
+    if (_delivery(edited) or {}).get("guarded") != [delivery.EVERYTHING, *before]:
+        return f'{MANIFEST}: `guarded` could not be given "*" in place -- add it by hand'
+    path.write_bytes(edited.encode("utf-8"))
+    return f"{MANIFEST}: {ADOPTED_CHECKS_LINE}"
 
 
 def _lf(text: str) -> str:
@@ -394,6 +439,7 @@ def refresh(
         ruff_allowances.adopt_codes(project, devkit),
         env_ignores.adopt(project),
         adopt_flow(project),
+        adopt_checks(project),
     )
     lines.extend(line for line in adopted if line is not None)
     return lines

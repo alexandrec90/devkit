@@ -95,7 +95,8 @@ def test_what_the_script_saw_is_taken_and_no_other_post_is(through):
     assert ask(port, "POST", "/api/job", b"{}")[0] == 405
     assert not answers and not done.is_set()
     assert ask(port, "POST", measure.REPORT, json.dumps([seen("jobs")]).encode())[0] == 200
-    assert answers == [[seen("jobs")]] and done.is_set()
+    # Set just after the reply goes out, so the reply can be read here first.
+    assert done.wait(10) and answers == [[seen("jobs")]]
 
 
 def test_a_page_that_is_not_there_answers_502():

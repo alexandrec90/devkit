@@ -756,6 +756,25 @@ def test_a_pr_behind_its_base_is_updated_not_fixed_unless_it_conflicts():
     assert fix_ledger.render(decisions, {}).splitlines()[0].startswith("update   carameli #1")
 
 
+def test_a_red_pr_that_just_moved_is_left_to_the_session_that_opened_it():
+    """`land.py` hands a red gate back to its session, on whichever PC that is. The free
+    answers -- an update, a resolver for what cannot merge -- do not wait."""
+    red = failure(number=1, head="agent/a", signature=("tests/t.py::a",), settling=True)
+    behind = failure(number=2, head="agent/b", behind=True, settling=True)
+    conflicted = failure(number=3, head="agent/c", signature=(fix_plan.CONFLICT,), settling=True)
+    decisions = fix_plan.plan([red, behind, conflicted], "v0-11-23", PREFIXES)
+    assert sorted(actions(decisions)) == sorted(
+        [
+            (fix_plan.HOLD, ["carameli#1"]),
+            (fix_plan.UPDATE, ["carameli#2"]),
+            (fix_plan.RESOLVE, ["carameli#3"]),
+        ]
+    )
+    [held] = [one for one in decisions if one.action == fix_plan.HOLD]
+    assert held.note.endswith(fix_plan.SETTLING_WHY)
+    assert fix_plan.settling_hold(failure()) is None
+
+
 def test_a_conflict_only_github_reports_is_an_update_that_says_so():
     """#538: GitHub said `CONFLICTING`, git merged it with origin/main cleanly, and the
     resolver sent at it had nothing to do but record the merge parent."""

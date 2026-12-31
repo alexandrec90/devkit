@@ -315,6 +315,8 @@ class Failure:
     outside_checks: tuple[tuple[str, str], ...] = ()
     # COMMIT only: the worktree the refused intent sits in, which is where the fixer opens.
     tree: str = ""
+    # PR only: it changed within `gate_evidence.SETTLES_AFTER` (`SETTLING_WHY`).
+    settling: bool = False
     # NIGHTLY and LOCAL: origin/<base>'s tip when the evidence was read, which the red run at
     # `sha` may predate; whether a run of the workflow at that tip is still going (a BRANCH
     # says that too, of a red under the tip); and the workflow's file when it takes
@@ -867,7 +869,20 @@ def _place(
         return Decision(HOLD, held_note(failure), (failure,))
     if failure.kind == NIGHTLY and failure.tip_running:
         return Decision(HOLD, tip_note(failure, "a run at the tip is in progress"), (failure,))
-    return local_hold(failure) or runner_rerun(failure)
+    return local_hold(failure) or runner_rerun(failure) or settling_hold(failure)
+
+
+def settling_hold(failure: Failure) -> Decision | None:
+    """The `HOLD` a red PR gets while the session that opened it may still be at it."""
+    if not failure.settling:
+        return None
+    return Decision(HOLD, f"{describe(failure)}; {SETTLING_WHY}", (failure,))
+
+
+# `land.py` waits for its PR's gate and hands a red one to the session that wrote it, which
+# may be on a PC this one cannot see. A fixer sent meanwhile is a second session at one red,
+# and there are only a few a day.
+SETTLING_WHY = "held: it moved minutes ago, and the session that opened it may still be fixing it"
 
 
 def local_hold(failure: Failure) -> Decision | None:
