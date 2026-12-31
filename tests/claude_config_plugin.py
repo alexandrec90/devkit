@@ -16,4 +16,8 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _own_claude_config(tmp_path_factory, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-config")))
+    config = tmp_path_factory.mktemp("claude-config")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    # `fixer_token.FILE_ENV`: a workstation's own token changes every launch, and a test
+    # that reached `after_refusal` could set the real one aside.
+    monkeypatch.setenv("DEVKIT_FIXER_TOKEN_FILE", str(config / "fixer-login" / "settings.json"))
