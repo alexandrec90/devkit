@@ -1,0 +1,32 @@
+request = """
+Photolab dashboard shows this error "exited (1) before serving: [album] failed with 1:
+docker compose up --detach --wait db". Will a fixer handle this?
+
+(Follow-up, on the offer: have the gateway wait and retry while Docker is starting, and
+send any failure that persists to a fixer.) please do
+"""
+symptom = """
+desktop-b9fc8vp booted at 21:39 on 2026-12-25 and Docker answered there only at about
+21:58. Photolab was opened at 21:41, failed because Docker was down, and still showed that
+error at 22:53, with Docker up for an hour. Nothing had retried it or told a fixer.
+"""
+asked = "2026-12-29"
+# The PC that runs the dashboards (`devkit.dashboardHost`).
+on = "DESKTOP-B9FC8VP"
+run = ["{python} {checkout}/checks/dashboard_failures_recover.py {deployed}"]
+# Only a dashboard that fails to start shows it, which can be weeks apart.
+case = "failed_starts"
+case_days = 60
+
+# The case: times a dashboard this PC runs was asked for and did not start.
+[measure.failed_starts]
+min = 1
+
+# Dashboards that failed and, 90 minutes on, had neither started nor reached a fixer.
+[measure.left_failed]
+max = 0
+
+# The owner's case exactly: Docker answers now, and a dashboard that failed because it was
+# down has not been tried again for half an hour.
+[measure.left_failed_with_docker_up]
+max = 0

@@ -707,6 +707,176 @@ def test_lost_counts_it_asleep(tmp_path):
     assert not backend.awake and machine.stopped
 
 
+# --- a dashboard that fails to start (`dashboard_failures.py`) ------------------------
+
+# What photolab's wake printed on desktop-b9fc8vp on 2026-12-25, two minutes after a boot.
+DOCKER_DOWN = (
+    "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check "
+    "if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinux"
+    "Engine: The system cannot find the file specified.\n"
+    "[album] failed with 1: docker compose up --detach --wait db\n"
+)
+
+
+class Failing(Machine):
+    """A machine whose dashboard exits at once, printing `says`, until `mend`; Docker is up
+    once the clock reaches `docker_at`."""
+
+    def __init__(self, says, docker_at=0.0):
+        super().__init__()
+        self.says = says
+        self.docker_at = docker_at
+        self.asked = 0
+        self.reports: list[tuple] = []
+
+    def mend(self):
+        self.says = ""
+
+    def engine(self):
+        self.asked += 1
+        if self.clock() < self.docker_at:
+            return False
+        self.mend()
+        return True
+
+    def start(self, argv, cwd, output):
+        process = super().start(argv, cwd, output)
+        output.write_text(self.says, encoding="utf-8")
+        if self.says:
+            process.returncode = 1
+        return process
+
+    def report(self, project, why, output, *, engine):
+        self.reports.append((project, why, engine))
+
+    def backend(self, dashboard, checkout):
+        backend = super().backend(dashboard, checkout)
+        backend.recovery.engine, backend.recovery.report = self.engine, self.report
+        return backend
+
+    def tick(self, backend, seconds):
+        """The gateway's clock `seconds` on, and any retry it starts seen through."""
+        self.clock.advance(seconds)
+        backend.tick()
+        if backend.kicked is not None:
+            backend.kicked.join(5)
+
+
+def test_a_page_load_that_finds_docker_down_waits_and_starts_by_itself(tmp_path):
+    """2026-12-25: photolab still showed this error an hour after Docker came up."""
+    machine = Failing(DOCKER_DOWN, docker_at=1000 + 5 * 60)
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    backend.wake_in_background().join(5)
+    assert backend.ready() and len(machine.started) == 2 and machine.asked > 2
+    assert backend.state()["error"] == "" and not backend.state()["failing"]
+    assert not machine.reports
+
+
+def test_the_wait_for_docker_is_said_and_holds_nobody_else(tmp_path):
+    machine = Failing(DOCKER_DOWN, docker_at=10**6)
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    during = {}
+
+    def pause(seconds):
+        if not during:
+            during.update(backend.progress(), locked=backend.lock.locked())
+            with pytest.raises(dashboards.WakeError, match="waiting for it to start"):
+                backend.wake()
+        machine.clock.advance(seconds)
+
+    backend.recovery.pause = pause
+    backend.wake_in_background().join(5)
+    assert during["waking"] and during["error"] == "" and not during["locked"]
+    assert "waiting for it to start" in during["output"][-1]
+    assert "Docker is not answering" in backend.progress()["error"], "it gives up in the end"
+    assert backend.recovery.waiting == "" and len(machine.started) == 2
+
+
+def test_a_request_no_page_watches_does_not_wait_for_docker(tmp_path):
+    machine = Failing(DOCKER_DOWN, docker_at=10**6)
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    with pytest.raises(dashboards.EngineDown, match="Docker is not answering"):
+        backend.wake()
+    assert machine.asked == 0
+
+
+def test_a_containers_failure_on_docker_is_told_from_any_other(tmp_path):
+    def run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", DOCKER_DOWN.splitlines()[0])
+
+    with pytest.raises(dashboards.EngineDown):
+        dashboards.start_container(CONTAINER, tmp_path, run)
+
+
+def test_a_failed_start_is_tried_again_and_forgotten_once_it_serves(tmp_path):
+    machine = Failing("Error: address in use\n")
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    backend.wake_in_background().join(5)
+    machine.tick(backend, 60)
+    assert len(machine.started) == 1, "not before it is due"
+    machine.mend()
+    machine.tick(backend, 15 * 60)
+    assert backend.ready() and not backend.state()["failing"] and not machine.reports
+
+
+@pytest.mark.parametrize(("says", "engine"), [("Error: broken\n", False), (DOCKER_DOWN, True)])
+def test_a_failure_that_lasts_is_reported_for_a_fixer(tmp_path, says, engine):
+    machine = Failing(says, docker_at=10**6)
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    backend.wake_in_background().join(5)
+    machine.tick(backend, 15 * 60)
+    machine.tick(backend, 15 * 60)
+    assert [(project, down) for project, _why, down in machine.reports] == [("p", engine)]
+    assert any("on the ledger for a fixer" in line for line in machine.lines)
+    with pytest.raises(dashboards.WakeError):
+        backend.wake()
+    assert len(machine.reports) == 1, "an open tab asking again reports nothing new"
+
+
+def test_an_app_and_another_pcs_dashboard_are_not_tried_again(tmp_path):
+    machine = Failing("Error: broken\n")
+    app = machine.backend(dashboards.replace(HOST_DASHBOARD, app=True), tmp_path)
+    away = machine.backend(HOST_DASHBOARD, tmp_path)
+    away.remote = "pc-b"
+    for backend in (app, away):
+        with pytest.raises(dashboards.WakeError):
+            backend.wake()
+        assert not backend.state()["failing"]
+
+
+def test_a_new_gateway_goes_on_trying_what_the_last_one_left_failing(tmp_path):
+    machine = Failing("Error: broken\n")
+    left = machine.backend(HOST_DASHBOARD, tmp_path)
+    left.wake_in_background().join(5)
+    state = {"dashboards": {"p": left.state()}}
+    backend = machine.backend(HOST_DASHBOARD, tmp_path)
+    dashboards.resume([backend], {})
+    dashboards.resume([backend], {"dashboards": {"p": {"failing": False}}})
+    assert not backend.state()["failing"]
+    dashboards.resume([backend], state)
+    assert "broken" in backend.state()["error"]
+    machine.mend()
+    machine.tick(backend, 15 * 60)
+    assert backend.ready()
+
+
+def test_a_death_on_docker_is_told_from_any_other(tmp_path):
+    out = tmp_path / "out.log"
+    assert dashboards.output_tail(out) == ""
+    out.write_text(DOCKER_DOWN, encoding="utf-8")
+    assert dashboards.output_tail(out).splitlines() == DOCKER_DOWN.splitlines()
+    assert isinstance(dashboards.died(1, out), dashboards.EngineDown)
+    out.write_text("Error: broken\n", encoding="utf-8")
+    other = dashboards.died(1, out)
+    assert not isinstance(other, dashboards.EngineDown) and "Error: broken" in str(other)
+
+
+def test_the_error_page_goes_on_asking_so_a_retry_that_works_loads_it():
+    page = dashboards.starting_page("p").decode()
+    failed = page.split("if (s.error) {", 1)[1].split("}", 1)[0]
+    assert "return setTimeout(poll" in failed
+
+
 # --- the page a browser sees while a dashboard wakes ----------------------------------
 
 

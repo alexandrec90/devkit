@@ -1589,7 +1589,9 @@ python scripts/install-dashboards.py --yes   # register the gateway and start it
 A host dashboard is restarted onto merged code once its checkout's default branch moves.
 The gateway's own log is `logs/dashboards.log`, and each dashboard's output from its last
 wake is in `logs/dashboards/<project>.log`. A wake that dies before serving names the line
-of that output saying why, in the log, the state file and the 503.
+of that output saying why, in the log, the state file and the 503. One that finds Docker
+down waits for it, any other failure is tried again, and one that lasts half an hour goes
+on the ledger for a fixer (`scripts/dashboard_failures.py`).
 
 **A web app or game you are changing is served the same way, from its working files.** Its
 entry says `app = true`, and its command runs the project's dev server on `{tree}`. The
