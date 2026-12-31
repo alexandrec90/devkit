@@ -65,6 +65,7 @@ import fix_checks
 import fix_ledger
 import fix_red
 import fix_stall
+import fixer_token
 import fleet
 import job_claims
 import machine_role
@@ -304,7 +305,8 @@ def report_here(
         "host": host or handoff.this_host(),
         "when": stamp,
         "dispatches": dispatches,
-        "signed_out": why if state == claude_login.FAIL else "",
+        # A fixer token starts fixers with nobody signed in.
+        "signed_out": why if state == claude_login.FAIL and not fixer_token.usable(now) else "",
         "last_pass": last_pass(root),
         "sessions": sessions_since(now - DAY, claude_root),
         "counted": len(session_budget.sent(root, now - LOG_SLACK)),
