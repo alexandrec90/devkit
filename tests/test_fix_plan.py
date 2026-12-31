@@ -772,6 +772,7 @@ def test_a_red_pr_that_just_moved_is_left_to_the_session_that_opened_it():
     )
     [held] = [one for one in decisions if one.action == fix_plan.HOLD]
     assert held.note.endswith(fix_plan.SETTLING_WHY)
+    assert fix_plan.settling_hold(failure()) is None
 
 
 def test_a_conflict_only_github_reports_is_an_update_that_says_so():

@@ -869,11 +869,14 @@ def _place(
         return Decision(HOLD, held_note(failure), (failure,))
     if failure.kind == NIGHTLY and failure.tip_running:
         return Decision(HOLD, tip_note(failure, "a run at the tip is in progress"), (failure,))
-    if free := local_hold(failure) or runner_rerun(failure):
-        return free
-    if failure.settling:
-        return Decision(HOLD, f"{describe(failure)}; {SETTLING_WHY}", (failure,))
-    return None
+    return local_hold(failure) or runner_rerun(failure) or settling_hold(failure)
+
+
+def settling_hold(failure: Failure) -> Decision | None:
+    """The `HOLD` a red PR gets while the session that opened it may still be at it."""
+    if not failure.settling:
+        return None
+    return Decision(HOLD, f"{describe(failure)}; {SETTLING_WHY}", (failure,))
 
 
 # `land.py` waits for its PR's gate and hands a red one to the session that wrote it, which

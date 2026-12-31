@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rc_machine
 import sweep
 
-TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - the variable's name, not a token
 # Where the file is, for the tests: `tests/claude_config_plugin.py` points it away from
 # the workstation's own.
 FILE_ENV = "DEVKIT_FIXER_TOKEN_FILE"

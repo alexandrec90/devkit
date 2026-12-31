@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+from typing import Any
 
 import agent_models
 import agent_tabs
@@ -33,8 +34,9 @@ def answers(code: int = 0, out: str = "pong"):
         seen.append((argv, kw))
         return subprocess.CompletedProcess(argv, code, out, "")
 
-    run.seen = seen
-    return run
+    answer: Any = run
+    answer.seen = seen
+    return answer
 
 
 def saved(age_days: float = 0, now: _dt.datetime = NOW) -> None:

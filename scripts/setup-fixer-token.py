@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collector_handoff as handoff
 import fixer_token
 import fleet
+import fleet_ssh
 import rc_machine
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -54,14 +55,16 @@ def clipboard(run: Run = subprocess.run) -> str:
     return getpass.getpass("Paste the token (it is not shown): ")
 
 
-def store_argv(host: str, here: str, facts: object) -> list[str]:
+def store_argv(host: str, here: str, facts: fleet_ssh.Known | None) -> list[str]:
     """What saves a token on `host`, reading it from stdin."""
     if host == here:
         return [sys.executable, str(REPO_ROOT / "scripts" / "fixer_token.py"), "store"]
     return fleet.remote_for(host, REPO_ROOT, "fixer_token.py", "store", facts=facts)
 
 
-def set_up(host: str, here: str, facts: object, read: Callable[[], str], run: Run) -> str:
+def set_up(
+    host: str, here: str, facts: fleet_ssh.Known | None, read: Callable[[], str], run: Run
+) -> str:
     """Make and save one PC's token; why it was not saved, or ""."""
     claude = rc_machine.claude_executable()
     if not claude:

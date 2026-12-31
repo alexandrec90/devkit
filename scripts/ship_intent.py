@@ -819,6 +819,17 @@ def unreadable(tree: Path, runner: Runner) -> list[str]:
     return land_check.problems(tree, paths, on_head)
 
 
+def _staged(intent: Intent, runner: Runner, readable: bool) -> tuple[str, str]:
+    """Stage the whole tree, and refuse what `unreadable` finds when `readable` asks:
+    `("", "")`, or `(step, output)` of what stopped it."""
+    added = run_git(["git", "add", "-A"], intent.tree, runner)
+    if added.returncode != 0:
+        return "add", (added.stdout or "") + (added.stderr or "")
+    if readable and (broken := unreadable(intent.tree, runner)):
+        return "landing check", "\n".join(f"refused: {line}" for line in broken) + "\n"
+    return "", ""
+
+
 def _commit_direct(intent: Intent, runner: Runner) -> tuple[str, str]:
     """Add and commit, for `commit_intent`, with no fixers and no framework.
 
@@ -826,12 +837,10 @@ def _commit_direct(intent: Intent, runner: Runner) -> tuple[str, str]:
     framework, and with it the refusal `_commit_carrying` moves a commit off a retired
     name by. Formatting, the secrets baseline and the Codex mirror run after the merge.
     """
-    added = run_git(["git", "add", "-A"], intent.tree, runner)
-    if added.returncode != 0:
-        return "add", (added.stdout or "") + (added.stderr or "")
-    if broken := unreadable(intent.tree, runner):
-        return "landing check", "\n".join(f"refused: {line}" for line in broken) + "\n"
-    commit = ["git", "commit", "-F", str(INTENT_FILE)]
+    stopped = _staged(intent, runner, readable=True)
+    if stopped[0]:
+        return stopped
+    commit =["git", "commit", "-F", str(INTENT_FILE)]
     committed = run_git(commit, intent.tree, runner, _without_framework())
     if committed.returncode != 0:
         return "commit", (committed.stdout or "") + (committed.stderr or "")
@@ -853,20 +862,18 @@ def commit_intent(intent: Intent, python: str, runner: Runner) -> tuple[str, str
         return _commit_direct(intent, runner)
     output = ""
     for _attempt in (1, 2):
-        added = run_git(["git", "add", "-A"], intent.tree, runner)
-        if added.returncode != 0:
-            return "add", (added.stdout or "") + (added.stderr or "")
-        if intent.checked and (broken := unreadable(intent.tree, runner)):
-            return "landing check", "\n".join(f"refused: {line}" for line in broken) + "\n"
-        fixed = runner([python, "scripts/ship.py", "--fix"], cwd=intent.tree)
+        stopped = _staged(intent, runner, readable=intent.checked)
+        if stopped[0]:
+            return stopped
+        fixed =runner([python, "scripts/ship.py", "--fix"], cwd=intent.tree)
         output = (fixed.stdout or "") + (fixed.stderr or "")
         if fixed.returncode == 0:
             break
     else:
         return "fixers", output
-    added = run_git(["git", "add", "-A"], intent.tree, runner)
-    if added.returncode != 0:
-        return "add", (added.stdout or "") + (added.stderr or "")
+    stopped = _staged(intent, runner, readable=False)
+    if stopped[0]:
+        return stopped
     committed = run_git(["git", "commit", "-F", str(INTENT_FILE)], intent.tree, runner)
     if committed.returncode != 0:
         return "commit", (committed.stdout or "") + (committed.stderr or "")

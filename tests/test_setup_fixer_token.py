@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 from support import load_script
@@ -26,8 +27,9 @@ def answers(code: int = 0, out: str = "", err: str = ""):
         seen.append((argv, kw))
         return subprocess.CompletedProcess(argv, code, out, err)
 
-    run.seen = seen
-    return run
+    answer: Any = run
+    answer.seen = seen
+    return answer
 
 
 def test_each_pc_gets_a_token_of_its_own_over_stdin(monkeypatch, capsys):
