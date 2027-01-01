@@ -52,6 +52,30 @@ UNATTENDED_FAILED = re.compile(r"""^unattended task (['"])(?P<title>.+)\1 failed
 CLEARED_PATH = re.compile(r'rmdir /s /q "(?P<path>[^"]+)"')
 
 
+# Between a person's step and the command that retires its group. The dashboard cuts there,
+# showing the step with the command beneath it.
+RESOLVE_TAIL = " -- then: "
+
+
+def owner_steps(items: list[triage.Item], here: str) -> list[str]:
+    """Each step the open rows `items` await a person for (`triage.awaiting_person`), with
+    the command that retires its group once taken. One owed on a PC other than `here` is
+    led by that PC's name.
+
+    A group a pass step retires by itself (`retires_itself`) carries no command: telling
+    the person to write a resolution the pass writes is a chore that only looks like
+    theirs."""
+    awaiting = triage.awaiting_person(items, here)
+    return [
+        step
+        if retires_itself(bucket)
+        else f"{step}{RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
+        f"{bucket[0].id} --note '<the step taken>'"
+        for _, bucket in triage.groups(items)
+        if (step := awaiting.get(bucket[0].signature))
+    ]
+
+
 def kind_of(item: triage.Item) -> str:
     """A fix-pass finding's kind, the head of its `detail`; "" for any other row."""
     if item.event != FINDING:

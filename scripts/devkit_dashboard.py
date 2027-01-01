@@ -23,6 +23,7 @@ What each PC reads, all of it on that PC. Reading writes nothing but its cache:
 | fix passes | `logs/fix-pass.history.jsonl`, one line per pass (`fix-pass.HISTORY`) |
 | fixer sessions | Claude Code transcripts whose first prompt opens with `ROLE_OPENING` |
 | issues fixed / registered | the harness-events ledger (`harness_triage.load`) |
+| your steps | that PC's own open ledger rows (`person_steps`) |
 | scheduled jobs | the scheduler (`schedule_health`), judged by `schedule_health.problems` |
 | job runs | `logs/job-runs.jsonl`, one line per `log-wrap.py` run (`record_run`) |
 | collectors | `collectors.status_rows`, and which collectors this PC is told to run (`collectors_config.ASSIGNMENT`) |
@@ -99,6 +100,7 @@ import claude_login
 import notices
 import qa_state
 import schedule_health
+import self_retiring
 import utf8_console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -139,8 +141,6 @@ FAIL_MARKERS = ("last run failed", "disabled")
 # read amber: three hours at the half-hourly schedule.
 STUCK_PASSES = 6
 DISPATCH = "dispatch"
-# What `fix_loop.person_steps` puts between a step and the command that retires it.
-RESOLVE_TAIL = " -- then: "
 
 # `log-wrap.py --always "<label>"` in a registered command line: how a scheduler row is
 # joined to the runs `log-wrap.py` recorded under that label.
@@ -222,12 +222,19 @@ def fixers_verdict(history: list[dict]) -> tuple[str, str]:
     return OK, "clean"
 
 
-def person_steps(history: list[dict]) -> list[dict]:
-    """Each distinct step the newest pass awaits a person for, with how many ledger groups
-    await it and the command that retires it."""
+def person_steps(items: list[harness_triage.Item], host: str) -> list[dict]:
+    """Each distinct step `host`'s own open rows await a person for, with how many ledger
+    groups await it and the command that retires it.
+
+    Read off the ledger, never off what a fix pass wrote down: a PC whose pass is off keeps
+    its last one for good. alex-pc's asked for a login on 2026-12-31 that had been taken on
+    12-22, and two more PCs repeated a third's from 12-28. And `host`'s rows alone, since a
+    copy of another PC's is only as new as the last time it was fetched."""
+    mine = (host, harness_triage.harness_events.UNKNOWN_HOST)
+    rows = [item for item in harness_triage.open_items(items) if item.host in mine]
     found: dict[str, dict] = {}
-    for step in (history[-1].get("person") or []) if history else []:
-        said, _, then = str(step).partition(RESOLVE_TAIL)
+    for step in self_retiring.owner_steps(rows, host):
+        said, _, then = step.partition(self_retiring.RESOLVE_TAIL)
         entry = found.setdefault(said, {"step": said, "then": then, "count": 0})
         entry["count"] += 1
     return list(found.values())
@@ -261,8 +268,14 @@ def pass_row(row: dict) -> dict:
     }
 
 
-def passes_view(history: list[dict], now: _dt.datetime, days: int = DAYS) -> dict:
-    """The fix pass's recent passes, its per-day counts, and its verdict on the fixers."""
+def passes_view(
+    history: list[dict],
+    now: _dt.datetime,
+    days: int = DAYS,
+    person: list[dict] | None = None,
+) -> dict:
+    """The fix pass's recent passes, its per-day counts, and its verdict on the fixers,
+    beside the steps this PC awaits a person for (`person_steps`)."""
     axis = day_axis(now, days)
     per_day = {day: {"passes": 0, "sends": 0, "filed": 0} for day in axis}
     for row in history:
@@ -284,7 +297,7 @@ def passes_view(history: list[dict], now: _dt.datetime, days: int = DAYS) -> dic
         "last": last,
         "last_sent": str(sends[-1].get("when", "")) if sends else "",
         "waiting": dict(judged[-1].get("waiting") or {}) if judged else {},
-        "person": person_steps(judged),
+        "person": list(person or []),
         "recent": [pass_row(row) for row in reversed(history[-PASSES_SHOWN:])],
         "days": [{"day": day, **per_day[day]} for day in axis],
         "record": FIX_RECORD.as_posix(),
@@ -876,11 +889,11 @@ def pass_verdict(ran: Parts) -> tuple[str, str]:
 def owed_on(said: str, reporter: str, fleet: list[str]) -> tuple[str, list[str]]:
     """`(step, PCs it is owed on)` from one PC's wording of it.
 
-    Every PC's pass reads the pooled ledger, so one group reaches the page once per PC,
-    worded two ways (`harness_triage.where_owed`): bare from a PC that filed it, led by
-    `on <PCs>: ` from one that only mirrors it. Keyed on the wording, one `claude auth
-    login` on two PCs was two rows, each naming the PCs that *read* it (2026-12-18). A
-    bare step that names a PC itself says where it is owed already: no PCs beside it."""
+    A PC answers for its own rows, worded bare (`person_steps`). One whose checkout
+    predates that also repeats its peers', led by `on <PCs>: `
+    (`harness_triage.where_owed`): keyed on the wording, one `claude auth login` on two PCs
+    was two rows, each naming the PCs that *read* it (2026-12-18). A bare step that names a
+    PC itself says where it is owed already: no PCs beside it."""
     if lead := OWED_LEAD.match(said):
         return said[lead.end() :], lead.group(1).split(", ")
     return said, [] if any(host in said for host in fleet) else [reporter]
@@ -904,6 +917,20 @@ def merged_person_steps(readable: Parts) -> list[dict]:
             entry["count"] = max(entry["count"], int(step.get("count") or 0))
             entry["hosts"] = sorted({*entry["hosts"], *owed})
     return list(steps.values())
+
+
+def silent_steps(
+    items: list[harness_triage.Item], others: Mapping[str, Mapping[str, Any]]
+) -> Parts:
+    """The steps owed on each PC that is off or does not answer and never has since the page
+    opened, off this PC's copy of its ledger (`items`, `fleet_items`): a PC nobody can reach
+    is where a step goes unseen. One still being asked says nothing yet: its copy can be
+    days old, and its own answer is seconds away."""
+    return [
+        (host, {"person": person_steps(items, host)})
+        for host, said in sorted(others.items())
+        if not isinstance(said.get("snapshot"), dict) and (said.get("offline") or said.get("error"))
+    ]
 
 
 def merge_passes(parts: Parts) -> Any:
@@ -1155,10 +1182,11 @@ def machine_level(snap: dict) -> str:
 
 
 def _own(snap: dict) -> dict:
-    # A PC that runs no pass says nothing about the fixers.
+    # A PC that runs no pass says nothing about the fixers, and may still await a person.
     passes = snap.get("passes")
-    ran = isinstance(passes, dict) and bool(passes.get("last"))
-    return {**snap, "passes": passes if ran else {}}
+    if isinstance(passes, dict) and not passes.get("last"):
+        passes = {"state": OK, "person": passes.get("person") or []}
+    return {**snap, "passes": passes if isinstance(passes, dict) else {}}
 
 
 def machine_row(host: str, here: bool, snap: dict | None, said: Mapping[str, Any]) -> dict:
@@ -1188,8 +1216,11 @@ def machine_row(host: str, here: bool, snap: dict | None, said: Mapping[str, Any
     }
 
 
-def merge_machines(mine: dict, others: Mapping[str, Mapping[str, Any]]) -> dict:
-    """This PC's sections and every other PC's last answer, as one page's sections."""
+def merge_machines(
+    mine: dict, others: Mapping[str, Mapping[str, Any]], owed: Parts | None = None
+) -> dict:
+    """This PC's sections and every other PC's last answer, as one page's sections. `owed`
+    is what the PCs with no answer await a person for (`silent_steps`)."""
     here = str(mine.get("host", ""))
     peers = sorted(others.items())
     parts = [(here, mine)] + [
@@ -1199,6 +1230,9 @@ def merge_machines(mine: dict, others: Mapping[str, Mapping[str, Any]]) -> dict:
         name: MERGERS[name]([(host, snap.get(name)) for host, snap in parts])
         for name in MACHINE_SECTIONS
     }
+    if owed and "person" in merged["passes"]:
+        answered = _readable([(host, snap.get("passes")) for host, snap in parts], "state")
+        merged["passes"]["person"] = merged_person_steps(answered + owed)
     # A PC that never answered still has a logins row, saying why: a PC that is off is
     # where a lapsed login goes unseen.
     silent = [
@@ -1437,7 +1471,13 @@ def machine_snapshot(
         "host": fleet.handoff.this_host(),
         "generated": _iso(now),
         "partial": bool(skip),
-        "passes": _section(lambda: passes_view(read_jsonl(root / FIX_HISTORY), now)),
+        "passes": _section(
+            lambda: passes_view(
+                read_jsonl(root / FIX_HISTORY),
+                now,
+                person=person_steps(items, harness_triage.harness_events.host_name()),
+            )
+        ),
         "fixers": section(
             "fixers",
             lambda: sessions_view(
@@ -1471,7 +1511,8 @@ def snapshot(
     items = items if isinstance(items, list) else []
     mine = machine_snapshot(root, now, skip, items)
     others = peers() if peers else {}
-    merged = merge_machines(mine, others)
+    fleet_rows = fleet_items(root, items)
+    merged = merge_machines(mine, others, silent_steps(fleet_rows, others))
     trails = {host: (said.get("snapshot") or {}).get("trail") for host, said in others.items()}
     state = {
         "generated": _iso(now),
@@ -1481,7 +1522,7 @@ def snapshot(
         "collectors": _section(
             lambda: _collectors(root, merged.get("assignment"), merged.get("machines"))
         ),
-        "ledger": _section(lambda: ledger_view(fleet_items(root, items), now)),
+        "ledger": _section(lambda: ledger_view(fleet_rows, now)),
         "dashboards": _section(lambda: _dashboards(root)),
         # Each PC's trail holds only the results that PC produced, so every PC's is joined.
         "changes": (
