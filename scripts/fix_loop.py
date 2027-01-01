@@ -1542,31 +1542,14 @@ def retire_unstalled(ctx: Context) -> list[str]:
     return [f"retired [{item.id}] -- {note}" for item in gone]
 
 
-# Between a person's step and the command that retires its group: devkit's dashboard
-# cuts there (`devkit_dashboard.RESOLVE_TAIL`), showing the step, the command beneath it.
-PERSON_RESOLVE_TAIL = " -- then: "
-
-
 def person_steps(ctx: Context) -> list[str]:
-    """Each step the open ledger awaits a person for (`triage.awaiting_person`), with
-    the command that retires its group once taken. A peer's that drains nothing is read
-    too (`triage.peer_items`), led by the PC it is owed on: desktop-b9fc8vp's
-    `claude auth login` sat only on b9fc8vp, which nobody sits at (fleet audit
-    2026-12-11).
-
-    A group a pass step retires by itself (`self_retiring.retires_itself`) carries no
-    command: telling the person to write a resolution the pass writes is a chore that
-    only looks like theirs."""
+    """Each step the open ledger awaits a person for (`self_retiring.owner_steps`), as the
+    pass's record keeps it; the dashboard reads the ledger itself. A peer's that drains
+    nothing is read too (`triage.peer_items`), led by the PC it is owed on:
+    desktop-b9fc8vp's `claude auth login` sat only on b9fc8vp, which nobody sits at (fleet
+    audit 2026-12-11)."""
     items = triage.open_items(triage.load(ctx.devkit_dir, peers=True))
-    awaiting = triage.awaiting_person(items, triage.harness_events.host_name())
-    return [
-        step
-        if self_retiring.retires_itself(bucket)
-        else f"{step}{PERSON_RESOLVE_TAIL}python scripts/harness_triage.py --resolve-like "
-        f"{bucket[0].id} --note '<the step taken>'"
-        for _, bucket in triage.groups(items)
-        if (step := awaiting.get(bucket[0].signature))
-    ]
+    return self_retiring.owner_steps(items, triage.harness_events.host_name())
 
 
 def owed(ctx: Context) -> int:
