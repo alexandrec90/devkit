@@ -1,0 +1,26 @@
+request = """
+"I'm seeing this on dashboard \\" run `claude auth login` on this machine on alex-pc,
+desktop-b9fc8vp\\" - why?" Then, on the offer to have the dashboard read the owner's steps
+from the problems that are open now, not from an old pass: "Go ahead with your fix."
+"""
+symptom = """
+On 2026-12-31 the dashboard asked the owner to sign in to Claude on alex-pc and
+desktop-b9fc8vp. Both were signed in, and neither PC's ledger had that step open. alex-pc's
+was repeated from its last fix pass, on 2026-12-22, and desktop-b9fc8vp's from the last ones
+of two other PCs, on 2026-12-28: the fix pass is off on all three, so nothing replaced them.
+"""
+asked = "2026-12-31"
+# The PC that serves the page, and already reaches every other one over ssh.
+on = "DESKTOP-B9FC8VP"
+# Also prints `steps_shown` and `pcs_read`, unbounded: with no step shown there is nothing
+# to be wrong, and that is a pass.
+run = ['{python} "{checkout}/checks/taken_step_gone.py" "{checkout}"']
+
+# The dashboard answered with its data.
+[measure.page_answers]
+min = 1
+
+# Steps the page asks of the owner that the PC it names is not waiting for. Left out, which
+# is red, when a PC the page hears from could not be asked.
+[measure.steps_nobody_awaits]
+max = 0
