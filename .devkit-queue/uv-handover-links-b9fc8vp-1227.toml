@@ -1,7 +1,0 @@
-# winget owns uv on this PC since 2026-12-27, and pip's copy is gone. Links to winget's uv
-# were left in pip's old folder, because a process keeps the PATH it started with: Claude's
-# daemon and the sessions under it had that folder and not winget's. By now none is left.
-# `/A:L` deletes links only, never a uv.exe that pip put back.
-when = "after:2026-12-31T05:00-05:00"
-on = "desktop-b9fc8vp"
-run = 'cd /d "%APPDATA%\Python\Python314\Scripts" && del /Q /A:L uv.exe uvx.exe uvw.exe'
