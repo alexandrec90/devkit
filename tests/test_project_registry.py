@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fix_cycle
 import fix_switch
+import machine_jobs
 import machine_role
 import project_registry as pr
 import project_tasks
@@ -258,6 +259,7 @@ def test_the_machine_keys_are_spelled_as_their_owners_spell_them():
         fix_cycle.SETTING,
         sweep.ON_HOLD_SETTING,
         machine_role.SETTING,
+        machine_jobs.SETTING,
         project_tasks.PERSONAL_SETTING,
     }
 

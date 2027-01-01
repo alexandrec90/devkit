@@ -497,7 +497,7 @@ def test_every_job_is_shown_joined_to_its_runs_and_failures():
     assert a["median_seconds"] == 2 and a["every_minutes"] == 15 and a["label"] == "Scheduled: A"
     assert a["failures_7d"] == 1 and a["open_failures"] == 1
     assert a["artifact"] == ""
-    assert found[2]["detail"] == "off on purpose (harness-switch)"
+    assert found[2]["detail"] == "off on purpose"
 
 
 def test_a_job_view_counts_only_this_week_s_failures():

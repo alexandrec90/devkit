@@ -1042,6 +1042,12 @@ on every PC fire less often where a person works, a `workstation` in
 | `devkit-resources` | `scripts/install-resource-sampler.py` | every 5 min, on every PC; one memory and disk sample, a week kept, which the dashboard's Resources tab sums into peaks and averages (`scripts/host_resources.py`) | `logs/scheduled-resources.log`, the samples in `logs/resources.jsonl` |
 | `devkit-secrets` | `scripts/install-secrets-sync.py` | every 10 min, on every PC; keeps each project's keys the same on all of them (`scripts/secrets_sync.py`) | `logs/scheduled-secrets.log`, what changed in `~/.devkit/secrets/history.log` |
 
+**A PC can run only the jobs coding needs**, for a laptop too short of memory for the rest:
+`python scripts/machine_jobs.py --set coding`, then `python scripts/installers.py maintain`.
+It keeps the checkouts, shipping, tools, keys and clean-up jobs, and leaves the scrapers,
+test tiers, unattended sessions and releases off for good. They are not reported as a
+fault. `--set all` undoes it. The lists are in `scripts/machine_jobs.py`.
+
 #### What happens after a merge, with nobody remembering
 
 A session that needs something done later commits a task file in `.devkit-queue/`, in the

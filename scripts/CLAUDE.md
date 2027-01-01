@@ -260,7 +260,8 @@ installers each carried one, all six compared only the script path, and none cou
 a stood-down job re-enabled by hand or a gained flag. Declare `GROUP` (`delivery` or
 `maintenance`) and pass `enabled=TASK_NAME not in harness_state.stood_down()` to
 `task_xml`, so `harness-switch.py --off --job` lands the job disabled rather than
-skipped. [`tests/test_installer_contract.py`](../tests/test_installer_contract.py)
+skipped, and place the job on one of `machine_jobs.py`'s two lists, which say what a PC
+kept for coding runs. [`tests/test_installer_contract.py`](../tests/test_installer_contract.py)
 holds every installer to all of it, found by name rather than listed. [`windowless-jobs.md`](windowless-jobs.md) covers keeping a job
 window-less — `CREATE_NO_WINDOW` on every spawn in the job's reachable set, paired with a
 **console** `python.exe` as the inner interpreter — and its rules are enforced by that

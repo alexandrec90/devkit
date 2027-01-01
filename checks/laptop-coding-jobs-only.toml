@@ -1,0 +1,28 @@
+request = """
+"alex-pc still shows red because of its 14 disabled background jobs." - "this laptop, alex-pc,
+isn't a worker. That's the laptop I use directly. It has too little memory to do routine
+tasks like scrapers. The only jobs it needs are maintaining checkouts, shipping changes,
+etc. - anything relevant to coding. Not scraping, hosting dashboards, etc."
+"""
+symptom = """
+On 2027-01-01 the dashboard showed alex-pc red, with a line "disabled -- nothing is running
+it" for each of 14 jobs. Scrapers and test runs were among them, which that PC should not
+run, and so were `devkit-installers` and `devkit-fix-trigger`, which its checkouts need.
+"""
+asked = "2027-01-01"
+# The PC that serves the page, and already reaches every other one over ssh.
+on = "DESKTOP-B9FC8VP"
+run = ['{python} "{checkout}/checks/laptop_coding_jobs.py" "{checkout}"']
+
+# The dashboard answered, with a row for alex-pc.
+[measure.laptop_on_page]
+min = 1
+
+# Jobs the page blames alex-pc for not running. A coding job switched off there counts too.
+[measure.jobs_blamed]
+max = 0
+
+# Jobs that are not coding and that alex-pc would run. 0 while it is off, when it runs none;
+# left out, which is red, when it is on and could not be asked.
+[measure.other_jobs_on]
+max = 0

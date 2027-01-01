@@ -454,6 +454,13 @@ def test_the_report_names_every_group_whether_or_not_it_is_off(root):
     assert [line.split(":")[0] for line in lines[:3]] == ["hooks", "instructions", "jobs"]
 
 
+def test_the_report_names_the_jobs_this_pc_never_runs(root, monkeypatch):
+    """Off by choice is not the kill switch, so the group still reads on."""
+    monkeypatch.setattr(switch.machine_jobs, "off_here", lambda: frozenset({"devkit-collectors"}))
+    line = switch.status_lines(harness_state.Ledger(), root)[2]
+    assert line.split()[1] == "on" and "devkit-collectors" in line
+
+
 def test_a_job_named_on_the_command_line_switches_that_job_alone(root, monkeypatch):
     """`--job` with no `--group` must not mean `--group all` as well, or standing one job
     down would take the hooks and every instruction file with it."""

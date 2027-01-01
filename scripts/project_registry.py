@@ -55,10 +55,16 @@ MACHINE_FILE_NAME = ".devkit-machine.json"
 
 # The settings that are one PC's own answer and so belong in the machine file, not the
 # committed one. Spelled here rather than imported off their owners (`fix_cycle`,
-# `sweep`, `machine_role`) so this module stays cheap to import; the test pins the
+# `sweep`, `machine_role`, `machine_jobs`) so this module stays cheap to import; the test pins the
 # spellings to the owners'.
 MACHINE_KEYS: frozenset[str] = frozenset(
-    {"devkit.fixPass", "devkit.onHold", "devkit.machineRole", "devkit.personalTasks"}
+    {
+        "devkit.fixPass",
+        "devkit.jobs",
+        "devkit.machineRole",
+        "devkit.onHold",
+        "devkit.personalTasks",
+    }
 )
 
 
