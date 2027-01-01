@@ -74,7 +74,9 @@ def test_a_pc_that_could_not_be_asked_leaves_the_reading_out(monkeypatch):
     assert "steps_nobody_awaits" not in found and found["pcs_read"] == 1
 
 
-@pytest.mark.parametrize("others", [[], [{"host": "pc-b", "pending": True}]], ids=["alone", "asked"])
+@pytest.mark.parametrize(
+    "others", [[], [{"host": "pc-b", "pending": True}]], ids=["alone", "asked"]
+)
 def test_a_page_that_has_not_heard_from_every_pc_is_not_judged(monkeypatch, others):
     state = {**page(), "machines": [{"host": "pc-a"}, *others]}
     assert not measure.complete(state)
