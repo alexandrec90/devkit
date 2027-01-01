@@ -9,7 +9,8 @@ hears from which steps its own open ledger rows await a person for, and compares
 - `steps_shown`: the steps the page asks of the owner;
 - `pcs_read`: the PCs that said what they await;
 - `steps_nobody_awaits`: steps shown that a PC named beside them does not await. Left out
-  when a PC the page hears from could not be asked, and a missing reading is red.
+  when a PC the page hears from could not be asked, or the page has not heard from every PC
+  yet (`complete`), and a missing reading is red.
 
 A PC that is off cannot be asked, so a step owed on it is not judged. The page asks the other
 PCs every two minutes, so a step just taken is read again for up to `SETTLE` seconds.
@@ -81,6 +82,14 @@ def heard(state: dict) -> tuple[set[str], set[str]]:
     return there, silent
 
 
+def complete(state: dict) -> bool:
+    """Whether the page has every PC's answer. One just opened lists its own PC alone, then
+    the others as pending, and shows none of their steps: on 2026-12-31 it read as right
+    with one PC of four heard from."""
+    machines = state.get("machines") or []
+    return len(machines) > 1 and not any(machine.get("pending") for machine in machines)
+
+
 def argv_for(host: str, checkout: Path) -> tuple[list[str], str]:
     """What runs a program from stdin on `host`, and where devkit is there."""
     if host == socket.gethostname().lower():
@@ -138,7 +147,7 @@ def readings(state: dict, checkout: Path) -> dict[str, int]:
         "steps_shown": len(steps),
         "pcs_read": sum(1 for said in owed.values() if said is not None),
     }
-    if there and None not in owed.values():
+    if complete(state) and there and None not in owed.values():
         found["steps_nobody_awaits"] = wrong(steps, owed, silent)
     return found
 
