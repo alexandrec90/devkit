@@ -87,7 +87,9 @@ def test_a_pc_says_what_its_own_open_rows_await(monkeypatch):
     rows = [f"{line}\thost={host}\tdetail=x-{host}: y -- {step}" for host in ("pc-a", "pc-b")]
     monkeypatch.setattr(measure, "ASK", measure.ASK.replace("triage.load(root)", "ROWS"))
     monkeypatch.setattr(
-        measure, "ASK", measure.ASK.replace("own =", f"ROWS = triage.read_items({rows[0]!r})\nown =")
+        measure,
+        "ASK",
+        measure.ASK.replace("own =", f"ROWS = triage.read_items({rows[0]!r})\nown ="),
     )
     here = socket.gethostname().lower()
     assert measure.awaited(here, ROOT) == {LOGIN}
