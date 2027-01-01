@@ -35,7 +35,7 @@ projects = [
 # Settings every PC shares, keyed by their full name, quoted ("devkit.collectors"). Read
 # through `project_registry.setting`, and only from here: a key absent here is unset.
 # The settings one PC alone decides -- devkit.fixPass, devkit.onHold,
-# devkit.machineRole -- are never here.
+# devkit.machineRole, devkit.jobs -- are never here.
 #
 # `devkit.reapStale` is unset: `reap-stale.py`'s defaults are the setting.
 #

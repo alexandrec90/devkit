@@ -46,6 +46,8 @@ from pathlib import Path
 # The directory names a worktree is cut into, so `SKIP_DIRS` below names none of them
 # itself. `worktree_tiers` is stdlib-only, so importing it costs this module nothing.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_jobs
 import worktree_tiers
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -196,9 +198,10 @@ class Ledger:
 
 
 def stood_down(path: Path | None = None) -> frozenset[str]:
-    """The scheduled jobs `harness-switch.py --off jobs` was told to stand down.
+    """The scheduled jobs `harness-switch.py --off jobs` was told to stand down, and those
+    this PC leaves off for good (`machine_jobs.off_here`).
 
-    The ledger is the only place that intent exists. From the scheduler's side a job an
+    Those two are the only places that intent exists. From the scheduler's side a job an
     operator switched off is byte-for-byte a job that broke -- `Scheduled Task State`
     reads `Disabled` either way -- so everything that reports on, or installs, a
     scheduled job needs this to tell the two apart. `schedule_health.stood_down`
@@ -216,7 +219,7 @@ def stood_down(path: Path | None = None) -> frozenset[str]:
     blanket `except` here, which would have hidden the one input `load` really did still
     raise on instead of fixing it.
     """
-    return frozenset(Ledger.load(path).jobs)
+    return frozenset(Ledger.load(path).jobs) | machine_jobs.off_here()
 
 
 # How long a job may stay stood down before it is reported again (`overdue`).

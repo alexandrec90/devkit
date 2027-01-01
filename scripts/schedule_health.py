@@ -68,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_schtasks
 import harness_state
 import machine_clock
+import machine_jobs
 import project_registry
 
 # `ARTIFACTS` holds repo-relative paths, and the caller is `workspace-status.py`, whose
@@ -703,7 +704,8 @@ def virtualenv_interpreter(job: Job) -> Path | None:
 
 
 def stood_down(path: Path | None = None) -> frozenset[str]:
-    """The jobs an operator switched off **on purpose**, per `harness-switch.py`.
+    """The jobs switched off **on purpose**: by `harness-switch.py`, or by this PC's own
+    `devkit.jobs` (`machine_jobs.py`).
 
     `--off jobs` disables the branch-delivery tasks with `schtasks /Change /DISABLE` and
     records the group in `harness_state`'s ledger. From the scheduler's side that is
@@ -727,17 +729,19 @@ def stood_down(path: Path | None = None) -> frozenset[str]:
 
 
 def without_setting(root: Path = REPO_ROOT) -> frozenset[str]:
-    """The jobs of `NEEDS_SETTING` whose setting `root`'s `projects.toml` leaves unset.
+    """The jobs of `NEEDS_SETTING` whose setting `root`'s `projects.toml` leaves unset, and
+    those this PC leaves off by choice (`machine_jobs.off_here`).
 
-    None of them when the registry cannot be read: an unknown excuses no stand-down."""
+    None of the first when the registry cannot be read: an unknown excuses no stand-down."""
+    off = machine_jobs.off_here(root)
     try:
-        return frozenset(
+        return off | frozenset(
             name
             for name, key in NEEDS_SETTING.items()
             if not project_registry.setting(key, repo_root=root)
         )
     except (OSError, ValueError):
-        return frozenset()
+        return off
 
 
 def stood_down_overdue(

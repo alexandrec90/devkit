@@ -11,6 +11,7 @@ A plugin, loaded by `addopts`, because this directory cannot hold a `conftest.py
 
 from __future__ import annotations
 
+import machine_jobs
 import pytest
 
 
@@ -21,3 +22,6 @@ def _own_claude_config(tmp_path_factory, monkeypatch):
     # `fixer_token.FILE_ENV`: a workstation's own token changes every launch, and a test
     # that reached `after_refusal` could set the real one aside.
     monkeypatch.setenv("DEVKIT_FIXER_TOKEN_FILE", str(config / "fixer-login" / "settings.json"))
+    # A PC that runs only some jobs (`machine_jobs.py`) would have every installer test
+    # register the rest disabled: each test reads a machine file of its own, which is absent.
+    monkeypatch.setattr(machine_jobs, "REPO_ROOT", config / "devkit")

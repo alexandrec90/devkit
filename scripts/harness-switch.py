@@ -70,6 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devkit_project
 import harness_state
+import machine_jobs
 import schedule_health
 from harness_state import Ledger
 
@@ -251,6 +252,8 @@ def status_lines(ledger: Ledger, projects_root: Path) -> list[str]:
     roots = sorted({Path(f.root).name for f in ledger.instructions})
     instructions = f"  ({held} files held from: {', '.join(roots)})" if held else ""
     jobs = f"  (stood down: {', '.join(ledger.jobs)})" if ledger.jobs else ""
+    if kept_off := machine_jobs.off_here():
+        jobs += f"  (never run on this PC, by machine_jobs.py: {', '.join(sorted(kept_off))})"
     live = sum(len(harness_state.instruction_files(root)) for root in default_roots(projects_root))
     return [
         f"hooks:        {'OFF' if hooks_are_off() else 'on'}  ({CLAUDE_USER_SETTINGS})",

@@ -708,7 +708,7 @@ def jobs_view(
         by_label.setdefault(str(row.get("task", "")), []).append(row)
     found = []
     for job in machine.jobs:
-        quiet = "off on purpose (harness-switch)" if job.name in machine.deliberate else ""
+        quiet = "off on purpose" if job.name in machine.deliberate else ""
         label = label_of(job.command)
         verdict = judged.get(job.name, (OK, quiet))
         found.append(
