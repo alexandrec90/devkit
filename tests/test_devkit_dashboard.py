@@ -22,7 +22,6 @@ from support import load_script
 
 dash = load_script("scripts/devkit_dashboard.py")
 fix_cycle = load_script("scripts/fix_cycle.py")
-fix_loop = load_script("scripts/fix_loop.py")
 fix_prompts = load_script("scripts/fix_prompts.py")
 schedule_health = load_script("scripts/schedule_health.py")
 triage = load_script("scripts/harness_triage.py")
@@ -56,7 +55,6 @@ def test_the_fixer_opening_and_closing_are_the_pass_role():
 
 
 def test_the_pass_spellings_are_the_pass_own():
-    assert dash.RESOLVE_TAIL == fix_loop.PERSON_RESOLVE_TAIL
     assert dash.DISPATCH == fix_cycle.DISPATCH
     assert {dash.collectors.OK, dash.collectors.WARN, dash.collectors.FAIL} == set(dash.RANK)
 
@@ -150,25 +148,86 @@ def test_a_pass_that_sends_nothing_by_its_mode_says_so():
 
 
 def test_a_switched_off_fire_is_shown_and_keeps_what_the_last_real_pass_said_waits():
-    real = pass_row(waiting={"devkit #1": "held"}, person=["reboot"])
+    real = pass_row(waiting={"devkit #1": "held"})
     off = {"when": "2026-11-27T17:45:00+00:00", "mode": "off"}
     view = dash.passes_view([real, off], NOW)
     assert (view["state"], view["last"]["mode"]) == (dash.OK, "off")
     assert view["waiting"] == {"devkit #1": "held"}
-    assert [step["step"] for step in view["person"]] == ["reboot"]
-    alone = dash.passes_view([off], NOW)
-    assert (alone["waiting"], alone["person"]) == ({}, [])
+    assert dash.passes_view([off], NOW)["waiting"] == {}
+
+
+LOGIN = "run `claude auth login` on this machine"
+
+
+def owed_row(host, step=LOGIN, kind="fixer-login-refused", stamp="2026-11-27T10:00:00+00:00"):
+    """A ledger line of `host`'s that awaits a person for `step`."""
+    detail = f"{kind}: stopped -- {dash.harness_triage.PERSON_STEP} {step}"
+    return f"{stamp}\tevent=fix-pass-finding\thost={host}\tproject=devkit\tdetail={detail}"
+
+
+def resolved_row(item, host):
+    return f"2026-11-27T12:00:00+00:00\tevent=triage-resolved\thost={host}\tref={item.id}\tnote=x"
+
+
+def test_a_step_a_later_row_retired_is_gone_whatever_the_last_pass_wrote_down():
+    """2026-12-31: alex-pc's pass had been off since 12-22, and its last one's step, a login
+    taken 15 minutes after it, was still on the page."""
+    [row] = items(owed_row("pc-a"))
+    assert [s["step"] for s in dash.person_steps([row], "pc-a")] == [LOGIN]
+    both = items(owed_row("pc-a"), resolved_row(row, "pc-b"))
+    assert dash.person_steps(both, "pc-a") == []
+    view = dash.passes_view([pass_row(person=[LOGIN])], NOW, person=dash.person_steps(both, "pc-a"))
+    assert view["person"] == []
+
+
+def test_a_pc_answers_for_its_own_rows_and_never_for_a_peers():
+    rows = items(owed_row("pc-b"))
+    assert dash.person_steps(rows, "pc-a") == []
+    assert [s["step"] for s in dash.person_steps(rows, "pc-b")] == [LOGIN]
 
 
 def test_groups_awaiting_one_step_are_one_step_that_counts_them():
-    billing = "settle the GitHub account's Actions billing"
-    steps = [
-        f"{billing} -- then: python scripts/harness_triage.py --resolve-like {i}" for i in "ab"
+    rows = items(owed_row("pc-a", kind="kind-a"), owed_row("pc-a", kind="kind-b"))
+    [found] = dash.person_steps(rows, "pc-a")
+    assert (found["step"], found["count"]) == (LOGIN, 2)
+    assert found["then"].startswith("python scripts/harness_triage.py --resolve-like ")
+    assert dash.person_steps([], "pc-a") == []
+
+
+def test_only_a_pc_that_cannot_answer_is_spoken_for_by_the_copy_of_its_ledger():
+    rows = items(owed_row("pc-b"), owed_row("pc-c"), owed_row("pc-d"), owed_row("pc-e"))
+    others = {
+        "pc-b": {"offline": True, "error": "offline on Tailscale"},
+        "pc-c": {"snapshot": {"host": "pc-c"}, "error": "ssh exited 255"},
+        "pc-d": {},
+        "pc-e": {"error": "ssh exited 255"},
+    }
+    assert [(h, p["person"][0]["step"]) for h, p in dash.silent_steps(rows, others)] == [
+        ("pc-b", LOGIN),
+        ("pc-e", LOGIN),
     ]
-    found = dash.person_steps([pass_row(person=[*steps, "reboot"])])
-    assert [(s["step"], s["count"]) for s in found] == [(billing, 2), ("reboot", 1)]
-    assert found[0]["then"].startswith("python scripts/harness_triage.py")
-    assert dash.person_steps([]) == []
+
+
+def test_the_page_shows_each_pcs_live_steps_and_an_offline_pcs_from_its_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv(dash.harness_triage.harness_events.HOST_ENV, "pc-a")
+    history = tmp_path / dash.FIX_HISTORY
+    history.parent.mkdir(parents=True)
+    history.write_text(json.dumps(pass_row(person=["an old step"])) + "\n", encoding="utf-8")
+    peers = dash.harness_triage.peers_dir(tmp_path)
+    peers.mkdir(parents=True)
+    for host in ("pc-b", "pc-c"):
+        (peers / f"harness-events-{host}.log").write_text(owed_row(host) + "\n", encoding="utf-8")
+    answered = {"host": "pc-c", "passes": dash.passes_view([pass_row()], NOW)}
+    others = {"pc-b": {"offline": True, "error": "off"}, "pc-c": {"snapshot": answered}}
+    state = dash.snapshot(tmp_path, NOW, skip=dash.SLOW, peers=lambda: others)
+    assert [(s["step"], s["hosts"]) for s in state["passes"]["person"]] == [(LOGIN, ["pc-b"])]
+    assert f"your step: {LOGIN}" in state["why"]
+
+
+def test_a_pc_that_never_ran_a_pass_still_shows_its_step():
+    step = {"step": LOGIN, "count": 1}
+    snap = {"host": "pc-b", "jobs": [], "passes": dash.passes_view([], NOW, person=[step])}
+    assert dash.machine_row("pc-b", False, snap, {})["why"] == [f"your step: {LOGIN}"]
 
 
 def test_passes_are_counted_per_day_and_listed_newest_first():
@@ -194,12 +253,10 @@ def test_the_page_reads_the_line_the_pass_writes():
         fix_cycle.harness_state({}, True, []),
         sent=("devkit ledger -- upstream",),
         working=("devkit agent/fix-x",),
-        person=("run `claude auth login` on this machine",),
         owed=1,
     )
     row = json.loads(fix_cycle.history_line(account, NOW))
     view = dash.passes_view([row], NOW)
-    assert view["person"][0]["step"] == account.person[0]
     assert view["last"]["sent"] == ["devkit ledger -- upstream"]
     assert view["last"]["working"] == 1 and view["last"]["owed"] == 1
     assert view["last"]["harness"] == []
@@ -1022,8 +1079,8 @@ def test_no_pc_with_a_pass_is_amber_and_an_unread_section_passes_through():
 
 def test_one_persons_step_on_two_pcs_is_one_step_naming_both():
     step = "run `claude auth login`"
-    a = passes(person=[step])
-    merged = dash.merge_passes([("pc-a", a), ("pc-b", passes(person=[step]))])
+    a = dash.passes_view([pass_row()], NOW, person=[{"step": step, "count": 1}])
+    merged = dash.merge_passes([("pc-a", a), ("pc-b", a)])
     assert len(merged["person"]) == 1
     # One pooled group, read by both PCs: counted once, owed on both.
     assert merged["person"][0]["count"] == 1 and merged["person"][0]["hosts"] == ["pc-a", "pc-b"]

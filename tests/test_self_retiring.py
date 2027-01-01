@@ -43,6 +43,19 @@ def test_each_kind_is_the_constant_its_retirer_files_by():
     assert fix_loop.UNATTENDED_FAILED is self_retiring.UNATTENDED_FAILED
 
 
+def test_an_owners_step_carries_its_command_unless_the_pass_retires_it():
+    login = finding(fix_loop.LOGIN_KIND, f"x -- {STEP} run `claude auth login` on this machine")
+    public = finding(fix_loop.HOOK_KIND, f"x -- {STEP} make homelab public")
+    assert self_retiring.owner_steps([login], "pc-a") == ["run `claude auth login` on this machine"]
+    assert self_retiring.owner_steps([login], "pc-z") == [
+        "on pc-a: run `claude auth login` on this machine"
+    ]
+    [said] = self_retiring.owner_steps([public], "pc-a")
+    step, _, command = said.partition(self_retiring.RESOLVE_TAIL)
+    assert step == "make homelab public" and f"--resolve-like {public.id} " in command
+    assert self_retiring.owner_steps([item("agent-report", message="x")], "pc-a") == []
+
+
 def test_kind_of_reads_a_findings_head_and_nothing_else():
     assert self_retiring.kind_of(finding("disk-held")) == "disk-held"
     assert self_retiring.kind_of(item("agent-report", detail="disk-held: x")) == ""
