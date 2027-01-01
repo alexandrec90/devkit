@@ -95,6 +95,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 # `ReapPlan` is, and because this one is already past every structural limit.
 import bg_sessions
 import box_teardown
+import carried_sessions
 import devkit_ports
 import devkit_project
 import git_policy
@@ -506,6 +507,15 @@ def stranded(
     if action != HOLD or pr_open:
         return False
     return on_hold or age_days > stranded_age_days
+
+
+def unstrand_carried(root: Path, rows: list[dict]) -> list[dict]:
+    """`rows` with no box stranded whose session another PC went on with: `/triage-boxes`
+    would ship or delete the older copy (`carried_sessions.gone_on`)."""
+    for row in rows:
+        if row["stranded"] and (gone := carried_sessions.gone_on(box_path(root, row["box"]))):
+            row.update(stranded=False, reason=f"{row['reason']}; {gone.text}")
+    return rows
 
 
 def on_hold_projects(root: Path) -> frozenset[str]:
@@ -4997,6 +5007,13 @@ def rescue_ship_plan(plan: RescuePlan, state: sweep.State, message: str = "") ->
     )
 
 
+def refuse_carried(plan: RescuePlan) -> RescuePlan:
+    """`plan`, refused when another PC went on with the box's session: its commits are the
+    older copy's (`carried_sessions.gone_on`)."""
+    gone = None if plan.refusal else carried_sessions.gone_on(plan.path)
+    return replace(plan, refusal=gone.text) if gone else plan
+
+
 def rescue(
     root: Path,
     name: str,
@@ -5026,6 +5043,7 @@ def rescue(
     )
     landed = state.is_git and commits_landed(sweep.git_for(path), state, pr)
     plan = replace(rescue_plan(box, state, verdict, reason, landed=landed), path=str(path))
+    plan = refuse_carried(plan)
     if plan.refusal:
         return False, plan, []
     notes: list[str] = []
@@ -5358,7 +5376,7 @@ def survey(root: Path, fetch: bool = False, sizes: bool = False) -> list[dict]:
         if sizes:
             row["bytes"] = dir_size_bytes(path)
         rows.append(row)
-    return rows
+    return unstrand_carried(root, rows)
 
 
 def checkout_sync_summary(results: list[sweep.Result], code: int) -> dict:
@@ -5820,7 +5838,7 @@ def reconcile(
         "min_free_gb": min_free_gb,
         "pressure": pressure,
         "automerge": automerge,
-        "boxes": outcomes,
+        "boxes": unstrand_carried(root, outcomes),
         "checkouts": synced,
         "deferred": deferred,
     }

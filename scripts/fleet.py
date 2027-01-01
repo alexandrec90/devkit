@@ -15,7 +15,8 @@ nothing is left to a person but installing that worker, once per PC.
     fleet.py rebalance                  # which move would relieve the shortest PC
     fleet.py rebalance --apply          # make that one move
     fleet.py probe                      # this PC as JSON: what the others read over SSH
-    fleet.py join                       # publish this PC for SSH, configure the others
+    fleet.py join                       # publish this PC for SSH, configure the others,
+                                        # and name the PC that keeps Claude sessions
     fleet.py pull HOST                  # fast-forward HOST's devkit checkout now
 
 A PC that does not answer says why in words (`fleet_ssh.diagnose`): no published login,
@@ -59,6 +60,7 @@ import devkit_schtasks
 import fleet_ssh
 import git_trust
 import host_memory
+import session_sync
 import sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -594,7 +596,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.verb == "join":
         devkit = config.home(REPO_ROOT)
-        return report(fleet_ssh.join(devkit, sweep.git_for(devkit)))
+        git = sweep.git_for(devkit)
+        joined = fleet_ssh.join(devkit, git)
+        if named := session_sync.join(git):
+            joined.lines.append(named)
+        return report(joined)
     if args.verb == "pull":
         return inherit(pull_argv(args.host, REPO_ROOT, known_here(REPO_ROOT)))
     collectors, errors = config.declared(config.home(REPO_ROOT))
@@ -606,6 +612,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.verb == "rebalance":
         return rebalance(machines, collectors, args.apply)
     print("\n".join(render(machines, collectors)))
+    if kept := session_sync.last_report(config.home(REPO_ROOT)):
+        print(kept)
     return 0
 
 

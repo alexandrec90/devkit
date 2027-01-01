@@ -239,6 +239,7 @@ class World:
             provision=lambda tree: [],
             spool=self.spool,
             fleet=self.join,
+            sessions=lambda devkit, git: after_merge_pass.session_sync.Watched(),
             mirror=self.mirror,
             watch=self.watch,
             tailnet=self.tailnet,

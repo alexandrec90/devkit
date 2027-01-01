@@ -2356,6 +2356,28 @@ def test_a_tree_another_session_is_live_in_is_busy_and_the_pass_own_session_is_n
     assert closed.busy == {("carameli", "agent/x-0919"): str(path)}
 
 
+def test_an_older_copy_of_a_carried_session_holds_its_branch(ctx, monkeypatch):
+    """Another PC went on with the session, so a fixer in this tree would push the older."""
+    path = tree(
+        ctx,
+        monkeypatch,
+        sent=NOW - _dt.timedelta(minutes=20),
+        transcript_age=_dt.timedelta(minutes=10),
+    )
+    monkeypatch.setattr(fix_loop.carried_sessions, "not_for_a_fixer", lambda tree: "away went on")
+    closed, _ = close(ctx)
+    held = closed.busy[("carameli", "agent/x-0919")]
+    assert str(path) in held and "away went on" in held
+
+
+def test_an_intent_in_an_older_copy_is_held_not_shipped(tmp_path, monkeypatch):
+    gone = fix_loop.carried_sessions.Gone(fix_loop.carried_sessions.OLDER, "away went on")
+    monkeypatch.setattr(fix_loop, "still_working", lambda busy, tree, now: False)
+    monkeypatch.setattr(fix_loop, "outran_intent", lambda tree, now: "")
+    monkeypatch.setattr(fix_loop.carried_sessions, "gone_on", lambda tree: gone)
+    assert fix_loop.why_held(frozenset(), tmp_path, NOW) == "away went on"
+
+
 def test_a_recent_transcript_whose_session_the_listing_shows_gone_holds_nothing(ctx, monkeypatch):
     """The 2026-10-11 rehearsal held data-lake #66 and ibkr_trader #116 behind sessions
     that had ended twenty minutes before: `claude agents` listed none in either tree,

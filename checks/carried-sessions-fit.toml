@@ -1,0 +1,35 @@
+request = """
+agent-terminal (PR #213) now carries Claude sessions between PCs through an always-on PC.
+Make devkit fit this. When a PC joins the fleet, write sync-host.txt with the always-on
+PC's SSH alias if the file is missing, and keep the alias out of a public repo. A session's
+worktree and branch can now exist on two PCs, one of them older: never ship, force-push or
+rewrite a branch from the older copy, and never treat it as abandoned work to rescue. Leave
+refs/agent-terminal/carry/* and refs/agent-terminal/before/* alone and never push them.
+Warn if the always-on PC is unreachable for a day or its disk runs low, and report the size
+of ~/.agent-terminal-sync without ever deleting from it.
+"""
+symptom = """
+On 2026-12-28 desktop-900mt6f had no %LOCALAPPDATA%\\AgentTerminal\\sync-host.txt, so its
+sessions were carried nowhere, and nothing in devkit wrote the file. The reaper would have
+filed the older copy of a carried worktree, once quiet for 72 hours, as work to commit and
+push. Nothing looked at the always-on PC.
+"""
+asked = "2026-12-28"
+# Every PC carries its own sessions, so every PC measures its own file, trees and refs.
+run = ['{python} "{checkout}/checks/carried_sessions_fit.py"']
+
+# This PC names the PC its sessions are kept on.
+[measure.sync_host_set]
+min = 1
+
+# Worktrees another PC went on with that this PC's reaper last named as work to rescue.
+[measure.older_copies_offered]
+max = 0
+
+# agent-terminal's refs on origin of any registered project.
+[measure.carry_refs_on_origin]
+max = 0
+
+# Hours since devkit last looked at the always-on PC.
+[measure.hours_since_look]
+max = 24

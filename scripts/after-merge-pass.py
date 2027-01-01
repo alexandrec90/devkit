@@ -93,6 +93,7 @@ import machine_role
 import outcome_watch
 import project_registry
 import session_budget
+import session_sync
 import ship_intent
 import sweep
 import tailnet_peers
@@ -279,6 +280,10 @@ class Seams:
     # This PC published for SSH and its peers configured here (`fleet_ssh.scheduled`). A
     # seam because the real one writes `~/.ssh` and may make a key.
     fleet: Callable[[Path, sweep.Git], fleet_ssh.Joined] = fleet_ssh.scheduled
+    # The PC that keeps every PC's Claude sessions: named here, and looked at
+    # (`session_sync.scheduled`). A seam because the real one writes agent-terminal's
+    # `sync-host.txt` and reads that PC over SFTP.
+    sessions: Callable[[Path, sweep.Git], session_sync.Watched] = session_sync.scheduled
     # Each online peer's own ledger shard copied into `logs/peers/` (`ledger_mirror.pull`).
     # A seam because the real one asks Tailscale and SSHes to every peer.
     mirror: Callable[[Path], list[str]] = ledger_mirror.pull
@@ -1136,6 +1141,19 @@ def _fleet(boards: dict[str, Board], cycle: Cycle) -> None:
         print(f"fleet: {line}", flush=True)
 
 
+def _sessions(boards: dict[str, Board], cycle: Cycle) -> None:
+    """The PC that keeps every PC's Claude sessions, named here if it was not and looked
+    at (`session_sync.py`). After `_fleet`, whose SSH it uses."""
+    devkit = boards.get(DEVKIT)
+    if devkit is None:
+        return
+    watched = cycle.seams.sessions(devkit.path, cycle.git(devkit))
+    for line in watched.lines:
+        print(f"sessions: {line}", flush=True)
+    for finding in watched.findings:
+        cycle.journal.add(finding)
+
+
 def _mirror(boards: dict[str, Board], cycle: Cycle) -> None:
     """Each online peer's own ledger shard copied here (`ledger_mirror.pull`), so a
     peer that drains nothing has its rows sent at and its person's steps shown from this
@@ -1207,6 +1225,7 @@ def run_pass(root: Path, only: list[str], seams: Seams) -> int:
     _unread_clock(names, errors, unread, cycle)
     cycle.journal.step("heartbeat", _heartbeat, boards, cycle)
     cycle.journal.step("fleet", _fleet, boards, cycle)
+    cycle.journal.step("sessions", _sessions, boards, cycle)
     cycle.journal.step("mirror", _mirror, boards, cycle)
     cycle.journal.step("given-up", _given_up, boards, cycle)
     cycle.journal.step("watch", _watch, boards, cycle)

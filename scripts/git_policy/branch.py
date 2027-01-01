@@ -30,6 +30,7 @@ from ._core import (
     _config_value,
     _config_values,
     _git,
+    _is_deletion,
     _OFF_VALUES,
     _stdout,
     run_command,
@@ -240,6 +241,32 @@ def release_tag_decision(raw_updates: str) -> Decision:
     )
 
 
+# Where agent-terminal keeps, in one PC's repository, what it carries between PCs: `carry/`
+# for a session's uncommitted files, `before/` for what a worktree held before another PC's
+# version replaced it.
+CARRY_REFS = "refs/agent-terminal/"
+
+
+def carry_ref_decision(raw_updates: str) -> Decision:
+    """Refuse a push of agent-terminal's own refs, or to them, a `--mirror` or a wide
+    refspec included. They hold uncommitted files, and a remote may be public. A deletion
+    is allowed, as a tag's is: it takes one that got out back. Pure."""
+    refs = set()
+    for line in raw_updates.splitlines():
+        fields = line.split()
+        if len(fields) == 4 and not _is_deletion(fields[0], fields[1]):
+            refs |= {ref for ref in (fields[0], fields[2]) if ref.startswith(CARRY_REFS)}
+    if not refs:
+        return Decision()
+    return Decision(
+        errors=(
+            f"push of {', '.join(sorted(refs))} blocked: agent-terminal keeps a session's "
+            "uncommitted files there, for this PC alone. Push the branch by name instead "
+            "of every ref.",
+        )
+    )
+
+
 RELEASE_WORKFLOW = ".github/workflows/release.yml"
 
 
@@ -435,6 +462,9 @@ def evaluate_pre_push(
     raw_updates: str,
     runner: Runner = run_command,
 ) -> Decision:
+    carried = carry_ref_decision(raw_updates)
+    if not carried.ok:
+        return carried
     # Before the branch checks, and before their early return: a `git push --tags` or a
     # `push.followTags` ride-along carries no branch update at all, so anything that
     # reads `updates` first has already decided there is nothing to check.

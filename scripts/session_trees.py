@@ -62,6 +62,11 @@ nor an edit has touched it for `STRANDED_HOURS`. Such a tree was kept without a 
 the fleet audit of 2026-12-27 eight stood on desktop-b9fc8vp with
 up to 1,700 changed lines each, the oldest since September.
 
+**Unless another PC went on with its session** (`_Sweep.elsewhere`). agent-terminal carries
+a session's worktree between PCs, and the copy left behind looks like either tree above:
+naming it would send a fixer to commit and push the older work. `carried_sessions.py` says
+which copy is older. One that is clean and landed is still reaped: nothing is only there.
+
 **A checkout git never finished is nobody's** (`_Sweep.half_cut`). `git worktree add` locks
 a tree `initializing` while it works, and one ended by force leaves that lock, which read
 as a session's: two rescue trees and an after-merge one stood so for up to 45 days. It
@@ -137,6 +142,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 import bg_sessions
 import box_teardown
+import carried_sessions
 import fix_reports
 import project_registry
 import rc_machine
@@ -891,7 +897,7 @@ class _Sweep:
         """Name a kept tree with work in it that neither a session nor an edit has touched
         for `STRANDED_HOURS`, for `fix_stranded.py` to file."""
         quiet = 0.0 if idle is None else min(idle, touched_seconds(tree.path, work))
-        if quiet < STRANDED_HOURS * 3600:
+        if quiet < STRANDED_HOURS * 3600 or self.elsewhere(tree, label):
             return
         if standing := occupied(tree.path, self.sessions(), apply=False):
             self.say(f"{label}: it holds work saved nowhere else, but {standing} -- kept")
@@ -919,12 +925,25 @@ class _Sweep:
             return
         if stillborn(tree, self.run) or holds_nothing(tree, self.run):
             return
+        if self.elsewhere(tree, label):
+            return
         if holding == UNASKED:
             self.say(f"{label}: GitHub did not say which PR holds its commits -- kept")
         elif standing := occupied(tree.path, self.sessions(), apply=False):
             self.say(f"{label}: no PR holds its commits, but {standing} -- kept")
         else:
             self.say(f"{label}: {STRANDED_SAID}: {tree.path}")
+
+    def elsewhere(self, tree: Tree, label: str) -> bool:
+        """Whether another PC went on with `tree`'s session, which is said, and is why it
+        is not named as work to rescue. An answer that may change by the next pass ends in
+        `-- kept`, which `fix_stranded.unjudged` reads as no verdict."""
+        gone = carried_sessions.gone_on(tree.path)
+        if gone is None:
+            return False
+        settled = gone.kind in (carried_sessions.OLDER, carried_sessions.BESIDE)
+        self.say(f"{label}: {gone.text} -- {'left to agent-terminal' if settled else 'kept'}")
+        return True
 
     def reason(self, tree: Tree, unborn: bool) -> str:
         """What the artifact says let `tree` go."""
